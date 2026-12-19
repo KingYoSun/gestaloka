@@ -656,7 +656,7 @@ test("成果の回答が欠ける場合や、別の作用・抽選なしの取�
   ).resolves.toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
   const ambiguous = model({
     overclaim: 0.4,
-    directSupply: 1,
+    supplyLimit: 0,
     productConflict: 0,
   });
   const standard = await judgeCraft(ambiguous, "ordinary", defaultDice, {
@@ -743,7 +743,7 @@ test.each(["forbidden", "skillConflict", "aidConflict"])(
 test("取り分けでも、場所の改訂が不一致か未照合なら成立させない", async () => {
   const judge = (revisionConflict: number) =>
     judgeCraft(
-      model({ directSupply: 1, revisionConflict }),
+      model({ supplyLimit: 0, revisionConflict }),
       "request",
       defaultDice,
       {
@@ -760,7 +760,7 @@ test("取り分けの現物を重ねて消費せず、曖昧な候補と個数�
   const other = { ...item, id: "other" };
   const judge = (candidates: (typeof item)[], consume: (typeof item)[] = []) =>
     judgeCraft(
-      model({ directSupply: 0.8, pickup0: 0.8 }),
+      model({ supplyLimit: 0.2, pickup0: 0.8 }),
       "request",
       defaultDice,
       {
@@ -792,7 +792,7 @@ test("明示した代価は取り分けを尋ねず、数量と成果を照合�
   const m = model({});
   const result = await judgeCraft(m, "purchase", defaultDice, plan);
   const [, , state, questions] = m.decide.mock.calls[0]!;
-  expect(questions).not.toHaveProperty("directSupply");
+  expect(questions).not.toHaveProperty("supplyLimit");
   expect(questions.materialConflict!.instructions).toContain("payment");
   expect(state).toMatchObject({ consume: [paid] });
   expect(result).toMatchObject({
@@ -809,12 +809,12 @@ test("取り分けでも、本文で選ばれた支払いか危険があれば�
   const judge = (
     consume0: number,
     risk: number,
-    directSupply: number | null = 1,
+    supplyLimit: number | null = 0,
     extra: Record<string, number> = {},
   ) =>
     judgeCraft(
       model({
-        ...(directSupply !== null && { directSupply }),
+        ...(supplyLimit !== null && { supplyLimit }),
         consume0,
         risk,
         ...extra,
@@ -833,14 +833,14 @@ test("取り分けでも、本文で選ばれた支払いか危険があれば�
     apply: true,
     requiredMaterials: [],
   });
-  for (const direct of [0.2, 0.21, 0.79, 0.8]) {
-    const paid = await judge(0.8, 0.2, direct);
+  for (const limit of [0.2, 0.21, 0.79, 0.8]) {
+    const paid = await judge(0.8, 0.2, limit);
     expect(paid).toMatchObject({
       successThrough: 10,
       requiredMaterials: [{ id: item.id, purpose: "payment" }],
     });
     expect(paid).not.toHaveProperty("apply");
-    const risky = await judge(0.2, 0.8, direct);
+    const risky = await judge(0.2, 0.8, limit);
     expect(risky).toMatchObject({ successThrough: 10, fumble: { through: 3 } });
     expect(risky).not.toHaveProperty("apply");
   }
@@ -853,11 +853,12 @@ test("取り分けでも、本文で選ばれた支払いか危険があれば�
   expect(await judge(0.5, 0.2)).toMatchObject({
     reason: "JUDGMENT_UNAVAILABLE",
   });
-  for (const result of [await judge(0.2, 0.5, 1), await judge(0.2, 0.2, 0.5)]) {
-    expect(result).toMatchObject({ successThrough: 10 });
-    expect(result).not.toHaveProperty("apply");
-    expect(result).not.toHaveProperty("fumble");
-  }
+  // 危険も制限も、当たると分かるときだけ抽選に回す。
+  expect(await judge(0.2, 0.79, 0.79)).toMatchObject({ apply: true });
+  const limited = await judge(0.2, 0.2, 0.8);
+  expect(limited).toMatchObject({ successThrough: 10 });
+  expect(limited).not.toHaveProperty("apply");
+  expect(limited).not.toHaveProperty("fumble");
 });
 
 const blend = {

@@ -233,11 +233,9 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
         used := used.push { candidate with count := g.count }
         r := { r with pickup := r.pickup.push i }
       else return { issue := some "ambiguous", ambiguous := some i }
-  -- 代価の消費と危険を先に確定する。0 SPになり得る場合だけ取り分けの確度が必要。
-  let checkSupply := questions.contains "directSupply"
-  let canSupply := c.fromPlace && checkSupply && !pos "risk" && !uncertain a "risk" &&
-      !(questions.contains "overclaim" && uncertain a "overclaim") && !used.any (·.payment)
-  if checkSupply && (score a "directSupply").isNone then return { issue := some "unknown" }
+  -- 現在地からの取り分けは、代価・危険・制限に当たると分かるときだけ抽選に回す。
+  let checkSupply := questions.contains "supplyLimit"
+  if checkSupply && (score a "supplyLimit").isNone then return { issue := some "unknown" }
   let limit := setting p policy c.actor (c.skill && pos "skill") (c.practice && pos "practice") (
     add (questions.contains "preparation" && pos "preparation") "preparation" 1 ++
     add (pos "property") "property" 1 ++
@@ -245,7 +243,8 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
     add (pos "scale") "scale" (-2))
   return { r with
     settings := [limit]
-    apply := canSupply && pos "directSupply"
+    apply := c.fromPlace && checkSupply && !pos "supplyLimit" && !pos "risk" &&
+      !(questions.contains "overclaim" && uncertain a "overclaim") && !used.any (·.payment)
     omitProduct := c.optionalProduct && questions.contains "productConflict" && uncertain a "productConflict"
     verdicts := verdicts a questions
     fumbleMinutes := duration a

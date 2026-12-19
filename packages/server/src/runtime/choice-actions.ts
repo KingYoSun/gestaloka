@@ -1416,8 +1416,8 @@ export function choiceAction(
           ...(summons && { summons }),
         },
         ...(!("growth" in timing) && {
-          // 採取は、取り分けるだけなら0 SPで成立させ、それ以外を抽選する。
-          ...((supply || !gather) && {
+          // 採取と材料なしの技能は、取り分けるだけなら0 SPで成立させ、それ以外を抽選する。
+          ...((supply || summons || (!gather && parts.length > 0)) && {
             intent: supply ? ("supply" as const) : ("craft" as const),
           }),
           ...(materials.length && { materials }),

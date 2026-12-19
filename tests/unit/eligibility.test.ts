@@ -43,12 +43,12 @@ test("製作の成立条件は加点と分け、現地の裏付けで購入の�
   const ask = async (
     feasible: number,
     missing?: number,
-    directSupply?: number,
+    supplyLimit?: number,
   ) => {
     const decide = vi
       .fn()
       .mockResolvedValueOnce({ forbidden: 0 })
-      .mockResolvedValueOnce({ feasible, missing, directSupply })
+      .mockResolvedValueOnce({ feasible, missing, supplyLimit })
       .mockResolvedValue({ feasible: 1, missing: 0, supports: 1 });
     const result = await selection.run(scope, () =>
       askFixed({ decision, decide }, "r", {}, { forbidden: check }, [], {
@@ -56,7 +56,7 @@ test("製作の成立条件は加点と分け、現地の裏付けで購入の�
         questions: {
           feasible: check,
           ...(missing !== undefined && { missing: check }),
-          ...(directSupply !== undefined && { directSupply: check }),
+          ...(supplyLimit !== undefined && { supplyLimit: check }),
         },
       }),
     );
@@ -69,13 +69,13 @@ test("製作の成立条件は加点と分け、現地の裏付けで購入の�
     result: { feasible: 1 },
     proofs: ["売り場の品書き"],
   });
-  // 取り分けは抽選の有無だけを決め、否定されても採取の証明を妨げない。
-  expect(await ask(0.5, undefined, 0)).toMatchObject({
-    result: { feasible: 1, directSupply: 0 },
+  // 制限は抽選の有無だけを決め、当たっても採取の証明を妨げない。
+  expect(await ask(0.5, undefined, 1)).toMatchObject({
+    result: { feasible: 1, supplyLimit: 1 },
     proofs: ["売り場の品書き"],
   });
-  expect(await ask(0.5, undefined, 1)).toMatchObject({
-    result: { feasible: 1, directSupply: 1 },
+  expect(await ask(0.5, undefined, 0)).toMatchObject({
+    result: { feasible: 1, supplyLimit: 0 },
     proofs: [],
   });
   expect(await ask(0.1)).toMatchObject({

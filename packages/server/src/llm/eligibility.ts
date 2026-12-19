@@ -532,7 +532,7 @@ export function eligibility(
         insufficient("必要な照合項目の回答を取得できませんでした", AccessError);
       if (workCheck) {
         // 取り分けは抽選の有無だけを決める。得られることの証明には要らない。
-        const { directSupply, ...required } = workCheck.questions;
+        const { supplyLimit, ...required } = workCheck.questions;
         if (
           scope.proposal &&
           scope.template === "craft" &&
@@ -544,11 +544,11 @@ export function eligibility(
           );
         answers.feasible =
           !workCheck.questions.missing || no(decision.missing)
-            ? yes(decision.directSupply)
+            ? no(decision.supplyLimit)
               ? 1 // 取り分けるだけなら、得られることも確かめてある。
               : decision.feasible!
             : 0;
-        if (directSupply) answers.directSupply = decision.directSupply!;
+        if (supplyLimit) answers.supplyLimit = decision.supplyLimit!;
         if (
           !yes(answers.feasible) &&
           !no(decision.feasible) &&

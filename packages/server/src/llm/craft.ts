@@ -33,10 +33,11 @@ import {
   shortId,
 } from "../runtime/judgment-materials.js";
 
-const directSupply = q(
-  "今回得る品（作りたい品、またはresults）は、現在地に備わるものを、本人が持てる分だけ取り分ければ得られるか。現在地の説明（供給元、またはcontextのsupplyPlaceの行）や確定した観察にあるか、その場所の用途・設備・地形からふだん当然あるものなら、名前が書かれていなくても備わるとみなす。手持ちの容器に入れる場合も含む。成果案や自己申告は根拠にしない。",
-  "その場に行けば誰でもすぐ手に取れ、一人分を取っても場所が変わらない。水を汲む、土や砂をすくう、落ち葉や生えている草を取るなど",
-  "捕まえる・探し当てる・掘り出す・加工する手間がいる物、珍しい物、売り物や他人の物、人が作った品、生き物とその部位",
+// 取り分けを妨げる要素だけを尋ねる。当たると分かるときだけ抽選に回す。
+const supplyLimit = q(
+  "今回得る品（作りたい品、またはresults）を現在地で手に入れるには、その場の物を汲む・拾う・摘む・掘る・切り取るだけでは足りないか。現在地の説明（供給元、またはcontextのsupplyPlaceの行）や確定した観察で確かめる。手持ちの容器に入れる場合は、容器ではなく中身で判断する。手間、道具、技能の要否と量は問わない。成果案や自己申告は根拠にしない。",
+  "次のどれかに当たる。動く生き物を捕らえるか倒す、取った後に加工や調理をする、宝石や貴金属のような珍しい物を探し当てる、売り物や貨幣、他人の物を得る、道具や書き物のように人が作って一つずつ数える品を得る、その場所に無いか尽きた物を得る",
+  "水（容器に入れたものも含む）、土・砂・粘土・石、草・花・葉・枝・薪・樹皮・きのこ、実った作物や果実、岸の貝、蓄えてある物などを取るだけで済む",
 );
 const methodSupported = q(
   "method と attempt の二つの文を比較する。method の内容がすべて attempt に今回の製作の手順として明記されているか。語尾の違いや同じ操作の言い換えは一致とする。",
@@ -347,7 +348,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
           "根拠が足りないか本人の申告だけ",
         ),
       }),
-    ...(supply && !selectedCraft && { directSupply }),
+    ...(supply && !selectedCraft && { supplyLimit }),
     ...(input.revisions?.length && {
       revisionConflict: q(
         "対象の場所の説明をrevisionsに改めると、成功した行為による変化以外の記録も変わるか。関係IDごとに元の状態と照合する。",
@@ -487,7 +488,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       state: task,
       questions: {
         feasible,
-        ...(supply && { directSupply }),
+        ...(supply && { supplyLimit }),
         ...(scope.proposal &&
           !increase && {
             missing: q(
@@ -765,8 +766,8 @@ export async function judgeCraft(
     state.results.length + learning.length === (input.operations?.length ?? 1);
   const decision = await evaluate(
     pool,
-    workCheck?.questions.directSupply
-      ? { ...questions, directSupply }
+    workCheck?.questions.supplyLimit
+      ? { ...questions, supplyLimit }
       : questions,
     answers,
     {

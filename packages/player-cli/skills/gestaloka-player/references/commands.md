@@ -126,7 +126,7 @@ gestaloka play --template craft --edit-evidence @12ab34cd --source-version <版>
 | `method=process` | 加工する材料と個数が必要です。使う技能を `skill` に追加できます。                       |
 | `method=skill`   | 使う技能を `skill` で選びます。材料は任意ですが、法則の条件で必要になる場合があります。 |
 | `method=buy`     | 代価として支払う品と個数を選びます。                                                    |
-| `method=gather`  | 水を汲むなど取り分けるだけなら0 SP、それ以外は1 SPで抽選します。                        |
+| `method=gather`  | 水・土・草木・実った作物などを取り分けるだけなら0 SP、それ以外は1 SPで抽選します。      |
 | `method=supply`  | 0 SPで取り分けられる場合だけ取得します。認められなければ取得も抽選もありません。        |
 
 - 材料は5種類まで、購入の代価は1種類です。採取と取り分けでは、水を入れる容器や釣りの餌など、一緒に使い切る手持ちの品を1種類だけ `material` と `quantity` で選べます。選ばなくても申請できます。呼称と系列が同じ品は複数の束でも1種類と数えます。最初の束は `material` と `quantity`、次の束は `material2` と `quantity2` で品と個数を選びます。
