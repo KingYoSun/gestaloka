@@ -55712,15 +55712,20 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
   const posture = add(actor, actor, "両手を上げている。");
   const restraint = add(actor, peer, "縄で手を縛られている。");
   restraint.release = "縄を解いたとき";
+  const until = Date.now() + 3_600_000;
+  const glow = add(actor, actor, "手のひらに灯りが宿っている。");
+  glow.period.until = until;
+  const buff = add(actor, actor, "体が軽くなっている。");
+  Object.assign(buff, { turns: 3 }).period.until = until;
   await commit(changes);
   const before = await access.botPlay.dailySp(f.world, actor);
   const decide = mockCraft();
   const dice = vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(1);
-  const request = (both = false) =>
+  const request = (both = false, state = posture.id) =>
     chosen(f, 0, {
       template: "end",
       requestId: randomUUID(),
-      picks: { state: posture.id, ...(both && { state2: restraint.id }) },
+      picks: { state, ...(both && { state2: restraint.id }) },
       evidence: [],
     });
   const ok = { ...craftScores, waive: 1, blocked: 0 };
@@ -55753,6 +55758,10 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
   });
   for (const edge of [posture, restraint])
     expect((await ctx().edge(edge.id))!.period.until).toBeUndefined();
+  // 期限のほかに手番数でも続く状態は、本人が付けたものでも任意の終了にしない。
+  await expect(
+    access.botCommand(user, f.world, await request(false, buff.id)),
+  ).rejects.toMatchObject({ code: "JUDGMENT_UNAVAILABLE" });
   expect(dice).not.toHaveBeenCalled();
   expect(await access.botPlay.dailySp(f.world, actor)).toEqual(before);
   decide.mockClear();
@@ -55771,6 +55780,12 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
   expect(await access.botPlay.dailySp(f.world, actor)).toEqual(before);
   expect((await ctx().edge(posture.id))!.period.until).toBeDefined();
   expect((await ctx().edge(restraint.id))!.period.until).toBeUndefined();
+  // 期限だけがある状態は、期限を待たずにやめられる。
+  expect(
+    await access.botCommand(user, f.world, await request(false, glow.id)),
+  ).toMatchObject({ spentSp: 0, outcome: { success: true } });
+  expect((await ctx().edge(glow.id))!.period.until).toBeLessThan(until);
+  expect(dice).not.toHaveBeenCalled();
 });
 
 test("自己付与は予約込みで12件・新規200字まで。超過後も同じ本文の旧状態を個別に置換・終了できる", async () => {
@@ -55892,21 +55907,36 @@ test("自分で書いた状態では、選んだ技能の記録と本文の期�
     const asked = decide.mock.calls.find(([, , , qs]) => qs.stateConflict)!;
     return { requestId: request.requestId, state: asked[2], qs: asked[3] };
   };
-  const added = await send("state", {
+  const light = {
     target: actor,
     design: "compose",
     property: "手のひらに淡い灯りが宿り、3時間のあいだ手元を照らす。",
     plan: "now",
+  };
+  const added = await send("state", {
+    ...light,
+    duration: "hours",
+    durationCount: "3",
   });
-  expect(added.state).toMatchObject({ basis: [{ kind: "skill", text }] });
+  expect(added.state).toMatchObject({
+    text: expect.stringContaining("成立から3時間で自然に終わる。"),
+    basis: [{ kind: "skill", text }],
+  });
   expect(added.qs.stateConflict!.instructions).toContain(
     "本文に書いた期限は状態の一部",
   );
-  const state = (await f.store.receipt(
-    f.graph,
-    added.requestId,
-  ))!.changes.edges.find((e) => e.stateOrigin?.actorId === actor)!.id;
-  expect((await send("end", { state })).state).not.toHaveProperty("basis");
+  const saved = async (id: string) =>
+    (await f.store.receipt(f.graph, id))!.changes.edges.find(
+      (e) => e.stateOrigin?.actorId === actor,
+    )!;
+  // 選んだ長さを縮めずに期限にし、選ばなければ本文に時間があっても期限を付けない。
+  const { period } = await saved(added.requestId);
+  expect(period.until! - period.from).toBe(3 * 60 * 60_000);
+  const open = await saved((await send("state", light)).requestId);
+  expect(open.period.until).toBeUndefined();
+  expect((await send("end", { state: open.id })).state).not.toHaveProperty(
+    "basis",
+  );
 });
 
 test("選択式の state で同席の出現個体に状態を残し、次の手番を渡す", async () => {

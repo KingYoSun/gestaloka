@@ -27,11 +27,11 @@ test("指定した分数はそのまま期限の目安になる", () => {
   });
 });
 
-test("分数を省くと、GMの見込みを縮める上限と例を返す", () => {
-  const duration = quote({});
-  expect(duration?.maxMinutes).toBe(360);
-  expect(duration?.message).toContain("1日→4時間48分");
-  expect(duration?.message).toContain("minutes を指定する");
+test("分数を省くと、自動では終わらないことを返す", () => {
+  expect(quote({})).toEqual({
+    message:
+      "期限を指定していないため、本文に時間を書いても自動では終わらない。",
+  });
 });
 
 test("手当てでは、手当て前の残りの半分までになることを添える", () => {
