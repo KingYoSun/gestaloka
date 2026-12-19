@@ -313,6 +313,12 @@ MCPや `POST /api/operations` では `commerceDisclosure.read`・`commerceDisclo
 
 参加者は、アカウント設定の「利用プラン」から申し込み、カードの変更・プランの変更・解約を行う。解約すると自動更新の契約はすぐに終わる。支払い済みの期間は有料枠が残り、期間終了後に再加入できる。退会を確定すると契約も有料枠もその場で終わり、Stripeの顧客情報を削除する。Stripeの請求の記録は残る。
 
+### 止まった用件に段取りを付ける
+
+同席者のいない場の担当NPCは、段取り（`plan`）のない用件を進めない（[ADR-212](adr/ADR-212-npc-solo-work-without-model.md)）。`npcs.tasks.list` で `plan` が `null` の用件と現在の版を調べ、`npcs.tasks.put` の `command.action=progress` に `taskId`、`expectedVersion`、`note`、`state=ready`、`plan` を指定すると、次の起床から上の手順より1つずつ進む。新しい指示は `instruct` に `plan` を添える。
+
+手順の相手と場所は、IDではなく世界での名前で書く。渡す品は、担当NPCの手持ちか保管先にある品の呼称と一致させる。進められない手順は、用件の相手に理由が届いて止まる。段取りを書き直すと最初の手順からやり直すので、済んだ手順は除いて書く。
+
 ### 外部Bot担当の用件を引き継ぐ
 
 担当をサーバーに切り替える前に `npcs.tasks.put` の `command.action=restore` を使える。目的と完了条件に加え、`wait.kind` と `wait.id` で来訪（`visit`）、返信（`reply`）、未決の受領申請（`receipt`）、本人の先行用件（`task`）を指定する。来訪・返信のIDは `counterpartId` に一致させる。どちらも7日後を期限とする時刻待ちとして保存し、相手と同席するか、相手から申請（メモ・物・交換）が届いて受領が決着すると、期限の前に再開する。受領は申請IDと受領相手、先行用件は用件IDを照合する。[NPCの起床と再開条件](npc-operation-flow.md)を参照。

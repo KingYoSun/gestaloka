@@ -56301,6 +56301,222 @@
                                     ],
                                     "additionalProperties": false,
                                     "description": "決めた時刻まで後回しにする。作業日などその時刻より前には実施できない場合はscheduled:true。通常の時刻待ちは相手との接触でも再開する。"
+                                  },
+                                  "plan": {
+                                    "minItems": 1,
+                                    "maxItems": 8,
+                                    "type": "array",
+                                    "items": {
+                                      "oneOf": [
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "do": {
+                                              "type": "string",
+                                              "enum": [
+                                                "make"
+                                              ]
+                                            },
+                                            "outcome": {
+                                              "type": "object",
+                                              "properties": {
+                                                "kind": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "item",
+                                                    "state"
+                                                  ]
+                                                },
+                                                "text": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 240
+                                                },
+                                                "count": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "exclusiveMinimum": true,
+                                                  "maximum": 999
+                                                }
+                                              },
+                                              "required": [
+                                                "kind",
+                                                "text"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "needs": {
+                                              "default": [],
+                                              "maxItems": 3,
+                                              "type": "array",
+                                              "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                  "label": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 40
+                                                  },
+                                                  "count": {
+                                                    "type": "integer",
+                                                    "minimum": 0,
+                                                    "exclusiveMinimum": true,
+                                                    "maximum": 20
+                                                  }
+                                                },
+                                                "required": [
+                                                  "label",
+                                                  "count"
+                                                ],
+                                                "additionalProperties": false
+                                              }
+                                            },
+                                            "minutes": {
+                                              "type": "integer",
+                                              "minimum": 1,
+                                              "maximum": 360
+                                            }
+                                          },
+                                          "required": [
+                                            "do",
+                                            "outcome",
+                                            "minutes"
+                                          ],
+                                          "additionalProperties": false,
+                                          "description": "品を作る・仕入れる（kind:item、textに呼称、countに個数）か、今いる場所の状態を変える（kind:state、textに変わった後の状態）。needsは要る品の呼称と個数で、手持ちと保管先から出す。足りない分は相手に知らされ、その場に来た人も出せる。そろってminutesが過ぎると成立し、needsの品は消費される。"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "do": {
+                                              "type": "string",
+                                              "enum": [
+                                                "give"
+                                              ]
+                                            },
+                                            "to": {
+                                              "type": "string",
+                                              "minLength": 1
+                                            },
+                                            "label": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 40
+                                            },
+                                            "count": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "exclusiveMinimum": true,
+                                              "maximum": 999
+                                            },
+                                            "price": {
+                                              "type": "object",
+                                              "properties": {
+                                                "label": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 40
+                                                },
+                                                "count": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "exclusiveMinimum": true,
+                                                  "maximum": 999
+                                                }
+                                              },
+                                              "required": [
+                                                "label",
+                                                "count"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "text": {
+                                              "type": "string",
+                                              "minLength": 1
+                                            }
+                                          },
+                                          "required": [
+                                            "do",
+                                            "to",
+                                            "label",
+                                            "count",
+                                            "text"
+                                          ],
+                                          "additionalProperties": false,
+                                          "description": "手持ちか保管先の品を相手に差し出す。toは相手の名前、textは添える言葉。priceは引き換えに受け取る代価で、自分の手持ちにある系列の品の呼称で書く。相手が受け取ると移る。"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "do": {
+                                              "type": "string",
+                                              "enum": [
+                                                "tell"
+                                              ]
+                                            },
+                                            "to": {
+                                              "type": "string",
+                                              "minLength": 1
+                                            },
+                                            "text": {
+                                              "type": "string",
+                                              "minLength": 1
+                                            }
+                                          },
+                                          "required": [
+                                            "do",
+                                            "to",
+                                            "text"
+                                          ],
+                                          "additionalProperties": false,
+                                          "description": "相手にメモで伝える。toは相手の名前、textは伝える文。"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "do": {
+                                              "type": "string",
+                                              "enum": [
+                                                "go"
+                                              ]
+                                            },
+                                            "place": {
+                                              "type": "string",
+                                              "minLength": 1
+                                            }
+                                          },
+                                          "required": [
+                                            "do",
+                                            "place"
+                                          ],
+                                          "additionalProperties": false,
+                                          "description": "場所へ移る。placeは、今いる場所から行ける場所かホームの名前。"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "do": {
+                                              "type": "string",
+                                              "enum": [
+                                                "use"
+                                              ]
+                                            },
+                                            "label": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 40
+                                            }
+                                          },
+                                          "required": [
+                                            "do",
+                                            "label"
+                                          ],
+                                          "additionalProperties": false,
+                                          "description": "手持ちの品を1つ自分に使う。"
+                                        }
+                                      ]
+                                    },
+                                    "description": "この用件を、同席者がいなくなった後に進める手順。上から順に1つずつ実行される。同席者のいない間は判断の機会がなく、ここに書いた手順だけが進む。planがnullの用件は、同席者のいない間は進まない。書き直すと最初の手順からやり直す。"
                                   }
                                 },
                                 "required": [
@@ -56510,6 +56726,222 @@
                                     ],
                                     "additionalProperties": false,
                                     "description": "決めた時刻まで後回しにする。作業日などその時刻より前には実施できない場合はscheduled:true。通常の時刻待ちは相手との接触でも再開する。"
+                                  },
+                                  "plan": {
+                                    "minItems": 1,
+                                    "maxItems": 8,
+                                    "type": "array",
+                                    "items": {
+                                      "oneOf": [
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "do": {
+                                              "type": "string",
+                                              "enum": [
+                                                "make"
+                                              ]
+                                            },
+                                            "outcome": {
+                                              "type": "object",
+                                              "properties": {
+                                                "kind": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "item",
+                                                    "state"
+                                                  ]
+                                                },
+                                                "text": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 240
+                                                },
+                                                "count": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "exclusiveMinimum": true,
+                                                  "maximum": 999
+                                                }
+                                              },
+                                              "required": [
+                                                "kind",
+                                                "text"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "needs": {
+                                              "default": [],
+                                              "maxItems": 3,
+                                              "type": "array",
+                                              "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                  "label": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 40
+                                                  },
+                                                  "count": {
+                                                    "type": "integer",
+                                                    "minimum": 0,
+                                                    "exclusiveMinimum": true,
+                                                    "maximum": 20
+                                                  }
+                                                },
+                                                "required": [
+                                                  "label",
+                                                  "count"
+                                                ],
+                                                "additionalProperties": false
+                                              }
+                                            },
+                                            "minutes": {
+                                              "type": "integer",
+                                              "minimum": 1,
+                                              "maximum": 360
+                                            }
+                                          },
+                                          "required": [
+                                            "do",
+                                            "outcome",
+                                            "minutes"
+                                          ],
+                                          "additionalProperties": false,
+                                          "description": "品を作る・仕入れる（kind:item、textに呼称、countに個数）か、今いる場所の状態を変える（kind:state、textに変わった後の状態）。needsは要る品の呼称と個数で、手持ちと保管先から出す。足りない分は相手に知らされ、その場に来た人も出せる。そろってminutesが過ぎると成立し、needsの品は消費される。"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "do": {
+                                              "type": "string",
+                                              "enum": [
+                                                "give"
+                                              ]
+                                            },
+                                            "to": {
+                                              "type": "string",
+                                              "minLength": 1
+                                            },
+                                            "label": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 40
+                                            },
+                                            "count": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "exclusiveMinimum": true,
+                                              "maximum": 999
+                                            },
+                                            "price": {
+                                              "type": "object",
+                                              "properties": {
+                                                "label": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 40
+                                                },
+                                                "count": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "exclusiveMinimum": true,
+                                                  "maximum": 999
+                                                }
+                                              },
+                                              "required": [
+                                                "label",
+                                                "count"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "text": {
+                                              "type": "string",
+                                              "minLength": 1
+                                            }
+                                          },
+                                          "required": [
+                                            "do",
+                                            "to",
+                                            "label",
+                                            "count",
+                                            "text"
+                                          ],
+                                          "additionalProperties": false,
+                                          "description": "手持ちか保管先の品を相手に差し出す。toは相手の名前、textは添える言葉。priceは引き換えに受け取る代価で、自分の手持ちにある系列の品の呼称で書く。相手が受け取ると移る。"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "do": {
+                                              "type": "string",
+                                              "enum": [
+                                                "tell"
+                                              ]
+                                            },
+                                            "to": {
+                                              "type": "string",
+                                              "minLength": 1
+                                            },
+                                            "text": {
+                                              "type": "string",
+                                              "minLength": 1
+                                            }
+                                          },
+                                          "required": [
+                                            "do",
+                                            "to",
+                                            "text"
+                                          ],
+                                          "additionalProperties": false,
+                                          "description": "相手にメモで伝える。toは相手の名前、textは伝える文。"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "do": {
+                                              "type": "string",
+                                              "enum": [
+                                                "go"
+                                              ]
+                                            },
+                                            "place": {
+                                              "type": "string",
+                                              "minLength": 1
+                                            }
+                                          },
+                                          "required": [
+                                            "do",
+                                            "place"
+                                          ],
+                                          "additionalProperties": false,
+                                          "description": "場所へ移る。placeは、今いる場所から行ける場所かホームの名前。"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "do": {
+                                              "type": "string",
+                                              "enum": [
+                                                "use"
+                                              ]
+                                            },
+                                            "label": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 40
+                                            }
+                                          },
+                                          "required": [
+                                            "do",
+                                            "label"
+                                          ],
+                                          "additionalProperties": false,
+                                          "description": "手持ちの品を1つ自分に使う。"
+                                        }
+                                      ]
+                                    },
+                                    "description": "この用件を、同席者がいなくなった後に進める手順。上から順に1つずつ実行される。同席者のいない間は判断の機会がなく、ここに書いた手順だけが進む。planがnullの用件は、同席者のいない間は進まない。書き直すと最初の手順からやり直す。"
                                   },
                                   "managementRequestId": {
                                     "type": "string",
