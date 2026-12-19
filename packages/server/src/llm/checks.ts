@@ -228,27 +228,36 @@ export type ReservationCheck = {
 
 // 立てる予約の内容と、今回の行為が進める要件は、行為自体の判定と同時に尋ねる。
 export function reservationQuestions(
-  plan?: ReservationCheck,
+  plan: ReservationCheck | undefined,
+  action: "attempt" | "text",
 ): Record<string, DecisionQuestion> {
   if (!plan) return {};
   const questions: Record<string, DecisionQuestion> = {};
-  if (plan.waitMinutes || plan.when || plan.requirements || plan.growth)
+  if (plan.waitMinutes || plan.when || plan.requirements || plan.growth) {
+    // 選択式の到着条件は、同じ選択から文と式を作るので照合しない。
+    const chosen = selection.getStore()?.picks.plan === "when";
+    // 食い違いの有無だけを尋ねる。計画に合うかまで尋ねると、Jevは妥当な予約でも決めきれない。
     questions.reservationConflict = q(
-      "これは予約の開始。将来の要件を満たしたときに、今回の計画に合わない成果や過剰な利益が生じるか。未達成や納品前は正常。" +
+      "これは予約の開始で、成果が成立するのは後になる。" +
         (plan.growth
           ? "stages は各段の練習・納品・待機後に outcome を得る計画。開始行為を重ねて数えない。"
           : "") +
-        (plan.when || plan.stages?.some((s) => s.when)
-          ? "条件文と対応する式の意味も照合する。"
-          : ""),
-      "条件と式の矛盾、時間・品・行動と無関係な成果、対象や規模の逸脱",
-      "所定の時間・行動・品などを条件に計画どおりの成果を得る",
+        "この計画に、申請した行為や品と結び付かない成果、" +
+        (!chosen && (plan.when || plan.stages?.some((s) => s.when))
+          ? "条件文と式の食い違い、"
+          : "") +
+        "行為に対して明らかに過大な利益が具体的にあるか。要件が未達成、納品前、成否の見込みは理由にしない。",
+      "成果が行為・品・時間と無関係か明らかに過大" +
+        (chosen ? "" : "、条件文と式が別の条件を指す"),
+      "そのような食い違いはない。所定の時間・行動・品を条件に計画どおりの成果を得る",
     );
+  }
+  // 本文の行為が要件の行動に当たるかを尋ねる。申告を疑う一文があると、要件どおりの行為も0.8に届かない。
   for (const i of plan.advances?.keys() ?? [])
     questions["advance" + i] = q(
-      `今回の行為が成功すればadvances[${i}]のreservationとlabelにある行動を実際に1回行ったことになるか。時刻や頻度の表現は除く。進めたいという主張や番号だけは根拠にしない。`,
-      "必要な行為を実際に行う",
-      "要件と異なるか、回数を数えるための申告だけ",
+      `今回の行為（${action}）は、advances[${i}]の予約（reservation）でlabelが指す行動を1回行うものか。成否は抽選で決めるので、成功の見込みは問わない。時刻や頻度の表現は除く。`,
+      "その予約の label に当たる行動を今回行う。言い回しや細部、場所が違ってもよい",
+      "別の予約・別の対象の行動か、行為がなく数えてほしいという申告だけ",
     );
   return questions;
 }

@@ -875,6 +875,8 @@ export function choiceAction(
     if (!plan) return;
     const waitMinutes = law?.minMinutes;
     if (plan.id === "stages") {
+      // 要件名に対象を入れる。定型の名前だけでは、Jevが後の行為をどの予約の要件か決めきれない。
+      const name = `「${result.split(/[。：:]/)[0]!.slice(0, 24)}」`;
       const stages: ReservationStage[] = [
         {
           outcome: { kind: "state", text: "作業の準備が整っている。" },
@@ -884,7 +886,7 @@ export function choiceAction(
             : [
                 {
                   by: "action",
-                  label: "作業の手順を確認する",
+                  label: `${name}${kind === "item" ? "を作る" : "の"}手順を確認する`,
                   count: 1,
                 },
               ],
@@ -895,7 +897,10 @@ export function choiceAction(
             {
               by: "action",
               label:
-                kind === "skill" ? "練習して手順を確かめる" : "仕上げを行う",
+                name +
+                (kind === "skill"
+                  ? "を練習して手順を確かめる"
+                  : "の仕上げを行う"),
               count: 1,
             },
           ],
