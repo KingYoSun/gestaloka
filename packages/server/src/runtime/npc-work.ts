@@ -1109,7 +1109,9 @@ ${orderStatus(row)}`,
         z.object({
           item: z
             .uuid()
-            .describe("使う品のID。備わるものを使うなら今いる場所のID"),
+            .describe(
+              "使う品のID。備わるものを使うなら、今いる場所のID（self.material.locationsのdirectPlaceId）",
+            ),
           source: message
             .optional()
             .describe(

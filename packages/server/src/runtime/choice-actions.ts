@@ -533,7 +533,7 @@ export function choiceAction(
     ];
     const item = pick("item", "使う現物、またはその場で利用する供給", [
       ...stock,
-      ...(here && here.canUse !== false && f.needs.length ? [here] : []),
+      ...(here && f.needs.length ? [here] : []),
     ]);
     if (!item) return;
     const atPlace = item.id === here?.id;

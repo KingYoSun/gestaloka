@@ -308,8 +308,9 @@ export function chosenCommand(
         {
           code: "custom",
           path: ["args", field?.slot ?? "item"],
+          // 現在地は品の後に並ぶので、件数を絞るときは末尾を残す。
           message: `${field?.label ?? template}は次から選んでください。${field?.options
-            .slice(0, 20)
+            .slice(-20)
             .map(({ id, label }) => `${id}（${label}）`)
             .join("、")}`,
         },

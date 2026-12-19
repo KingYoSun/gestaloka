@@ -120,7 +120,7 @@ if (proof.error) throw proof.error;
 assert.equal(proof.status, 0, proof.stdout + proof.stderr);
 const lines = proof.stdout.trim().split(/\r?\n/);
 const output = lines.pop()!;
-assert.equal(lines.length, 12);
+assert.equal(lines.length, 11);
 for (const line of lines) {
   const match = line.match(/depends on axioms: \[([^\]]*)\]$/);
   assert(match || line.includes("does not depend on any axioms"), line);

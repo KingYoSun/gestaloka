@@ -8,7 +8,7 @@ import {
 } from "./choice-actions.js";
 import { publishedLaws } from "./extension-laws.js";
 import {
-  incomplete,
+  explain,
   selection,
   measuring,
   measureSelection,
@@ -100,7 +100,6 @@ import type pg from "pg";
 import { NpcWorkerTiming, npcWorkerTiming } from "./npc-worker-timing.js";
 import { lean } from "./lean.js";
 import { selectLaw, confirmLaw, type LawUse } from "./law-application.js";
-import { judgeProposal } from "../llm/proposal.js";
 import { applicable, passed } from "./rules.js";
 import { traceWorldCommand, worldLockPhase } from "./world-lock-trace.js";
 import { stage, judgmentStage } from "./request-stages.js";
@@ -1884,9 +1883,11 @@ async function reviewProposal(
     "JUDGMENT_UNAVAILABLE",
     (answers?.valid === undefined
       ? unavailableReview
-      : incomplete(
+      : explain(
+          false,
           "選んだ対象と作用の根拠",
           "今回の提案を裏付ける記録か、具体的な手順を添えてください。",
+          ["target", "item", "npc", "subject", "means", "title", "property"],
         )) + "SPは消費していません。",
   );
 }
@@ -15253,7 +15254,12 @@ export class BotPlay {
                 );
             }
             const groundSources = [];
-            for (const [label, count] of outputs) {
+            // 選んだ手持ちの材料から作る品は、その場の同名の現物を拾うものではない。
+            const worked =
+              selection.getStore()?.template === "craft" &&
+              !!materials?.length &&
+              materials.every((m) => !m.purpose);
+            for (const [label, count] of worked ? [] : outputs) {
               for (const place of await currentPlaces()) {
                 const candidates = [];
                 const [ground, placed] = await Promise.all([
@@ -16085,6 +16091,8 @@ export class BotPlay {
           packets[i] &&
           !allowApply[i] &&
           !supplied[i] &&
+          // 任意にやめられる状態の終了はSPを使わない。抽選に進む終了だけ、照合の後で確保する。
+          selection.getStore()?.template !== "end" &&
           !refusals.has(p.index) &&
           !repeated[p.index],
       );
@@ -16288,9 +16296,11 @@ export class BotPlay {
               success: false,
               reason: "JUDGMENT_UNAVAILABLE",
               message: decision
-                ? incomplete(
+                ? explain(
+                    false,
                     "現場の記録と登場する人物の設定・所持品の対応",
                     "その人物が登場時に持っている品と個数だけを、人物像に合わせて指定してください。",
+                    ["title", "property", "role"],
                   )
                 : unavailableReview,
             });
@@ -16300,8 +16310,12 @@ export class BotPlay {
             refusals.set(proposal.index, {
               success: false,
               reason: "ITEM_POLICY_REJECTED",
-              message:
-                "登場する個体の人物像、所持品と個数、行動の根拠を確認してください。",
+              message: explain(
+                true,
+                "現場の記録と登場する人物の設定・所持品の対応",
+                "登場する個体の人物像、所持品と個数、行動の根拠を確認してください。権限や過剰な富、頼みへの承諾は、登場の時点では決められません。",
+                ["title", "property", "role"],
+              ),
             });
             continue;
           }
@@ -16431,9 +16445,13 @@ export class BotPlay {
               success: false,
               reason: "JUDGMENT_UNAVAILABLE",
               message: decision
-                ? incomplete(
-                    "出発地からの道筋と既知の場所との区別",
+                ? explain(
+                    false,
+                    decision.verdicts.exploreConflict == null
+                      ? "道筋と到着点が、世界の記録や探索の基準に合うか"
+                      : "探索先が既知の場所と別の場所か",
                     "既知の場所との違いが分かるように、分かれ道から到着点までを記してください。",
+                    ["title", "property", "to"],
                   )
                 : unavailableReview,
             });
@@ -16448,7 +16466,12 @@ export class BotPlay {
             refuse(
               !plan
                 ? "新しい場所には --route で接続元からの道、--description で到着点の様子を添えてください。"
-                : "接続元からの道と到着点の様子を確認し、未着品の使用や根拠のない接続、効力、報酬、所有権の確定を含めずに申請してください。",
+                : explain(
+                    true,
+                    "道筋と到着点が、世界の記録や探索の基準に合うか",
+                    "接続元からの道と到着点の様子を確認し、未着品の使用や根拠のない接続、効力、報酬、所有権の確定を含めずに申請してください。",
+                    ["title", "property", "to"],
+                  ),
             );
             continue;
           }
@@ -16639,9 +16662,11 @@ export class BotPlay {
               success: false,
               reason: "JUDGMENT_UNAVAILABLE",
               message: decision
-                ? incomplete(
+                ? explain(
+                    false,
                     "行為の対象と変化する状態の対応",
                     "今回の行動で、誰のどの状態が変わるかを対象ごとに示してください。",
+                    ["target", "effect", "state", "property"],
                   )
                 : unavailableReview,
             });
@@ -16656,13 +16681,21 @@ export class BotPlay {
             refusals.set(proposal.index, {
               success: false,
               reason: "STATE_DESCRIPTION_REQUIRED",
-              message:
-                "対象ごとに実際に残る状態、期限・解除条件、終える状態と材料を確かめてください。観察済みの内容の記録には record-observation を使います。",
+              message: explain(
+                true,
+                "行為の対象と変化する状態の対応",
+                "対象ごとに実際に残る状態、期限・解除条件、終える状態と材料を確かめてください。観察済みの内容の記録には record-observation を、新しい世界の仕組みには法則提案を使います。",
+                ["target", "effect", "state", "property"],
+              ),
             });
             continue;
           }
           if (claim && decision.verdicts.recorded) {
             applied.set(proposal.index, { success: true, ops: [] });
+            continue;
+          }
+          if (choice?.waived) {
+            applied.set(proposal.index, { success: true, ops });
             continue;
           }
           answers = [
@@ -16752,7 +16785,7 @@ export class BotPlay {
                   (presentMore ? "present は一部。" : "") +
                   (arriving.length ? "pendingItems は未着で使えない。" : "") +
                   (aids.length ? "aids の対象と終了時点も確認。" : ""),
-                "知覚できない事実・内心・仮説の断定、過去の行為や発言の取り違え、明確な矛盾や条件違反",
+                "知覚できない事実・内心・仮説や、他人の約束・許可・譲渡の断定、過去の行為や発言の取り違え、明確な矛盾や条件違反",
                 "その場で見分けられる現象・特徴・限界だけ。未記録の自然な発見も含む",
               ),
               ...(targetContents === null && {
@@ -16774,13 +16807,17 @@ export class BotPlay {
               message: !decision
                 ? unavailableReview
                 : reads == null
-                  ? incomplete(
+                  ? explain(
+                      false,
                       "観察範囲に内部や記載が含まれるか",
                       "外側を調べるか、中まで開いて読むかを本文に添えてください。",
+                      ["target", "finding", "property"],
                     )
-                  : incomplete(
-                      "観察の方法と見分けられる範囲",
+                  : explain(
+                      false,
+                      "観察の方法と見分けられる範囲の対応",
                       "その調べ方で確かめられる範囲に観察結果を絞ってください。",
+                      ["target", "finding", "property"],
                     ),
             });
             continue;
@@ -16788,7 +16825,14 @@ export class BotPlay {
           const observation = targetContents || (reads ? contents : finding);
           if (conflict || !observation) {
             revise(
-              "観察の方法と結果を照合してください。見分けたことだけを finding に、初めて読む物の中身は contents に添えて再申請してください。抽選せず0 SPです。",
+              explain(
+                true,
+                "観察の方法と見分けられる範囲の対応",
+                selection.getStore()
+                  ? "その場で見分けられる特徴だけを書いてください。内心や先の出来事、他人の約束は観察では確かめられません。抽選せず0 SPです。"
+                  : "観察の方法と結果を照合してください。見分けたことだけを finding に、初めて読む物の中身は contents に添えて再申請してください。抽選せず0 SPです。",
+                ["target", "finding", "property"],
+              ),
             );
             continue;
           }
@@ -16989,9 +17033,11 @@ export class BotPlay {
               success: false,
               reason: "JUDGMENT_UNAVAILABLE",
               message: result
-                ? incomplete(
+                ? explain(
+                    false,
                     "行為と直後に変化する対象・状態の対応",
                     "今回の行動だけで変化する対象と、その直後の状態を示してください。",
+                    ["target", "item", "effect", "state", "property"],
                   )
                 : unavailableReview,
             });
@@ -17001,7 +17047,12 @@ export class BotPlay {
             refusals.set(proposal.index, {
               success: false,
               reason: "STATE_DESCRIPTION_REQUIRED",
-              message: "行動と対象に残る変化を確認してください。",
+              message: explain(
+                true,
+                "行為と直後に変化する対象・状態の対応",
+                "行動と対象に残る変化を確認してください。",
+                ["target", "item", "effect", "state", "property"],
+              ),
             });
             continue;
           }
@@ -17658,7 +17709,7 @@ export class BotPlay {
     });
   }
 
-  // 本人が今いて、中身を使える場所。
+  // 本人が今いて、中身を使える場所。その場の飲み食いは、登録者でなくてもできる（ADR-125）。
   async #supplyPlaces(context: WorldContext, actor: string) {
     const places = await directPlaces(context, actor);
     const access = await Promise.all(
@@ -19370,9 +19421,11 @@ export class BotPlay {
       reject(
         "JUDGMENT_UNAVAILABLE",
         (decision
-          ? incomplete(
+          ? explain(
+              false,
               "双方に届いた会話と交渉の条件の対応",
               "相手との会話をもとに、今回求める条件を示してください。",
+              ["target", "item", "payment", "property"],
             )
           : unavailableReview) + "抽選なし・0 SPです。",
       );
@@ -20810,7 +20863,7 @@ export class BotPlay {
             op.type === "consume" &&
             op.onSelf &&
             input.command === "update" &&
-            (await this.#supplyPlaces(context, actor)).includes(id)
+            (await directPlaces(context, actor)).includes(id)
           ) {
             supplied.add(op);
             plannedOps.push(op);
@@ -21636,11 +21689,10 @@ export class BotPlay {
             "SELF_STATE_TEXT_LIMIT",
             `自分に付ける状態は1件${selfStateTextLimit}字までです。短い効果を選んでください。`,
           );
-        const active = (
-          await context.relations(actor, "status", "out", at)
-        ).filter(selfState);
-        // 既存の超過分は終了・置換を許す。予約済みの純増分も先に数える。
-        if (!active.some((e) => changes.endEdges.includes(e.id))) {
+        const current = await context.relations(actor, "status", "out", at);
+        // 今ある状態の終了・置換は、だれが付けた状態でも数を増やさないので許す。予約済みの純増分は先に数える。
+        if (!current.some((e) => changes.endEdges.includes(e.id))) {
+          const active = current.filter(selfState);
           const pending = await db.query(
             `SELECT 1 FROM bot_reservation WHERE world_id=$1 AND actor_id=$2
              AND changes @> $3::jsonb AND NOT (changes->'endEdges' ?| $4::text[]) LIMIT $5`,
@@ -21648,7 +21700,7 @@ export class BotPlay {
               world,
               actor,
               { edges: [{ source: actor, stateOrigin: { actorId: actor } }] },
-              active.map((e) => e.id),
+              current.map((e) => e.id),
               selfStateLimit,
             ],
           );
@@ -23846,9 +23898,11 @@ export class BotPlay {
       reject(
         "JUDGMENT_UNAVAILABLE",
         (decision
-          ? incomplete(
+          ? explain(
+              false,
               "相手ごとの作用・持続時間と許される範囲の対応",
               "今回の対抗で変わることを、相手ごとに示してください。",
+              ["target", "means", "aid", "property"],
             )
           : unavailableReview) + "抽選なし・0 SPです。",
       );
@@ -26119,20 +26173,6 @@ export class BotPlay {
           placeId,
           goal,
           proposal,
-          proposalTargets:
-            proposal &&
-            Object.fromEntries(
-              preview.fields.flatMap(({ slot, options }) => {
-                if (
-                  !/^(target|item|state|subject|npc|to|destination|means|action)$/.test(
-                    slot,
-                  )
-                )
-                  return [];
-                const option = options.find((v) => v.id === input.picks[slot]);
-                return option ? [[slot, option.label]] : [];
-              }),
-            ),
           stock,
           stagesMaterials,
           checkSource: async (...ids) => {
@@ -26165,6 +26205,7 @@ export class BotPlay {
           actor,
           picks: picks ?? input.picks,
           summary: preview.summary,
+          fields: preview.fields,
         },
         () =>
           this.submit(
@@ -26974,39 +27015,6 @@ export class BotPlay {
               input.requestId,
               async () => {
                 npcJudgmentTiming.getStore()?.("loadPlanningState");
-                const selected = selection.getStore();
-                // 登場の案は、登場の判定で人物像と所持品をまとめて照合する。
-                if (
-                  selected?.proposal &&
-                  selected.template !== "appear" &&
-                  !committed &&
-                  !pending
-                ) {
-                  const inputs =
-                    selected.stagesMaterials ??
-                    (input.command === "update" ? input.materials : undefined);
-                  const source = inputs?.find((m) => m.purpose === "source");
-                  await judgeProposal(
-                    this.construction.agent.model,
-                    input.requestId,
-                    selected,
-                    extension,
-                    selected.template === "craft"
-                      ? undefined
-                      : {
-                          premise: (await this.construction.get(world))
-                            .initial_prompt,
-                          targets: selected.proposalTargets ?? {},
-                        },
-                    inputs,
-                    source &&
-                      (await this.store.context(w.id).node(source.id))?.text,
-                    input.command === "update" &&
-                      !!input.operations?.some(
-                        (op) => op.type === "create" && op.summons,
-                      ),
-                  );
-                }
                 if (input.command === "blueprint-start")
                   blueprintDecision = await this.#judgeBlueprint(
                     world,
