@@ -19819,15 +19819,17 @@ export class BotPlay {
           "この対象に、選んだ種類の記録はありません。候補を選び直してください",
         );
       const changes = empty();
+      const text = records.map((r) => r.text).join("\n");
       const id = observationId(input.requestId);
       const period = { from: w.at };
       changes.nodes.push({
         id,
         kind: "event",
-        text: `${observer.text}が「${target.text}」を観察した。\n${records
-          .map((r) => r.text)
-          .join("\n")
-          .slice(0, itemTextLimit)}`,
+        text: `${observer.text}が「${target.text}」を観察した。\n${
+          text.length > itemTextLimit
+            ? `${text.slice(0, itemTextLimit)}…（長いため、ここまで）`
+            : text
+        }`,
         period,
       });
       // 受け取った全員の経験に残し、後の判定の資料に届ける。
