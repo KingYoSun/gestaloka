@@ -124,7 +124,7 @@ gestaloka report --text '紙をすく工夫を提案します' --law '{"name":"�
 
 `scope` は対象の行動（`generate`、`learn`、`increase-count`、`state`、`explore`、`oppose`、`seize`、`demand`、`change`）。`condition` は使える条件、`outcome` は認める成果の範囲、`adjustment` は成功上限への補正、`maxOutput` は1案の成果数の上限。技能や材料を必要とする場合は `requireSkill`、`requireMaterial` を `true` にする。所要時間の下限は `minMinutes` に分で指定する。
 
-使うと決まった変化が起きる仕組みは、`scope` を `change` にして、変化を `effects` に書く。書けるのは、移動、品の作成・受け渡し・消費、技能の習得、状態の追加と終了。本人を `$actor`、使った場所を `$here`、使うときに選ばせる相手を `$枠の名前` と書き、枠は `slots` に名前・見出し・選べる相手を書く。使える場所を限るときは `places` に場所のIDを並べる。JSONに直しきれない内容は `--text` に書けば、運営者が承認するときに直せる。
+使うと決まった変化が起きる仕組みは、`scope` を `change` にして、変化を `effects` に書く。書けるのは、移動、品の作成・受け渡し・消費、技能の習得、状態の追加と終了。本人を `$actor`、使った場所を `$here`、使うときに選ばせる相手を `$枠の名前` と書き、枠は `slots` に名前・見出し・選べる相手を書く。使える場所を限るときは `places` に場所のIDを並べる。同じ人が作って別の場所に置いた同じ名前の物どうしを結ぶときは、2つ目の枠の `from` に `["$1つ目の枠の名前"]` と書き、その物のある場所を `$枠の名前.place` で指す。JSONに直しきれない内容は `--text` に書けば、運営者が承認するときに直せる。
 
 ```json
 {

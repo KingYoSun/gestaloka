@@ -6,6 +6,7 @@ import {
   type PlayerPlayCommand,
   type ReservationStage,
   type WorldApplication,
+  pairOf,
 } from "@gestaloka/contracts";
 import type { z } from "zod";
 import { AccessError } from "../http/access-error.js";
@@ -70,6 +71,8 @@ export type ChoiceFacts = {
   named?: ChoiceOption[];
   // 選んだ観察の対象にある記録（ADR-221）。
   records?: (ChoiceOption & { id: ObservationRecord })[];
+  // 選んだ法則の「$枠の名前」ごとの、対になる物（ADR-219）。
+  pairs?: Record<string, ChoiceOption[]>;
 };
 
 const options = (values: Record<string, string>) =>
@@ -273,21 +276,28 @@ export function choiceAction(
       items: available,
       skills,
       states,
-      nearby,
+      nearby: [
+        ...nearby,
+        ...(f.localItems ?? []).map(({ id, label }) => ({ id, label })),
+      ],
+      ...f.pairs,
     };
-    const slots = (law.slots ?? []).map(({ name, label, from }) => ({
-      name,
-      label,
-      option: pick(
+    const slots: { name: string; label: string; option?: ChoiceOption }[] = [];
+    for (const { name, label, from, nameIncludes = "" } of law.slots ?? []) {
+      // 対になる物は、元の物を選んでから並べる。
+      const source = pairOf({ from });
+      if (source && !slots.some((s) => s.name === source && s.option)) return;
+      const option = pick(
         name,
         label,
         unique(
           from.flatMap(
             (x) => groups[x] ?? f.named?.filter(({ id }) => id === x) ?? [],
           ),
-        ).filter(({ id }) => id !== here?.id),
-      ),
-    }));
+        ).filter((x) => x.id !== here?.id && x.label.includes(nameIncludes)),
+      );
+      slots.push({ name, label, ...(option && { option }) });
+    }
     if (slots.some(({ option }) => !option)) return;
     return apply({
       type: "law",
