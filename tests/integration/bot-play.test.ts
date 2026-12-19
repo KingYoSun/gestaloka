@@ -42131,6 +42131,24 @@ test("1421 担当NPCの段取りから届いたメモにも一度だけ対応の
     const { tasks } = JSON.parse(String(messages[1]!.content));
     expect(tasks.selected.id).not.toBe(task);
     answered++;
+    const work = {
+      task: { action: "progress", note: "返事をした", state: "completed" },
+    };
+    // プレイヤーのメモへの対応では、用件の相手でない担当NPCに、プレイ操作のメモで尋ねる。
+    if (tasks.selected.counterpartId === f.peer)
+      return answer(id, {
+        operation: "world_command",
+        args: {
+          endOnSuccess: true,
+          action: {
+            command: "memo",
+            text: "見積もりを教えてください",
+            participants: [other],
+            dependencies: [],
+          },
+        },
+        work,
+      });
     return answer(id, {
       operation: "tell",
       args: {
@@ -42138,9 +42156,7 @@ test("1421 担当NPCの段取りから届いたメモにも一度だけ対応の
         text:
           tasks.selected.counterpartId === f.npc ? "銀貨三枚です" : "頼みます",
       },
-      work: {
-        task: { action: "progress", note: "返事をした", state: "completed" },
-      },
+      work,
     });
   });
   for (let i = 0; i < 12; i++) await play.tickNpcs(f.world);
@@ -42160,6 +42176,21 @@ test("1421 担当NPCの段取りから届いたメモにも一度だけ対応の
       )
     ).rows,
   ).toEqual([{ state: "completed", next: 1 }]);
+  // プレイヤーのメモへの対応の中で尋ねた場合も同じ回数で終わる：対応して尋ねる・答える・返事を読む。
+  answered = 0;
+  await f.send(0, { command: "start" });
+  await f.send(0, {
+    command: "memo",
+    text: "見積もりを知りたいです",
+    participants: [f.npc],
+    dependencies: [],
+  });
+  for (let i = 0; i < 12; i++) await play.tickNpcs(f.world);
+  expect(answered).toBe(3);
+  expect(
+    (await answeringTasks(f.world, f.npc)).map((t) => t.counterpart_id).sort(),
+  ).toEqual([f.peer, other, other].sort());
+  expect(await answeringTasks(f.world, other)).toHaveLength(2);
 });
 
 test("用件への追加情報は元の照会を改訂し、別の用件の裁定には混ぜない", async () => {

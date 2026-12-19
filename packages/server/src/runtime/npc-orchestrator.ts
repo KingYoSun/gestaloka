@@ -1039,7 +1039,8 @@ export class NpcOrchestrator {
   // 判断中の一手も新しいメモを読んで選び直すよう版を進める。同席者のいない場で判断を求めるのは対応を決める用件だけなので、
   // 実行可能な対応の用件がなければ作る（ADR-212）。
   // 担当NPCどうしの送り合いが続かないよう、一つの用件から続けて届いたメモでは一度だけ作る。
-  // メモへの対応として送られたメモでは、尋ねた本人に届いた返事にだけ作り、その返事への対応が送るメモでは作らない。
+  // 尋ねる側は、段取りの用件か、用件によらないメモ（プレイヤーなど）への対応の用件である。
+  // 尋ねられた側の対応が送るメモでは、尋ねた本人に届いた返事にだけ作り、その返事への対応が送るメモでは作らない。
   static async memoReceived(
     db: Db,
     world: string,
@@ -1050,10 +1051,11 @@ export class NpcOrchestrator {
   ) {
     const source = (
       await db.query<
-        Pick<NpcTaskRow, "id" | "answering"> & { asker: string | null }
+        Pick<NpcTaskRow, "id"> & { reply: boolean; asker: string | null }
       >(
-        `SELECT t.id,t.answering,o.actor_id AS asker FROM npc_task_step s JOIN npc_task t ON t.id=s.task_id
-         LEFT JOIN npc_task o ON o.id=t.reply_to AND NOT o.answering WHERE s.id=$1`,
+        `SELECT t.id,t.answering AND t.reply_to IS NOT NULL AS reply,o.actor_id AS asker
+         FROM npc_task_step s JOIN npc_task t ON t.id=s.task_id
+         LEFT JOIN npc_task o ON o.id=t.reply_to AND (NOT o.answering OR o.reply_to IS NULL) WHERE s.id=$1`,
         [id],
       )
     ).rows[0];
@@ -1069,7 +1071,7 @@ export class NpcOrchestrator {
       );
       if (
         !ready.rows.some((row) => row.answering) &&
-        (!source?.answering || source.asker === actor_id)
+        (!source?.reply || source.asker === actor_id)
       )
         await db.query(
           `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,counterpart_id,answering,reply_to)
