@@ -148,7 +148,7 @@ const craftScores = {
   observationConflict: 0,
   needsContents: 0,
   revisionConflict: 0,
-  directSupply: 0,
+  supplyLimit: 1,
   oppositionConflict: 0,
   priorRemainsRequired: 0,
   stateConflict: 0,
@@ -159,6 +159,7 @@ const craftScores = {
   fumbleFits: 1,
   skillConflict: 0,
   aidConflict: 0,
+  excess: 0,
   personEffect: 0,
 };
 function mockCraft(scores: Record<string, number> = {}) {
@@ -25388,13 +25389,13 @@ describe("現場材料", () => {
   });
   test("一括で危険のある取り分け希望だけを戻し、通常製作と危険が確定した未指定の案を抽選する", async () => {
     const { f, ids, plan, inventory } = await workshop(1);
-    const decide = mockCraft({ directSupply: 0.5, risk: 0.97 })
+    const decide = mockCraft({ risk: 0.97 })
       .mockResolvedValueOnce({
         ...craftScores,
-        directSupply: 1,
+        supplyLimit: 0,
         risk: 0.8,
       })
-      .mockResolvedValueOnce({ ...craftScores, directSupply: 1 });
+      .mockResolvedValueOnce({ ...craftScores, supplyLimit: 0 });
     const dice = vi.mocked(diceRuntime.rollDice).mockClear();
     const request = {
       requestId: randomUUID(),
@@ -25437,7 +25438,7 @@ describe("現場材料", () => {
       },
     });
     expect(await f.send(0, request)).toEqual(result);
-    expect(decide.mock.calls.map((c) => "directSupply" in c[3])).toEqual([
+    expect(decide.mock.calls.map((c) => "supplyLimit" in c[3])).toEqual([
       true,
       false,
       true,
@@ -25486,7 +25487,7 @@ describe("現場材料", () => {
         expect.objectContaining({ id: thread, count: 2, purpose: "payment" }),
       ],
     });
-    expect(decide.mock.calls.at(-1)![3]).not.toHaveProperty("directSupply");
+    expect(decide.mock.calls.at(-1)![3]).not.toHaveProperty("supplyLimit");
     expect(f.calls).not.toHaveBeenCalled();
     expect(await f.store.context(f.graph).node(thread)).toMatchObject({
       count: 1,
@@ -26034,7 +26035,6 @@ describe("現場材料", () => {
       .mockResolvedValueOnce({ ...craftScores, materialConflict: 0.8 })
       .mockResolvedValueOnce({
         ...craftScores,
-        directSupply: 1,
         risk: 0.21,
         preparation: 0.79,
       });
@@ -34104,7 +34104,7 @@ test("人物の予約が複数あるとき、行動に最も合う予約だけ�
   for (const advance0 of [0, 1])
     for (const [reply, outcome, why] of [
       [
-        { directSupply: 1 },
+        { supplyLimit: 0 },
         { success: true },
         "ダイスで判定しなかった申請は数えません。",
       ],
@@ -52229,7 +52229,7 @@ test("詰め替えで使う瓶と、飲んだ後の瓶を区別し、残る品�
       ...mealScores,
       valid: 1,
       productConflict: 0,
-      directSupply: 1,
+      supplyLimit: 0,
     }).mockClear();
     await f.send(0, {
       command: "apply",
@@ -52339,7 +52339,7 @@ test("束を分けた後の残品が未申告なら抽選せず、申告する�
 test("取り分けを否定された単案は通常製作として出し直せ、SP残量0でも照合できた取り分けは成立する", async () => {
   const f = await fixture(1),
     holder = f.actors[0]!;
-  const decide = mockCraft({ directSupply: 1 }).mockResolvedValueOnce(
+  const decide = mockCraft({ supplyLimit: 0 }).mockResolvedValueOnce(
     craftScores,
   );
   const dice = vi.mocked(diceRuntime.rollDice).mockClear();
@@ -52391,12 +52391,12 @@ test("取り分けを否定された単案は通常製作として出し直せ�
       { type: "create", holder, label: "泉の水", basis: "泉からくんだ" },
     ],
   };
-  for (const [directSupply, risk, reason] of [
-    [0.2, 0, "ITEM_POLICY_REJECTED"],
-    [0.5, 0, "ITEM_POLICY_REJECTED"],
-    [1, 0.79, "ITEM_POLICY_REJECTED"],
+  for (const [supplyLimit, risk, reason] of [
+    [0.8, 0, "ITEM_POLICY_REJECTED"],
+    [1, 0, "ITEM_POLICY_REJECTED"],
+    [0, 0.8, "ITEM_POLICY_REJECTED"],
   ] as const) {
-    decide.mockResolvedValueOnce({ ...craftScores, directSupply, risk });
+    decide.mockResolvedValueOnce({ ...craftScores, supplyLimit, risk });
     expect(await f.send(0, water)).toMatchObject({
       spentSp: 0,
       outcome: { success: false, reason },
@@ -52407,7 +52407,7 @@ test("取り分けを否定された単案は通常製作として出し直せ�
     outcome: { success: true },
     dailySp: { remaining: 0 },
   });
-  expect(decide.mock.calls.map((c) => "directSupply" in c[3])).toEqual([
+  expect(decide.mock.calls.map((c) => "supplyLimit" in c[3])).toEqual([
     true,
     false,
     true,
@@ -52431,7 +52431,7 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
   const before = await balance();
   // 現在地の供給は毎回照合し、場所に効果を書き込まない。
   const use = { satisfies: [needId], restore: { [needId]: 1 } };
-  const decide = mockCraft({ ...mealScores, valid: 1, directSupply: 1 });
+  const decide = mockCraft({ ...mealScores, valid: 1, supplyLimit: 0 });
   const drink = (id: string) =>
     f.send(0, {
       command: "apply",
@@ -52488,7 +52488,7 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
   // 取り分けでも、材料の照合に失敗した案は戻す。
   decide.mockResolvedValueOnce({
     ...craftScores,
-    directSupply: 1,
+    supplyLimit: 0,
     materialConflict: 1,
   });
   const unknown = await create(randomUUID(), "泉の水");
@@ -52559,7 +52559,7 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
   });
   expect(actionText(filled).match(/個使いました/g)).toHaveLength(1);
   expect(actionText(filled)).not.toContain("設置や試用");
-  expect(decide.mock.calls[0]![3]).toHaveProperty("directSupply");
+  expect(decide.mock.calls[0]![3]).toHaveProperty("supplyLimit");
   const judgments = decide.mock.calls.length;
   expect(await f.send(0, fill)).toEqual(filled);
   expect(decide).toHaveBeenCalledTimes(judgments);
@@ -52679,7 +52679,7 @@ test("ほかの人だけが登録した場所も、その場の作業の材料�
     },
   });
   expect(made.outcome).toMatchObject({ success: true });
-  expect(decide.mock.calls[0]![3]).not.toHaveProperty("directSupply");
+  expect(decide.mock.calls[0]![3]).not.toHaveProperty("supplyLimit");
   expect(JSON.stringify(decide.mock.calls[0]![2])).not.toContain(
     '"supplyPlace":true',
   );
@@ -52773,7 +52773,7 @@ test("資料枠を超えても、取り分ける場所の説明を判定の資�
       basis: "習った",
     })),
   );
-  const decide = mockCraft({ directSupply: 1 });
+  const decide = mockCraft({ supplyLimit: 0 });
   const result = await f.send(0, {
     command: "apply",
     expectedSp: 1,
@@ -52795,7 +52795,7 @@ test("資料枠を超えても、取り分ける場所の説明を判定の資�
   });
   expect(result.outcome).toMatchObject({ success: true });
   expect(result.spentSp).toBe(0);
-  expect(decide.mock.calls[0]![3]).toHaveProperty("directSupply");
+  expect(decide.mock.calls[0]![3]).toHaveProperty("supplyLimit");
   const [, , state, questions] = decide.mock.calls[0]!;
   const origin = {
     supplyPlace: true,
@@ -54413,7 +54413,7 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
   const scores = {
     forbidden: 0.05,
     personEffect: 0.05,
-    directSupply: 0.05,
+    supplyLimit: 0.95,
     overclaim: 0.05,
     skill: 0.95,
     practice: 0.95,
@@ -56091,6 +56091,82 @@ test("選択式の製作で加工後に残る品の候補は端材と呼び、�
   const question = JSON.stringify(asked[3].materialConflict);
   expect(question).toContain("残品が使用分から残り得るか");
   expect(question).not.toMatch(/必要な消費|不可欠な消費/);
+});
+
+test("選択式の採取は、取り分けるだけならSP残量0でも0 SPで成立し、それ以外は1 SPで抽選する", async () => {
+  const { f, item } = await needFixture();
+  const user = f.people[0]!.id,
+    water = await item("湧き水", 1),
+    bottle = await item("空の小瓶", 3);
+  await isolated.databases.postgres.query(
+    "UPDATE world_construction SET daily_sp_limit=1 WHERE id=$1",
+    [f.world],
+  );
+  const dice = vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
+  const take = async (
+    method: string,
+    scores: Record<string, number>,
+    extra: Record<string, string> = {},
+  ) => {
+    const picks = { ...(method === "gather" && { plan: "now" }), ...extra };
+    const decide = mockCraft(scores).mockClear();
+    const req = {
+      template: "craft",
+      requestId: randomUUID(),
+      picks: { product: water, method, material: bottle, quantity: "1" },
+      evidence: [],
+    };
+    const body = { ...req, picks: { ...req.picks, ...picks } };
+    const { revision } = await access.botChoices(user, f.world, body);
+    const sent = await access.botCommand(user, f.world, {
+      ...body,
+      command: "choose",
+      revision: revision!,
+    });
+    return { sent, decide };
+  };
+  // 制限に当たれば、0 SPだけの希望は断り、採取は抽選する。
+  expect((await take("supply", { supplyLimit: 1 })).sent).toMatchObject({
+    spentSp: 0,
+    outcome: {
+      success: false,
+      message: expect.stringContaining("method=gather"),
+    },
+  });
+  expect((await take("gather", { supplyLimit: 1 })).sent).toMatchObject({
+    spentSp: 1,
+    outcome: { success: true, roll: 3 },
+    dailySp: { remaining: 0 },
+  });
+  for (const method of ["gather", "supply"]) {
+    const { sent, decide } = await take(method, {
+      supplyLimit: 0,
+      feasible: 0.5,
+    });
+    expect(sent).toMatchObject({ spentSp: 0, outcome: { success: true } });
+    // 場所と品だけをまとめた工程の照会で一度だけ尋ねる。
+    const asked = decide.mock.calls.filter((c) => "supplyLimit" in c[3]);
+    expect(asked.map((c) => "feasible" in c[3])).toEqual([true]);
+  }
+  expect(dice).toHaveBeenCalledTimes(1);
+  expect(await f.store.context(f.graph).holding(bottle)).toBeUndefined();
+  // 個数も選べる。一人で持ち帰れない個数は、抽選せずに断る。
+  const many = await item("木の実", 1);
+  const basket = await item("小さな紙袋", 1);
+  const pick = (excess: number) =>
+    take(
+      "supply",
+      { supplyLimit: 0, excess },
+      { product: many, material: basket, count: "4" },
+    );
+  expect((await pick(1)).sent).toMatchObject({
+    spentSp: 0,
+    outcome: { success: false, message: expect.stringContaining("持ち帰れる") },
+  });
+  expect((await pick(0)).sent).toMatchObject({
+    spentSp: 0,
+    items: [{ label: "木の実", count: 4 }],
+  });
 });
 
 test("選択式の採取で一緒に使い切る品を選ぶと、工程の照会に現在地と品が渡り、成立時に品が減る", async () => {
