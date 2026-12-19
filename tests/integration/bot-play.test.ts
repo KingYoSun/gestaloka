@@ -56138,6 +56138,19 @@ test("選択式の採取は、取り分けるだけならSP残量0でも0 SPで�
     outcome: { success: true, roll: 3 },
     dailySp: { remaining: 0 },
   });
+  // ここで得られない品は、技能や材料ではなく、品と場所の選び直しを案内する。
+  for (const method of ["gather", "supply"])
+    expect(
+      (await take(method, { supplyLimit: 1, feasible: 0.1 })).sent,
+    ).toMatchObject({
+      spentSp: 0,
+      outcome: {
+        success: false,
+        message: expect.stringMatching(
+          /この品がここで得られるかに合わない点があります.*得られる場所へ移って/,
+        ),
+      },
+    });
   for (const method of ["gather", "supply"]) {
     const { sent, decide } = await take(method, {
       supplyLimit: 0,

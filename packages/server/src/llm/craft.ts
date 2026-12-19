@@ -845,7 +845,7 @@ export async function judgeCraft(
             "material",
             "quantity",
           ]
-        : inputs.some((m) => m.purpose === "source")
+        : state.sources || inputs.some((m) => m.purpose === "source")
           ? [
               "この品がここで得られるか",
               "この場所にありそうな物に絞るか、得られる場所へ移ってください。",
