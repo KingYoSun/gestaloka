@@ -1,3 +1,4 @@
+import type { ItemUse } from "@gestaloka/contracts";
 import { AccessError } from "../http/access-error.js";
 import {
   recoveryPortions,
@@ -19,8 +20,10 @@ const yes = (score?: number) => score !== undefined && score >= 0.8;
 const no = (score?: number) => score !== undefined && score <= 0.2;
 const unknown = (score?: number) =>
   Number.isFinite(score) && !yes(score) && !no(score);
-function insufficient(what: string): never {
-  throw new AccessError(
+// 回答を得た上で、資料に裏付けがないと分かった差し戻し。資料が変わるまで結果も変わらない。
+export class Unproven extends AccessError {}
+function insufficient(what: string, Type = Unproven): never {
+  throw new Type(
     409,
     "JUDGMENT_UNAVAILABLE",
     what + "。抽選せず、品・技能・SPは消費していません。",
@@ -333,12 +336,7 @@ function ending(scope: Selection, state: Row): Review {
   };
 }
 
-type Use = {
-  satisfies: string[];
-  restore: Record<string, number>;
-  leaves?: string;
-};
-type Need = { id: string; label: string; turns: number; portion?: string };
+type Need = { id: string; label: string; turns: number };
 const doseKeys: Record<string, string> = {
   1: "tiny",
   10: "sip",
@@ -347,27 +345,29 @@ const doseKeys: Record<string, string> = {
   100: "max",
 };
 function consumption(scope: Selection, state: Row) {
-  const use = state.use as Use;
-  const need = (state.needs as Need[]).find((n) => n.id === scope.picks.need);
+  const use = (state.use ?? { satisfies: [] }) as ItemUse;
+  const [id, ...others] = use.satisfies;
+  const need = (state.needs as Need[]).find((n) => n.id === id);
   const portions = need ? recoveryPortions(need.turns) : [];
-  const requested = portions.find((p) => p.id === scope.picks.restore);
+  const requested = portions.filter((p) => p.n === use.restore?.[need!.id]);
+  const n = requested[0]?.n;
   if (
     !need ||
-    !requested ||
-    use.satisfies.length !== 1 ||
-    use.satisfies[0] !== need.id ||
-    use.restore[need.id] !== requested.n ||
-    Object.keys(use.restore).length !== 1
+    n === undefined ||
+    others.length ||
+    use.buff ||
+    Object.keys(use.restore!).length !== 1
   )
     insufficient("選択した欲求と回復量の対応を確認できません");
   const place = !!(state.item as Row).place;
   // 量の選択を変えても、同じ対象・欲求・残品なら同じ照合を使う。
   // 申請文から外すのはサーバーが付けた分量の末尾だけ。供給を指す文は残す。
-  const suffix = `${requested.portion}を目安に「${need.label}」を満たす。`;
-  const choice =
-    typeof state.text === "string" && state.text.endsWith(suffix)
-      ? state.text.slice(0, -suffix.length)
-      : state.text;
+  const suffix = requested
+    .map((p) => `${p.portion}を目安に「${need.label}」を満たす。`)
+    .find((s) => typeof state.text === "string" && state.text.endsWith(s));
+  const choice = suffix
+    ? (state.text as string).slice(0, -suffix.length)
+    : state.text;
   const label = need.label;
   // 場所の説明から選んだ語は、周囲の別の供給に読み替えない。
   const target =
@@ -428,9 +428,7 @@ function consumption(scope: Selection, state: Row) {
     );
   }
   // Jevが裏付けた最大量まで。端数処理で同じ数値になる選択肢も同じ判定にする。
-  const enough = portions
-    .filter((p) => p.n >= requested.n)
-    .map((p) => doseKeys[p.id]!);
+  const enough = portions.filter((p) => p.n >= n).map((p) => doseKeys[p.id]!);
   const amounts = Object.fromEntries(
     portions.map((p) => [doseKeys[p.id]!, assess(p)]),
   );
@@ -499,12 +497,7 @@ export function eligibility(
 ) {
   const state = read.state as Row;
   const qs = read.questions;
-  const food =
-    scope.template === "consume" &&
-    qs.valid &&
-    state.item &&
-    state.use &&
-    state.needs;
+  const food = scope.template === "consume" && qs.valid && state.needs;
   const end = scope.template === "end" && qs.stateConflict;
   const learn =
     scope.template === "learn" && qs.skillConflict && state.learning;
@@ -536,7 +529,7 @@ export function eligibility(
         test &&
         Object.keys(test.questions).some((k) => !Number.isFinite(decision[k]))
       )
-        insufficient("必要な照合項目の回答を取得できませんでした");
+        insufficient("必要な照合項目の回答を取得できませんでした", AccessError);
       if (workCheck) {
         if (
           scope.proposal &&

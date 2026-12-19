@@ -1,3 +1,4 @@
+import type { ItemUse } from "@gestaloka/contracts";
 import type { LlmClient } from "../llm/client.js";
 import { canonical } from "../llm/prompt.js";
 import { derivedId } from "../world/model.js";
@@ -290,7 +291,25 @@ const retryableRefusals = [
   // 断られたのは用件の相手の名前で、操作の内容ではない。別の名前なら同じ操作で通る。
   "NPC_PERSON_UNKNOWN",
 ];
-// 物品生成の申請は、作り方の文を除いて比べる。言い回しだけを変えた出し直しは同じ内容とする。
+// 本人のために品か現在地の供給を使う操作。場所は減らないので個数がない。
+export function usedItem(input: Record<string, unknown>) {
+  const op = (
+    input.action as
+      | {
+          operations?: {
+            type: string;
+            id: string;
+            count?: number;
+            onSelf?: true;
+            use?: ItemUse;
+          }[];
+        }
+      | undefined
+  )?.operations?.[0];
+  return op?.type === "consume" && op.onSelf ? op : undefined;
+}
+// 物品生成と品の使用は、本人の描写を除いて比べる。言い回しだけを変えた出し直しは同じ内容とする。
+// 場所の供給を使う文は、選んだ供給からサーバーが作るので残す。
 const sameInput = (input: Record<string, unknown>, offer?: object) => {
   const action = input.action as
     { type?: string; plans?: { operation?: object }[] } | undefined;
@@ -298,6 +317,7 @@ const sameInput = (input: Record<string, unknown>, offer?: object) => {
     {
       ...input,
       requestId: undefined,
+      ...(usedItem(input)?.count && { action: { ...action, text: undefined } }),
       ...(action?.type === "generate" && {
         action: {
           ...action,
@@ -316,13 +336,15 @@ type Refusal = { code?: string; reason?: string | undefined };
 // 新しい順の実行記録から、同じ内容で断られた操作と、その種類・理由を返す。規則の拒否は手順の結果に、
 // 判定前の差し戻しは操作の応答に残る。断られたあとに本人のほかの操作が成立していれば、状況が変わり得る
 // ので返さない。セッションの開始と手番を渡す操作は数えない（ADR-161）。
+// 対象の記録から断られた消費だけは、記録が変わるまで結果も変わらない。変わっていないものを unchanged に
+// 受け取り、ほかの操作の成立や手番の切れ目では解除しない（ADR-214）。
 export function refusalLookup<
   Step extends {
     input: Record<string, unknown>;
-    outcome: Refusal & { offer?: object; succeeded?: boolean };
+    outcome: Refusal & { offer?: object; succeeded?: boolean; basis?: string };
     result?: { outcome?: unknown } | null;
   },
->(recent: Step[]) {
+>(recent: Step[], unchanged: Step[] = []) {
   const refusal = ({ outcome, result }: Step): Refusal | undefined => {
     if (outcome.code) return outcome;
     const { reason, message } = (result?.outcome ?? {}) as {
@@ -333,8 +355,11 @@ export function refusalLookup<
       ? { code: reason, reason: message }
       : undefined;
   };
-  const blocked = new Map<string, Refusal>();
+  const blocked = new Map<string, Refusal>(
+    unchanged.map((step) => [sameInput(step.input), step.outcome]),
+  );
   for (const step of recent) {
+    if (step.outcome.basis) continue;
     const found = refusal(step);
     if (found?.code && !retryableRefusals.includes(found.code)) {
       const key = sameInput(step.input, step.outcome.offer);

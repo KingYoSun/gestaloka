@@ -136,6 +136,49 @@ test("Jevが認めた回復量まで選べる。どの量も裏付けられな�
   }
 });
 
+test("消費は効果案だけから欲求と量を読み、不備のある案は照会せずに差し戻す", async () => {
+  const decide = vi.fn().mockResolvedValue({
+    tiny: 1,
+    sip: 1,
+    serving: 1,
+    large: 0,
+    max: 0,
+    extra: 0,
+    strict: 1,
+  });
+  const ask = (use: object | undefined) =>
+    selection.run(
+      { actor: "a", template: "consume", picks: {}, evidence: [] },
+      () =>
+        askFixed(
+          { decision, decide },
+          "r",
+          {
+            item: { label: "対象" },
+            needs: [{ id: "h", label: "空腹", turns: 20 }],
+            use,
+          },
+          { valid: check, strict: check },
+        ),
+    );
+  const use = { satisfies: ["h"], restore: { h: 5 } };
+  await expect(ask(use)).resolves.toMatchObject({ valid: 1 });
+  decide.mockClear();
+  for (const invalid of [
+    undefined,
+    { satisfies: [] },
+    { satisfies: ["h"] },
+    { satisfies: ["unknown"], restore: { unknown: 5 } },
+    { satisfies: ["h"], restore: { h: 21 } },
+    { satisfies: ["h", "t"], restore: { h: 5, t: 5 } },
+    { ...use, buff: { text: "体が温まる。", turns: 2 } },
+  ])
+    await expect(ask(invalid)).rejects.toMatchObject({
+      code: "JUDGMENT_UNAVAILABLE",
+    });
+  expect(decide).not.toHaveBeenCalled();
+});
+
 test("主照会の状態は繰り返さず、別の現行記録を1回だけ読み、補足にも同じ回復上限を使う", async () => {
   const text = "ここで飲用水を好きなだけ汲める。";
   const source = { kind: "placeState" as const, subjectId: "p", at: 1, text };
