@@ -7,6 +7,7 @@ import Rules
 #print axioms Rules.effects_iff
 #print axioms Rules.delegated_bounds
 #print axioms Rules.admissible_scope
+#print axioms Rules.filled_within
 #print axioms Receipt.ready_authorized
 #print axioms Graph.reservation_protected
 #print axioms Judgment.authorized

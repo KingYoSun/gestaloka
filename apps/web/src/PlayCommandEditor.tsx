@@ -55,6 +55,7 @@ const templates = {
   rename: "名前を変える",
   clarify: "説明を訂正する",
   "remove-place-item": "現地の品を取り除く",
+  law: "法則で変化を起こす",
   "draw-configure": "抽選器を設定する",
 };
 
