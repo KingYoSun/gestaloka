@@ -43513,6 +43513,42 @@ test("ADR-212 運営は段取りのない用件に段取りを付けて動かし
   await tick();
   expect(await reservations()).toHaveLength(3);
   expect(await read(instructed.taskId)).toMatchObject({ plan: { next: 1 } });
+
+  // 注文でない用件も、完了の条件の品を相手が受け取ると完了する。
+  await f.apply([
+    { type: "create", holder: f.npc, label: "謝礼の菓子", basis: "手持ち" },
+  ]);
+  const owed = await put({
+    action: "instruct",
+    purpose: "約束の菓子を渡す",
+    completion: "相手が菓子を受け取る",
+    counterpartId: f.peer,
+    proof: { kind: "item", toId: f.peer, label: "謝礼の菓子" },
+    plan: [
+      {
+        do: "give",
+        to: (await f.store.context(f.graph).node(f.peer))!.text,
+        label: "謝礼の菓子",
+        count: 1,
+        text: "約束の菓子です。",
+      },
+    ],
+  });
+  await tick();
+  const offered = await read(owed.taskId);
+  expect(offered).toMatchObject({
+    state: "waiting",
+    wait: { kind: "receipt" },
+  });
+  await f.send(0, {
+    command: "receive",
+    applicationId: offered.wait.id,
+    accept: true,
+  });
+  expect(await read(owed.taskId)).toMatchObject({
+    state: "completed",
+    wait: null,
+  });
   expect(f.calls).not.toHaveBeenCalled();
 });
 
@@ -44015,7 +44051,7 @@ test.each([
       ).rows,
     ).toEqual([
       {
-        text: `「${clasp.purpose}」は完了しました。注文の品の受け取りが確定しました。`,
+        text: `「${clasp.purpose}」は完了しました。品の受け取りが確定しました。`,
         refs: [f.npc, clasp.id, f.peer],
       },
     ]);
