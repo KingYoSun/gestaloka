@@ -17283,7 +17283,7 @@ export class BotPlay {
     });
   }
 
-  // 本人が今いて、中身を使える場所。
+  // 本人が今いて、中身を使える場所。その場の飲み食いは、登録者でなくてもできる（ADR-125）。
   async #supplyPlaces(context: WorldContext, actor: string) {
     const places = await directPlaces(context, actor);
     const access = await Promise.all(
@@ -20437,7 +20437,7 @@ export class BotPlay {
             op.type === "consume" &&
             op.onSelf &&
             input.command === "update" &&
-            (await this.#supplyPlaces(context, actor)).includes(id)
+            (await directPlaces(context, actor)).includes(id)
           ) {
             supplied.add(op);
             plannedOps.push(op);
