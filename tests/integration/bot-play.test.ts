@@ -54837,10 +54837,9 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
       expect(dice).toHaveBeenCalledTimes(reason ? 0 : 1);
       expect((await inventory())["藍の染料入り瓶"]).toBe(reason ? 2 : 1);
       expect(generate).not.toHaveBeenCalled();
-      const id = decide.mock.calls[0]![0];
       const { rows } = await db.query(
-        "SELECT state,charged_nano, request->>'role' AS role FROM llm_call WHERE id=$1",
-        [id],
+        "SELECT state,charged_nano, request->>'role' AS role FROM llm_call WHERE response_id=$1",
+        [request.requestId],
       );
       expect(rows).toEqual([
         { state: "complete", charged_nano: "20000", role: "world-dice-fields" },

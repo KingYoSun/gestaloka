@@ -21,6 +21,7 @@ import {
   stablePrefix,
 } from "../../packages/server/src/llm/prompt.js";
 import { groundingPrompt } from "../../packages/server/src/llm/dice-instructions.js";
+import { decisionRequest } from "../../packages/server/src/llm/decision-request.js";
 import {
   selection,
   type DecisionCall,
@@ -277,6 +278,109 @@ const paymentQuestion = {
   },
 };
 
+test.each([
+  ["blocked0", false],
+  ["sip", false],
+  ["blocked0", true],
+] as const)(
+  "移動・消費の旧照会 %s（送信文字列の保存 %s）は元の申請を再開し、別申請は一度だけ送る",
+  async (field, withBody) => {
+    const db = databases.postgres;
+    const model = "fixture/decision";
+    const transport = vi.fn(async () =>
+      Response.json({
+        id: randomUUID(),
+        model,
+        answers: { [field]: { noul: 0.9 } },
+        usage: { input_tokens: 20, output_tokens: 2, cost: 0.0001 },
+      }),
+    );
+    const makeClient = () =>
+      new LlmClient(
+        db,
+        {
+          ...environment(),
+          OPENROUTER_API_KEY: "unused",
+          LLM_DECISION_MODEL: model,
+        },
+        transport,
+      );
+    const client = makeClient();
+    await client.ledger.setup();
+    const world = randomUUID(),
+      id = randomUUID(),
+      original = randomUUID(),
+      next = randomUUID();
+    await db.query(
+      "INSERT INTO world_budget(world_id,limit_nano) VALUES($1,1000000000)",
+      [world],
+    );
+    const role = "world-dice-fields";
+    const state = field === "blocked0" ? { subject: "旅人" } : { item: "パン" };
+    const questions = {
+      [field]: {
+        instructions:
+          field === "blocked0" ? "移動を妨げるか" : "ひと口分あるか",
+        criteria: { true: "はい", false: "いいえ" },
+      },
+    };
+    const request = decisionRequest(model, state, questions);
+    const old = {
+      role,
+      request: withBody ? { model, body: JSON.stringify(request) } : request,
+      connection: { provider: "openrouter", api: "decisions" },
+    };
+    const hash = createHash("sha256").update(canonical(old)).digest("hex");
+    await db.query(
+      `INSERT INTO llm_call(id,budget_id,response_id,hash,request,world_id,reserved_nano,state,created_at)
+       VALUES($1,$2,$3,$4,$5,$6,0,'pending',now()-interval '1 hour')`,
+      [id, client.ledger.budgetId, original, hash, old, world],
+    );
+    const ask = (
+      responseId: string,
+      data: object = state,
+      modelClient = client,
+    ) =>
+      ExecutionBudget.run(
+        db,
+        responseId,
+        () => modelClient.decide(id, role, data, questions, 30),
+        world,
+      );
+    await expect(ask(next)).rejects.toThrow("未確定");
+    await db.query(
+      "UPDATE llm_call SET state='complete',response=$2,charged_nano=1 WHERE id=$1",
+      [id, { content: JSON.stringify({ [field]: 0.1 }) }],
+    );
+    expect(await ask(original)).toEqual({ [field]: 0.1 });
+    await expect(ask(original, {})).rejects.toThrow("同じ呼出しIDに異なる要求");
+    const other = makeClient();
+    await other.ledger.setup();
+    await expect(ask(next, state, other)).rejects.toThrow(
+      "同じ呼出しIDに異なる要求",
+    );
+    expect(transport).not.toHaveBeenCalled();
+    expect(await ask(next)).toEqual({ [field]: 0.9 });
+    await db.query(
+      "UPDATE llm_call SET created_at=now()-interval '1 hour' WHERE response_id=$1",
+      [next],
+    );
+    expect(await ask(next)).toEqual({ [field]: 0.9 });
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(
+      (
+        await db.query("SELECT hash,charged_nano FROM llm_call WHERE id=$1", [
+          id,
+        ])
+      ).rows[0],
+    ).toEqual({ hash, charged_nano: "1" });
+    await db.query("DELETE FROM world_budget WHERE world_id=$1", [world]);
+    await db.query("DELETE FROM execution_budget WHERE id=ANY($1::uuid[])", [
+      [original, next],
+    ]);
+  },
+);
+
 test("判断APIの未送信・送信後切断・回答形式違反を区別し、次の判断へ進める", async () => {
   const reply = {
     id: "decision-fixture",
@@ -321,19 +425,22 @@ test("判断APIの未送信・送信後切断・回答形式違反を区別し�
       LLM_DECISION_MODEL: reply.model,
     });
     await client.ledger.setup();
+    const calls: DecisionCall[] = [];
     const decide = (id: string) =>
-      client.decide(id, "world-dice-fields", {}, paymentQuestion);
-    const row = async (id: string) =>
+      selection.run({ calls, evidence: [], actor: "", picks: {} }, () =>
+        client.decide(id, "world-dice-fields", {}, paymentQuestion),
+      );
+    const row = async () =>
       (
         await databases.postgres.query(
           "SELECT state,delivery,charged_nano,response,elapsed_ms FROM llm_call WHERE id=$1",
-          [id],
+          [calls.at(-1)!.id],
         )
       ).rows[0];
 
     const unsent = randomUUID();
     await expect(decide(unsent)).rejects.toThrow("ECONNREFUSED");
-    expect(await row(unsent)).toMatchObject({
+    expect(await row()).toMatchObject({
       state: "complete",
       charged_nano: "0",
       elapsed_ms: expect.any(Number),
@@ -347,7 +454,7 @@ test("判断APIの未送信・送信後切断・回答形式違反を区別し�
     mode = "invalid";
     const invalid = randomUUID();
     await expect(decide(invalid)).rejects.toThrow("回答形式");
-    expect(await row(invalid)).toMatchObject({
+    expect(await row()).toMatchObject({
       state: "complete",
       charged_nano: "100000",
       elapsed_ms: expect.any(Number),
@@ -368,7 +475,7 @@ test("判断APIの未送信・送信後切断・回答形式違反を区別し�
     const disconnected = randomUUID();
     mode = "disconnect";
     await expect(decide(disconnected)).rejects.toThrow("判断APIの応答");
-    expect(await row(disconnected)).toMatchObject({
+    expect(await row()).toMatchObject({
       state: "pending",
       delivery: "unknown",
       charged_nano: null,
@@ -385,7 +492,7 @@ test("判断APIの未送信・送信後切断・回答形式違反を区別し�
     mode = "success";
     const next = randomUUID();
     expect(await decide(next)).toEqual({ payment0: 0.9 });
-    expect(await row(next)).toMatchObject({
+    expect(await row()).toMatchObject({
       state: "complete",
       charged_nano: "100000",
     });
@@ -397,7 +504,7 @@ test("判断APIの未送信・送信後切断・回答形式違反を区別し�
       "INSERT INTO world_budget(world_id,limit_nano) VALUES($1,1000000000)",
       [world],
     );
-    const calls: DecisionCall[] = [];
+    calls.length = 0;
     const ask = (id: string, state: object) =>
       ExecutionBudget.run(
         databases.postgres,
@@ -408,25 +515,26 @@ test("判断APIの未送信・送信後切断・回答形式違反を区別し�
           ),
         world,
       );
-    const [first, same, reordered] = [randomUUID(), randomUUID(), randomUUID()];
+    const first = randomUUID();
     await ask(first, { material: 1, tool: 2 });
     expect(
       (
         await databases.postgres.query(
           "SELECT request->'request' AS request FROM llm_call WHERE id=$1",
-          [first],
+          [calls[0]!.id],
         )
       ).rows[0].request,
     ).toEqual({ model: reply.model, body: send.mock.calls.at(-1)![1]!.body });
-    await ask(same, { material: 1, tool: 2 });
+    await ask(randomUUID(), { material: 1, tool: 2 });
     expect(send).toHaveBeenCalledTimes(6);
-    await ask(reordered, { tool: 2, material: 1 });
+    await ask(first, { tool: 2, material: 1 });
     expect(send).toHaveBeenCalledTimes(7);
     expect(calls).toMatchObject([
-      { id: first, answers: { payment0: 0.9 } },
-      { id: same, reused: first, hash: calls[0]!.hash },
-      { id: reordered, answers: { payment0: 0.9 } },
+      { answers: { payment0: 0.9 } },
+      { reused: calls[0]!.id, hash: calls[0]!.hash },
+      { answers: { payment0: 0.9 } },
     ]);
+    expect(calls[2]!.id).not.toBe(calls[0]!.id);
     expect(calls[2]!.hash).not.toBe(calls[0]!.hash);
     expect(calls[2]!.reused).toBeUndefined();
     await databases.postgres.query(
@@ -754,7 +862,9 @@ test("OpenRouter Decisionsの400応答を呼び出しごとに台帳へ保存す
     );
     expect(rows).toHaveLength(cases.length);
     for (const [batch, { body, providerCode }] of cases.entries()) {
-      const row = rows.find(({ id }) => id === ids[batch]);
+      const row = rows.find(
+        ({ request }) => JSON.parse(request.request.body).state.batch === batch,
+      );
       expect(row).toMatchObject({
         operation_id: operationIds[Math.floor(batch / 2)],
         state: "complete",
