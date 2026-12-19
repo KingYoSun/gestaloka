@@ -14298,11 +14298,15 @@ test("変化を持つ法則は、道のない場所への移動や相手に残�
   const law = await publish(gate);
   const judge = mockCraft({ lawCondition: 1, lawOutcome: 1 });
   const dice = vi.mocked(diceRuntime.rollDice).mockClear();
-  const use = async (to?: string) => {
+  const use = async (to?: string, property?: string) => {
     const input = {
       template: "law",
       requestId: randomUUID(),
-      picks: { law, ...(to && { to }) },
+      picks: {
+        law,
+        ...(to && { to }),
+        ...(property && { design: "compose", property }),
+      },
       evidence: [],
     };
     const panel = await access.botChoices(
@@ -14350,8 +14354,16 @@ test("変化を持つ法則は、道のない場所への移動や相手に残�
   );
   expect(questions).not.toContain("stateConflict");
   expect(await use()).toMatchObject([{ id: f.place, label: "広場" }]);
-  await use(f.place);
+  // 書き添えた方法は、成果の案ではなく行動の一部として法則と照合する。
+  judge.mockClear();
+  await use(f.place, "足元を確かめてから踏み出す");
   expect(await here()).toEqual([f.place]);
+  const reviews = judge.mock.calls.filter((c) => "lawOutcome" in c[3]);
+  expect(reviews).toHaveLength(1);
+  expect(reviews[0]![2]).toMatchObject({
+    text: expect.stringContaining("足元を確かめてから踏み出す"),
+    checks: [{ key: "law" }],
+  });
 
   // 相手に残る変化は本人が受領してから、材料の消費と一緒に確定する。
   const powder = (

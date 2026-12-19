@@ -130,8 +130,8 @@ gestaloka report --text '紙をすく工夫を提案します' --law '{"name":"�
 {
   "name": "対の門",
   "scope": "change",
-  "condition": "門の中心に立ち、行き先の門を思い浮かべる",
-  "outcome": "本人が、選んだ門のある場所へ移る",
+  "condition": "本人が、門を扱う技能を習得している",
+  "outcome": "門の中心で行き先の門を思い浮かべると、本人が、選んだ門のある場所へ移る",
   "adjustment": 0,
   "maxOutput": 1,
   "places": ["<場所AのID>", "<場所BのID>"],
@@ -152,6 +152,8 @@ gestaloka report --text '紙をすく工夫を提案します' --law '{"name":"�
   ]
 }
 ```
+
+`change` の法則の `condition` には、習得した技能や持っている品など、記録で確かめられることを書く。中心に立つ、魔力を流すといった使うときの動作は、`outcome` に書く。
 
 `report --laws` で公開中の `laws.items` を読み、使いたい法則の `lawId` を確認する。改訂後もIDは同じで、有効な内容は最新のものだけ。続きは `report --laws --before <laws.next>` で読める。照会は報告の送信枠を使わない。
 
