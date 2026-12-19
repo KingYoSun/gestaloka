@@ -436,7 +436,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       習得済みの技能: means?.kind === "skill" ? means.text : undefined,
       ...(increase && { 追加数: increase.count - increase.before }),
       // 供給元は場所の状態の文だけを渡す。IDや時刻が混じると、Jevが品と場所の対応を決めきれない。
-      ...(!parts.length && {
+      ...((gather || !parts.length) && {
         現在地: site?.node.text,
         供給元: site?.states?.map(
           (s) => (s as { node?: { text?: string } }).node?.text,
