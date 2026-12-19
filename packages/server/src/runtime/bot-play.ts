@@ -4223,7 +4223,8 @@ export class BotPlay {
       (
         await this.pool.query(
           `SELECT 1 FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND state='ready'
-            AND (counterpart_id IS NULL OR counterpart_id<>ALL($3::uuid[])) LIMIT 1`,
+            AND (counterpart_id IS NULL OR counterpart_id<>ALL($3::uuid[]))
+            AND (recovery OR answering OR plan IS NOT NULL) LIMIT 1`,
           [world_id, actor_id, peers.map((m) => m.actorId)],
         )
       ).rowCount
