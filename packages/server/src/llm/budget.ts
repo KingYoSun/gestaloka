@@ -489,6 +489,18 @@ export class BudgetLedger {
     }
   }
 
+  // 送信内容をIDに含める前の台帳。別申請の完了分だけ新しい照会に進める。
+  // 未確定・予算違いは元のIDを reserve に渡して従来の保護を通す。
+  async priorDecision(id: string) {
+    const { rows } = await this.pool.query<{ hash: string }>(
+      `SELECT hash FROM llm_call WHERE id=$1 AND
+       (budget_id<>$2 OR state<>'complete' OR response_id IS NOT DISTINCT FROM $3)
+       AND (${unsentCall}) IS NOT TRUE`,
+      [id, this.budgetId, ExecutionBudget.attribution.responseId],
+    );
+    return rows[0];
+  }
+
   // 同じ世界で同じ判断の要求に、指定した分のうちに返った回答。失敗した呼び出しは含めない。
   async recentDecision(hash: string, minutes: number) {
     const worldId = ExecutionBudget.worldId;
@@ -496,10 +508,10 @@ export class BudgetLedger {
     return (
       await this.pool.query<{ id: string; content: string }>(
         `SELECT id,response->>'content' AS content FROM llm_call
-         WHERE hash=$1 AND request->'connection'->>'api'='decisions' AND world_id=$2
+         WHERE hash=$1 AND request->'connection'->>'api'='decisions' AND world_id=$2 AND budget_id=$4
            AND state='complete' AND response ? 'content' AND created_at>now()-make_interval(mins=>$3)
          ORDER BY created_at DESC LIMIT 1`,
-        [hash, worldId, minutes],
+        [hash, worldId, minutes, this.budgetId],
       )
     ).rows[0];
   }

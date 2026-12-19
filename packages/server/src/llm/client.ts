@@ -576,7 +576,7 @@ export class LlmClient {
   // 判断モデルに、状態についてのはい／いいえの質問を送り、質問ごとの「はい」の確率を返す。
   // 判断モデルが未設定ならundefinedを返す。文章は生成されない。費用は応答が報告した額を台帳へ計上する。
   async decide(
-    id: string,
+    baseId: string,
     role: string,
     state: unknown,
     questions: Record<
@@ -600,11 +600,19 @@ export class LlmClient {
       request: { model, body: sent },
       connection: { provider: "openrouter", api: "decisions" },
     };
-    const hash = createHash("sha256").update(canonical(stored)).digest("hex");
+    const digest = (value: unknown) =>
+      createHash("sha256").update(canonical(value)).digest("hex");
+    const prior = await this.ledger.priorDecision(baseId);
+    // #1542 より前の形式は送信順を復元できない。同一申請の再開時だけ
+    // 当時の形式で照合し、別申請の回答キャッシュには使わない。
+    const legacy = { ...stored, request };
+    const input = prior && prior.hash === digest(legacy) ? legacy : stored;
+    const hash = digest(input);
+    const id = prior ? baseId : derivedId(`${baseId}:${hash}`);
     const call: DecisionCall = { id, role, hash };
     selection.getStore()?.calls?.push(call);
     // 同じ世界に同じ文字列を送り、指定した分のうちに全問の回答があれば、送らずにそれを使う。
-    if (reuseMinutes) {
+    if (!prior && reuseMinutes) {
       const recent = await this.ledger.recentDecision(hash, reuseMinutes);
       const answers =
         recent && (JSON.parse(recent.content) as Record<string, number>);
@@ -622,7 +630,7 @@ export class LlmClient {
         cached: false,
       },
       async (quota) => {
-        const saved = await this.ledger.reserve(id, hash, 0, stored);
+        const saved = await this.ledger.reserve(id, hash, 0, input);
         if (saved) return JSON.parse(saved.content) as Record<string, number>;
         const result = await this.ledger.track(id, async () => {
           const started = performance.now(),
