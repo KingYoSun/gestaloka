@@ -5911,7 +5911,7 @@ export class BotPlay {
           this.pool,
           world_id,
           task.counterpart_id,
-          derivedId(`npc-plan-blocked:${task.id}:${index}`),
+          derivedId(`npc-plan-blocked:${task.id}:${index}:${reason}`),
           `${(await context.node(actor_id))?.text ?? "担当人物"}の用件「${task.purpose}」は進められません。${reason}`,
         );
       await send(
@@ -5951,7 +5951,8 @@ export class BotPlay {
     const planStep = task.recovery ? {} : { planStep: index };
     try {
       if (step.do === "make") {
-        const id = derivedId(`npc-plan:${task.id}:${index}`);
+        // 段取りが書き直されれば同じ番号の手順も別の予約になるよう、用件の版で分ける。
+        const id = derivedId(`npc-plan:${task.id}:${task.version}`);
         const [here] = await directPlaces(context, actor_id);
         const place = step.outcome.kind === "state";
         if (place && !here) return await blocked("今いる場所が分かりません。");

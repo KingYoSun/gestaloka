@@ -43328,6 +43328,87 @@ test("ADR-212 場所の状態を変える用件は段取りで進み、段取り
   expect(f.calls.mock.calls.length).toBe(asked);
 });
 
+test("ADR-212 運営は段取りのない用件に段取りを付けて動かし、書き直すと同じ番号の手順も新しく始まる", async () => {
+  const f = await serverNpcScene(),
+    play = access.botPlay,
+    db = isolated.databases.postgres;
+  await f.send(0, { command: "finish" });
+  await finishServerNpc(f);
+  const put = async (command: object) =>
+    (await auth.operations.execute(
+      f.admin.id,
+      randomUUID(),
+      {
+        operation: "npcs.tasks.put",
+        worldId: f.world,
+        actorId: f.npc,
+        reason: "隔離試験",
+        command,
+      } as z.infer<typeof Operation>,
+      { players: access.players },
+    )) as { taskId: string; version: number };
+  const make = (text: string) => [
+    {
+      do: "make",
+      outcome: { kind: "item", text },
+      needs: [{ label: "木片", count: 1 }],
+      minutes: 30,
+    },
+  ];
+  const tick = async () => {
+    for (let i = 0; i < 3; i++) await play.tickNpcs(f.world);
+  };
+  const read = async (id: string) =>
+    (await db.query("SELECT * FROM npc_task WHERE id=$1", [id])).rows[0];
+  const reservations = async () =>
+    (
+      await db.query<{ id: string }>(
+        "SELECT id FROM bot_reservation WHERE world_id=$1 AND actor_id=$2",
+        [f.world, f.npc],
+      )
+    ).rows.map((row) => row.id);
+  f.calls.mockClear();
+  const { taskId } = await put({
+    action: "instruct",
+    purpose: "札を作る",
+    completion: "札ができる",
+    counterpartId: f.peer,
+  });
+  await tick();
+  expect(await read(taskId)).toMatchObject({ state: "ready", plan: null });
+  expect(await reservations()).toEqual([]);
+
+  // 運営が付けた段取りも、書き直した段取りも、同じ番号の手順をそれぞれ一度だけ始める。
+  for (const [index, text] of ["木札", "大きな木札"].entries()) {
+    await put({
+      action: "progress",
+      taskId,
+      expectedVersion: (await read(taskId)).version,
+      note: "段取りを付ける",
+      state: "ready",
+      plan: make(text),
+    });
+    await tick();
+    expect(await reservations()).toHaveLength(index + 1);
+    expect(await read(taskId)).toMatchObject({
+      state: "waiting",
+      wait: { kind: "arrival" },
+      plan: { next: 1, steps: [{ outcome: { text } }] },
+    });
+  }
+  // 新しい指示にも段取りを添えられる。
+  const instructed = await put({
+    action: "instruct",
+    purpose: "看板を作る",
+    completion: "看板ができる",
+    plan: make("看板"),
+  });
+  await tick();
+  expect(await reservations()).toHaveLength(3);
+  expect(await read(instructed.taskId)).toMatchObject({ plan: { next: 1 } });
+  expect(f.calls).not.toHaveBeenCalled();
+});
+
 test.each([
   { full: false, late: false },
   { full: true, late: false },
