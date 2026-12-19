@@ -6,7 +6,7 @@ import {
   type ChoiceFacts,
   type NativeCommand,
 } from "./choice-actions.js";
-import { publishedLaws } from "./extension-laws.js";
+import { activeLaw, publishedLaws } from "./extension-laws.js";
 import {
   explain,
   selection,
@@ -123,6 +123,7 @@ import {
   WorldApplication,
   locatedIssues,
   applicationSp,
+  lawEffects,
   requiredTemplate,
   playQuote,
   type DrawReward,
@@ -549,6 +550,11 @@ type Input = (
   observe?: ObservationApplication;
   recordObservationId?: string;
   checkStateDescription?: true;
+  // 法則が起こす変化のうち、所持・移動・技能の操作で表せないもの（ADR-218）。
+  lawStates?: Extract<
+    ReturnType<typeof lawEffects>[number],
+    { type: "state" | "end" }
+  >[];
   // 成立した状態を、プロフィールの項目として記録する。
   profileState?: true;
   // この申請が進める予約の候補と、行動の回数で数える要件（ADR-144、ADR-190）。
@@ -15907,7 +15913,27 @@ export class BotPlay {
           });
           continue;
         }
-        if (independent) {
+        if (decidingRequest.getStore()?.extension?.law.effects) {
+          // 変化は公開した運営者が決めている。条件と、選んだ相手が成果の範囲にあるかだけを照合する（ADR-218）。
+          const { text, ...material } = selectedMaterial;
+          const decision = await check(
+            {
+              text,
+              premise,
+              actor,
+              environment,
+              nodes: visibleFacts(),
+              ...material,
+              ...(decidingRequest.getStore()?.strict && {
+                strict: strictReviewPrompt,
+              }),
+            },
+            [{ key: "law", actorId: actor }],
+            {},
+          );
+          settings.set(proposal.index, decision!.settings.law!);
+          continue;
+        } else if (independent) {
           const decision = await check(
             {
               actor,
@@ -20736,6 +20762,37 @@ export class BotPlay {
         changes = plan.changes;
         changes.endEdges.push(...pickupEdges, ...release);
         at = plan.at;
+        for (const [i, effect] of (input.lawStates ?? []).entries()) {
+          if (effect.type === "state") {
+            const { targetId, text, minutes } = effect;
+            if (!(await context.node(targetId)))
+              reject("TARGET_NOT_FOUND", "操作の対象が見つかりません");
+            await affect(targetId);
+            addState(
+              changes,
+              `${input.requestId}:law:${i}`,
+              targetId,
+              at,
+              { text },
+              undefined,
+              minutes && at + minutes * 60000,
+            );
+            continue;
+          }
+          const edge = await context.edge(effect.stateId);
+          if (
+            !edge ||
+            !editableStatus(edge, await context.node(edge.target)) ||
+            (edge.period.until ?? Infinity) <= at
+          )
+            reject(
+              "STATE_TARGET_CHANGED",
+              "終える状態が見つからないか、すでに終わっています",
+            );
+          await affect(edge.source);
+          changes.endEdges.push(edge.id);
+        }
+        if (input.lawStates) needsCreation = true;
         for (const [i, op] of plannedOps.entries()) {
           const use = uses.get(op);
           if (!use) continue;
@@ -20752,6 +20809,7 @@ export class BotPlay {
         }
         if (
           input.command === "update" &&
+          !input.lawStates?.length &&
           plannedOps.every((op) => op.type === "locate")
         )
           locates = plannedOps;
@@ -21588,6 +21646,8 @@ export class BotPlay {
             ],
             consumable,
             {
+              // 法則は使うたびに抽選する。
+              independent: input.lawStates && true,
               exploration,
               reservation,
               advantage: await lean<boolean>({
@@ -24372,6 +24432,33 @@ export class BotPlay {
         departAloneOnTimeout,
       };
     }
+    if (action.type === "law") {
+      const world = await this.world(worldId);
+      const context = this.store.context(world.id);
+      const [here] = await this.#places(context, actor);
+      const law =
+        input.command === "apply" && input.lawId
+          ? (await activeLaw(this.pool, worldId, input.lawId))?.law
+          : undefined;
+      if (!law?.effects || !here || (law.places && !law.places.includes(here)))
+        reject(
+          "LAW_NOT_APPLICABLE",
+          "この法則は、今いる場所では使えないか、公開が終わっています",
+        );
+      const effects = lawEffects(law, { ...action.picks, actor, here });
+      const stateful = (
+        e: (typeof effects)[number],
+      ): e is NonNullable<Input["lawStates"]>[number] =>
+        e.type === "state" || e.type === "end";
+      return {
+        ...common,
+        dependencies: context.dependencies,
+        command: "update",
+        text: action.text,
+        operations: effects.filter((e) => !stateful(e)),
+        lawStates: effects.filter(stateful),
+      };
+    }
     if (action.type === "summon")
       return {
         ...common,
@@ -25250,6 +25337,19 @@ export class BotPlay {
         law,
         revision,
       })),
+      named: [
+        ...(
+          await ctx.nodes(
+            laws.items.flatMap(({ lawId, law }) =>
+              lawId === input.picks.law
+                ? (law.slots ?? []).flatMap(({ from }) =>
+                    from.filter((id) => z.uuid().safeParse(id).success),
+                  )
+                : [],
+            ),
+          )
+        ).values(),
+      ].map(({ id, text }) => ({ id, label: text })),
     };
     const result = choices(input, facts, experiences, records);
     const page = display(

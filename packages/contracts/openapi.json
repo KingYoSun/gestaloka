@@ -12169,6 +12169,37 @@
                                       "type": {
                                         "type": "string",
                                         "enum": [
+                                          "law"
+                                        ]
+                                      },
+                                      "text": {
+                                        "type": "string",
+                                        "minLength": 1
+                                      },
+                                      "picks": {
+                                        "type": "object",
+                                        "additionalProperties": {
+                                          "type": "string",
+                                          "format": "uuid",
+                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                        },
+                                        "description": "法則の枠の名前と、選んだID"
+                                      }
+                                    },
+                                    "required": [
+                                      "type",
+                                      "text",
+                                      "picks"
+                                    ],
+                                    "additionalProperties": false,
+                                    "description": "変化を持つ法則を使う。lawテンプレートで法則と枠の相手を選ぶ"
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "type": {
+                                        "type": "string",
+                                        "enum": [
                                           "remove-place-item"
                                         ]
                                       },
@@ -18634,6 +18665,37 @@
                                   "description"
                                 ],
                                 "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "type": {
+                                    "type": "string",
+                                    "enum": [
+                                      "law"
+                                    ]
+                                  },
+                                  "text": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "picks": {
+                                    "type": "object",
+                                    "additionalProperties": {
+                                      "type": "string",
+                                      "format": "uuid",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                    },
+                                    "description": "法則の枠の名前と、選んだID"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "text",
+                                  "picks"
+                                ],
+                                "additionalProperties": false,
+                                "description": "変化を持つ法則を使う。lawテンプレートで法則と枠の相手を選ぶ"
                               },
                               {
                                 "type": "object",
@@ -26866,6 +26928,37 @@
                                   "type": {
                                     "type": "string",
                                     "enum": [
+                                      "law"
+                                    ]
+                                  },
+                                  "text": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "picks": {
+                                    "type": "object",
+                                    "additionalProperties": {
+                                      "type": "string",
+                                      "format": "uuid",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                    },
+                                    "description": "法則の枠の名前と、選んだID"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "text",
+                                  "picks"
+                                ],
+                                "additionalProperties": false,
+                                "description": "変化を持つ法則を使う。lawテンプレートで法則と枠の相手を選ぶ"
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "type": {
+                                    "type": "string",
+                                    "enum": [
                                       "remove-place-item"
                                     ]
                                   },
@@ -33925,6 +34018,37 @@
                               "description"
                             ],
                             "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "enum": [
+                                  "law"
+                                ]
+                              },
+                              "text": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "picks": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                },
+                                "description": "法則の枠の名前と、選んだID"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "text",
+                              "picks"
+                            ],
+                            "additionalProperties": false,
+                            "description": "変化を持つ法則を使う。lawテンプレートで法則と枠の相手を選ぶ"
                           },
                           {
                             "type": "object",
@@ -42042,7 +42166,8 @@
                                       "explore",
                                       "oppose",
                                       "seize",
-                                      "demand"
+                                      "demand",
+                                      "change"
                                     ]
                                   },
                                   "condition": {
@@ -42080,6 +42205,74 @@
                                     "minimum": 0,
                                     "exclusiveMinimum": true,
                                     "maximum": 9007199254740991
+                                  },
+                                  "places": {
+                                    "description": "changeの法則を使える場所のID。省くとどこでも使える",
+                                    "minItems": 1,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "format": "uuid",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                    }
+                                  },
+                                  "slots": {
+                                    "description": "changeの法則を使う本人が、相手や行き先を選ぶ枠",
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "name": {
+                                          "type": "string",
+                                          "pattern": "^[a-z][a-zA-Z0-9]*$"
+                                        },
+                                        "label": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "description": "選ぶときに本人へ示す見出し"
+                                        },
+                                        "from": {
+                                          "minItems": 1,
+                                          "type": "array",
+                                          "items": {
+                                            "anyOf": [
+                                              {
+                                                "type": "string",
+                                                "format": "uuid",
+                                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                              },
+                                              {
+                                                "type": "string",
+                                                "enum": [
+                                                  "actor",
+                                                  "people",
+                                                  "items",
+                                                  "skills",
+                                                  "states",
+                                                  "nearby"
+                                                ]
+                                              }
+                                            ]
+                                          },
+                                          "description": "選べる相手。存在のIDか、actor（本人）・people（同席者）・items（手持ちの品）・skills（本人の技能）・states（本人の状態）・nearby（その場の物）。今いる場所は候補に出ない"
+                                        }
+                                      },
+                                      "required": [
+                                        "name",
+                                        "label",
+                                        "from"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "effects": {
+                                    "description": "changeの法則を使うと起きる変化。操作のlocate・create・move・learn・update・consumeと、{type:\"state\",targetId,text,minutes?}、{type:\"end\",stateId}で書く。IDの代わりに、本人を$actor、使った場所を$here、選ばせる相手を$枠の名前で書ける",
+                                    "minItems": 1,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "additionalProperties": {}
+                                    }
                                   }
                                 },
                                 "required": [
@@ -42372,7 +42565,8 @@
                           "explore",
                           "oppose",
                           "seize",
-                          "demand"
+                          "demand",
+                          "change"
                         ]
                       },
                       "condition": {
@@ -42410,6 +42604,74 @@
                         "minimum": 0,
                         "exclusiveMinimum": true,
                         "maximum": 9007199254740991
+                      },
+                      "places": {
+                        "description": "changeの法則を使える場所のID。省くとどこでも使える",
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        }
+                      },
+                      "slots": {
+                        "description": "changeの法則を使う本人が、相手や行き先を選ぶ枠",
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "pattern": "^[a-z][a-zA-Z0-9]*$"
+                            },
+                            "label": {
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "選ぶときに本人へ示す見出し"
+                            },
+                            "from": {
+                              "minItems": 1,
+                              "type": "array",
+                              "items": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "actor",
+                                      "people",
+                                      "items",
+                                      "skills",
+                                      "states",
+                                      "nearby"
+                                    ]
+                                  }
+                                ]
+                              },
+                              "description": "選べる相手。存在のIDか、actor（本人）・people（同席者）・items（手持ちの品）・skills（本人の技能）・states（本人の状態）・nearby（その場の物）。今いる場所は候補に出ない"
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "label",
+                            "from"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "effects": {
+                        "description": "changeの法則を使うと起きる変化。操作のlocate・create・move・learn・update・consumeと、{type:\"state\",targetId,text,minutes?}、{type:\"end\",stateId}で書く。IDの代わりに、本人を$actor、使った場所を$here、選ばせる相手を$枠の名前で書ける",
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": {}
+                        }
                       }
                     },
                     "required": [
@@ -42541,7 +42803,8 @@
                                       "explore",
                                       "oppose",
                                       "seize",
-                                      "demand"
+                                      "demand",
+                                      "change"
                                     ]
                                   },
                                   "condition": {
@@ -42579,6 +42842,74 @@
                                     "minimum": 0,
                                     "exclusiveMinimum": true,
                                     "maximum": 9007199254740991
+                                  },
+                                  "places": {
+                                    "description": "changeの法則を使える場所のID。省くとどこでも使える",
+                                    "minItems": 1,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "format": "uuid",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                    }
+                                  },
+                                  "slots": {
+                                    "description": "changeの法則を使う本人が、相手や行き先を選ぶ枠",
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "name": {
+                                          "type": "string",
+                                          "pattern": "^[a-z][a-zA-Z0-9]*$"
+                                        },
+                                        "label": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "description": "選ぶときに本人へ示す見出し"
+                                        },
+                                        "from": {
+                                          "minItems": 1,
+                                          "type": "array",
+                                          "items": {
+                                            "anyOf": [
+                                              {
+                                                "type": "string",
+                                                "format": "uuid",
+                                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                              },
+                                              {
+                                                "type": "string",
+                                                "enum": [
+                                                  "actor",
+                                                  "people",
+                                                  "items",
+                                                  "skills",
+                                                  "states",
+                                                  "nearby"
+                                                ]
+                                              }
+                                            ]
+                                          },
+                                          "description": "選べる相手。存在のIDか、actor（本人）・people（同席者）・items（手持ちの品）・skills（本人の技能）・states（本人の状態）・nearby（その場の物）。今いる場所は候補に出ない"
+                                        }
+                                      },
+                                      "required": [
+                                        "name",
+                                        "label",
+                                        "from"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "effects": {
+                                    "description": "changeの法則を使うと起きる変化。操作のlocate・create・move・learn・update・consumeと、{type:\"state\",targetId,text,minutes?}、{type:\"end\",stateId}で書く。IDの代わりに、本人を$actor、使った場所を$here、選ばせる相手を$枠の名前で書ける",
+                                    "minItems": 1,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "additionalProperties": {}
+                                    }
                                   }
                                 },
                                 "required": [
@@ -56626,7 +56957,8 @@
                                     "explore",
                                     "oppose",
                                     "seize",
-                                    "demand"
+                                    "demand",
+                                    "change"
                                   ]
                                 }
                               },
@@ -56669,7 +57001,8 @@
                                       "explore",
                                       "oppose",
                                       "seize",
-                                      "demand"
+                                      "demand",
+                                      "change"
                                     ]
                                   },
                                   "lawId": {
@@ -56710,7 +57043,8 @@
                                           "explore",
                                           "oppose",
                                           "seize",
-                                          "demand"
+                                          "demand",
+                                          "change"
                                         ]
                                       },
                                       "condition": {
@@ -56748,6 +57082,74 @@
                                         "minimum": 0,
                                         "exclusiveMinimum": true,
                                         "maximum": 9007199254740991
+                                      },
+                                      "places": {
+                                        "description": "changeの法則を使える場所のID。省くとどこでも使える",
+                                        "minItems": 1,
+                                        "type": "array",
+                                        "items": {
+                                          "type": "string",
+                                          "format": "uuid",
+                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                        }
+                                      },
+                                      "slots": {
+                                        "description": "changeの法則を使う本人が、相手や行き先を選ぶ枠",
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "name": {
+                                              "type": "string",
+                                              "pattern": "^[a-z][a-zA-Z0-9]*$"
+                                            },
+                                            "label": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "description": "選ぶときに本人へ示す見出し"
+                                            },
+                                            "from": {
+                                              "minItems": 1,
+                                              "type": "array",
+                                              "items": {
+                                                "anyOf": [
+                                                  {
+                                                    "type": "string",
+                                                    "format": "uuid",
+                                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                  },
+                                                  {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "actor",
+                                                      "people",
+                                                      "items",
+                                                      "skills",
+                                                      "states",
+                                                      "nearby"
+                                                    ]
+                                                  }
+                                                ]
+                                              },
+                                              "description": "選べる相手。存在のIDか、actor（本人）・people（同席者）・items（手持ちの品）・skills（本人の技能）・states（本人の状態）・nearby（その場の物）。今いる場所は候補に出ない"
+                                            }
+                                          },
+                                          "required": [
+                                            "name",
+                                            "label",
+                                            "from"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      },
+                                      "effects": {
+                                        "description": "changeの法則を使うと起きる変化。操作のlocate・create・move・learn・update・consumeと、{type:\"state\",targetId,text,minutes?}、{type:\"end\",stateId}で書く。IDの代わりに、本人を$actor、使った場所を$here、選ばせる相手を$枠の名前で書ける",
+                                        "minItems": 1,
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "additionalProperties": {}
+                                        }
                                       }
                                     },
                                     "required": [

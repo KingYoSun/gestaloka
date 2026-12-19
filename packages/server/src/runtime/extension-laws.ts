@@ -2,6 +2,7 @@ import type pg from "pg";
 import type { z } from "zod";
 import { ExtensionLaw, WorldLaws, type Operation } from "@gestaloka/contracts";
 import { AccessError } from "../http/access-error.js";
+import type { WorldContext } from "../world/store.js";
 import { checkDelegation } from "./rules.js";
 
 type Db = Pick<pg.Pool, "query">;
@@ -67,6 +68,7 @@ export async function publishLaw(
   worldId: string,
   revision: string,
   change: Publication,
+  context: WorldContext,
 ) {
   const lawId = change.lawId ?? revision;
   const stale = () =>
@@ -110,6 +112,21 @@ export async function publishLaw(
   const reason = await checkDelegation(await getWorldLaws(db, worldId), law);
   if (reason !== null)
     throw new AccessError(409, "LAW_DELEGATION_DENIED", reason);
+
+  // 変化・枠・場所に書かれた相手が、この世界にあることを確かめる（ADR-218）。
+  const ids = new Set(
+    JSON.stringify([law.places, law.slots, law.effects]).match(
+      /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi,
+    ),
+  );
+  for (const found of [await context.nodes(ids), await context.edges(ids)])
+    for (const id of found.keys()) ids.delete(id);
+  if (ids.size)
+    throw new AccessError(
+      409,
+      "LAW_TARGET_NOT_FOUND",
+      `法則に書かれた相手がこの世界に見つかりません（${[...ids].join(", ")}）`,
+    );
 
   // 世界の設定行をロック済みの管理操作で、公開中の定義だけを更新する。
   const values = [

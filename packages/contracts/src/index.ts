@@ -12,9 +12,10 @@ import {
   BlueprintDraft,
   BlueprintPublication,
   PromotionProposal,
+  ExtensionLaw,
 } from "./play.js";
 import { StoryDates, StoryListQuery, StoryReadQuery } from "./stories.js";
-import { ExtensionLaw, WorldLaws } from "./laws.js";
+import { WorldLaws } from "./laws.js";
 import {
   NpcGuidelines,
   NpcMemoryChange,
@@ -98,6 +99,8 @@ export {
   BelongingOp,
   type SeriesPayment,
   LocationOp,
+  ExtensionLaw,
+  lawEffects,
   PlayerReportInput,
   PlayerReportStatus,
   PlayerReportReceipt,

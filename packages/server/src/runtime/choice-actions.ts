@@ -65,6 +65,8 @@ export type ChoiceFacts = {
   nearby: (ChoiceOption & { placeId?: string; count?: number })[];
   needs: (ChoiceOption & { turns: number })[];
   laws: (ChoiceOption & { law: ExtensionLaw; revision?: string })[];
+  // 選んだ法則の枠が、IDで指した存在。
+  named?: ChoiceOption[];
 };
 
 const options = (values: Record<string, string>) =>
@@ -130,6 +132,7 @@ const scope: Record<string, ExtensionLaw["scope"]> = {
   explore: "explore",
   demand: "demand",
   seize: "seize",
+  law: "change",
 };
 
 // 申請に書く文、対象、数量と変更は同じ選択から作る。根拠の選別と審査は通常の申請と共通。
@@ -159,6 +162,7 @@ export function choiceAction(
   const eligible = f.laws.filter(
     ({ law }) =>
       law.scope === scope[template] &&
+      (!law.places || law.places.includes(here?.id ?? "")) &&
       (!law.requireSkill || skills.length) &&
       (!law.requireMaterial || available.length) &&
       (!law.minMinutes ||
@@ -253,6 +257,45 @@ export function choiceAction(
     )
       ? { stealth: true }
       : {};
+  if (template === "law") {
+    if (!eligible.length)
+      throw new AccessError(
+        409,
+        "CHOICE_UNAVAILABLE",
+        "今いる場所で使える、変化を起こす法則はありません。report --laws で使える場所と条件を確認してください。",
+      );
+    if (!law) return;
+    const groups: Record<string, ChoiceOption[]> = {
+      actor: [{ id: actor, label: "自分" }],
+      people: others,
+      items: available,
+      skills,
+      states,
+      nearby,
+    };
+    const slots = (law.slots ?? []).map(({ name, label, from }) => ({
+      name,
+      label,
+      option: pick(
+        name,
+        label,
+        unique(
+          from.flatMap(
+            (x) => groups[x] ?? f.named?.filter(({ id }) => id === x) ?? [],
+          ),
+        ).filter(({ id }) => id !== here?.id),
+      ),
+    }));
+    if (slots.some(({ option }) => !option)) return;
+    return apply({
+      type: "law",
+      text:
+        `「${law.name}」を使う。${law.condition}。` +
+        slots.map((s) => `${s.label}は「${s.option!.label}」。`).join("") +
+        methodText,
+      picks: Object.fromEntries(slots.map((s) => [s.name, s.option!.id])),
+    });
+  }
   if (template === "travel") {
     const place = pick("destination", "移動先", places.slice(1));
     if (!place) return;

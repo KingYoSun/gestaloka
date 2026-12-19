@@ -30,6 +30,7 @@ import {
   NpcTaskCommand,
   NpcTaskWait,
   PlayCommand,
+  type ExtensionLaw,
   PlayerPlayCommand,
   type PlaySelection,
   BookPage,
@@ -14220,6 +14221,182 @@ test("発展で消費した元技能を根拠に既存の能力を0 SPで明文�
     originSkills: [{ id: origin.id, text: origin.text }],
   });
   expect(f.calls).not.toHaveBeenCalled();
+});
+
+test("変化を持つ法則は、道のない場所への移動や相手に残る変化を、書かれたとおりに起こす", async () => {
+  const f = await fixture(2);
+  const [actor, other] = f.actors as [string, string];
+  const publish = async (law: ExtensionLaw) => {
+    const id = randomUUID();
+    await auth.operations.execute(
+      f.admin.id,
+      id,
+      {
+        operation: "creationPolicy.put",
+        worldId: f.world,
+        laws: {
+          scopes: ["change"],
+          maxAdjustment: 0,
+          maxOutput: 2,
+          baseAdjustment: 0,
+        },
+        extension: { law },
+        reason: "変化を持つ法則を公開する",
+      },
+      { players: access.players },
+    );
+    return id;
+  };
+  const gates: [string, string] = [f.place, f.far];
+  const gate: ExtensionLaw = {
+    name: "対の門",
+    scope: "change",
+    condition: "門の中心に立ち、行き先の門を思い浮かべる",
+    outcome: "本人が、選んだ門のある場所へ移る",
+    adjustment: 0,
+    maxOutput: 1,
+    places: gates,
+    slots: [{ name: "to", label: "行き先の門", from: gates }],
+    effects: [
+      {
+        type: "locate",
+        subjectId: "$actor",
+        text: "門を抜けて移る",
+        aboutIds: ["$to"],
+      },
+    ],
+  };
+  await expect(
+    publish({ ...gate, places: [randomUUID()] }),
+  ).rejects.toMatchObject({ code: "LAW_TARGET_NOT_FOUND" });
+  const law = await publish(gate);
+  const judge = mockCraft({ lawCondition: 1, lawOutcome: 1 });
+  const dice = vi.mocked(diceRuntime.rollDice).mockClear();
+  const use = async (to?: string) => {
+    const input = {
+      template: "law",
+      requestId: randomUUID(),
+      picks: { law, ...(to && { to }) },
+      evidence: [],
+    };
+    const panel = await access.botChoices(
+      f.people[0]!.id,
+      f.world,
+      input,
+      actor,
+    );
+    if (!to) return panel.fields.find((field) => field.slot === "to")!.options;
+    expect(panel).toMatchObject({ ready: true, expectedSp: 1 });
+    return access.botCommand(
+      f.people[0]!.id,
+      f.world,
+      { ...input, command: "choose", revision: panel.revision! },
+      actor,
+    );
+  };
+  const here = () => directPlaces(f.store.context(f.graph), actor);
+  expect(await use()).toMatchObject([{ id: f.far, label: "離れた場所" }]);
+  // 一覧にない相手は、選択を通さない申請でもLeanが止める。
+  await expect(
+    f.send(0, {
+      command: "apply",
+      lawId: law,
+      expectedSp: 1,
+      dependencies: [],
+      action: { type: "law", text: "門を使う", picks: { to: other } },
+    }),
+  ).rejects.toMatchObject({ code: "LAW_NOT_APPLICABLE" });
+  // 同じ文の申請でも、使うたびに抽選する。
+  dice.mockReturnValueOnce(18).mockReturnValue(3);
+  expect(await use(f.far)).toMatchObject({
+    spentSp: 1,
+    outcome: { success: false },
+  });
+  expect(await here()).toEqual([f.place]);
+  expect(await use(f.far)).toMatchObject({
+    spentSp: 1,
+    outcome: { success: true },
+  });
+  expect(await here()).toEqual([f.far]);
+  const questions = Object.keys(judge.mock.calls.at(-1)![3]);
+  expect(questions).toEqual(
+    expect.arrayContaining(["lawCondition", "lawOutcome"]),
+  );
+  expect(questions).not.toContain("stateConflict");
+  expect(await use()).toMatchObject([{ id: f.place, label: "広場" }]);
+  await use(f.place);
+  expect(await here()).toEqual([f.place]);
+
+  // 相手に残る変化は本人が受領してから、材料の消費と一緒に確定する。
+  const powder = (
+    await f.apply([
+      {
+        type: "create",
+        holder: actor,
+        label: "光る粉",
+        count: 3,
+        basis: "手持ち",
+      },
+    ])
+  ).changes.nodes[0]!.id;
+  await f.send(1, { command: "contact", targetId: actor });
+  const mark = await publish({
+    name: "光の印",
+    scope: "change",
+    condition: "光る粉を相手の手に塗る",
+    outcome: "相手の手に光の印が残る",
+    adjustment: 0,
+    maxOutput: 2,
+    slots: [
+      { name: "who", label: "印を付ける相手", from: ["people"] },
+      { name: "item", label: "塗る粉", from: ["items"] },
+    ],
+    effects: [
+      {
+        type: "state",
+        targetId: "$who",
+        text: "手に淡い光の印が残っている。",
+        minutes: 60,
+      },
+      { type: "consume", id: "$item", count: 1 },
+    ],
+  });
+  const requestId = randomUUID();
+  const input = {
+    template: "law",
+    requestId,
+    picks: { law: mark, who: other, item: powder },
+    evidence: [],
+  };
+  expect(
+    await access.botCommand(
+      f.people[0]!.id,
+      f.world,
+      await chosen(f, 0, input),
+      actor,
+    ),
+  ).toMatchObject({ state: "receiving" });
+  const stock = async () =>
+    (await f.store.context(f.graph).node(powder)) as { count?: number };
+  expect(await stock()).toMatchObject({ count: 3 });
+  await f.send(1, {
+    command: "receive",
+    applicationId: requestId,
+    accept: true,
+  });
+  expect(await stock()).toMatchObject({ count: 2 });
+  const context = f.store.context(f.graph);
+  const states = await context.relations(other, "status", "out", 0);
+  const left = await Promise.all(
+    states.map(async ({ target, period }) => ({
+      text: (await context.node(target))?.text,
+      until: period.until,
+    })),
+  );
+  expect(left).toContainEqual({
+    text: "手に淡い光の印が残っている。",
+    until: 60 * 60000,
+  });
 });
 
 test("公開法則の委任、成果、改訂を抽選前に検査し、無効化しても確定した申請は再計算しない", async () => {
