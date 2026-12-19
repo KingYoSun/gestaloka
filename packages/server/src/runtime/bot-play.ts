@@ -6313,7 +6313,6 @@ export class BotPlay {
             consumable,
             ranks: judgment?.ranks,
             scoped: judgment?.scoped,
-            supplementOnly: !judgment,
           },
         );
         if (!selected)

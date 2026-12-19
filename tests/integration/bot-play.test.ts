@@ -8846,6 +8846,70 @@ test("出現個体が自身を作用先に選ぶと選び直し、同席者へ�
   ]);
 });
 
+test("記録の多い同席者への出現個体の作用も、状態と関係する品を残して資料を絞り、判定する", async () => {
+  const f = await fixture(1);
+  const player = f.actors[0]!;
+  const wound = "足首をひねって踏ん張りがきかない。";
+  await f.apply([
+    ...Array.from({ length: 12 }, (_, i) => ({
+      type: "learn",
+      person: player,
+      text: `測量術${i}。${"水平と距離を測り、図に起こす。".repeat(60)}`,
+      basis: "修練で習得",
+    })),
+    {
+      type: "create",
+      holder: player,
+      label: "革の盾",
+      count: 1,
+      basis: "手製",
+    },
+  ]);
+  mockCraft();
+  await f.send(0, {
+    command: "apply",
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      targetId: player,
+      text: "足を踏み外す",
+      description: wound,
+    },
+  });
+  const source = randomUUID();
+  const boar = derivedId(`${source}:manual:0`);
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "茂みから猪が現れた。",
+    instantNpcs: ["猪"],
+  });
+  await f.send(0, { command: "end-turn" });
+  const decide = mockCraft().mockClear();
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      text: "猪が突進する。",
+      effect: { targetId: player, state: "突き飛ばされて体勢を崩している。" },
+    }),
+  );
+
+  await access.botPlay.tickNpcs(f.world);
+
+  const [, , state, questions] = decide.mock.calls[0]!;
+  expect(
+    Buffer.byteLength(
+      JSON.stringify(decisionRequest("fixture/decision", state, questions)),
+    ),
+  ).toBeLessThanOrEqual(30 * 1024);
+  expect(JSON.stringify(state)).toContain(wound);
+  expect(JSON.stringify(state)).toContain("革の盾");
+  const status = await f.status(0);
+  expect(status.entries.at(-1)?.payload.entries).toMatchObject([
+    { actorId: boar, result: { outcome: { roll: expect.any(Number) } } },
+  ]);
+});
+
 test("負傷した岩ヤギを追って同じ個体に再接触し、傷を確かめられる", async () => {
   const f = await fixture(1);
   const rule = randomUUID();
