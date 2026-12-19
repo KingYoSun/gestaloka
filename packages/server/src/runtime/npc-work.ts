@@ -5,6 +5,8 @@ import {
   ProductProposal,
   InstantNpcProposal,
   NpcAction,
+  NpcPlan,
+  type NpcPlanStep,
   PlaySearch,
   planOperations,
   ReservationStages,
@@ -454,6 +456,12 @@ export function npcOperations(
                   ),
                   count: z.int().positive().optional(),
                   terms: message.describe(terms),
+                  // 引き受けた後は判断の機会がないので、用意から受け渡しまでを段取りに書かせる（ADR-212）。
+                  ...(kind === "accept" && {
+                    plan: NpcPlan.describe(
+                      "この注文を、相手がいなくなった後に進める手順。品を用意するmakeと、できた品を注文主に差し出すgiveを順に書く。品が手元にあればgiveだけでよい。同席者のいない間は判断の機会がなく、ここに書いた手順だけが進む。",
+                    ),
+                  }),
                 }),
               )
               .min(1),
@@ -467,7 +475,7 @@ export function npcOperations(
               kind,
               orders: placed.map(({ requestRef, ...order }) => ({
                 request: requests.find((r) => r.ref === requestRef)!,
-                ...order,
+                ...(order as typeof order & { plan?: NpcPlanStep[] }),
               })),
             },
           }),
@@ -874,7 +882,7 @@ ${orderStatus(row)}`,
     if (tellable?.length)
       add(
         "tell",
-        "用件の相手に、伝える・尋ねる・答える。相手がこの場にいなくても届き、相手はあとで読んで返事ができる。会うのを待たずに使う。用件の相手でない人物には、その人物を相手にした子の用件をwork.taskで作ると、その用件の手番で届けられる。渡すと決まった品や代金があるときは、tellで予告せず、hand_overに言葉を添えて渡す。",
+        "用件の相手に、伝える・尋ねる・答える。相手がこの場にいなくても届き、相手はあとで読んで返事ができる。会うのを待たずに使う。用件の相手でない人物には、その人物を相手にした子の用件を、伝える手順のplanを添えてwork.taskで作ると届けられる。渡すと決まった品や代金があるときは、tellで予告せず、hand_overに言葉を添えて渡す。",
         z.object({ to: z.enum(tellable), text: message }),
         ({ to, text }) => ({
           action: {
