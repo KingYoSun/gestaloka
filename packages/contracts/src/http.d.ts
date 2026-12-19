@@ -13418,10 +13418,12 @@ export interface paths {
                                             name: string;
                                             /** @description 選ぶときに本人へ示す見出し */
                                             label: string;
-                                            /** @description 選べる相手。存在のIDか、actor（本人）・people（同席者）・items（手持ちの品）・skills（本人の技能）・states（本人の状態）・nearby（その場の物）。今いる場所は候補に出ない */
+                                            /** @description 選べる相手。存在のIDか、actor（本人）・people（同席者）・items（手持ちの品）・skills（本人の技能）・states（本人の状態）・nearby（その場の物）。今いる場所は候補に出ない。前の枠を$枠の名前で1つだけ書くと、その枠で選んだ物と対になる物（同じ人が最初に得た、同じ名前の、別の場所に置かれた物）を選ぶ */
                                             from: (string | ("actor" | "people" | "items" | "skills" | "states" | "nearby"))[];
+                                            /** @description この語を名前に含む相手だけを選べるようにする */
+                                            nameIncludes?: string;
                                         }[];
-                                        /** @description changeの法則を使うと起きる変化。操作のlocate・create・move・learn・update・consumeと、{type:"state",targetId,text,minutes?}、{type:"end",stateId}で書く。IDの代わりに、本人を$actor、使った場所を$here、選ばせる相手を$枠の名前で書ける */
+                                        /** @description changeの法則を使うと起きる変化。操作のlocate・create・move・learn・update・consumeと、{type:"state",targetId,text,minutes?}、{type:"end",stateId}で書く。IDの代わりに、本人を$actor、使った場所を$here、選ばせる相手を$枠の名前、対になる物を選ぶ枠ではその物のある場所を$枠の名前.placeで書ける */
                                         effects?: {
                                             [key: string]: unknown;
                                         }[];
@@ -13570,10 +13572,12 @@ export interface paths {
                                 name: string;
                                 /** @description 選ぶときに本人へ示す見出し */
                                 label: string;
-                                /** @description 選べる相手。存在のIDか、actor（本人）・people（同席者）・items（手持ちの品）・skills（本人の技能）・states（本人の状態）・nearby（その場の物）。今いる場所は候補に出ない */
+                                /** @description 選べる相手。存在のIDか、actor（本人）・people（同席者）・items（手持ちの品）・skills（本人の技能）・states（本人の状態）・nearby（その場の物）。今いる場所は候補に出ない。前の枠を$枠の名前で1つだけ書くと、その枠で選んだ物と対になる物（同じ人が最初に得た、同じ名前の、別の場所に置かれた物）を選ぶ */
                                 from: (string | ("actor" | "people" | "items" | "skills" | "states" | "nearby"))[];
+                                /** @description この語を名前に含む相手だけを選べるようにする */
+                                nameIncludes?: string;
                             }[];
-                            /** @description changeの法則を使うと起きる変化。操作のlocate・create・move・learn・update・consumeと、{type:"state",targetId,text,minutes?}、{type:"end",stateId}で書く。IDの代わりに、本人を$actor、使った場所を$here、選ばせる相手を$枠の名前で書ける */
+                            /** @description changeの法則を使うと起きる変化。操作のlocate・create・move・learn・update・consumeと、{type:"state",targetId,text,minutes?}、{type:"end",stateId}で書く。IDの代わりに、本人を$actor、使った場所を$here、選ばせる相手を$枠の名前、対になる物を選ぶ枠ではその物のある場所を$枠の名前.placeで書ける */
                             effects?: {
                                 [key: string]: unknown;
                             }[];
@@ -13627,10 +13631,12 @@ export interface paths {
                                             name: string;
                                             /** @description 選ぶときに本人へ示す見出し */
                                             label: string;
-                                            /** @description 選べる相手。存在のIDか、actor（本人）・people（同席者）・items（手持ちの品）・skills（本人の技能）・states（本人の状態）・nearby（その場の物）。今いる場所は候補に出ない */
+                                            /** @description 選べる相手。存在のIDか、actor（本人）・people（同席者）・items（手持ちの品）・skills（本人の技能）・states（本人の状態）・nearby（その場の物）。今いる場所は候補に出ない。前の枠を$枠の名前で1つだけ書くと、その枠で選んだ物と対になる物（同じ人が最初に得た、同じ名前の、別の場所に置かれた物）を選ぶ */
                                             from: (string | ("actor" | "people" | "items" | "skills" | "states" | "nearby"))[];
+                                            /** @description この語を名前に含む相手だけを選べるようにする */
+                                            nameIncludes?: string;
                                         }[];
-                                        /** @description changeの法則を使うと起きる変化。操作のlocate・create・move・learn・update・consumeと、{type:"state",targetId,text,minutes?}、{type:"end",stateId}で書く。IDの代わりに、本人を$actor、使った場所を$here、選ばせる相手を$枠の名前で書ける */
+                                        /** @description changeの法則を使うと起きる変化。操作のlocate・create・move・learn・update・consumeと、{type:"state",targetId,text,minutes?}、{type:"end",stateId}で書く。IDの代わりに、本人を$actor、使った場所を$here、選ばせる相手を$枠の名前、対になる物を選ぶ枠ではその物のある場所を$枠の名前.placeで書ける */
                                         effects?: {
                                             [key: string]: unknown;
                                         }[];
@@ -18734,10 +18740,12 @@ export interface paths {
                                         name: string;
                                         /** @description 選ぶときに本人へ示す見出し */
                                         label: string;
-                                        /** @description 選べる相手。存在のIDか、actor（本人）・people（同席者）・items（手持ちの品）・skills（本人の技能）・states（本人の状態）・nearby（その場の物）。今いる場所は候補に出ない */
+                                        /** @description 選べる相手。存在のIDか、actor（本人）・people（同席者）・items（手持ちの品）・skills（本人の技能）・states（本人の状態）・nearby（その場の物）。今いる場所は候補に出ない。前の枠を$枠の名前で1つだけ書くと、その枠で選んだ物と対になる物（同じ人が最初に得た、同じ名前の、別の場所に置かれた物）を選ぶ */
                                         from: (string | ("actor" | "people" | "items" | "skills" | "states" | "nearby"))[];
+                                        /** @description この語を名前に含む相手だけを選べるようにする */
+                                        nameIncludes?: string;
                                     }[];
-                                    /** @description changeの法則を使うと起きる変化。操作のlocate・create・move・learn・update・consumeと、{type:"state",targetId,text,minutes?}、{type:"end",stateId}で書く。IDの代わりに、本人を$actor、使った場所を$here、選ばせる相手を$枠の名前で書ける */
+                                    /** @description changeの法則を使うと起きる変化。操作のlocate・create・move・learn・update・consumeと、{type:"state",targetId,text,minutes?}、{type:"end",stateId}で書く。IDの代わりに、本人を$actor、使った場所を$here、選ばせる相手を$枠の名前、対になる物を選ぶ枠ではその物のある場所を$枠の名前.placeで書ける */
                                     effects?: {
                                         [key: string]: unknown;
                                     }[];

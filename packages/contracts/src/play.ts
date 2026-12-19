@@ -413,6 +413,9 @@ const LawEffect = z.union([
     .describe("状態を終える"),
 ]);
 type LawEffect = z.infer<typeof LawEffect>;
+// 対になる物を選ぶ枠（ADR-219）が、元の物を選ばせる枠の名前。
+export const pairOf = ({ from: [first] }: { from: string[] }) =>
+  first?.startsWith("$") ? first.slice(1) : undefined;
 const LawSlot = z.strictObject({
   name: z
     .string()
@@ -436,12 +439,20 @@ const LawSlot = z.strictObject({
       z.union([
         id,
         z.enum(["actor", "people", "items", "skills", "states", "nearby"]),
+        z.string().regex(/^\$[a-z][a-zA-Z0-9]*$/),
       ]),
     )
     .nonempty()
     .describe(
-      "選べる相手。存在のIDか、actor（本人）・people（同席者）・items（手持ちの品）・skills（本人の技能）・states（本人の状態）・nearby（その場の物）。今いる場所は候補に出ない",
+      "選べる相手。存在のIDか、actor（本人）・people（同席者）・items（手持ちの品）・skills（本人の技能）・states（本人の状態）・nearby（その場の物）。今いる場所は候補に出ない。前の枠を$枠の名前で1つだけ書くと、その枠で選んだ物と対になる物（同じ人が最初に得た、同じ名前の、別の場所に置かれた物）を選ぶ",
     ),
+  nameIncludes: z
+    .string()
+    .trim()
+    .min(1)
+    .max(40)
+    .optional()
+    .describe("この語を名前に含む相手だけを選べるようにする"),
 });
 export const ExtensionLaw = z
   .strictObject({
@@ -476,7 +487,7 @@ export const ExtensionLaw = z
       .nonempty()
       .optional()
       .describe(
-        'changeの法則を使うと起きる変化。操作のlocate・create・move・learn・update・consumeと、{type:"state",targetId,text,minutes?}、{type:"end",stateId}で書く。IDの代わりに、本人を$actor、使った場所を$here、選ばせる相手を$枠の名前で書ける',
+        'changeの法則を使うと起きる変化。操作のlocate・create・move・learn・update・consumeと、{type:"state",targetId,text,minutes?}、{type:"end",stateId}で書く。IDの代わりに、本人を$actor、使った場所を$here、選ばせる相手を$枠の名前、対になる物を選ぶ枠ではその物のある場所を$枠の名前.placeで書ける',
       ),
   })
   .superRefine((law, ctx) => {
@@ -495,7 +506,21 @@ export const ExtensionLaw = z
       fail("maxOutputには変化の数以上を指定してください", ["maxOutput"]);
     if (new Set(slots.map((s) => s.name)).size !== slots.length)
       fail("枠の名前が重複しています", ["slots"]);
-    const names = ["actor", "here", ...slots.map((s) => s.name)];
+    const names = ["actor", "here"];
+    for (const [i, slot] of slots.entries()) {
+      const pairs = slot.from.some((x) => x.startsWith("$"));
+      if (
+        pairs &&
+        (slot.from.length > 1 ||
+          !slots.slice(0, i).some((s) => pairOf(slot) === s.name))
+      )
+        fail("対になる物の枠には、それより前の枠を1つだけ指定してください", [
+          "slots",
+          i,
+          "from",
+        ]);
+      names.push(slot.name, ...(pairs ? [slot.name + ".place"] : []));
+    }
     const { error } = LawEffects.safeParse(
       fillLaw(
         effects,

@@ -1456,6 +1456,36 @@ export class WorldContext {
     });
   }
 
+  // 同じ人が最初に得た同じ呼称の物のうち、場所に置かれている物とその場所（ADR-219）。新しく置いた順。
+  async counterparts(id: string, label: string, limit: number) {
+    // 呼称の一致はTEXT索引で引き、置いた人の持ち物や履歴を走査しない。
+    const first = (item: string, owner: string) =>
+      `CALL (${item}) { MATCH (o:WorldNode)-[h:has]->(${item}) WHERE h.role IS NULL
+         RETURN o.id AS ${owner} ORDER BY h.validFrom,h.validTo LIMIT 1 }`;
+    const result = await this.driver.executeQuery(
+      `MATCH (item:WorldNode {worldId:$world,id:$id}) ${first("item", "owner")}
+       MATCH (n:WorldNode) USING TEXT INDEX n:WorldNode(data)
+       WHERE n.data CONTAINS $label AND n.worldId=$world AND n.kind='existence' AND n.id<>$id
+       MATCH (p:WorldNode)-[r:has]->(n) WHERE r.role IS NULL AND r.validTo IS NULL
+         AND (p.fixedPlace OR EXISTS {
+           MATCH ()-[a:status {role:'about'}]->(p) WHERE a.data CONTAINS '"text":"direct-place"' })
+       ${first("n", "other")}
+       WITH n,p,r WHERE other=owner
+       RETURN n.id AS id,p.id AS placeId ORDER BY r.validFrom DESC,n.id LIMIT $limit`,
+      {
+        world: this.worldId,
+        id,
+        label: '"text":' + JSON.stringify(label),
+        limit: int(limit),
+      },
+      { routing: "READ" },
+    );
+    return result.records.map((r) => ({
+      id: r.get("id") as string,
+      placeId: r.get("placeId") as string,
+    }));
+  }
+
   // 保持者が直接持つ、呼称が同じ系列品のID。申請の可否の確認に使い、依存版には含めない。
   async heldSeriesItem(holder: string, label: string) {
     // 呼称の一致はTEXT索引で引き、保持者の持ち物を走査しない。
