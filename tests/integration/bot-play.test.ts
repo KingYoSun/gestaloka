@@ -49587,7 +49587,8 @@ test("担当NPCの消費はプレイヤーと同じ資料と設問で判定し�
     JSON.stringify((await access.botPlay.history(f.world, peer)).entries),
   ).toContain(reply);
   await giveTurn(f, 1);
-  await f.send(1, { command: "leave" });
+  await f.send(1, { command: "say", text: "ほかに食べられる物はありますか。" });
+  await f.send(1, { command: "end-turn", to: actor });
   // 手番を渡した回復の用件は、1時間後に再開する。
   await isolated.databases.postgres.query(
     "UPDATE npc_task SET next_at=now()-interval '1 minute' WHERE world_id=$1 AND actor_id=$2 AND recovery",
@@ -49598,7 +49599,7 @@ test("担当NPCの消費はプレイヤーと同じ資料と設問で判定し�
     [f.world, actor],
   );
 
-  // 一人の手番でも選び直し、別の手段で欲求を満たす。
+  // 次の手番でも選び直し、別の手段で欲求を満たす。
   const [, reselected] = await act(bite("奥歯で木の実を噛み割る。"), {
     operation: "consume_item",
     args: { item: bread, text: "黒パンを食べる。" },
@@ -49609,9 +49610,9 @@ test("担当NPCの消費はプレイヤーと同じ資料と設問で判定し�
   expect(await ctx().node(nuts)).toMatchObject({ count: 3 });
   expect(await ctx().holding(bread)).toBeUndefined();
 
-  // 再会した相手には、断られた手段と、その後に選んだ手段の両方を踏まえて答えられる。
-  await f.send(1, { command: "contact", targetId: actor });
+  // その後も、断られた手段と、その後に選んだ手段の両方を踏まえて答えられる。
   await act(pass);
+  await giveTurn(f, 1);
   await f.send(1, { command: "say", text: "その後、食事はできましたか。" });
   await f.send(1, { command: "end-turn", to: actor });
   const [reunion] = await act(
