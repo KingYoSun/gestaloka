@@ -162,6 +162,7 @@ export function choices(
               "increase-count",
               "consume",
               "attach",
+              "law",
             ].includes(template)
               ? "試みる方法（対象・数量・効果は変更しない）"
               : "提案する性質・効果や行動の内容",

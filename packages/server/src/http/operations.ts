@@ -1119,7 +1119,8 @@ export class Operations {
       }
       case "creationPolicy.read":
       case "creationPolicy.put": {
-        await this.#access(context).botPlay.construction.get(input.worldId);
+        const { botPlay } = this.#access(context);
+        await botPlay.construction.get(input.worldId);
         if (input.operation === "creationPolicy.put") {
           await db.query(
             `INSERT INTO creation_policy(world_id,criteria,version,admin,shown,fumble_criteria,skill_criteria,explore_criteria,dice,laws)
@@ -1177,6 +1178,9 @@ export class Operations {
                   input.worldId,
                   requestId,
                   input.extension,
+                  botPlay.store.context(
+                    (await botPlay.world(input.worldId)).id,
+                  ),
                 ),
               }),
         };

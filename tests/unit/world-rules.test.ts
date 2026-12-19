@@ -22,6 +22,7 @@ test("世界の上限、1案の全成果、最初の成立までの所要時間�
       scope: "generate",
       minutes: 60,
       outputs: [[1, 1], [2]],
+      picks: [],
       ...extra,
     });
   expect(await use()).toBeNull();
@@ -30,6 +31,25 @@ test("世界の上限、1案の全成果、最初の成立までの所要時間�
   expect(await use({ scope: "learn" })).toBe("scope");
   expect(await use({ law: { ...law, adjustment: -2 } })).toBe("authority");
   expect(await use({ world: { ...world, maxOutput: 1 } })).toBe("authority");
+  const slots = [
+    { name: "to", options: ["a", "b"] },
+    { name: "who", options: null },
+  ];
+  const pick = (...picks: string[][]) => use({ law: { ...law, slots }, picks });
+  expect(await pick(["to", "b"], ["who", "c"])).toBeNull();
+  for (const picks of [
+    [["to", "b"]],
+    [
+      ["to", "c"],
+      ["who", "c"],
+    ],
+    [
+      ["to", "a"],
+      ["who", "c"],
+      ["extra", "a"],
+    ],
+  ])
+    expect(await pick(...picks)).toBe("picks");
 });
 
 test("出目と消費時点で変更を選び、取り置き分を守る", async () => {
