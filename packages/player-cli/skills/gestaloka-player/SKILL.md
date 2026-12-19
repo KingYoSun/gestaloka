@@ -33,7 +33,7 @@ CLIが出力する期限や記録の時刻は、実行環境の現地時刻で�
 
 `status`で本人の人物IDと現在の手番を確かめる。本人からプレイを始める場合、セッションがなければ`start`する。自分の手番では`search --kind self`・`surroundings`・`history`・`subject --target <ID>`から必要な素材を個別に選ぶ。用途別の引数を使い、生のグラフクエリを組み立てない。`self`の`material.belongings`で、本人が手に持つ物（`items`）、利用できる保管先とその中身（`storages`）、技能（`skills`）を読める。個数のある物品には`count`が付く。`surroundings`の`subjects[].held`で、同じ場所にいる相手が手にしている物の名前とIDを読める。保管先の中身と技能は含まない。`subject`で調べられるのは、本人、同じ場所にいる相手や物、持ち物、見たことのある対象、いまいる場所の記録が参照している対象。離れた場所や人物を調べるには、いまいる場所の記録を開く。目的の場所や人物が`about`にあれば、そのIDを`search --kind subject --target <ID>`に指定する。未記録・未観測を不存在と解釈しない。
 
-既知の情報は `search` で読む。対象を調べるときは `play --template observe` で対象と確かめたい点を選ぶ。周囲の出現は `observe --kind surroundings`、隠れている人物の捜索は `observe --kind seek` を使う。
+既知の情報は `search` で読む。対象を調べるときは `play --template observe` で対象と確かめたい点を選ぶ。周囲の出現は `observe --kind surroundings` か、今いる場所を対象にした `play --template observe`、隠れている人物の捜索は `observe --kind seek` を使う。
 
 行き先は `search --kind surroundings` の `material.routes` を読む。気になる場所を `search --kind subject --target <ID>` で調べ、行き来できる場所へは `play --template travel`、新しい場所を探すときは `play --template explore` を使う。
 

@@ -396,6 +396,10 @@ export type DrawnAppearance = {
   changes: Change;
 };
 
+// 対象を選ぶ観察は、観察の結果を先に確定する。出現は別の要求のIDで確定する。
+export const observedAppearance = (requestId: string) =>
+  derivedId(requestId + ":observed");
+
 export async function observationAppearances(
   store: WorldStore,
   ctx: WorldContext,

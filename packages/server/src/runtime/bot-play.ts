@@ -268,6 +268,7 @@ import {
   instantProfile,
   instantTrades,
   observationAppearances,
+  observedAppearance,
   type DrawnAppearance,
 } from "./search-appearances.js";
 import { PlayerTools, type PromotionProfile } from "./player-tools.js";
@@ -5826,6 +5827,86 @@ export class BotPlay {
     if (!row?.world_id)
       reject("WORLD_NOT_FOUND", "確定した世界が見つかりません");
     return { id: row.world_id, at: worldNow(row, this.now().getTime()) };
+  }
+  // 観察した対象に結ばれた個体の出現を確定し、会話に加える。commit は出現を確定する要求のID。
+  async #observeAppearances(
+    db: Db,
+    session: Session,
+    w: { id: string; at: number },
+    actor: string,
+    requestId: string,
+    commit: string,
+    context: WorldContext,
+    material: unknown,
+    save: (id: string, drawn: DrawnAppearance | null) => void,
+  ) {
+    const world = session.world_id;
+    const d = session.data;
+    const members = d.members.filter((m) => !m.instant).map((m) => m.actorId);
+    // 出現数には同席中のプレイヤー数を使う。
+    const { multiplier, players } = (
+      await db.query<{ multiplier: number; players: number }>(
+        `SELECT instant_npc_multiplier AS multiplier,
+          (SELECT count(*)::int FROM unnest($2::uuid[]) a(id) WHERE NOT EXISTS
+            (SELECT 1 FROM bot_npc n WHERE n.world_id=$1 AND n.actor_id=a.id)) AS players
+          FROM world_construction WHERE id=$1`,
+        [world, members],
+      )
+    ).rows[0]!;
+    // 出現の抽選の結果は、申請の計画とは別の行に保存する。申請の行は判定の精算に使う。
+    const drawId = derivedId(requestId + ":observation-appearance");
+    const drawing = (
+      await db.query<{
+        plan: { format?: number; drawn: DrawnAppearance | null } | null;
+      }>("SELECT plan FROM bot_plan WHERE id=$1", [drawId])
+    ).rows[0]?.plan;
+    const appearance = await observationAppearances(
+      this.store,
+      context,
+      actor,
+      members,
+      commit,
+      w.at,
+      material,
+      d.members.flatMap((m) =>
+        m.instant ? [{ ...m.instant, id: m.actorId }] : [],
+      ),
+      () => this.#places(context, actor, db),
+      multiplier,
+      players,
+      {
+        drawn: drawing?.format === planFormat ? drawing.drawn : undefined,
+        save: async (drawn) => save(drawId, drawn),
+      },
+      (places) => this.#commissionSpawns(db, world, context, places),
+    );
+    await db.query("DELETE FROM bot_plan WHERE id=$1", [drawId]);
+    if (!appearance) return;
+    const { appearances, ...description } = appearance;
+    const npcs = appearances.filter((a) => a.kind === "instant-npc");
+    await this.#addInstants(
+      db,
+      session,
+      npcs,
+      derivedId(commit + ":appearance"),
+      actor,
+    );
+    const visible = {
+      sourceRequestId: requestId,
+      appearances,
+      instantNpcs: npcs.map((a) => a.species),
+    };
+    await this.#record(db, session, {
+      entries: [
+        {
+          actorId: actor,
+          requestId,
+          input: `観察による出現：${description.appearanceText ?? appearanceAnnouncement(appearances)}`,
+          result: visible,
+        },
+      ],
+    });
+    return { ...visible, ...description };
   }
   async #addInstants(
     db: Db,
@@ -26171,9 +26252,14 @@ export class BotPlay {
     await this.#requireLivingActor(this.store.context(w.id), actor);
     let prepared: Session | undefined;
     const basis = "dependencies" in input ? input.dependencies : [];
-    // 検索による出現の抽選の結果。取引が失敗したら保存し、再送で引き直さない。
+    // 観察による出現の抽選の結果。取引が失敗したら保存し、再送で引き直さない。
     let drawnObservation:
       { id: string; drawn: DrawnAppearance | null } | undefined;
+    // 検索の取引は接続を1本しか使わない。結果は、取引が失敗したときに保存する。
+    const saveDrawn = (id: string, drawn: DrawnAppearance | null) => {
+      // 確定の組み立てが書き足す前の結果を残す。
+      drawnObservation = { id, drawn: structuredClone(drawn) };
+    };
     // 計画があれば決め直さず、その計画で確定と後処理をやり直す（ADR-114）。
     const {
       rows: [savedPlan],
@@ -27740,95 +27826,24 @@ export class BotPlay {
                 (await this.#search(world, actor, input.query, [], db));
               result = queried.visible;
               if (input.command === "observe") {
-                const members = d.members
-                  .filter((m) => !m.instant)
-                  .map((m) => m.actorId);
-                // 出現数には同席中のプレイヤー数を使う。
-                const { multiplier, players } = (
-                  await db.query<{ multiplier: number; players: number }>(
-                    `SELECT instant_npc_multiplier AS multiplier,
-                    (SELECT count(*)::int FROM unnest($2::uuid[]) a(id) WHERE NOT EXISTS
-                      (SELECT 1 FROM bot_npc n WHERE n.world_id=$1 AND n.actor_id=a.id)) AS players
-                  FROM world_construction WHERE id=$1`,
-                    [world, members],
-                  )
-                ).rows[0]!;
-                // 出現の抽選の結果は、申請の計画とは別の行に保存する。申請の行は判定の精算に使う。
-                const drawId = derivedId(
-                  input.requestId + ":observation-appearance",
-                );
-                const drawing = (
-                  await db.query<{
-                    plan: {
-                      format?: number;
-                      drawn: DrawnAppearance | null;
-                    } | null;
-                  }>("SELECT plan FROM bot_plan WHERE id=$1", [drawId])
-                ).rows[0]?.plan;
-                const appearance = await observationAppearances(
-                  this.store,
-                  queried.context,
+                const appeared = await this.#observeAppearances(
+                  db,
+                  session,
+                  w,
                   actor,
-                  members,
                   input.requestId,
-                  w.at,
+                  input.requestId,
+                  queried.context,
                   queried.visible.material,
-                  d.members.flatMap((m) =>
-                    m.instant ? [{ ...m.instant, id: m.actorId }] : [],
-                  ),
-                  () => this.#places(queried.context, actor, db),
-                  multiplier,
-                  players,
-                  {
-                    drawn:
-                      drawing?.format === planFormat
-                        ? drawing.drawn
-                        : undefined,
-                    // 検索の取引は接続を1本しか使わない。結果は、取引が失敗したときに保存する。
-                    save: async (drawn) => {
-                      // 確定の組み立てが書き足す前の結果を残す。
-                      drawnObservation = {
-                        id: drawId,
-                        drawn: structuredClone(drawn),
-                      };
-                    },
-                  },
-                  (places) =>
-                    this.#commissionSpawns(db, world, queried.context, places),
+                  saveDrawn,
                 );
-                await db.query("DELETE FROM bot_plan WHERE id=$1", [drawId]);
-                if (appearance) {
-                  const { appearances, ...description } = appearance;
-                  // 出現の確定で依存版が進む。本人が次の操作に使えるよう、確定後の素材と版を返す。
-                  result = (
-                    await this.#search(world, actor, input.query, [], db)
-                  ).visible;
-                  await this.#addInstants(
-                    db,
-                    session,
-                    appearances.filter((a) => a.kind === "instant-npc"),
-                    derivedId(input.requestId + ":appearance"),
-                    actor,
-                  );
-                  const visible = {
-                    sourceRequestId: input.requestId,
-                    appearances,
-                    instantNpcs: appearances
-                      .filter((a) => a.kind === "instant-npc")
-                      .map((a) => a.species),
+                // 出現の確定で依存版が進む。本人が次の操作に使えるよう、確定後の素材と版を返す。
+                if (appeared)
+                  result = {
+                    ...(await this.#search(world, actor, input.query, [], db))
+                      .visible,
+                    ...appeared,
                   };
-                  result = { ...result, ...visible, ...description };
-                  await this.#record(db, session, {
-                    entries: [
-                      {
-                        actorId: actor,
-                        requestId: input.requestId,
-                        input: `観察による出現：${description.appearanceText ?? appearanceAnnouncement(appearances)}`,
-                        result: visible,
-                      },
-                    ],
-                  });
-                }
               }
               if (choice?.inspect) {
                 await this.#savePendingReport(db, world, actor, {
@@ -28949,6 +28964,21 @@ export class BotPlay {
                   }
                   d.entries.push(entry);
                 }
+                // 対象を選ぶ観察でも、周囲の観察と同じく相手が現れる。判定の成否は問わない（ADR-193）。
+                if (input.command === "update" && input.observe) {
+                  const appeared = await this.#observeAppearances(
+                    db,
+                    session,
+                    w,
+                    actor,
+                    input.requestId,
+                    observedAppearance(input.requestId),
+                    this.store.context(w.id),
+                    { id: input.observe.targetId },
+                    saveDrawn,
+                  );
+                  if (appeared) result = { ...result, ...appeared };
+                }
                 await this.#applyInstantReduction(
                   db,
                   session,
@@ -29175,6 +29205,11 @@ export class BotPlay {
             observationMessage(
               result.observation as { id: string; text: string },
             ),
+          input.command === "update" &&
+            input.observe &&
+            result.appearances &&
+            (result.appearanceText ??
+              appearanceAnnouncement(result.appearances as Appearance[])),
         ]
           .filter(Boolean)
           .join("\n"),
