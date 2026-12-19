@@ -308,7 +308,7 @@ test("出現個体に状態を残す働きかけは、受領や予約を伴わ�
   });
 });
 
-test("加工と技能の製作では完成する個数を選べ、選ばなければ1個になる", () => {
+test("加工・技能・採取・取り分けでは得る個数を選べ、選ばなければ1個になる", () => {
   const made = (picks: Record<string, string>, extra?: Partial<ChoiceFacts>) =>
     selected("craft", { product: "part", plan: "now", ...picks }, extra);
   const plan = (count: number) => ({
@@ -323,6 +323,19 @@ test("加工と技能の製作では完成する個数を選べ、選ばなけ�
   });
   expect(made({ method: "process" })).toMatchObject(plan(1));
   expect(made({ method: "process", count: "4" })).toMatchObject(plan(4));
+  for (const picks of [{ method: "gather", plan: "now" }, { method: "supply" }])
+    expect(
+      selected("craft", { product: facts.items[1]!.id, count: "4", ...picks }),
+    ).toMatchObject({
+      action: {
+        plans: [
+          {
+            text: expect.stringContaining("を4個取り分ける"),
+            operation: { type: "create", count: 4 },
+          },
+        ],
+      },
+    });
   expect(
     made({
       method: "process",

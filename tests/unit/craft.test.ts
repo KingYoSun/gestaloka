@@ -756,6 +756,35 @@ test("取り分けでも、場所の改訂が不一致か未照合なら成立�
   expect(await judge(0.5)).toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
 });
 
+test("現在地から2個以上得るときだけ、一人で持ち帰れる個数かを確かめる", async () => {
+  const judge = async (count: number, excess = 0) => {
+    const m = model({ supplyLimit: 0, excess });
+    const result = await judgeCraft(m, "request", defaultDice, {
+      ...input,
+      fromPlace: "place",
+      product: { ...input.product, count },
+    });
+    return { result, asked: "excess" in m.decide.mock.calls[0]![3] };
+  };
+  expect(await judge(1, 1)).toMatchObject({
+    result: { apply: true },
+    asked: false,
+  });
+  expect(await judge(16)).toMatchObject({
+    result: { apply: true },
+    asked: true,
+  });
+  expect(await judge(5000, 1)).toMatchObject({
+    result: {
+      reason: "ITEM_POLICY_REJECTED",
+      message: expect.stringContaining("持ち帰れる数"),
+    },
+  });
+  expect((await judge(5000, 0.5)).result).toMatchObject({
+    reason: "JUDGMENT_UNAVAILABLE",
+  });
+});
+
 test("取り分けの現物を重ねて消費せず、曖昧な候補と個数の不一致を区別する", async () => {
   const other = { ...item, id: "other" };
   const judge = (candidates: (typeof item)[], consume: (typeof item)[] = []) =>

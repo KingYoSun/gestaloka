@@ -1357,14 +1357,14 @@ export function choiceAction(
     ? { waitMinutes: undefined }
     : schedule("item", label, parts);
   if (!timing) return;
-  // 段取りの成果と、取り分け・購入で得る品は1個のまま。
+  // 段取りの成果と、購入で得る品は1個のまま。
   const count =
-    gather || buy || "growth" in timing
+    buy || "growth" in timing
       ? 1
       : quantity(
           law?.maxOutput ?? Number.MAX_SAFE_INTEGER,
           "count",
-          "完成する個数（選ばなければ1個）",
+          `${gather ? "得る" : "完成する"}個数（選ばなければ1個）`,
           1,
         );
   if (!count) return;

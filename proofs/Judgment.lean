@@ -203,7 +203,7 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
   let pos := yes a
   if pos "personEffect" then return { issue := some "personEffect" }
   let conflicts := ["storageConflict", "productConflict", "revisionConflict", "forbidden",
-    "overclaim", "materialConflict", "skillConflict", "aidConflict"]
+    "overclaim", "materialConflict", "skillConflict", "aidConflict", "excess"]
   for k in conflicts do
     if questions.contains k && pos k then return { issue := some k }
   for k in questions do

@@ -159,6 +159,7 @@ const craftScores = {
   fumbleFits: 1,
   skillConflict: 0,
   aidConflict: 0,
+  excess: 0,
   personEffect: 0,
 };
 function mockCraft(scores: Record<string, number> = {}) {
@@ -56106,7 +56107,12 @@ test("選択式の採取は、取り分けるだけならSP残量0でも0 SPで�
     [f.world],
   );
   const dice = vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
-  const take = async (method: string, scores: Record<string, number>) => {
+  const take = async (
+    method: string,
+    scores: Record<string, number>,
+    extra: Record<string, string> = {},
+  ) => {
+    const picks = { ...(method === "gather" && { plan: "now" }), ...extra };
     const decide = mockCraft(scores).mockClear();
     const req = {
       template: "craft",
@@ -56114,7 +56120,6 @@ test("選択式の採取は、取り分けるだけならSP残量0でも0 SPで�
       picks: { product: water, method, material: bottle, quantity: "1" },
       evidence: [],
     };
-    const picks = method === "gather" ? { plan: "now" } : {};
     const body = { ...req, picks: { ...req.picks, ...picks } };
     const { revision } = await access.botChoices(user, f.world, body);
     const sent = await access.botCommand(user, f.world, {
@@ -56149,6 +56154,23 @@ test("選択式の採取は、取り分けるだけならSP残量0でも0 SPで�
   }
   expect(dice).toHaveBeenCalledTimes(1);
   expect(await f.store.context(f.graph).holding(bottle)).toBeUndefined();
+  // 個数も選べる。一人で持ち帰れない個数は、抽選せずに断る。
+  const many = await item("木の実", 1);
+  const basket = await item("小さな紙袋", 1);
+  const pick = (excess: number) =>
+    take(
+      "supply",
+      { supplyLimit: 0, excess },
+      { product: many, material: basket, count: "4" },
+    );
+  expect((await pick(1)).sent).toMatchObject({
+    spentSp: 0,
+    outcome: { success: false, message: expect.stringContaining("持ち帰れる") },
+  });
+  expect((await pick(0)).sent).toMatchObject({
+    spentSp: 0,
+    items: [{ label: "木の実", count: 4 }],
+  });
 });
 
 test("選択式の採取で一緒に使い切る品を選ぶと、工程の照会に現在地と品が渡り、成立時に品が減る", async () => {
