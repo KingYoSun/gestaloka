@@ -16863,9 +16863,9 @@ test("同じ手番で失敗した申請の出し直しは、判断モデルが�
     roll: 18,
   });
   expect(
-    JSON.parse(String(decisions.mock.lastCall![1]!.body)).state.failed.map(
-      ({ text }: { text: string }) => text,
-    ),
+    Object.values<{ text: string }>(
+      JSON.parse(String(decisions.mock.lastCall![1]!.body)).state.failed,
+    ).map(({ text }) => text),
   ).toEqual(["別の作成", "通らない作成"]);
   status = 500;
   expect(await attempt("さらに別の作成")).not.toHaveProperty("repeated");
