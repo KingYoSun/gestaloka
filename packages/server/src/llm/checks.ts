@@ -523,8 +523,10 @@ export async function askFixed(
   const plan = player?.template
     ? eligibility(player, { state, questions }, workCheck)
     : undefined;
+  // 変化を持つ法則に添えた案は試みる方法なので、成果として読む別の照会に分けない。
   const law =
     player?.proposal &&
+    player.template !== "law" &&
     questions.lawCondition &&
     (state as { law?: { name: string; condition: string; outcome: string } })
       .law;
