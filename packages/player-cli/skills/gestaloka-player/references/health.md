@@ -32,7 +32,7 @@
 
 `search --kind self` で本人の状態の関係IDを取得します。相手の手当てなら、同じ場所で `search --kind subject --target <相手のID>` を使います。
 
-手当ては `gestaloka play --template treat` で状態を選びます。相手の承認が必要なら、相手が申請を受け入れると確定します。手当て前の状態に期限があれば、手当て後の期限はその残り時間の半分までです。新しい状態を付けずに終えるには `gestaloka play --template end` を使います。結果は `stateChanges` で確認します。
+手当ては `gestaloka play --template treat` で状態を選びます。相手の手当てでは、先に `--pick target=<相手のID>` を指定します。抽選に成功し、相手が申請を受け入れると確定します。手当て前の状態に期限があれば、手当て後の期限はその残り時間の半分までです。新しい状態を付けずに終えるには `gestaloka play --template end` を使います。結果は `stateChanges` で確認します。
 
 相手に対抗するときは `gestaloka play --template oppose` で対象と作用を選びます。新しい出目を保存すると1 SPです。
 

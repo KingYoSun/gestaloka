@@ -6,6 +6,7 @@ import {
 } from "../runtime/choice-actions.js";
 import type { EvidenceSource } from "../runtime/evidence.js";
 import { deadlineText } from "../runtime/state-lifetime.js";
+import type { EndingState } from "../runtime/status-changes.js";
 import type { Review } from "./review-packets.js";
 import type { Selection } from "./selection.js";
 
@@ -288,26 +289,24 @@ function learning(scope: Selection, state: Row): Review | undefined {
 }
 
 // 終了は新しい効果の取得と分ける。付与時の出来事や解除文は履行の証拠にしない。
-function ending(scope: Selection, state: Row): Review {
-  if (!scope.ending?.length)
-    insufficient("終了する状態の現在の記録がありません");
+function ending(actor: string, current: EndingState[], state: Row): Review {
   return {
     state: {
       premise: state.premise,
       criteria: state.criteria,
-      actor: scope.actor,
-      owner: scope.actor,
-      origin: scope.ending.every((t) => t.creator === "self")
+      actor,
+      owner: actor,
+      origin: current.every((t) => t.creator === "self")
         ? "本人の自己付与"
         : "各状態のcreatorを参照",
-      records: scope.ending,
+      records: current,
       request:
         "本人が指定した状態を今手放す。新しい利益や行為の達成は得ず、既に払った代価も戻らない。",
     },
     questions: {
       waive: question(
         "全対象を自分の意思だけで中止できるか。自分で続けている構え、作業、集中や自分が受ける一時的な恩恵の放棄なら可。解除した後も代価は戻らない。解除文は履行の証拠ではない。" +
-          (scope.ending.some((t) => t.until !== undefined)
+          (current.some((t) => t.until !== undefined)
             ? "期限は自然に終わる時刻で、それまで続ける義務ではない。"
             : ""),
         "全てが任意の中止または自分の恩恵の放棄。禁止・制約の迂回がない",
@@ -481,14 +480,18 @@ export function eligibility(
   const state = read.state as Row;
   const qs = read.questions;
   const food = scope.template === "consume" && qs.valid && state.needs;
-  const end = scope.template === "end" && qs.stateConflict;
+  const end = qs.stateConflict && scope.ending;
   const learn =
     scope.template === "learn" && qs.skillConflict && state.learning;
   const consumptionTest = food ? consumption(scope, state) : undefined;
   const test =
     workCheck ??
     consumptionTest?.review ??
-    (end ? ending(scope, state) : learn ? learning(scope, state) : undefined);
+    (end
+      ? ending(scope.actor, end, state)
+      : learn
+        ? learning(scope, state)
+        : undefined);
   if (food && test && qs.strict) {
     const place = (state.item as Row).place;
     if (!place)
@@ -598,8 +601,8 @@ export function eligibility(
         scope.lasts = yes(decision.lasts);
         return { valid: 1, ...(qs.strict && { strict: 1 }) };
       }
-      if (end && test && scope.ending) {
-        const current = scope.ending;
+      if (end && test) {
+        const current = end;
         // 自分の意思だけでやめられる状態は、成否を争わない。それ以外は抽選に進む。
         scope.waived =
           yes(decision.waive) &&
