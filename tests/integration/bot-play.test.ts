@@ -17791,29 +17791,33 @@ test("登録した保管先と誰も登録していない場所には、その�
     [f.actors[0]!, "改めた名前"],
   ] as const)
     expect(await f.store.context(f.graph).node(id)).toMatchObject({ text });
-  decide.mockResolvedValueOnce({ ...craftScores, recorded: 0 });
-  const mixed = await update({
-    changes: {
-      nodes: [],
-      revisions: [{ id: state, kind: "script", text: "背が少し縮んだ" }],
-      edges: [],
-      endEdges: [],
-    },
-  });
-  expect(mixed.outcome).toMatchObject({
-    success: true,
-    setting: { successThrough: 10 },
-  });
-  expect(await f.store.context(f.graph).node(state)).toMatchObject({
-    text: "背が少し縮んだ",
-  });
+  // 転記でも、矛盾がないと確かめきれなければ抽選に進む。
+  for (const [scores, text] of [
+    [{ recorded: 0 }, "背が少し縮んだ"],
+    [{ recorded: 1, stateConflict: 0.79 }, "背が少し伸びた"],
+  ] as const) {
+    decide.mockResolvedValueOnce({ ...craftScores, ...scores });
+    const mixed = await update({
+      changes: {
+        nodes: [],
+        revisions: [{ id: state, kind: "script", text }],
+        edges: [],
+        endEdges: [],
+      },
+    });
+    expect(mixed.outcome).toMatchObject({
+      success: true,
+      setting: { successThrough: 10 },
+    });
+    expect(await f.store.context(f.graph).node(state)).toMatchObject({ text });
+  }
   await update({
     changes: { nodes: [], revisions: [], edges: [], endEdges: [content] },
   });
   expect(
     (await f.store.context(f.graph).edge(content))?.period.until,
   ).toBeDefined();
-  expect(decide).toHaveBeenCalledTimes(3);
+  expect(decide).toHaveBeenCalledTimes(4);
   // 申請者が持たない物品への申請でも、その物品の成立時と現在の保持の経緯が判定に届く。
   await f.apply([
     { type: "create", label: "杭", holder: f.actors[0], basis: "削り出した" },
@@ -17854,7 +17858,7 @@ test("登録した保管先と誰も登録していない場所には、その�
   expect(
     facts.find((fact) => fact.node.id === square)?.belongings?.items,
   ).toContainEqual(expect.objectContaining({ id: stake, basis: "検証" }));
-  expect(decide).toHaveBeenCalledTimes(4);
+  expect(decide).toHaveBeenCalledTimes(5);
   await move(stake, square, f.actors[0]!);
   await f.apply([{ type: "consume", id: stake }]);
   // 誰も登録していない場所を保管先にする申請は、新しく得る申請としてダイスで判定する。
@@ -56309,6 +56313,7 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
   glow.period.until = until;
   const buff = add(actor, actor, "体が軽くなっている。");
   Object.assign(buff, { turns: 3 }).period.until = until;
+  const hum = add(actor, actor, "鼻歌を歌っている。");
   await commit(changes);
   const before = await access.botPlay.dailySp(f.world, actor);
   const decide = mockCraft();
@@ -56321,7 +56326,7 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
       evidence: [],
     });
   const ok = { ...craftScores, waive: 1, blocked: 0 };
-  decide.mockResolvedValue({ ...ok, waive: 0.5 });
+  decide.mockResolvedValue({ ...ok, waive: 0.2 });
   await expect(
     access.botCommand(user, f.world, await request()),
   ).rejects.toMatchObject({
@@ -56332,30 +56337,49 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
   await expect(
     access.botCommand(user, f.world, await request()),
   ).rejects.toMatchObject({ code: "ACTION_RESTRICTED" });
-  // 任意放棄に肯定があっても、他者の拘束を混ぜて一括解除できない。
-  decide.mockResolvedValue(ok);
-  await expect(
-    access.botCommand(user, f.world, await request(true)),
-  ).rejects.toMatchObject({
-    code: "JUDGMENT_UNAVAILABLE",
-    message: expect.stringContaining("本人の実演や観測"),
-  });
-  expect(
-    decide.mock.calls.findLast(([, , , qs]) => qs.waive)?.[2],
-  ).toMatchObject({
-    records: [
-      { id: posture.id, creator: "self" },
-      { id: restraint.id, creator: "other", release: restraint.release },
-    ],
-  });
-  for (const edge of [posture, restraint])
-    expect((await ctx().edge(edge.id))!.period.until).toBeUndefined();
-  // 期限のほかに手番数でも続く状態は、本人が付けたものでも任意の終了にしない。
-  await expect(
-    access.botCommand(user, f.world, await request(false, buff.id)),
-  ).rejects.toMatchObject({ code: "JUDGMENT_UNAVAILABLE" });
   expect(dice).not.toHaveBeenCalled();
   expect(await access.botPlay.dailySp(f.world, actor)).toEqual(before);
+  // はっきり否定されない終了は抽選に進む。他者の拘束を混ぜた終了と、期限のほかに
+  // 手番数でも続く状態は、任意放棄に肯定があっても抽選なしでは終えない。
+  dice.mockReturnValue(18);
+  for (const [scores, both, state] of [
+    [{ waive: 0.21, stateConflict: 0.79 }, false, hum.id],
+    [{}, true, posture.id],
+    [{}, false, buff.id],
+  ] as const) {
+    decide.mockResolvedValue({ ...ok, ...scores });
+    expect(
+      await access.botCommand(user, f.world, await request(both, state)),
+    ).toMatchObject({ spentSp: 1, outcome: { success: false, roll: 18 } });
+  }
+  // 矛盾がはっきりしていれば、任意にやめられるか曖昧でも抽選の前に断る。
+  decide.mockResolvedValue({ ...ok, waive: 0.5, stateConflict: 0.8 });
+  expect(
+    await access.botCommand(user, f.world, await request(false, glow.id)),
+  ).toMatchObject({
+    spentSp: 0,
+    outcome: { success: false, reason: "STATE_DESCRIPTION_REQUIRED" },
+  });
+  expect(dice).toHaveBeenCalledTimes(3);
+  decide.mockResolvedValue(ok);
+  expect(
+    decide.mock.calls.map(([, , state, qs]) => qs.waive && state),
+  ).toContainEqual(
+    expect.objectContaining({
+      records: [
+        expect.objectContaining({ id: posture.id, creator: "self" }),
+        expect.objectContaining({
+          id: restraint.id,
+          creator: "other",
+          release: restraint.release,
+        }),
+      ],
+    }),
+  );
+  for (const edge of [posture, restraint])
+    expect((await ctx().edge(edge.id))!.period.until).toBeUndefined();
+  const spent = await access.botPlay.dailySp(f.world, actor);
+  dice.mockClear();
   decide.mockClear();
   const cmd = await request();
   expect(decide).not.toHaveBeenCalled();
@@ -56369,7 +56393,7 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
   expect(decide.mock.calls.filter(([, , , qs]) => qs.waive)).toHaveLength(1);
   expect(decide.mock.calls.filter(([, , , qs]) => qs.blocked)).toHaveLength(1);
   expect(dice).not.toHaveBeenCalled();
-  expect(await access.botPlay.dailySp(f.world, actor)).toEqual(before);
+  expect(await access.botPlay.dailySp(f.world, actor)).toEqual(spent);
   expect((await ctx().edge(posture.id))!.period.until).toBeDefined();
   expect((await ctx().edge(restraint.id))!.period.until).toBeUndefined();
   // 期限だけがある状態は、期限を待たずにやめられる。
@@ -56484,7 +56508,7 @@ test("自分で書いた状態では、選んだ技能の記録と本文の期�
   const skill = (
     await f.apply([{ type: "learn", person: actor, text, basis: "練習" }])
   ).changes.edges.find((e) => e.role === "skill")!.target;
-  const decide = mockCraft({ waive: 1, blocked: 0 });
+  const decide = mockCraft({ waive: 1, blocked: 0, stateConflict: 0.79 });
   const send = async (template: string, picks: Record<string, string>) => {
     decide.mockClear();
     const request = await chosen(f, 0, {
@@ -56496,8 +56520,12 @@ test("自分で書いた状態では、選んだ技能の記録と本文の期�
     expect(
       await access.botCommand(f.people[0]!.id, f.world, request),
     ).toMatchObject({ outcome: { success: true } });
-    const asked = decide.mock.calls.find(([, , , qs]) => qs.stateConflict)!;
-    return { requestId: request.requestId, state: asked[2], qs: asked[3] };
+    // 未決なら抽選に進む。選んだ根拠を1件ずつ添えて尋ね直さない。
+    const [asked, ...again] = decide.mock.calls.filter(
+      ([, , , qs]) => qs.stateConflict,
+    );
+    expect(again).toEqual([]);
+    return { requestId: request.requestId, state: asked![2], qs: asked![3] };
   };
   const light = {
     target: actor,
