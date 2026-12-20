@@ -641,6 +641,58 @@ test("申告した品・技能だけなら範囲の曖昧さだけで抽選を�
     expect(await judge({ personEffect: 1 })).toMatchObject({
       reason: "PERSON_REFERENCE_REQUIRED",
     });
+    // 予約の開始でも、進行中の予約の候補が添えられただけでも、範囲の扱いは変えない（#1522）。
+    const stages = [
+      {
+        outcome: { kind: "state" as const, text: "作業の準備が整っている。" },
+        needs: [{ by: "action" as const, label: "手順の確認", count: 1 }],
+        waitMinutes: 0,
+      },
+    ];
+    for (const reservation of [
+      { growth: {}, stages },
+      { when: "工房に着いたら" },
+      { advances: [{ label: "石を砕く稽古" }] },
+    ]) {
+      const start = (answers: Record<string, number>, proposal = plan) =>
+        judgeCraft(
+          model({
+            overclaim: 0.79,
+            skillConflict: 0,
+            reservationConflict: 0,
+            advance0: 0,
+            ...answers,
+          }),
+          "reserved",
+          defaultDice,
+          { ...proposal, reservation },
+        );
+      expect(await start({})).toMatchObject({ successThrough: 10 });
+      for (const [answers, reason] of [
+        [
+          { overclaim: 0.8 },
+          plan === input ? "ITEM_POLICY_REJECTED" : "SKILL_POLICY_REJECTED",
+        ],
+        [{ personEffect: 0.21 }, "JUDGMENT_UNAVAILABLE"],
+        [{ personEffect: 0.8 }, "PERSON_REFERENCE_REQUIRED"],
+      ] as const)
+        expect(await start(answers)).toMatchObject({ reason });
+      if (!("advances" in reservation))
+        for (const [reservationConflict, reason] of [
+          [0.21, "JUDGMENT_UNAVAILABLE"],
+          [0.8, "CONDITION_UNRESOLVED"],
+        ] as const)
+          expect(await start({ reservationConflict })).toMatchObject({
+            reason,
+          });
+      // 他の人物が身に付ける技能は、範囲の確認を省かない。
+      expect(
+        await start(
+          {},
+          { ...lesson, operations: [{ ...learn, person: "pupil" }] },
+        ),
+      ).toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
+    }
   }
 });
 test("成果の回答が欠ける場合や、別の作用・抽選なしの取得まで含む場合は範囲の確認を省かない", async () => {

@@ -788,7 +788,6 @@ export async function judgeCraft(
     !increase &&
     !input.revisions?.length &&
     !input.aids?.length &&
-    !input.reservation &&
     !declared.some((m) => m.purpose === "payment") &&
     !state.results.some((r) => r.holder || r.summons) &&
     !learning.some((l) => l.person) &&
@@ -810,7 +809,8 @@ export async function judgeCraft(
           !!state.practice.length ||
           bonuses.some((b) => !!b.questions.practice),
         fromPlace: !!input.fromPlace,
-        optionalProduct: selfOnly && !state.law && !learning.length,
+        optionalProduct:
+          selfOnly && !input.reservation && !state.law && !learning.length,
         consume: declared.map(materialFact),
         candidates: candidates.map(materialFact),
         ground: groundSources.map((g) => ({
