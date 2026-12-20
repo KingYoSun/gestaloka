@@ -915,6 +915,25 @@ type Evidence = {
   consumable?: { id: string }[];
 };
 
+type StateHolder = {
+  id?: string;
+  node?: { id: string };
+  states?: (
+    | string
+    | {
+        text?: string;
+        node?: {
+          kind?: string;
+          text?: string;
+          spawn?: unknown;
+          type?: unknown;
+        };
+        since?: number;
+        location?: boolean;
+      }
+  )[];
+};
+
 const reasons = {
   preparation: "手順や備え",
   world: "世界の基準",
@@ -927,6 +946,7 @@ const reasons = {
   opposingSkill: "相手側の技能や実演",
   opposingSupport: "相手側の道具や状況",
   opposingAdverse: "相手側の不利",
+  opposingStrength: "相手の強さ",
   series: "追加の働きかけ",
 };
 
@@ -978,7 +998,14 @@ export async function evaluate(
   questions: Record<string, DecisionQuestion>,
   answers: Record<string, number>,
   input:
-    | { checks: { actor: string; opposed: boolean; strikes: number }[] }
+    | {
+        checks: {
+          actor: string;
+          opposed: boolean;
+          strikes: number;
+          adjustment?: number;
+        }[];
+      }
     | { craft: object },
   evidence?: { skill: boolean; material: boolean },
 ) {
@@ -1051,6 +1078,8 @@ export async function judgeChecks(
     actorId: string;
     opponents?: readonly string[];
     strikes?: number;
+    // 出現時の設定にある、対抗を受けるときの補正。
+    adjustment?: number;
   }[],
   extras: Record<string, DecisionQuestion> = {},
   materialSelection?: JudgmentSelection,
@@ -1078,6 +1107,33 @@ export async function judgeChecks(
     questions.preparation = preparation(
       text ? "text" : typeof action === "string" ? "action" : "action.text",
     );
+  // 相手に付いている状態を、新しい順に3件まで1件ずつ照合する（ADR-224）。
+  const { nodes, materials } = input as {
+    nodes?: StateHolder[];
+    materials?: StateHolder[];
+  };
+  const opposing = checks.map((c) =>
+    [...(nodes ?? []), ...(materials ?? [])]
+      .filter((row) => c.opponents?.includes(row.node?.id ?? row.id ?? ""))
+      .flatMap((row) => row.states ?? [])
+      .flatMap((s) => {
+        const state = typeof s === "string" ? { text: s } : s;
+        // 所在や出現の規則など、状態の文でない記録は数えない。
+        const { node } = state;
+        const text =
+          state.text ??
+          (node?.kind === "script" &&
+          !node.spawn &&
+          !node.type &&
+          !state.location
+            ? node.text
+            : undefined);
+        return text ? [{ text, since: state.since ?? 0 }] : [];
+      })
+      .sort((a, b) => b.since - a.since)
+      .slice(0, 3)
+      .map(({ text }) => text),
+  );
   for (const [i, c] of checks.entries()) {
     const field = (name: string, what: string, side = "actorId") => {
       questions[`s${i}${name}`] = q(
@@ -1100,7 +1156,12 @@ export async function judgeChecks(
           : "道具や状況が対抗に役立つか",
         "opponents",
       );
-      field("OpposingAdverse", "状態が対抗を難しくするか", "opponents");
+      for (const n of opposing[i]!.keys())
+        field(
+          "OpposingAdverse" + n,
+          `この側に付いているopposingStates[${n}]の状態が、対抗を難しくするか`,
+          "opponents",
+        );
     }
     if ((c.strikes ?? 1) > 1)
       field(
@@ -1110,7 +1171,17 @@ export async function judgeChecks(
   }
   const bonuses = bonusParts(questions, attempt ?? action ?? first, checks);
   // 資料枠の計量後に加わった品の状態・環境・全質問も含めて照合する。
-  let state: object = { ...input, checks, ...review?.state };
+  let state: object = {
+    ...input,
+    // 補正の値は計算だけに使い、照合には渡さない。
+    checks: checks.map((c, i) => ({
+      ...Object.fromEntries(
+        Object.entries(c).filter(([key]) => key !== "adjustment"),
+      ),
+      ...(opposing[i]!.length && { opposingStates: opposing[i] }),
+    })),
+    ...review?.state,
+  };
   const name = model.decision?.model;
   const fits = (packet: object) =>
     !name || withinDecisionLimit(decisionRequest(name, packet, questions));
@@ -1184,6 +1255,7 @@ export async function judgeChecks(
         actor: c.actorId,
         opposed: !!c.opponents?.length,
         strikes: c.strikes ?? 1,
+        adjustment: c.adjustment ?? 0,
       })),
     },
     evidence,

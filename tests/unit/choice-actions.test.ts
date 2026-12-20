@@ -269,6 +269,12 @@ test("支払う品と個数、消える状態、対抗の対象と作用を選�
   ).toMatchObject({
     action: { effects: [{ targetId: group.id, reduction: 1 }] },
   });
+  // 足止めや体勢崩しで付く状態は、次の働きかけまで残る長さにする（ADR-224）。
+  expect(
+    selected("oppose", { target: group.id, effect: "push" }),
+  ).toMatchObject({
+    action: { effects: [{ targetId: group.id, states: [{ minutes: 10 }] }] },
+  });
   expect(selected("seize")).toMatchObject({
     action: {
       operation: { item: npc.items[0]!.id, from: npc.id, to: facts.actor },

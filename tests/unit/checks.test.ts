@@ -672,7 +672,9 @@ test("同じ資料で行為・相手・目撃者の補正を区別し、相手�
     s0Scale: 1,
     s0Adverse: 1,
     s0OpposingSkill: 1,
-    s0OpposingAdverse: 1,
+    s0OpposingAdverse0: 1,
+    s0OpposingAdverse1: 0.79,
+    s0OpposingAdverse2: 1,
     s0OpposingSupport: 1,
     s1Practice: 0.8,
     s1Support: 0.79,
@@ -681,18 +683,51 @@ test("同じ資料で行為・相手・目撃者の補正を区別し、相手�
     { decision, decide },
     "request",
     defaultDice,
-    {},
+    {
+      materials: [
+        {
+          node: { id: "b" },
+          states: [
+            {
+              node: { kind: "script", text: "硬い殻に覆われている" },
+              since: 1,
+            },
+            { node: { kind: "script", text: "足が止まっている" }, since: 3 },
+            // 所在は状態として数えない。
+            {
+              node: { kind: "script", text: "広場" },
+              since: 4,
+              location: true,
+            },
+          ],
+        },
+        { id: "c", states: ["体勢が崩れている"] },
+        { id: "c", states: [{ text: "目がくらんでいる", since: 2 }] },
+      ],
+    },
     [
-      { key: "action", actorId: "a", opponents: ["b", "c"] },
+      { key: "action", actorId: "a", opponents: ["b", "c"], adjustment: -4 },
       { key: "witness", actorId: "c", opponents: ["a"] },
     ],
   );
   expect(decide).toHaveBeenCalledTimes(1);
+  // 相手に付いた状態は、新しい順に3件までを1件ずつ尋ねる。
+  const [, , state, questions] = decide.mock.calls[0]!;
+  expect(state.checks[0].opposingStates).toEqual([
+    "足が止まっている",
+    "目がくらんでいる",
+    "硬い殻に覆われている",
+  ]);
+  expect(state.checks[1]).not.toHaveProperty("opposingStates");
+  expect(JSON.stringify(state.checks)).not.toContain("adjustment");
+  expect(
+    Object.keys(questions).filter((key) => key.includes("OpposingAdverse")),
+  ).toEqual(["s0OpposingAdverse0", "s0OpposingAdverse1", "s0OpposingAdverse2"]);
   expect(result?.settings).toMatchObject({
     action: {
-      successThrough: 8,
+      successThrough: 7,
       thresholdBasis:
-        "使える技能+2、道具や状況+1、不利な状態-1、効果の規模-2、相手側の技能や実演-2、相手側の道具や状況-1、相手側の不利+1",
+        "使える技能+2、道具や状況+1、不利な状態-1、効果の規模-2、相手側の技能や実演-2、相手側の道具や状況-1、相手側の不利+4、相手の強さ-4",
     },
     witness: { successThrough: 12 },
   });
