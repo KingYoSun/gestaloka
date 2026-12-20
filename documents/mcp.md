@@ -30,10 +30,10 @@ callbackは接続するクライアントが指定する値に合わせる。ク
 
 ## ChatGPTの読み取り接続を継続する
 
-MCPは保護リソースのメタデータとHTTP 401の `WWW-Authenticate` で、接続用の `mcp.connect` と更新用の `offline_access` を案内する。既存の許可には更新権限が加わらない。定期実行に使う接続は次の手順で移行する。
+MCPは保護リソースのメタデータとHTTP 401の `WWW-Authenticate` で、接続用の `mcp.connect` と更新用の `offline_access` を案内する。クライアントが `offline_access` を要求しない場合は、同意画面を表示する前にサーバーがこのscopeを加えて認可をやり直す。既存の許可には更新権限が加わらない。定期実行に使う接続は次の手順で移行する。
 
 1. 管理者は、発行者の `/.well-known/openid-configuration` で `scopes_supported` に `offline_access`、`grant_types_supported` に `refresh_token` があることを確認する。Hydraの対象クライアントでも `scope` と `grant_types` にそれぞれ同じ値があるか確認する。
-2. ChatGPTでアプリを再接続する。同意画面に `offline_access` が出なければ、[OpenAIの手順](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)に沿って同じMCPのURLとクライアントIDでアプリを作り直し、メタデータを再取得する。定期実行の接続先も確認する。
+2. ChatGPTでアプリを再接続する。同意画面に「継続利用を許可」が表示されることを確認する。接続後もChatGPTが更新に対応していない場合は、[OpenAIの手順](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)に沿って同じMCPのURLとクライアントIDでアプリを作り直し、メタデータを再取得する。定期実行の接続先も確認する。
 3. 本人がクライアント名、読み取り操作、対象の世界を確認し、「継続利用を許可」を選ぶ。「今回のみ」を選ぶと、アクセストークンの期限が切れたときに再認証が必要になる。「拒否する」を選ぶと新しい許可は発行されない。
 4. 管理者は `mcp.grants.list` で新しい許可に `offline_access` と `stories.stats` があることを確認する。ChatGPTから1時間ごとに3回、毎回新しい `requestId` で `stories_stats` を呼び、初回のアクセストークンの期限後も再認証なしで読めることを確かめる。認可コードやトークンの値は記録しない。
 
