@@ -33822,10 +33822,10 @@ test("選択式で二段階の習得を始め、手順の確認と練習を1回�
   const skills = async () =>
     (await readBelongings(f.store.context(f.graph), actor)).skills;
   const sp = await left();
-  // 他者への作用、明らかな範囲の逸脱、段取りの食い違いは、抽選の前に止める。
+  // 他者への作用、明らかな禁止、段取りの食い違いは、抽選の前に止める。既定の説明には範囲を尋ねない（ADR-223）。
   for (const [scores, reason] of [
     [{ personEffect: 0.5 }, "JUDGMENT_UNAVAILABLE"],
-    [{ overclaim: 0.8 }, "SKILL_POLICY_REJECTED"],
+    [{ forbidden: 0.8 }, "SKILL_POLICY_REJECTED"],
     [{ reservationConflict: 1 }, "CONDITION_UNRESOLVED"],
   ] as const) {
     mockCraft(scores);
@@ -33837,8 +33837,8 @@ test("選択式で二段階の習得を始め、手順の確認と練習を1回�
   expect(diceRuntime.rollDice).not.toHaveBeenCalled();
   expect(await pendings()).toBeUndefined();
   expect(await left()).toBe(sp);
-  // 成果の範囲と段取りの食い違いが曖昧なだけなら、抽選に進む。
-  mockCraft({ overclaim: 0.5, reservationConflict: 0.5 });
+  // 禁止と段取りの食い違いが曖昧なだけなら、抽選に進む。
+  mockCraft({ forbidden: 0.5, reservationConflict: 0.5 });
   const start = await plan();
   for (let i = 0; i < 2; i++)
     expect(await access.botCommand(user, f.world, start)).toMatchObject({
