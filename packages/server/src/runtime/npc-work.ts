@@ -382,7 +382,6 @@ export function npcOperations(
     failed: string[];
   },
   truncatedItems: string[] = [],
-  alone = false,
   home?: { actorId: string; placeId: string; name: string },
   recovery?: {
     actorId: string;
@@ -400,7 +399,7 @@ export function npcOperations(
     placeId?: string | undefined;
     open: { reservationId: string; requirement: number; label: string }[];
   },
-  // 同席者がいないか、相手がこの場にいない用件の手番。reach は、この場にいなくても届けられる用件の相手（ADR-154）。
+  // 相手がこの場にいない用件の手番。reach は、この場にいなくても届けられる用件の相手（ADR-154）。
   // unread は、この用件で先に送った伝言をまだ読んでいない相手。読まれるまで tell の宛先にしない。
   errand?: { reach: string[]; unread?: string[] | undefined },
   // 今いる場所がホームと違うとき、その場所と今のホームの名前。
@@ -958,7 +957,7 @@ ${orderStatus(row)}`,
         },
         report.extend({ text }),
       );
-    } else if (!alone)
+    } else if (peers.length)
       add(
         "communicate",
         "手元の情報で返事をする、尋ねる、断る、または身振りで伝える。品物を作る・仕入れると引き受ける返答と、引き受けた注文の値段や納期を変える返答はaccept_orderで記帳する。予告だけでは調べたことにならない。",
@@ -966,20 +965,18 @@ ${orderStatus(row)}`,
           text: message,
           mode,
           endOnSuccess: z.boolean(),
-          ...(peers.length > 0 && {
-            passTurnTo: z
-              .enum(peers)
-              .describe(
-                "特定の同席者一人に向けた質問または回答で手番を終え、次にその相手の手番にしたいときの相手のID。endOnSuccessがtrueのときに働き、間の同席者の手番は飛ぶ。省略すれば手番順のまま進む。",
-              )
-              .optional()
-              .catch(undefined),
-          }),
+          passTurnTo: z
+            .enum(peers)
+            .describe(
+              "特定の同席者一人に向けた質問または回答で手番を終え、次にその相手の手番にしたいときの相手のID。endOnSuccessがtrueのときに働き、間の同席者の手番は飛ぶ。省略すれば手番順のまま進む。",
+            )
+            .optional()
+            .catch(undefined),
         }),
         (v) => ({
           action: { command: "say", text: v.text, mode: v.mode },
           endOnSuccess: v.endOnSuccess,
-          passTo: (v as { passTurnTo?: string }).passTurnTo,
+          passTo: v.passTurnTo,
         }),
       );
     if (!pending)
@@ -1386,7 +1383,7 @@ ${orderStatus(row)}`,
         },
       );
     }
-    // 同席者がいないか、相手がこの場にいない用件の手番では、手番を渡すだけの選択肢と、
+    // 相手がこの場にいない用件の手番では、手番を渡すだけの選択肢と、
     // 会話で住むと決まった場所を本人のホームにする操作（#1182）を示さない。
     if (!errand) {
       if (settle)

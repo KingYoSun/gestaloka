@@ -51108,7 +51108,7 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
   });
   expect(await ctx().node(f.place)).not.toHaveProperty("use");
   // 備わると確かめられないものは取り込めない。
-  decide.mockResolvedValueOnce({ ...mealScores, source: 0 });
+  decide.mockResolvedValueOnce({ ...mealScores, absent: 1 });
   await expect(drink(f.place)).rejects.toMatchObject({
     code: "JUDGMENT_UNAVAILABLE",
   });
@@ -51359,7 +51359,7 @@ test("ほかの人だけが登録した場所も、その場の作業の材料�
       },
     });
   decide.mockClear();
-  decide.mockResolvedValueOnce({ ...mealScores, extra: 1 });
+  decide.mockResolvedValueOnce({ ...mealScores, limited: 1 });
   await expect(drink()).rejects.toMatchObject({
     code: "JUDGMENT_UNAVAILABLE",
     message: expect.stringContaining("利用制限"),
@@ -54013,10 +54013,14 @@ test("選択式の初回飲食は量・残品・現地の供給の不足を区�
     ["serving", 0, "一回分の分量"],
     ["serving", 0.5, "一回分の分量"],
     ["extra", 1, "残る容器・追加効果"],
-    ["source", 0, "その場で使える供給"],
+    ["absent", 1, "その場で使える供給"],
+    ["limited", 0.8, "利用制限"],
+    ["short", 1, "選んだ回復量に足りる供給"],
   ] as const) {
     decide.mockResolvedValueOnce({ ...pass, [field]: score });
-    await expect(submit(field === "source")).rejects.toMatchObject({
+    await expect(
+      submit(["absent", "limited", "short"].includes(field)),
+    ).rejects.toMatchObject({
       code: "JUDGMENT_UNAVAILABLE",
       message: expect.stringContaining(reason),
     });
@@ -54026,27 +54030,26 @@ test("選択式の初回飲食は量・残品・現地の供給の不足を区�
   expect(after.needs).toEqual(before.needs);
   expect(after.belongings.items).toEqual(before.belongings.items);
   expect(await f.store.context(f.graph).node(food)).not.toHaveProperty("use");
+  // 場所の供給は、使えないと言い切れなければ使える。
+  decide.mockResolvedValueOnce({
+    ...pass,
+    absent: 0.79,
+    limited: 0.79,
+    short: 0.79,
+  });
   await expect(submit(true)).resolves.toMatchObject({
     spentSp: 0,
     stateChanges: expect.arrayContaining([
       expect.objectContaining({ actorId: actor, change: "satisfied" }),
     ]),
   });
-  expect(decide).toHaveBeenCalledTimes(5);
+  expect(decide).toHaveBeenCalledTimes(7);
   const [, , state, questions] = decide.mock.calls.at(-1)!;
   expect(state).toMatchObject({
     item: { place: true },
     choice: expect.stringContaining("食事をとる"),
   });
-  expect(Object.keys(questions).sort()).toEqual([
-    "extra",
-    "large",
-    "max",
-    "serving",
-    "sip",
-    "source",
-    "tiny",
-  ]);
+  expect(Object.keys(questions).sort()).toEqual(["absent", "limited", "short"]);
   expect(await f.store.context(f.graph).node(f.place)).not.toHaveProperty(
     "use",
   );
@@ -54061,7 +54064,9 @@ const mealScores = {
   large: 0,
   max: 0,
   extra: 0,
-  source: 1,
+  absent: 0,
+  limited: 0,
+  short: 0,
 };
 
 test.each(["場所の所持品", "地面の発見物", "手持ち"])(
@@ -54384,11 +54389,7 @@ test("選択式の現地飲食は照合済みの記録を重ねず、本人の�
   const decide = mockCraft().mockImplementation(
     async (_, __, ___, questions) => ({
       ...mealScores,
-      // 二人前を裏付けられれば、選んだ一人前にも足りる。
-      sip: 0,
-      serving: 0,
-      large: 1,
-      ...(questions.supports ? { source: 1, supports: 1 } : { source: 0.5 }),
+      ...(questions.supports ? { supports: 1 } : { absent: 1 }),
     }),
   );
   const choose = (id: string) =>

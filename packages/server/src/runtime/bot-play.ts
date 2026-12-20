@@ -4161,7 +4161,6 @@ export class BotPlay {
         subjects.selected ?? (selected?.counterpart_id ? undefined : selected);
     const recovery = selected?.recovery && needs;
     const homeward = selected?.recovery && !needs ? away : undefined;
-    const sharedRecovery = recovery && peers.length > 0;
     const priority = recovery || !!selected?.demanded_at;
     const solo = !external && !peers.length;
     const orchestration: NpcWork = {
@@ -4173,7 +4172,8 @@ export class BotPlay {
         guidelines_version: claim.guidelines_version,
       },
       ...(selected &&
-        !sharedRecovery && {
+        // 同席中の一手は、優先中の回復用件に既定では結び付けない。
+        !(recovery && peers.length) && {
           task: { id: selected.id, version: selected.version },
         }),
       solo,
@@ -4500,23 +4500,22 @@ export class BotPlay {
                   regular.length
               ]?.actorId);
           // 用件の相手のうち、この場にいない人物。後で受け取れる申請で届ける（ADR-154）。
-          const reach =
-            errand && !errand.recovery
-              ? [
-                  ...new Set(
-                    [errand.counterpart_id, errand.proof?.toId].filter(
-                      (id): id is string =>
-                        !!id && id !== actor_id && !peers.includes(id),
-                    ),
+          const reach = errand
+            ? [
+                ...new Set(
+                  [errand.counterpart_id, errand.proof?.toId].filter(
+                    (id): id is string =>
+                      !!id && id !== actor_id && !peers.includes(id),
                   ),
-                ]
-              : undefined;
+                ),
+              ]
+            : undefined;
           // 用件の相手への直近の伝言。届いていれば返事を待てる。読まれていなければ、読まれるまで次を送らない。
           const told = new Map<
             string,
             Awaited<ReturnType<NpcOrchestrator["memoState"]>>
           >();
-          if (errand && !errand.recovery)
+          if (errand)
             for (const id of new Set([errand.counterpart_id, ...reach!]))
               if (id) told.set(id, await this.npcWork.memoState(errand.id, id));
           const canWaitForReply =
@@ -4844,8 +4843,6 @@ export class BotPlay {
             belongings.items.flatMap((item) =>
               item.text?.truncated ? [item.id] : [],
             ),
-            // 呼び込んだ出現個体がいれば、単独の用件の手番でも話しかけられる。
-            solo && !!errand && !peers.length,
             homeward && {
               actorId: actor_id,
               placeId: homeward.id,
@@ -4890,9 +4887,7 @@ export class BotPlay {
                 ),
               ),
             },
-            reach && (reach.length || !peers.length)
-              ? { reach, unread }
-              : undefined,
+            reach?.length ? { reach, unread } : undefined,
             here?.kind === "existence"
               ? { place: here.text, home: status.home?.name }
               : undefined,
@@ -5105,7 +5100,7 @@ export class BotPlay {
               ref: work?.taskRef,
               plan,
               incoming: incoming.length > 0,
-              conversation: !!conversation || !!sharedRecovery,
+              conversation: !!conversation || !!recovery,
               self: self.material,
               items: belongings.items,
             });
@@ -5137,8 +5132,7 @@ export class BotPlay {
               ]);
             let binding = attributedBinding;
             let task = attributed;
-            if (sharedRecovery && selected) {
-              // 同席中の一手は、優先中の回復用件に既定では結び付けない。
+            if (recovery && selected) {
               const progress = updates?.task;
               const waitForRecovery =
                 action.command === "end-turn" &&
@@ -5173,7 +5167,7 @@ export class BotPlay {
             }
             if (
               taskMemoryUpdate &&
-              (sharedRecovery || binding) &&
+              (recovery || binding) &&
               binding?.id !== selected?.id
             ) {
               remember = undefined;
@@ -5181,14 +5175,14 @@ export class BotPlay {
             }
             if (
               selected?.recovery &&
-              !sharedRecovery &&
+              !recovery &&
               (!task ||
                 (task.action === "progress" && task.taskId === selected.id))
             ) {
               // 完了は次の実行で本人の状態から確定する。帰る用件は、待たずに手番を渡せば1時間後に判断し直す。
               const wait =
                 task?.wait ??
-                (!recovery && action.command === "end-turn"
+                (action.command === "end-turn"
                   ? {
                       kind: "time" as const,
                       at: new Date(+this.now() + 3_600_000).toISOString(),
@@ -5399,7 +5393,7 @@ export class BotPlay {
               role: "system",
               content:
                 roleplay +
-                (errand?.demanded_at && !solo
+                (errand && !solo
                   ? 'tasks.selectedは裁定で引き受けた用件です。本人の知識と性格から、この用件を進める操作をavailableOperationsから選び、JSONのoperationとargsに入れます。必要な発言や報告もできます。work.taskには{action:"progress",note,state}を返します。noteにはこの一手で行う内容を書きます。続けられるならready、完了条件を満たす一手ならcompleted、決めた時刻まで後回しにするならwaitingとwaitにその時刻を返します。'
                   : errand
                     ? 'あなたは一人の担当人物で、いまは同席者のいない場で、引き受けた用件を進めています。tasks.selectedがこの手番で進める用件です。purposeが用件、termsが条件、completionが完了の基準で、directiveとevidenceにはこれまでの指示と経過が入ります。tasks.selected.heard は相手から受け取った答えです。指示で確認するよう求められた各条件を、heardと照らします。既に具体的に答えが届いている条件を一から聞き直すと、用件は進みません。答えのない部分と仮に決まっている部分を分け、今の条件で着手できる作業を選びます。本人の性格と知っていることから、この用件を実際に進める操作をavailableOperationsから一つ選びます。調べる、作る、移動するなどの操作はworld_commandで行います。用件の相手には、この場にいなくてもtellで伝え、hand_overで渡し、offer_exchangeで売り、buy_exchangeで買い取りを申し出られます。相手はあとで受け取れるので、会うのを待ちません。用件の相手でもnearbyにもいない人物に尋ねる・頼むときは、work.taskに{action:"create",parentId:選んだ用件のID,counterpartName:その人物の名前}で子の用件を作ると、その用件の手番でその人物に届けられます。nearbyに載っている人物とはworld_commandのcontactで合流し、載っていないのに見かけた人はcall_outで呼び込んでから話します。予告や心づもりは用件を進めません。他人の意図や世界の裁定を代作しません。選んだ操作でこの用件がどうなるかを、必ずwork.taskに{action:"progress"}で記帳します。noteには今回実際に行ったことと分かったこと、この一手のあとも自分が引き受けていることを書き、その内容からstateを決めます。相手から新しい返事や行動がなくても続けられるならstateはready。決めた時刻まで後回しにするときはstateをwaitingにしてwaitにその時刻を入れます。tellで伝えた相手の返事や行動がなければ進められないときだけ、stateをwaitingにしてwaitに{kind:"counterpart"}を入れます。用件を閉じる理由が、元の目的を果たしたことならcompleted、果たす必要がなくなったことならcancelledです。自分の立場で決められることは自分で決め、決めたことを相手に伝えます。tasks.itemsはほかの未完了の用件で、この手番では進めません。操作の成功後、結果を見て自分で続けるならendOnSuccessはfalse、手番を終えるならtrue。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。rejectedのある操作は断られて成立しておらず、reasonがその理由、offerが申し出た内容です。同じ内容のままでは受け付けられないので、理由に合わせて内容を変えるか、別の操作を選びます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":引数,"work":{"task":記帳}} のJSONだけ。'
@@ -5524,10 +5518,7 @@ export class BotPlay {
                   }),
                   instruction: solo
                     ? reach?.length
-                      ? "相手の最新の質問に答えたあとも、元の依頼（purposeとterms）に照らして、自分から調べて返す約束が残るか確かめます。残るならreadyか再開時刻を選びます。ほかの用件の結末や今回の連絡の完了は、この用件を閉じる根拠にはなりません。" +
-                        (selected?.answering
-                          ? "この用件の完了と取消は相手に通知されません。返事はtellで伝えます。"
-                          : "完了と取消は自動で相手に通知されます。tellは別に伝える内容があるときに使います。")
+                      ? "相手の最新の質問に答えたあとも、元の依頼（purposeとterms）に照らして、自分から調べて返す約束が残るか確かめます。残るならreadyか再開時刻を選びます。ほかの用件の結末や今回の連絡の完了は、この用件を閉じる根拠にはなりません。この用件の完了と取消は相手に通知されません。返事はtellで伝えます。"
                       : undefined
                     : !status.receiving && !errand
                       ? "本人の目的と現在の依頼を踏まえ、今できることは操作で進め、難しければ必要な条件を相手に伝える。指された用件が複数なら、それぞれの現在の状態と、必要な条件を伝える。着手、到着待ち、現物の受領を区別する。未登録の後日通知は約束せず、今の結果と次に必要な条件を伝える。操作と注文の紐づけはサーバーが行う。調査を引き受けた発言には、最上位のwork.taskにaction:create、kind:work、purpose（調査すること）、completion（結果を本人に伝えること）、counterpartName（報告する相手の名前）とproof:{kind:report}を添える。受諾時はwaitを省き、次の作業手番で着手する。その場で答えた質問や未受諾の相談には作らない。同じ用件は進捗を記す。" +
@@ -5682,7 +5673,7 @@ export class BotPlay {
           const memory: NpcMemory = { comparisons: classified.comparisons };
           const { task: scheduledTask, ...baseOrchestration } = orchestration;
           const attributed =
-            conversation || sharedRecovery
+            conversation || recovery
               ? binding && { id: binding.id, version: binding.version }
               : scheduledTask;
           const attributionRef =

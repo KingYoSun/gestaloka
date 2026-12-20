@@ -36,7 +36,6 @@ test("担当NPCの6操作では、提示した相手だけが初回の出力文�
     [next, other],
     undefined,
     [],
-    false,
     undefined,
     undefined,
     undefined,
@@ -232,6 +231,7 @@ test("宛先候補が空なら人物を指定する操作は文法にも載ら�
     "offer_exchange",
     "buy_exchange",
     "communicate:p1",
+    "communicate:next",
   ]) {
     expect(
       grammar.safeParse({
@@ -244,15 +244,6 @@ test("宛先候補が空なら人物を指定する操作は文法にも載ら�
         .success,
     ).toBe(false);
   }
-  expect(
-    grammar.safeParse({
-      decision: {
-        choice: "communicate:next",
-        args: { text: "わかりました", mode: "voice" },
-      },
-      workJson: null,
-    }).success,
-  ).toBe(true);
 });
 
 test("進捗のIDと版を省けるのは記帳先が確定した手番だけ", () => {
@@ -579,7 +570,6 @@ test("ホームと違う場所にいるときだけ、そこをホームにす�
       [],
       undefined,
       [],
-      false,
       undefined,
       undefined,
       undefined,
