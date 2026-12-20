@@ -322,8 +322,7 @@ function separateReviews(
   if (!scope) return [full];
   // 任意放棄の可否と、本人の行動を妨げる世界側の条件を別に確認する。
   const whole = fits(full);
-  if (whole && !(scope.template === "end" && questions.stateConflict))
-    return [full];
+  if (whole && !(scope.ending && questions.stateConflict)) return [full];
   const main: Row = { ...state };
   const facts: object[] = [];
   const rows = (v: unknown) => (Array.isArray(v) ? (v as Row[]) : []);

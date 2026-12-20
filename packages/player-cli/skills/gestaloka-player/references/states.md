@@ -61,7 +61,7 @@
 | 出現個体や召喚した個体が現れた                       | 現れた個体                     | 個体が現れた手番の記録の `entries[].result.stateChanges`                                                                                           |
 | プレイヤーが死亡した                                 | 死亡した本人                   | 復帰後の `material.states`（「SP使用禁止」）                                                                                                       |
 
-- 状態は `play --template state`、手当ては `treat`、置き換えは `replace`、終了は `end` から選ぶ。複数の状態を終えるときは `state`、`state2` のように別の項目を使う。[申請の手順](commands.md#現在の状態を終了する)を参照する。
+- 状態は `play --template state`、手当ては `treat`、置き換えは `replace`、終了は `end` から選ぶ。複数の状態を終えるときは `state`、`state2` のように別の項目を使う。同席者・品・現在地の状態は、`target` で対象を選ぶと手当て・置き換え・終了ができる。[申請の手順](commands.md#現在の状態を終了する)を参照する。
 - 続く時間は `state`・`treat`・`replace` の `duration`（単位）と `durationCount`（数）で選ぶ。`--pick duration=hours --pick durationCount=6` なら、成立から6時間で終わる。単位は `minutes`・`hours`・`days`、数は999まで。10以上は `durationCount=digits` を選び、`durationCountDigit1`、`durationCountDigit2` の順に桁を指定する。期限になるのは選んだ時間だけで、本文や技能の説明に「24時間続く」と書いてあっても、選ばなければ自動では終わらない。続く時間を選んだ状態も、自分で付けて自分の意思でやめられるものなら、[終了の申請](commands.md#現在の状態を終了する)で途中で終えられる。出現個体を対象にした `state` と、`plan=stages` では選べない。
 - 相手が抵抗する行動では、[対抗行動](dice.md#対抗行動)の `oppose` で相手と作用を選ぶ。
 - 発言・移動・受け渡しなど、ダイスを振らない行動では怪我を負わない。品の消費と手番の終わりの抽選は、ダイスの申請を通らずに状態を付ける。

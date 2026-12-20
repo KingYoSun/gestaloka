@@ -54,6 +54,8 @@ export type ChoiceFacts = {
   localItems?: ChoiceFacts["items"];
   skills: ChoiceOption[];
   states: ChoiceOption[];
+  // 手当て・置き換え・終了で本人以外を対象に選んだとき、その対象から本人が読める状態。
+  targetStates?: ChoiceOption[];
   places: (ChoiceOption & {
     states?: ChoiceOption[];
     registerable?: boolean;
@@ -196,6 +198,16 @@ export function choiceAction(
   const menu = (slot: string, label: string, choices: Record<string, string>) =>
     pick(slot, label, options(choices));
   const subjects = unique([...items, ...nearby, ...places, ...others]);
+  const objects = unique([
+    ...available,
+    ...nearby.filter((i) => i.placeId && i.placeId === here?.id),
+  ]);
+  const stateTargets = [
+    { id: actor, label: "自分" },
+    ...others,
+    ...objects,
+    ...places.slice(0, 1),
+  ];
   const lawOutput = law ? [{ id: "law", label: law.outcome }] : [];
   // 在庫に比例する数の候補を並べず、端数も選べるようにする。
   const quantity = (
@@ -914,19 +926,36 @@ export function choiceAction(
     });
   }
   if (["treat", "replace", "end"].includes(template)) {
-    const state = pick("state", "対象の状態", states);
+    // 出現個体の状態は確定記録に無いので、終えられない。
+    const chosen = pick(
+      "target",
+      "対象（選ばなければ自分）",
+      stateTargets.filter(
+        (t) => !others.some((p) => p.instant && p.id === t.id),
+      ),
+      true,
+    );
+    const target = chosen?.id === actor ? undefined : chosen;
+    const targetId = target?.id ?? actor;
+    const current = target ? (f.targetStates ?? []) : states;
+    const state = pick("state", "対象の状態", current);
     if (!state) return;
     const endStateIds = [state.id];
     if (template === "end") {
-      const selected = many("state", "一緒に終える状態", states, state);
+      const selected = many("state", "一緒に終える状態", current, state);
       return apply({
         type: "state",
         operation: "end",
-        targetId: actor,
+        targetId,
         text:
           methodText +
           selected
-            .map((s) => `「${s.label}」を終える。` + (s.detail ?? ""))
+            .map(
+              (s) =>
+                (target ? `「${target.label}」の` : "") +
+                `「${s.label}」を終える。` +
+                (s.detail ?? ""),
+            )
             .join(""),
         endStateIds: selected.map((s) => s.id),
       });
@@ -934,7 +963,7 @@ export function choiceAction(
     const treat = template === "treat";
     const linked = treat
       ? `「${state.label}」の影響が和らぎ、軽い違和感だけが残っている。`
-      : `「${state.label}」の影響は軽くなり、普段の動きに戻りつつある。`;
+      : `「${state.label}」の影響は軽くなり、普段の${target ? "様子" : "動き"}に戻りつつある。`;
     // 長い旧状態は終了対象の関係から照合し、新しい本文に繰り返さない。
     const description =
       proposal?.property ??
@@ -942,22 +971,22 @@ export function choiceAction(
         ? linked
         : treat
           ? "手当てした箇所には、軽い違和感だけが残っている。"
-          : "状態の影響は軽くなり、普段の動きに戻りつつある。");
-    const method = treat
-      ? "負担のかかる箇所を動かさずに支えて手当てする"
-      : "動作を止めて無理のない姿勢に戻す";
+          : `状態の影響は軽くなり、普段の${target ? "様子" : "動き"}に戻りつつある。`);
+    const method = target
+      ? `「${target.label}」${treat ? "を手当てする" : "に働きかける"}`
+      : treat
+        ? "負担のかかる箇所を動かさずに支えて手当てする"
+        : "動作を止めて無理のない姿勢に戻す";
     const duration = lasting();
     if (!duration) return;
     return apply({
       type: "state",
-      targetId: actor,
+      targetId,
       ...(treat && { stateId: state.id }),
       text: `${method}。成功したら指定した状態を終え、次の状態だけに置き換える。${duration.text}${description}`,
       description,
       ...(duration.minutes && { minutes: duration.minutes }),
-      effects: [
-        { targetId: actor, states: [{ text: description }], endStateIds },
-      ],
+      effects: [{ targetId, states: [{ text: description }], endStateIds }],
     });
   }
   if (!["craft", "learn", "state"].includes(template)) return;
@@ -1055,16 +1084,7 @@ export function choiceAction(
     return { waitMinutes };
   };
   if (template === "state") {
-    const objects = unique([
-      ...available,
-      ...nearby.filter((i) => i.placeId && i.placeId === here?.id),
-    ]);
-    const target = pick("target", "状態を付ける対象", [
-      { id: actor, label: "自分" },
-      ...others,
-      ...objects,
-      ...places.slice(0, 1),
-    ]);
+    const target = pick("target", "状態を付ける対象", stateTargets);
     if (!target) return;
     const object = objects.some((o) => o.id === target.id);
     const person = !object && target.id !== here?.id;
