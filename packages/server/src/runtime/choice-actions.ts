@@ -887,7 +887,13 @@ export function choiceAction(
     );
     if (!item) return;
     const before = item.before ?? item.count;
-    const means = pick("means", "補充する手段", [
+    // 同じ品の束は材料にならない。まとめるだけなら抽選の要らない操作がある。
+    const merge = available.some(
+      (i) => i.id !== item.id && i.label === item.label,
+    )
+      ? "（同じ品の束をまとめるだけなら、増量ではなく move の into を使う）"
+      : "";
+    const means = pick("means", "補充する手段" + merge, [
       ...(!law?.requireMaterial
         ? skills.map((s) => ({
             id: s.id,
@@ -895,7 +901,7 @@ export function choiceAction(
           }))
         : []),
       ...available
-        .filter((i) => i.id !== item.id)
+        .filter((i) => i.label !== item.label)
         .map((i) => ({ id: i.id, label: `「${i.label}」を1個使って作る` })),
       ...(here && here.canUse !== false && !law?.requireMaterial
         ? [
