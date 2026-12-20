@@ -91,7 +91,7 @@ type Share = {
   items?: ItemOutcome[];
   handoff?: Handoff;
   handoffScope?: string;
-  trade?: DeferredTrade;
+  trade?: ReceiptTrade;
   // 本人の現物と相手の系列品の交換。承認の時点で代価を決める。
   seriesExchange?: unknown;
 };
@@ -115,8 +115,8 @@ type Row = {
   place: string | null;
   result: Result | null;
 };
-// 承認の時点で品と代価を決め直す交換（ADR-154）。
-type DeferredTrade = {
+// 承認の時点で品と代価を決め直す交換（ADR-117、ADR-154）。
+export type ReceiptTrade = {
   terms: {
     buyerId: string;
     itemLabel: string;
@@ -125,19 +125,26 @@ type DeferredTrade = {
     paymentCount?: number;
     text?: string | undefined;
   };
-  requireVisiblePayment: boolean;
-  buying: boolean;
+  requireVisiblePayment?: boolean;
+  buying?: boolean;
+  // 申し出の時点で売り手が持っていた品。承認の時点でも手持ちから渡す。
+  requireStock?: boolean;
+  // 申し出の時点で選んだ現物。同じ呼称の品が増えても、先にこれを使う。
+  sources?: string[];
+  // 要求の成功で使い切る補助（ADR-202）。
+  aids?: unknown;
 };
-type ReplanHandoff = (input: {
+export type ReplanInput = {
+  id: string;
   sender: string;
   text: string;
-  deadline: string;
   recipients: string[];
   handoff?: Handoff | undefined;
-  trade?: DeferredTrade | undefined;
+  trade?: ReceiptTrade | undefined;
   seriesExchange?: unknown;
   items?: ItemOutcome[] | undefined;
-}) => Promise<{
+};
+type ReplanHandoff = (input: ReplanInput & { deadline: string }) => Promise<{
   context: WorldContext;
   changes: Change;
   at: number;
@@ -147,6 +154,15 @@ const latest = Number.MAX_SAFE_INTEGER;
 const reject = (code: string, message: string): never => {
   throw new AccessError(409, code, message);
 };
+
+// 計画してから確定するまでに記録が変わった競合。読み直して計画し直せば通ることがある。
+export const movedSincePlan = (error: unknown) =>
+  error instanceof WorldConflict &&
+  !(
+    error instanceof FixedPlaceMovement ||
+    error instanceof PlayScopeConflict ||
+    error instanceof ReservedStock
+  );
 
 export function isHandoffOperation(op: BelongingOp): op is HandoffOperation {
   return op.type === "move";
@@ -696,6 +712,7 @@ export class PlayApplications {
         if (decision.state !== "ready") throw new PlayScopeConflict();
         const plan = replanned
           ? await replan({
+              id,
               sender: row.sender,
               text: share.text,
               deadline: row.deadline!.toISOString(),
@@ -731,11 +748,7 @@ export class PlayApplications {
         );
         break;
       } catch (error) {
-        const blocked =
-          error instanceof FixedPlaceMovement ||
-          error instanceof PlayScopeConflict ||
-          error instanceof ReservedStock;
-        if (replanned && error instanceof WorldConflict && !blocked) {
+        if (replanned && movedSincePlan(error)) {
           const result = await this.#settled(db, w, row);
           if (result) return result;
           if (attempt === 0) continue;
@@ -756,7 +769,7 @@ export class PlayApplications {
           message:
             error instanceof BelongingRejected ||
             error instanceof AccessError ||
-            blocked
+            !movedSincePlan(error)
               ? `${error.message.replace(/。$/, "")}。対象を確認して申請し直してください`
               : "申請時の前提が変わりました。対象を確認して申請し直してください",
         });

@@ -311,6 +311,9 @@ import {
   type Handoff,
   type MaterialFit,
   type Menu,
+  movedSincePlan,
+  type ReceiptTrade,
+  type ReplanInput,
 } from "./play-applications.js";
 import {
   Blueprints,
@@ -1018,6 +1021,9 @@ export type Session = {
       at: number;
       items?: ItemOutcome[];
       seriesExchange?: SeriesExchange;
+      // 承認の時点の手持ちから計画し直す受け渡しと売買（ADR-117）。
+      handoff?: Handoff;
+      trade?: ReceiptTrade;
       // 成立したら売り手の品書きに載せる条件（ADR-154）。
       menu?: Omit<Menu, "id">;
       text: string;
@@ -1072,6 +1078,7 @@ type Plan = {
   at: number;
   recipients: string[];
   handoff?: Handoff;
+  trade?: ReceiptTrade;
   outcome?: unknown;
   withoutCreationRoll?: true;
   stealth?: StealthAction;
@@ -2051,6 +2058,12 @@ const recordedFit = {
     false: "別物、適合の証拠が足りない、名前の一致だけ",
   },
 };
+// 受領の記録に保存した移動が、申請時のままかを照合する範囲。
+const movesOf = (r: Pick<Plan, "locates" | "mixedMoves" | "handoff">) => [
+  r.locates ?? [],
+  r.mixedMoves ?? [],
+  ...(r.handoff ? [r.handoff] : []),
+];
 const empty = (): Change => ({
   nodes: [],
   revisions: [],
@@ -9613,9 +9626,7 @@ export class BotPlay {
       : await receiptDecision(
           r,
           reply,
-          r.moveScope
-            ? [r.moveScope, [r.locates ?? [], r.mixedMoves ?? []]]
-            : undefined,
+          r.moveScope ? [r.moveScope, movesOf(r)] : undefined,
         );
     if (decision) {
       r.decided = decision.decided;
@@ -9665,8 +9676,10 @@ export class BotPlay {
         }),
       };
     }
+    const senderUser = session.data.members.find((m) => m.actorId === r.sender)
+      ?.userId as string;
     let receipt = prior;
-    if (!receipt) {
+    for (let attempt = 0; !receipt; attempt++) {
       // 承認時の前提は、変更が触る記録を今の状態で確かめ直したものだけにする（ADR-117）。
       const context = this.store.context(w.id);
       try {
@@ -9674,25 +9687,35 @@ export class BotPlay {
         const approved = r.directScope ?? directChangeScope(r.changes);
         for (const item of r.items ?? [])
           if (item.holding) await context.assertMovable(item.itemId);
-        const plan = r.seriesExchange
-          ? await this.#seriesExchangePayment(db, context, r, w.at)
-          : ops && staying.length
+        const replanned = await this.#replanReceipt(
+          db,
+          world,
+          w,
+          r,
+          senderUser,
+        );
+        const plan =
+          replanned ??
+          (ops && staying.length
             ? (await this.#plan(
                 world,
                 r.sender,
-                session.data.members.find(
-                  (member) => member.actorId === r.sender,
-                )!.userId!,
+                senderUser,
                 {
                   command: "update",
                   requestId: r.id,
                   text: r.text,
-                  operations: ops!,
+                  operations: ops,
                   dependencies: [],
                 },
                 { db },
               ))!
-            : undefined;
+            : undefined);
+        if (replanned && !r.seriesExchange) {
+          r.changes = replanned.changes;
+          r.items = replanned.items ?? [];
+          if (!replanned.menu) delete r.menu;
+        }
         const kept =
           r.perRecipient && declined.length
             ? await withoutDeclined(context, r.changes, declined)
@@ -9742,10 +9765,23 @@ export class BotPlay {
         );
       } catch (error) {
         if (error instanceof RuntimeStopped) throw error;
+        const exchange = r.seriesExchange ?? r.trade?.terms.paymentLabel;
+        if (
+          (exchange ?? r.trade ?? r.handoff) &&
+          attempt === 0 &&
+          movedSincePlan(error)
+        )
+          continue;
         const failure =
           error instanceof ReservedStock
             ? new AccessError(409, "EXCHANGE_UNAVAILABLE", error.message)
-            : playError(error);
+            : r.handoff && error instanceof BelongingRejected
+              ? new AccessError(
+                  409,
+                  "WORLD_CHANGED",
+                  `${error.message}。対象を確認して申請し直してください`,
+                )
+              : playError(error);
         if (rejectingActor && failure instanceof CommandRestrictionError)
           await this.#rejectBlocked(
             this.store.context(w.id),
@@ -9759,12 +9795,13 @@ export class BotPlay {
         await beforeWrite?.();
         return {
           settled: await this.#settle(db, session, "rejected", {
-            code: r.seriesExchange ? "EXCHANGE_UNAVAILABLE" : failure.code,
-            message: r.seriesExchange
+            code: exchange ? "EXCHANGE_UNAVAILABLE" : failure.code,
+            message: exchange
               ? `${failure.message.replace(/。$/, "")}。どちらの品も移りませんでした。`
               : failure instanceof CommandRestrictionError
                 ? "状態によって移動できません。"
-                : failure.code === "WORLD_CHANGED"
+                : failure.code === "WORLD_CHANGED" &&
+                    !(error instanceof BelongingRejected)
                   ? "申請時の前提が変わりました。対象を確認して申請し直してください"
                   : failure.message,
           }),
@@ -12056,7 +12093,8 @@ export class BotPlay {
               recipients: [offer.buyerId],
             }),
             dependencies: context.dependencies,
-            trade: { terms: offer, requireVisiblePayment, buying },
+            // 後で受け取る売買では、手持ちがなくなっていれば品を用意して渡す（ADR-154）。
+            trade: { ...plan.trade, requireStock: false },
           },
         );
         return {
@@ -12153,12 +12191,90 @@ export class BotPlay {
       : { ...plan, later };
   }
 
-  // 交換の品と代価を、今の手持ちから決める。後で受け取る申し出は、承認の時点でもう一度ここで決める。
+  // 受け渡しと交換は、対面でも時間差でも、承認の時点の手持ちから計画し直す（ADR-117、ADR-154）。
+  async #replanReceipt(
+    db: Db,
+    world: string,
+    w: { id: string; at: number },
+    r: ReplanInput,
+    user: string,
+    deferredUntil?: string,
+  ): Promise<
+    | (Pick<Plan, "context" | "changes" | "at" | "items"> &
+        Pick<Receipt, "menu">)
+    | undefined
+  > {
+    if (r.seriesExchange)
+      return this.#seriesExchangePayment(
+        db,
+        this.store.context(w.id),
+        {
+          id: r.id,
+          seriesExchange: r.seriesExchange as SeriesExchange,
+          items: r.items ?? [],
+        },
+        w.at,
+        !!deferredUntil,
+      );
+    if (r.trade) {
+      const { terms, aids, ...conditions } = r.trade;
+      const planned = await this.#planTrade(
+        w,
+        r.id,
+        r.sender,
+        terms,
+        conditions,
+      );
+      if ("message" in planned) throw new BelongingRejected(planned.message);
+      if (aids)
+        await this.#settleAids(
+          planned.context,
+          planned.at,
+          planned.changes,
+          terms.buyerId,
+          aids as SavedDice,
+          true,
+        );
+      return planned;
+    }
+    if (!r.handoff) return;
+    const plan = await this.#plan(
+      world,
+      r.sender,
+      user,
+      {
+        command: "update",
+        requestId: r.id,
+        text: r.text,
+        operations: r.handoff.operations,
+        ...(deferredUntil && { deferredUntil }),
+        dependencies: [],
+      },
+      { db, expectedHandoff: r.handoff },
+    );
+    if (!plan) throw new Error("物品の受け渡しを計画できません");
+    if (
+      plan.recipients.length !== r.recipients.length ||
+      plan.recipients.some((id) => !r.recipients.includes(id))
+    )
+      throw new BelongingRejected("受領判断が必要な人物が変わりました");
+    return plan;
+  }
+
+  // 交換の品と代価を、今の手持ちから決める。受領を待つ申し出は、承認の時点でもう一度ここで決める。
   async #planTrade(
     w: { id: string; at: number },
     request: string,
     sellerId: string,
+    terms: TradeTerms,
     {
+      requireVisiblePayment = false,
+      buying = false,
+      requireStock = false,
+      sources = [],
+    }: Omit<ReceiptTrade, "terms">,
+  ) {
+    const {
       buyerId,
       itemLabel,
       count,
@@ -12166,19 +12282,21 @@ export class BotPlay {
       paymentCount,
       personal,
       text: words,
-    }: TradeTerms,
-    { requireVisiblePayment = false, buying = false, requireStock = false },
-  ) {
+    } = terms;
     const context = this.store.context(w.id);
     // 同じ呼称の品を別々に持っていれば、個数の多いものから足りるまで集める（ADR-201）。
     const held = async (holder: string, label: string, units: number) => {
       const nodes = await context.nodes(
-        await context.materialIds(holder, label, units),
+        await context.materialIds(holder, label, units, sources),
       );
       const picked = [];
       for (const node of [...nodes.values()]
         .filter((node) => node.kind === "existence")
-        .sort((a, b) => (b.count ?? 1) - (a.count ?? 1))) {
+        .sort(
+          (a, b) =>
+            Number(sources.includes(b.id)) - Number(sources.includes(a.id)) ||
+            (b.count ?? 1) - (a.count ?? 1),
+        )) {
         if (!units) break;
         const count = Math.min(node.count ?? 1, units);
         units -= count;
@@ -12193,7 +12311,7 @@ export class BotPlay {
     const stock = await held(sellerId, itemLabel, count);
     let message =
       (buying || requireStock || gift) && !stock
-        ? `${itemLabel}×${count}の持ち合わせがなく、${gift ? "渡せません" : "買い取りを申し出られません"}でした。`
+        ? `${itemLabel}×${count}の持ち合わせがなく、${gift ? "渡せません" : buying ? "買い取りを申し出られません" : "売り渡せません"}でした。`
         : buying && !payment
           ? `相手の手持ちに${paymentLabel}×${paymentCount}がないため、買い取りを申し出られませんでした。相手がまだ持っていない品は、売ってほしいと頼み、相手からの申し出を待ちます。`
           : !gift &&
@@ -12271,6 +12389,15 @@ export class BotPlay {
             plan.changes,
             destinations,
           ),
+          trade: {
+            terms,
+            requireVisiblePayment,
+            buying,
+            requireStock: !!stock,
+            sources: [...(stock ?? []), ...(payment ?? [])].map(
+              ({ node }) => node.id,
+            ),
+          },
           // 売り手が決めた、品を作って渡す売買の条件。成立したら品書きに載せる（ADR-154）。
           ...(!stock &&
             !personal &&
@@ -19409,6 +19536,9 @@ export class BotPlay {
       changes,
       recipients: success && offerOnly ? [actor] : [],
       ...(success && trade?.items ? { items: trade.items } : {}),
+      ...(success && offerOnly && trade
+        ? { trade: { ...trade.trade, aids: setting } }
+        : {}),
       outcome: { setting, roll, success },
       demand: {
         assignment,
@@ -20186,11 +20316,15 @@ export class BotPlay {
       };
     }
     await context.validate();
-    const handoff =
-      deadline &&
+    const handing =
       input.command === "update" &&
-      input.operations?.every(isHandoffOperation)
-        ? await readHandoff(context, input.operations, expectedHandoff)
+      input.operations?.length &&
+      input.operations.every(isHandoffOperation)
+        ? input.operations
+        : undefined;
+    const handoff =
+      handing && (deadline || expectedHandoff)
+        ? await readHandoff(context, handing, expectedHandoff)
         : undefined;
     const stealthOperation = hidden ? input.operations![0] : undefined;
     const involved =
@@ -20225,12 +20359,7 @@ export class BotPlay {
     );
     for (const r of registered) controlled.add(r.actor_id);
     // 品の受け渡しだけの申請では、同席する持ち物つきの出現個体も受領を判断する。
-    if (
-      !deadline &&
-      input.command === "update" &&
-      input.operations?.length &&
-      input.operations.every(isHandoffOperation)
-    )
+    if (!deadline && handing)
       for (const m of (await this.current(world, actor, db))?.data.members ??
         [])
         if (m.instant && (await instantProfile(context, m.actorId)))
@@ -22380,7 +22509,16 @@ export class BotPlay {
       outcome,
       experienceReferences,
       ...(stealth ? { stealth } : {}),
-      ...(handoff ? { handoff } : {}),
+      // 手渡しだけの受領も、承認の時点で計画し直せるように条件を残す。
+      ...(handoff
+        ? { handoff }
+        : handing &&
+            recipients.length &&
+            !needsCreation &&
+            !stealth &&
+            !reservedState
+          ? { handoff: await readHandoff(context, handing) }
+          : {}),
       ...(localConsumption && { localConsumption }),
       ...(locates ? { locates } : {}),
       ...(mixedMoves?.length ? { mixedMoves } : {}),
@@ -27712,64 +27850,16 @@ export class BotPlay {
                   actor,
                   input.applicationId,
                   input.accept,
-                  async ({
-                    sender,
-                    text,
-                    deadline,
-                    recipients,
-                    handoff,
-                    trade,
-                    seriesExchange,
-                    items,
-                  }) => {
-                    if (seriesExchange)
-                      return this.#seriesExchangePayment(
-                        db,
-                        this.store.context(w.id),
-                        {
-                          id: input.applicationId,
-                          seriesExchange: seriesExchange as SeriesExchange,
-                          items: items ?? [],
-                        },
-                        w.at,
-                        true,
-                      );
-                    if (trade) {
-                      const planned = await this.#planTrade(
-                        w,
-                        input.applicationId,
-                        sender,
-                        trade.terms,
-                        trade,
-                      );
-                      if ("message" in planned)
-                        throw new BelongingRejected(planned.message);
-                      sold = planned.menu;
-                      return planned;
-                    }
-                    const plan = await this.#plan(
+                  async ({ deadline, ...application }) => {
+                    const plan = (await this.#replanReceipt(
+                      db,
                       world,
-                      sender,
+                      w,
+                      application,
                       user,
-                      {
-                        command: "update",
-                        requestId: input.applicationId,
-                        text,
-                        operations: handoff!.operations,
-                        deferredUntil: deadline,
-                        dependencies: [],
-                      },
-                      { db, expectedHandoff: handoff! },
-                    );
-                    if (!plan)
-                      throw new Error("物品の受け渡しを計画できません");
-                    if (
-                      plan.recipients.length !== recipients.length ||
-                      plan.recipients.some((id) => !recipients.includes(id))
-                    )
-                      throw new BelongingRejected(
-                        "受領判断が必要な人物が変わりました",
-                      );
+                      deadline,
+                    ))!;
+                    sold = plan.menu;
                     return plan;
                   },
                 )
@@ -28974,14 +29064,11 @@ export class BotPlay {
                     changes: plan.changes,
                     ...(plan.stateEnd ? { stateEnd: plan.stateEnd } : {}),
                     directScope: plan.directScope,
-                    ...(plan.locates || plan.mixedMoves
-                      ? {
-                          moveScope: changeScope([
-                            plan.locates ?? [],
-                            plan.mixedMoves ?? [],
-                          ]),
-                        }
+                    ...(plan.locates || plan.mixedMoves || plan.handoff
+                      ? { moveScope: changeScope(movesOf(plan)) }
                       : {}),
+                    ...(plan.handoff ? { handoff: plan.handoff } : {}),
+                    ...(plan.trade ? { trade: plan.trade } : {}),
                     ...(plan.items?.length ? { items: plan.items } : {}),
                     ...(plan.seriesExchange
                       ? { seriesExchange: plan.seriesExchange }
