@@ -7918,6 +7918,8 @@ export class BotPlay {
           plan.at,
           use,
           needs,
+          undefined,
+          used!.use,
         );
       }
     }
@@ -17583,7 +17585,8 @@ export class BotPlay {
       // 実際の設問は、欲求と量に応じて eligibility が組み立てる。
       q("この品を使う効果案は成立するか", "成立する", "成立しない"),
     );
-    return use!;
+    const { restored } = selection.getStore()!;
+    return { ...use!, restore: { [use!.satisfies[0]!]: restored! } };
   }
   async #itemsForSale(db: Db, world: string, place: string, ids: string[]) {
     const { rows } = await db.query<{ id: string }>(
@@ -21014,6 +21017,7 @@ export class BotPlay {
             use,
             needs,
             remaining,
+            op.type === "consume" ? op.use : undefined,
           );
         }
         if (
