@@ -53515,10 +53515,9 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
       "この手段が使えるか",
       { forbidden: 0.21, materialConflict: 0 },
     ],
-    ["消費する材料が不明", "消費する品と数量", { materialConflict: 0.5 }],
     [
       "材料・危険・他者への作用が不明",
-      "消費する品と数量",
+      "他の人物に働きかける行為",
       { materialConflict: 0.21, risk: 0.79, personEffect: 0.21 },
     ],
     [
@@ -54935,39 +54934,84 @@ test("選択した根拠が上限を超えると抽選とSP消費の前で止ま
   ).toBe(true);
 });
 
-test("選択式の製作で加工後に残る品の候補は端材と呼び、材料の設問は残品だけを尋ねる", async () => {
+test("選択式の加工は、端材なら残品を尋ねず、手持ちの別の品名なら尋ね、成立分だけを一度反映する", async () => {
   const { f, item } = await needFixture();
   const user = f.people[0]!.id,
-    material = await item("木の板", 5);
-  const decide = mockCraft();
-  vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
-  const req = {
-    template: "craft",
-    requestId: randomUUID(),
-    picks: {
-      method: "process",
-      material,
-      quantity: "1",
-      leaves: "part",
-      product: "part",
-      plan: "now",
-    },
-    evidence: [],
+    holder = f.actors[0]!,
+    material = await item("木の板", 5),
+    rod = await item("銀の棒", 1);
+  const dice = vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
+  const inventory = async () =>
+    Object.fromEntries(
+      (await readBelongings(f.store.context(f.graph), holder)).items.map(
+        ({ label, count }) => [label, count ?? 1],
+      ),
+    );
+  const send = async (
+    picks: Record<string, string>,
+    scores: Record<string, number> = {},
+  ) => {
+    const decide = mockCraft(scores).mockClear();
+    const req = {
+      template: "craft",
+      requestId: randomUUID(),
+      picks: {
+        method: "process",
+        material,
+        quantity: "1",
+        product: "part",
+        plan: "now",
+        ...picks,
+      },
+      evidence: [],
+    };
+    const panel = await access.botChoices(user, f.world, req);
+    const body = {
+      ...req,
+      command: "choose" as const,
+      revision: panel.revision!,
+    };
+    const sent = await access.botCommand(user, f.world, body);
+    const again = await access.botCommand(user, f.world, body);
+    const asked = decide.mock.calls.find((c) => "materialConflict" in c[3]);
+    return { sent, again, asked };
   };
-  const panel = await access.botChoices(user, f.world, req);
-  await access.botCommand(user, f.world, {
-    ...req,
-    command: "choose",
-    revision: panel.revision!,
+  const before = await inventory();
+  expect((await send({ leaves: "part" }, { feasible: 0 })).sent).toMatchObject({
+    spentSp: 0,
+    outcome: { success: false },
   });
-  const asked = decide.mock.calls.find((c) => "materialConflict" in c[3])!;
-  expect(asked[2]).toMatchObject({
-    consume: [{ count: 1, leaves: "木の板の端材", leavesCount: 1 }],
+  // 手持ちの別の品名を残品に選ぶと、使用分から残り得るかを尋ねる。
+  const other = await send({ leaves: rod }, { materialConflict: 0.8 });
+  expect(other.sent).toMatchObject({
+    spentSp: 0,
+    outcome: { success: false, reason: "ITEM_POLICY_REJECTED" },
   });
-  // 必要な材料がそろうかは feasible で確かめ、ここでは尋ねない。
-  const question = JSON.stringify(asked[3].materialConflict);
-  expect(question).toContain("残品が使用分から残り得るか");
-  expect(question).not.toMatch(/必要な消費|不可欠な消費/);
+  expect(other.asked![2]).toMatchObject({
+    consume: [{ count: 1, leaves: "銀の棒", leavesCount: 1 }],
+  });
+  expect(JSON.stringify(other.asked![3].materialConflict)).toContain(
+    "残品が使用分から残り得るか",
+  );
+  expect(dice).not.toHaveBeenCalled();
+  expect(await inventory()).toEqual(before);
+
+  const made = await send({ leaves: "part" });
+  expect(made.asked).toBeUndefined();
+  expect(made.sent).toMatchObject({ spentSp: 1, outcome: { success: true } });
+  expect(made.again).toEqual(made.sent);
+  expect(dice).toHaveBeenCalledTimes(1);
+  expect(await inventory()).toEqual({
+    ...before,
+    木の板: 4,
+    木の板の端材: 1,
+    木の板の小片: 1,
+  });
+
+  // 食い違いを決めきれないだけなら、断らずに抽選する。
+  expect(
+    (await send({ leaves: rod }, { materialConflict: 0.5 })).sent,
+  ).toMatchObject({ spentSp: 1, outcome: { success: true, roll: 3 } });
 });
 
 test("選択式の採取は、取り分けるだけならSP残量0でも0 SPで成立し、それ以外は1 SPで抽選する", async () => {
