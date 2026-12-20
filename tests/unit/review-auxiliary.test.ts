@@ -118,9 +118,7 @@ test("一つの品の記録だけで上限を超えても各照会は容量内�
   };
   expect(evidenceBytes(state)).toBeGreaterThan(materialLimit);
   const decide = vi.fn<Decide>(async (_, __, ___, fields) =>
-    Object.fromEntries(
-      Object.keys(fields).map((key) => [key, key === "unclear" ? 0 : 1]),
-    ),
+    Object.fromEntries(Object.keys(fields).map((key) => [key, 1])),
   );
   await selection.run(player, () =>
     askBounded(
