@@ -784,14 +784,6 @@ export async function judgeCraft(
   });
   const skill = !!held?.skills.length;
   const spent = spentStates(answers, ["property"]);
-  const selfOnly =
-    !increase &&
-    !input.revisions?.length &&
-    !input.aids?.length &&
-    !declared.some((m) => m.purpose === "payment") &&
-    !state.results.some((r) => r.holder || r.summons) &&
-    !learning.some((l) => l.person) &&
-    state.results.length + learning.length === (input.operations?.length ?? 1);
   const decision = await evaluate(
     pool,
     workCheck?.questions.supplyLimit
@@ -801,16 +793,22 @@ export async function judgeCraft(
     {
       craft: {
         actor: input.actor,
-        declaredOnly:
-          !!selection.getStore()?.proposal ||
-          (selfOnly && !questions.productConflict),
+        increase: !!increase,
         skill: skill || bonuses.some((b) => !!b.questions.skill),
         practice:
           !!state.practice.length ||
           bonuses.some((b) => !!b.questions.practice),
         fromPlace: !!input.fromPlace,
+        // 本人が得る品だけの案は、決めきれない追加の効果を外して品だけを作れる。
         optionalProduct:
-          selfOnly && !input.reservation && !state.law && !learning.length,
+          !increase &&
+          !input.revisions?.length &&
+          !input.aids?.length &&
+          !input.reservation &&
+          !state.law &&
+          !declared.some((m) => m.purpose === "payment") &&
+          !state.results.some((r) => r.holder || r.summons) &&
+          state.results.length === (input.operations?.length ?? 1),
         consume: declared.map(materialFact),
         candidates: candidates.map(materialFact),
         ground: groundSources.map((g) => ({
@@ -984,12 +982,6 @@ export async function judgeCraft(
   if (issue === "unknown") {
     const key = decision.review;
     if (!key) return unknown();
-    if (key === "overclaim")
-      return unknown(
-        learning.length
-          ? "習得する技能の範囲を確認できませんでした。今回身に付ける技術と、後で実際に使って得る結果を分けてください。"
-          : "今回の成果の範囲を確認できませんでした。作る品の個数と働き、後で設置や試用をして確かめる結果を分けて書いてください。",
-      );
     if (key === "forbidden")
       return unknown(
         "この手段が使えるか確認できませんでした。世界の制約と今の状況に照らし、手順と対象を確認してください。",

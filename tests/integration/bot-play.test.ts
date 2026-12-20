@@ -32856,9 +32856,9 @@ test("旧版の届く予定は、起動時に予約した確定へ移して届�
   ).toContainEqual(expect.objectContaining({ label: "干し草", count: 2 }));
 });
 
-test("取り寄せの条件が曖昧なときは生成に切り替えず、時間や出目を確定しない", async () => {
+test("取り寄せの条件が食い違うときは生成に切り替えず、時間や出目を確定しない", async () => {
   const f = await fixture(1);
-  const decide = mockCraft({ reservationConflict: 0.5, successThrough: 17 });
+  const decide = mockCraft({ reservationConflict: 0.8, successThrough: 17 });
   const result = await f.send(0, {
     command: "update",
     text: "木の札を取り寄せる",
@@ -32876,7 +32876,7 @@ test("取り寄せの条件が曖昧なときは生成に切り替えず、時�
   });
   expect(result).toMatchObject({
     spentSp: 0,
-    outcome: { success: false, reason: "JUDGMENT_UNAVAILABLE" },
+    outcome: { success: false, reason: "CONDITION_UNRESOLVED" },
   });
   expect(result).not.toHaveProperty("arrival");
   expect(decide).toHaveBeenCalledOnce();
@@ -33806,7 +33806,6 @@ test("選択式で二段階の習得を始め、手順の確認と練習を1回�
   for (const [scores, reason] of [
     [{ personEffect: 0.5 }, "JUDGMENT_UNAVAILABLE"],
     [{ overclaim: 0.8 }, "SKILL_POLICY_REJECTED"],
-    [{ reservationConflict: 0.5 }, "JUDGMENT_UNAVAILABLE"],
     [{ reservationConflict: 1 }, "CONDITION_UNRESOLVED"],
   ] as const) {
     mockCraft(scores);
@@ -33818,8 +33817,8 @@ test("選択式で二段階の習得を始め、手順の確認と練習を1回�
   expect(diceRuntime.rollDice).not.toHaveBeenCalled();
   expect(await pendings()).toBeUndefined();
   expect(await left()).toBe(sp);
-  // 提案欄を使わない習得は、成果の範囲だけが曖昧なら単段と同じく抽選に進む。
-  mockCraft({ overclaim: 0.5 });
+  // 成果の範囲と段取りの食い違いが曖昧なだけなら、抽選に進む。
+  mockCraft({ overclaim: 0.5, reservationConflict: 0.5 });
   const start = await plan();
   for (let i = 0; i < 2; i++)
     expect(await access.botCommand(user, f.world, start)).toMatchObject({

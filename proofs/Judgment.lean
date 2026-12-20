@@ -125,7 +125,7 @@ structure Source where
 
 structure Craft where
   actor : String
-  declaredOnly : Bool
+  increase : Bool
   skill : Bool
   practice : Bool
   fromPlace : Bool
@@ -166,11 +166,12 @@ private def verdicts (a : Json) (qs : List String) : Json :=
         else if k == "recorded" then toJson ((score a k).any fun n => !(n < 0.85))
         else toJson (yes a k))
 
+-- 段取りの食い違いは、分かるときだけ断る。要件は、今回の行動に当たると分かるときだけ数える。
 -- advance は1始まり。該当なしは0、照合の対象がなければ none。
 private def reservation (a : Json) (questions : List String) : Result := Id.run do
   let unknown : Result := { issue := some "reservationUnknown" }
   if questions.contains "reservationConflict" then
-    if uncertain a "reservationConflict" then return unknown
+    if (score a "reservationConflict").isNone then return unknown
     if yes a "reservationConflict" then return { issue := some "reservationConflict" }
   let advances := questions.filter (·.startsWith "advance")
   if advances.isEmpty then return {}
@@ -195,7 +196,7 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
     if (conflicts.contains k || ["risk", "personEffect"].contains k ||
         k.startsWith "consume" || k.startsWith "pickup") && uncertain a k then
       -- 数値のある曖昧な回答だけ、追加の効果・優遇を外して本体を判定する。
-      if (score a k).isSome && (k == "risk" || (k == "overclaim" && c.declaredOnly) ||
+      if (score a k).isSome && (k == "risk" || (k == "overclaim" && !c.increase) ||
           (k == "productConflict" && c.optionalProduct)) then continue
       let key := if k.startsWith "consume" || k.startsWith "pickup" then "materialConflict" else k
       return { issue := some "unknown", review := (score a k).map fun _ => key }
