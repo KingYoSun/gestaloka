@@ -75,9 +75,12 @@ async function client(scopes: string[], requestAllScopes?: boolean) {
 async function authorize(
   id: string,
   requestedScopes: string[],
-  target = resource,
-  rejectVerifier = false,
-  withoutPkce = false,
+  {
+    target = resource,
+    rejectVerifier = false,
+    withoutPkce = false,
+    decision = "accept",
+  } = {},
 ) {
   const verifier =
       randomUUID().replaceAll("-", "") + randomUUID().replaceAll("-", ""),
@@ -95,7 +98,7 @@ async function authorize(
     client_id: id,
     response_type: "code",
     redirect_uri: "http://127.0.0.1:18984/callback",
-    scope: ["mcp.connect", ...requestedScopes].join(" "),
+    scope: [...new Set(["mcp.connect", ...requestedScopes])].join(" "),
     state,
     resource: target,
     code_challenge: createHash("sha256").update(verifier).digest("base64url"),
@@ -153,7 +156,7 @@ async function authorize(
     payload: new URLSearchParams({
       csrf,
       challenge: consentUrl.searchParams.get("consent_challenge")!,
-      decision: "accept",
+      decision,
     }).toString(),
   });
   expect(accepted.statusCode, accepted.body).toBe(200);
@@ -183,23 +186,18 @@ async function authorize(
     return { denied: null, token: null };
   }
   expect(response.status).toBe(200);
-  const token = (await response.json()) as { access_token: string };
-  return { denied: null, token: token.access_token, consentPage: page.body };
+  const token = (await response.json()) as {
+    access_token: string;
+    refresh_token?: string;
+  };
+  return {
+    denied: null,
+    token: token.access_token,
+    refresh: token.refresh_token,
+    consentPage: page.body,
+  };
 }
-test("一括同意を設定したクライアントは接続用scopeから全操作を本人同意し、世界一覧を取得できる", async () => {
-  const scopes = Operation.options.map(
-    (option) => option.shape.operation.value,
-  );
-  const configured = await client(scopes, true);
-  const { token, consentPage } = await authorize(configured, [
-    "offline_access",
-  ]);
-  expect(consentPage).toContain(scopes.join(", "));
-  expect(token).toBeTruthy();
-  const principal = await auth.operations.mcp.verify(`Bearer ${token}`);
-  expect(principal.scopes).toEqual(
-    expect.arrayContaining(["mcp.connect", "offline_access", ...scopes]),
-  );
+async function readWorlds(token: string) {
   const external = new Client({ name: "all-scopes-test", version: "1" });
   try {
     await external.connect(
@@ -218,6 +216,81 @@ test("一括同意を設定したクライアントは接続用scopeから全操
   } finally {
     await external.close();
   }
+}
+test("接続時に継続利用を選んだ場合だけ更新でき、許可の取消後は更新しても利用できない", async () => {
+  const challenge = await fetch(resource);
+  expect(challenge.status).toBe(401);
+  const header = challenge.headers.get("www-authenticate")!;
+  const metadata = await (
+    await fetch(header.match(/resource_metadata="([^"]+)"/)![1]!)
+  ).json();
+  const scopes = metadata.scopes_supported;
+  expect(scopes).toEqual(["mcp.connect", "offline_access"]);
+  expect(header).toContain(`scope="${scopes.join(" ")}"`);
+  const id = await client(["worlds.list"]);
+  const requested = [...scopes, "worlds.list"];
+  const once = await authorize(id, requested);
+  expect(once.consentPage?.includes("今回のみ")).toBe(true);
+  expect(Boolean(once.refresh)).toBe(false);
+  expect(
+    (await auth.operations.mcp.verify(`Bearer ${once.token}`)).scopes,
+  ).not.toContain("offline_access");
+  const session = await authorize(id, requested, { decision: "continue" });
+  expect(session.consentPage?.includes("継続利用を許可")).toBe(true);
+  expect(Boolean(session.refresh)).toBe(true);
+  const initial = await auth.operations.mcp.verify(`Bearer ${session.token}`);
+  expect([...initial.scopes].sort()).toEqual([...requested].sort());
+  const grants = await isolated.databases.postgres.query(
+    "SELECT scopes FROM mcp_grant WHERE client_id=$1",
+    [id],
+  );
+  expect(grants.rows.map((row) => row.scopes)).toEqual(
+    expect.arrayContaining([requested, ["mcp.connect", "worlds.list"]]),
+  );
+  const renew = async (refresh_token: string) => {
+    const response = await fetch(`${hydra}/oauth2/token`, {
+      method: "POST",
+      body: new URLSearchParams({
+        client_id: id,
+        grant_type: "refresh_token",
+        refresh_token,
+      }),
+    });
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  const renewed = await renew(session.refresh!);
+  expect(
+    await auth.operations.mcp.verify(`Bearer ${renewed.access_token}`),
+  ).toEqual(initial);
+  await readWorlds(renewed.access_token);
+  await auth.operations.execute(admin, randomUUID(), {
+    operation: "mcp.grants.revoke",
+    grantId: initial.grantId,
+    reason: "継続利用の終了",
+  });
+  const revoked = await renew(renewed.refresh_token);
+  await expect(
+    auth.operations.mcp.verify(`Bearer ${revoked.access_token}`),
+  ).rejects.toMatchObject({ code: "MCP_AUTH_REVOKED" });
+});
+test("一括同意を設定したクライアントは接続用scopeから全操作を本人同意し、世界一覧を取得できる", async () => {
+  const scopes = Operation.options.map(
+    (option) => option.shape.operation.value,
+  );
+  const configured = await client(scopes, true);
+  const { token, consentPage } = await authorize(
+    configured,
+    ["offline_access"],
+    { decision: "continue" },
+  );
+  expect(consentPage).toContain(scopes.join(", "));
+  expect(token).toBeTruthy();
+  const principal = await auth.operations.mcp.verify(`Bearer ${token}`);
+  expect(principal.scopes).toEqual(
+    expect.arrayContaining(["mcp.connect", "offline_access", ...scopes]),
+  );
+  await readWorlds(token!);
   const ordinary = await authorize(await client(scopes), ["offline_access"]);
   expect(ordinary.consentPage).not.toContain("worlds.list");
   const ordinaryPrincipal = await auth.operations.mcp.verify(
@@ -330,16 +403,14 @@ test("事前登録・実HydraのPKCE・本人同意から外部MCPクライア�
 });
 test("登録外scopeと別リソースを本人同意の前で拒否する", async () => {
   const id = await client(["costs.read"]);
-  const wrong = await authorize(
-    id,
-    ["costs.read"],
-    "https://another.invalid/mcp",
-  );
+  const wrong = await authorize(id, ["costs.read"], {
+    target: "https://another.invalid/mcp",
+  });
   expect(wrong.denied?.statusCode, wrong.denied?.body).toBe(403);
 });
 test("自動登録とPKCEなしの認可を拒否し、誤ったverifierではトークンを発行しない", async () => {
   const id = await client(["costs.read"]);
-  const missing = await authorize(id, ["costs.read"], resource, false, true);
+  const missing = await authorize(id, ["costs.read"], { withoutPkce: true });
   expect(missing.denied?.statusCode).toBe(403);
   expect(missing.denied?.json().code).toBe("MCP_AUTH_PARAMETERS");
   const automatic = await fetch(`${hydra}/oauth2/register`, {
@@ -352,6 +423,6 @@ test("自動登録とPKCEなしの認可を拒否し、誤ったverifierでは�
     redirect: "manual",
   });
   expect(automatic.status).toBe(404);
-  const wrong = await authorize(id, ["costs.read"], resource, true);
+  const wrong = await authorize(id, ["costs.read"], { rejectVerifier: true });
   expect(wrong.token).toBeNull();
 });

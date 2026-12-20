@@ -1,6 +1,7 @@
 import { choices, chosenCommand, digest } from "./choices.js";
 import { researchChoices, saveNote, type BookFacts } from "./evidence.js";
 import {
+  lastingEffect,
   selfStateTextLimit,
   stageMaterials,
   type ChoiceFacts,
@@ -17549,17 +17550,18 @@ export class BotPlay {
         () =>
           this.#itemUse(world, context, actor, id, node, needs, use, supply),
       );
+    const used = await this.#usedItem(
+      world,
+      context,
+      actor,
+      node,
+      supply !== undefined,
+    );
     await reviewProposal(
       this.construction.agent.model,
       id,
       {
-        ...(await this.#usedItem(
-          world,
-          context,
-          actor,
-          node,
-          supply !== undefined,
-        )),
+        ...used,
         text: supply,
         use,
         needs: needs.map(({ id, label, turns }) => ({ id, label, turns })),
@@ -17567,8 +17569,18 @@ export class BotPlay {
       // 実際の設問は、欲求と量に応じて eligibility が組み立てる。
       q("この品を使う効果案は成立するか", "成立する", "成立しない"),
     );
-    const { restored } = selection.getStore()!;
-    return { ...use!, restore: { [use!.satisfies[0]!]: restored! } };
+    const { restored, lasts } = selection.getStore()!;
+    return {
+      ...use!,
+      restore: { [use!.satisfies[0]!]: restored! },
+      // 続く効果は説明の文のまま残す。長さは一律にし、別に尋ねない。
+      ...(lasts && {
+        buff: {
+          text: lastingEffect(node.text, used.item.description!),
+          turns: 10,
+        },
+      }),
+    };
   }
   async #itemsForSale(db: Db, world: string, place: string, ids: string[]) {
     const { rows } = await db.query<{ id: string }>(
@@ -20627,16 +20639,23 @@ export class BotPlay {
               "消費する技能は習得する本人が指定してください",
             );
           await affect(op.person);
-          // 習得で付ける呼び名は、判定の前に改名と同じ審査で確かめる。
+          // 習得で付ける呼び名は、判定の前に確かめる。説明も本人の案なので、明らかに合わない名前だけを断る。
           if (op.name) {
-            const named = await this.#review(input.requestId, renameReview, {
-              original: { kind: "script", text: op.text },
-              name: op.name,
-            });
+            const named = await this.#review(
+              input.requestId,
+              { ...renameReview, threshold: 0.2 },
+              { original: { kind: "script", text: op.text }, name: op.name },
+            );
             if (!named.success)
               reject(
                 "SKILL_NAME_REJECTED",
-                `技能の名前「${op.name}」は付けられません。${named.reason}`,
+                `技能の名前「${op.name}」は付けられません。` +
+                  explain(
+                    true,
+                    "技能の名前と説明の対応",
+                    "説明にない能力・規模・実績や、別の存在を示さない名前にしてください。",
+                    ["title"],
+                  ),
               );
           }
           needsCreation = true;
