@@ -113,8 +113,7 @@ function relevant(scope: Selection, key: string, chosen: Fact[]) {
           ["placeState", "itemState", "observation"].includes(f.kind)),
     );
   }
-  if (!["forbidden", "appearanceConflict", "exploreConflict"].includes(key))
-    return [];
+  if (key !== "forbidden" && key !== "appearanceConflict") return [];
   const targets = new Set([scope.actor, placeId, ...Object.values(picks)]);
   return chosen.filter(
     (f) =>
