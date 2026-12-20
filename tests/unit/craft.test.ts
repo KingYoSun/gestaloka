@@ -1013,6 +1013,48 @@ test("技能習得の法則では選んだ現物と技能だけを照合し、�
     await expect(denied).rejects.toMatchObject({ code: "LAW_CONDITION_UNMET" });
 });
 
+test("自分で書いた性質の照合に選んだ根拠の原文を渡し、直接の効果は抽選へ、決まりの書き換えは抽選前に分ける", async () => {
+  const ask = async (overclaim: number) => {
+    const m = model({ overclaim, feasible: 1, missing: 0 });
+    const result = await selection.run(
+      {
+        actor: input.actor,
+        template: "craft",
+        summary: "香石を作る",
+        picks: { product: "compose", material: item.id, skill: "stone" },
+        evidence: [{ id: "glow", kind: "state", label: "惑わしの残り香" }],
+        sources: new Map([
+          [
+            "glow",
+            {
+              kind: "state",
+              subjectId: input.actor,
+              at: 0,
+              text: "人を惑わす香りが手に残っている。",
+            },
+          ],
+        ]),
+        proposal: {
+          title: "惑わしの香石",
+          property: "香りを嗅いだ人の足を止めさせる。",
+        },
+      },
+      () => judgeCraft(m, "proposal", defaultDice, input),
+    );
+    const [, , state, questions] = m.decide.mock.calls.find(
+      (call) => call[3].overclaim,
+    )!;
+    expect(state).toMatchObject({
+      basis: [{ kind: "state", text: "人を惑わす香りが手に残っている。" }],
+    });
+    // 人や生き物への直接の作用だけを理由に断らない。
+    expect(questions.overclaim!.criteria.false).toContain("直接の効果");
+    return result;
+  };
+  expect(await ask(0.79)).toHaveProperty("successThrough");
+  expect(await ask(0.8)).toMatchObject({ reason: "ITEM_POLICY_REJECTED" });
+});
+
 test("公開法則による許可で、申請外の行為や他者の同意を補わない", async () => {
   const pool = withExtension(defaultDice, blend, input.actor);
   const check = (overclaim: number, lawOutcome: number) =>

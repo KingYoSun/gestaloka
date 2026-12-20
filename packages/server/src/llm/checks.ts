@@ -1054,9 +1054,10 @@ export async function judgeChecks(
   };
   // 同席者の目撃や抽選器の候補文は、試みる本人が提示した工夫には数えない。
   const first = checks[0]?.key;
-  const { text, action } = input as {
+  const { text, action, appearances } = input as {
     text?: string;
     action?: string | { text?: string };
+    appearances?: readonly { name: string }[];
   };
   const attempt = text ?? (typeof action === "string" ? action : action?.text);
   if (
@@ -1097,7 +1098,14 @@ export async function judgeChecks(
         "今回の件数をまとめてこなせる技能・道具・状態の裏付けがあるか",
       );
   }
-  const bonuses = bonusParts(questions, attempt ?? action ?? first, checks);
+  // 登場の発言は話しかける文だけなので、根拠が助けるはずの呼び寄せる試みを書き添える。
+  const bonuses = bonusParts(
+    questions,
+    appearances
+      ? `${appearances.map(({ name }) => `「${name}」`).join("・")}をこの場へ呼び寄せる。音・匂い・見た目などで相手の気を引いてもよい。出会えたら話しかける: ${text}`
+      : (attempt ?? action ?? first),
+    checks,
+  );
   // 資料枠の計量後に加わった品の状態・環境・全質問も含めて照合する。
   let state: object = { ...input, checks, ...review?.state };
   const name = model.decision?.model;

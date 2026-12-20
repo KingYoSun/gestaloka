@@ -15243,7 +15243,13 @@ test("本人が持つ物の着脱はSPと判定を使わず、他人への付着
   expect(f.calls).not.toHaveBeenCalled();
 });
 
-test.each(["転記", "効力の拡大", "判断API失敗", "操作制限", "未照合"] as const)(
+test.each([
+  "転記",
+  "効力の拡大",
+  "判断API失敗",
+  "操作制限",
+  "整合が曖昧",
+] as const)(
   "本人のstateで確定記録を照合し、出目を保存した時だけSPを使う（%s）",
   async (kind) => {
     const f = await fixture(1);
@@ -15254,10 +15260,10 @@ test.each(["転記", "効力の拡大", "判断API失敗", "操作制限", "未�
     const description = kind === "効力の拡大" ? "風の向きを変えられる" : skill;
     const decide = mockCraft({
       recorded: kind === "効力の拡大" ? 0.1 : 0.99,
-      stateConflict: kind === "未照合" ? 0.5 : 0,
+      stateConflict: kind === "整合が曖昧" ? 0.79 : 0,
     });
-    const unavailable = kind === "判断API失敗" || kind === "未照合";
-    if (kind === "判断API失敗")
+    const unavailable = kind === "判断API失敗";
+    if (unavailable)
       decide.mockRejectedValueOnce(new Error("fixture: unavailable"));
     const requestId = randomUUID();
     const command = {
@@ -55788,6 +55794,9 @@ test("自分で書いた状態では、選んだ技能の記録と本文の期�
   expect(added.qs.stateConflict!.instructions).toContain(
     "本文に書いた期限は状態の一部",
   );
+  expect(added.qs.stateConflict!.instructions).toContain(
+    "後の試みを助ける力が宿ることも",
+  );
   const saved = async (id: string) =>
     (await f.store.receipt(f.graph, id))!.changes.edges.find(
       (e) => e.stateOrigin?.actorId === actor,
@@ -55840,10 +55849,15 @@ test("選択式の登場で選んだ品と個数を照合に渡し、その品�
       held: token,
       heldCount: "5",
     },
-    evidence: [],
+    evidence: [token],
   });
   const result = await access.botCommand(f.people[0]!.id, f.world, request);
   expect(result).toMatchObject({ outcome: { success: true }, spentSp: 1 });
+  // 選んだ根拠は、話しかける文ではなく呼び寄せる試みを助けるかで数える。
+  expect(decide.mock.calls.find((c) => c[3].s0Support)?.[2]).toMatchObject({
+    attempt: expect.stringContaining("をこの場へ呼び寄せる"),
+    evidence: { id: token },
+  });
   expect(
     decide.mock.calls.find((c) => c[3].appearanceConflict)?.[2],
   ).toMatchObject({
@@ -56874,9 +56888,9 @@ test.each([
   ],
   [
     "state",
-    { stateConflict: 0.5 },
-    "JUDGMENT_UNAVAILABLE",
-    ["（target）", "（property）", "誰のどの状態が変わるか"],
+    { stateConflict: 0.8 },
+    "STATE_DESCRIPTION_REQUIRED",
+    ["（target）", "（property）", "結果を先に決める内容は外して"],
   ],
 ] as const)(
   "選択式の新規提案が止まると、抽選・消費の前に、見た欄と直し方を返す（%s・%o）",

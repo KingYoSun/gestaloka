@@ -51,6 +51,14 @@ export const selection = new AsyncLocalStorage<{
   fields?: SelectionPreview["fields"];
   calls?: DecisionCall[];
 }>();
+// 照合に添える、申請者が選んだ根拠の原文。
+export const selectedBasis = () => {
+  const { evidence = [], sources } = selection.getStore() ?? {};
+  return evidence.flatMap(({ id }) => {
+    const source = sources?.get(id);
+    return source ? [{ kind: source.kind, text: source.text }] : [];
+  });
+};
 export class Measured extends Error {}
 export const measuring = () => selection.getStore()?.preview;
 export const sizeOf = (x: unknown) => Buffer.byteLength(JSON.stringify(x));
