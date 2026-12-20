@@ -55713,8 +55713,11 @@ test("選択式の手当て・終了で同席者・品・現在地の状態を�
     await giveTurn(f, 0);
     decide.mockClear();
     const result = await send(template, { target, state });
-    expect(result).toMatchObject({ outcome: { success: true }, spentSp: 1 });
-    expect(result).not.toHaveProperty("state");
+    expect(result).toMatchObject({
+      state: "accepted",
+      outcome: { success: true },
+      spentSp: 1,
+    });
     expect(await ended(state)).toBe(true);
     const asked = decide.mock.calls.map(([, , , qs]) => qs);
     // 自分の意思でやめられるかは、本人の状態だけに尋ねる。
