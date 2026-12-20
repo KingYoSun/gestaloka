@@ -290,6 +290,38 @@ test("名前で選んだ対象を周囲の別の供給で代替できない", as
   );
 });
 
+test("場所の供給は、欲求や使い方が違っても同じ設問で照会する", async () => {
+  const decide = vi.fn().mockResolvedValue({ absent: 0, limited: 0, short: 0 });
+  for (const [source, label] of [
+    ["drink", "渇き"],
+    ["eat", "空腹"],
+    ["use", "眠気"],
+  ] as const)
+    await selection.run(
+      {
+        actor: "a",
+        template: "consume",
+        evidence: [],
+        picks: { item: "p", source, need: "n", restore: "25" },
+      },
+      () =>
+        askFixed(
+          { decision, decide },
+          "r",
+          {
+            item: { place: true, label: "宿", description: "宿の相部屋。" },
+            needs: [{ id: "n", label, turns: 100 }],
+            use: { satisfies: ["n"], restore: { n: 25 } },
+          },
+          { valid: check },
+        ),
+    );
+  const [drink, ...others] = decide.mock.calls.map(
+    ([, , , { absent, limited }]) => ({ absent, limited }),
+  );
+  expect(others).toEqual([drink, drink]);
+});
+
 test("消費する技能は練習で使う操作だけで評価し、ほかの技能の加点照会は同じ入力を使う", () => {
   const work = skillPractice("製本", "和綴じの応用");
   const attempt = work + skillReplacement(["素潜り"]);
