@@ -176,6 +176,48 @@ function mockCraft(scores: Record<string, number> = {}) {
     .spyOn(runtime.agent.model, "decide")
     .mockResolvedValue({ ...craftScores, ...scores });
 }
+// 人物は、不利と照合された状態が3件そろうと、傷を与える試みの成功で倒れる（ADR-226）。
+const worn = {
+  s0OpposingAdverse0: 1,
+  s0OpposingAdverse1: 1,
+  s0OpposingAdverse2: 1,
+};
+async function wear(
+  f: Pick<Awaited<ReturnType<typeof fixture>>, "store" | "graph">,
+  target: string,
+) {
+  const setup = randomUUID();
+  const texts = [
+    "息が上がっている。",
+    "足を取られている。",
+    "腕が痺れている。",
+  ];
+  await f.store.commit(
+    await f.store.claim(f.graph, setup),
+    f.store.context(f.graph),
+    {
+      commitId: setup,
+      at: 0,
+      changes: {
+        nodes: texts.map((text, i) => ({
+          id: derivedId(`${setup}:${i}`),
+          kind: "script" as const,
+          text,
+        })),
+        edges: texts.map((_, i) => ({
+          id: randomUUID(),
+          kind: "status" as const,
+          role: "content" as const,
+          source: target,
+          target: derivedId(`${setup}:${i}`),
+          period: { from: 0 },
+        })),
+        revisions: [],
+        endEdges: [],
+      },
+    },
+  );
+}
 const explored = {
   route: "広場の裏手から細い小道を抜けると、新しい場所に着く。",
   description: "木立に囲まれた静かな場所。",
@@ -11400,7 +11442,8 @@ test("隠密中の対抗行動は所持・負傷・死亡を確定し、行為�
       { type: "create", holder: actor, label: "霧トカゲ", basis: "初期所持" },
     ])
   ).changes.nodes[0]!.id;
-  const decide = mockCraft();
+  const decide = mockCraft(worn);
+  await wear(f, victim);
   const arrival = randomUUID();
   await stealthRolls(arrival, {
     ["departure:" + late]: 6,
@@ -30822,7 +30865,9 @@ test("人物への対抗行動で死亡と判定されると、対象はセッ�
     ],
     dependencies: [],
   });
-  const decide = mockCraft();
+  const decide = mockCraft(worn);
+  await wear(f, f.actors[1]!);
+  await wear(f, f.actors[2]!);
   const present = async (i: number) =>
     (await f.status(i)).characters!.map((c) => c.actorId);
   const whereabouts = async (i: number) =>
@@ -31075,7 +31120,8 @@ test("対抗行動を確定すると、WebとCLIで双方がその手番中に�
       },
       dependencies: [],
     };
-    mockCraft();
+    mockCraft(worn);
+    await wear(f, target);
     const result = await f.send(0, request);
     expect(result.outcome).toMatchObject({
       success: true,
@@ -31133,7 +31179,8 @@ test("復帰したユニークNPCへの再接触で以前の遺体に対する�
     },
     { players: access.players },
   );
-  const decide = mockCraft();
+  const decide = mockCraft(worn);
+  await wear(f, target);
   const oppose = (text: string, state: string, fatal = false) =>
     f.send(0, {
       command: "oppose",
@@ -31226,7 +31273,8 @@ test("現在地をHomeに設定すると、手番とSPを消費せず、死亡�
   await registerStorage(f, f.actors[0]!, f.far);
   await f.send(0, { command: "base-configure", placeId: f.far, ban: [target] });
   await f.send(1, { command: "contact", targetId: f.actors[0] });
-  mockCraft();
+  mockCraft(worn);
+  await wear(f, target);
   const result = await f.send(0, {
     command: "oppose",
     effects: [{ targetId: target, states: [], damage: true }],
@@ -31780,7 +31828,8 @@ test("リスポーンが有効な世界でも、作成時に無効を選んだ�
   }
   for (const targetId of f.actors.slice(1)) {
     await giveTurn(f, 0);
-    mockCraft();
+    mockCraft(worn);
+    await wear(f, targetId);
     const result = await f.send(0, {
       command: "apply",
       expectedSp: 1,
@@ -31843,7 +31892,8 @@ test("管理者が既存の人物のリスポーンを無効にすると次の�
   await f.send(2, { command: "contact", targetId: actor });
   for (const targetId of [disabled, normal]) {
     await giveTurn(f, 0);
-    mockCraft();
+    mockCraft(worn);
+    await wear(f, targetId);
     const result = await f.send(0, {
       command: "apply",
       expectedSp: 1,
@@ -31893,7 +31943,8 @@ test("リスポーン無効時は死亡した人物の履歴を保持して操�
   );
   const speech = "その品を渡してほしい。";
   await f.send(0, { command: "say", text: speech });
-  mockCraft();
+  mockCraft(worn);
+  await wear(f, victim);
   const attack = {
     requestId: randomUUID(),
     command: "oppose",
@@ -52378,7 +52429,8 @@ test("新しく作る物品の効果は申請と同時に照合し、死亡は�
     1,
   );
   // 相手に残る状態の解除条件も申告して照合する。
-  mockCraft();
+  mockCraft(worn);
+  await wear(f, victim);
   const cut = await f.send(0, {
     command: "oppose",
     requestId: randomUUID(),
