@@ -149,8 +149,6 @@ const craftScores = {
   pickup0: 0,
   exploreConflict: 0,
   ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => ["same" + i, 0])),
-  observationConflict: 0,
-  needsContents: 0,
   revisionConflict: 0,
   supplyLimit: 1,
   oppositionConflict: 0,
@@ -179,117 +177,119 @@ const explored = {
   description: "木立に囲まれた静かな場所。",
 };
 
-test.each([
-  ["成功", {}],
-  ["未決", { observationConflict: 0.5 }],
-] as const)(
-  "対象を選ぶ観察でも、対象に結ばれた個体が現れ、昇格を申請できる（判定が%s）",
-  async (verdict, scores) => {
-    const f = await fixture();
-    const rule = randomUUID(),
-      commitId = randomUUID(),
-      requestId = randomUUID(),
-      period = { from: 0 };
-    await f.store.commit(
-      await f.store.claim(f.graph, commitId),
-      f.store.context(f.graph),
-      {
-        commitId,
-        at: 0,
-        changes: {
-          nodes: [
-            {
-              id: rule,
-              kind: "script",
-              text: "水飲み場に来る鳥",
-              spawn: {
-                kind: "instant-npc",
-                species: "青い水鳥",
-                description: "羽を休める水鳥",
-                probability: 1,
-                count: 1,
-              },
+test("対象を選ぶ観察でも、対象に結ばれた個体が現れ、昇格を申請できる", async () => {
+  const f = await fixture();
+  const rule = randomUUID(),
+    commitId = randomUUID(),
+    requestId = randomUUID(),
+    period = { from: 0 };
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    {
+      commitId,
+      at: 0,
+      changes: {
+        nodes: [
+          {
+            id: rule,
+            kind: "script",
+            text: "水飲み場に来る鳥",
+            spawn: {
+              kind: "instant-npc",
+              species: "青い水鳥",
+              description: "羽を休める水鳥",
+              probability: 1,
+              count: 1,
             },
-          ],
-          revisions: [],
-          endEdges: [],
-          edges: [
-            {
-              id: randomUUID(),
-              kind: "status",
-              role: "content",
-              source: f.place,
-              target: rule,
-              period,
-            },
-            {
-              id: randomUUID(),
-              kind: "status",
-              role: "about",
-              source: rule,
-              target: f.place,
-              text: "spawn-hit",
-              period,
-            },
-          ],
-        },
-        management: {
-          editorId: (await auth.person()).id,
-          reason: "水鳥の発生条件を設定",
-          requestHash: "e".repeat(64),
-        },
+          },
+        ],
+        revisions: [],
+        endEdges: [],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "status",
+            role: "content",
+            source: f.place,
+            target: rule,
+            period,
+          },
+          {
+            id: randomUUID(),
+            kind: "status",
+            role: "about",
+            source: rule,
+            target: f.place,
+            text: "spawn-hit",
+            period,
+          },
+        ],
       },
-    );
-    await isolated.databases.postgres.query(
-      "UPDATE world_construction SET instant_npc_multiplier=1 WHERE id=$1",
-      [f.world],
-    );
-    mockCraft(scores);
-    const observe = {
-      command: "apply" as const,
-      requestId,
-      expectedSp: 0,
-      dependencies: [],
-      action: {
-        type: "observe" as const,
-        targetId: f.place,
-        text: "水辺を近くから目で確かめる",
-        finding: "水面に羽が浮いている。",
+      management: {
+        editorId: (await auth.person()).id,
+        reason: "水鳥の発生条件を設定",
+        requestHash: "e".repeat(64),
       },
-    };
-    const seen = await f.send(0, observe);
-    expect(!!seen.observation).toBe(verdict === "成功");
-    expect(seen).toMatchObject({
+    },
+  );
+  await isolated.databases.postgres.query(
+    "UPDATE world_construction SET instant_npc_multiplier=1 WHERE id=$1",
+    [f.world],
+  );
+  const observe = {
+    command: "observe" as const,
+    requestId,
+    dependencies: [],
+    targetId: f.place,
+    text: "水辺を近くから目で確かめる",
+  };
+  const seen = await f.send(0, observe);
+  expect(seen.observation).toBeDefined();
+  expect(seen).toMatchObject({
+    sourceRequestId: requestId,
+    instantNpcs: ["青い水鳥"],
+    action: { message: expect.stringContaining("青い水鳥") },
+  });
+  const [{ id: bird }] = seen.appearances as [{ id: string }];
+  expect((await f.status(0)).characters?.map((c) => c.actorId)).toContain(bird);
+  // 再送では増えない。残っている間の観察でも、決めた数を超えない。
+  expect((await f.send(0, observe)).appearances).toEqual(seen.appearances);
+  expect(
+    (await f.send(0, { ...observe, requestId: randomUUID() })).appearances,
+  ).toBeUndefined();
+  await expect(
+    f.send(0, {
+      command: "promote-npc",
       sourceRequestId: requestId,
-      instantNpcs: ["青い水鳥"],
-      action: { message: expect.stringContaining("青い水鳥") },
-    });
-    const [{ id: bird }] = seen.appearances as [{ id: string }];
-    expect((await f.status(0)).characters?.map((c) => c.actorId)).toContain(
-      bird,
-    );
-    // 再送では増えない。残っている間の観察でも、決めた数を超えない。
-    expect((await f.send(0, observe)).appearances).toEqual(seen.appearances);
-    expect(
-      (await f.send(0, { ...observe, requestId: randomUUID() })).appearances,
-    ).toBeUndefined();
-    await expect(
-      f.send(0, {
-        command: "promote-npc",
-        sourceRequestId: requestId,
-        npcIndex: 0,
-        description: "水辺で出会った水鳥",
-      }),
-    ).resolves.toMatchObject({ state: "pending" });
-    const {
-      rows: [promotion],
-    } = await isolated.databases.postgres.query(
-      "SELECT source_text FROM npc_promotion WHERE source_request_id=$1",
-      [requestId],
-    );
-    expect(promotion.source_text).toContain("青い水鳥");
-  },
-);
+      npcIndex: 0,
+      description: "水辺で出会った水鳥",
+    }),
+  ).resolves.toMatchObject({ state: "pending" });
+  const {
+    rows: [promotion],
+  } = await isolated.databases.postgres.query(
+    "SELECT source_text FROM npc_promotion WHERE source_request_id=$1",
+    [requestId],
+  );
+  expect(promotion.source_text).toContain("青い水鳥");
+});
+
+// 対象に、読める記録を付ける。
+async function inscribe(
+  f: Awaited<ReturnType<typeof fixture>>,
+  target: string,
+  text: string,
+) {
+  const change: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
+  mark(change, target, text);
+  const commitId = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    { commitId, at: 0, changes: change },
+  );
+}
 
 test("観察で提示した結果を共有グラフから読み、後の申請で同じ結果を記録できる", async () => {
   const f = await fixture();
@@ -306,13 +306,13 @@ test("観察で提示した結果を共有グラフから読み、後の申請�
   expect((await access.botPlay.dailySp(f.world, actor)).remaining).toBe(0);
   const requestId = randomUUID();
   const finding = "石畳の溝に沿って水が流れ、東の端だけに砂がたまっている。";
+  await inscribe(f, f.place, finding);
   const observe = {
     command: "observe" as const,
     requestId,
     dependencies: [],
     targetId: f.place,
     text: "広場の水の流れを目で追う",
-    finding,
   };
   expect(
     await access.botPlay.quote(f.world, actor, f.people[0]!.id, observe),
@@ -320,13 +320,8 @@ test("観察で提示した結果を共有グラフから読み、後の申請�
     expectedSp: 0,
     chargeWhen: "never",
   });
-  const decide = mockCraft({ s0Support: 1 });
+  const decide = mockCraft();
   const result = await f.send(0, observe);
-  expect(decide.mock.calls[0]![2]).toMatchObject({
-    observerId: actor,
-    targetId: f.place,
-    finding,
-  });
   const id = derivedId(`${requestId}:observation`);
   const context = f.store.context(f.graph);
   const event = await context.node(id);
@@ -338,17 +333,16 @@ test("観察で提示した結果を共有グラフから読み、後の申請�
   });
   expect(result).toMatchObject({
     spentSp: 0,
-    outcome: { success: true, roll: expect.any(Number) },
     observation: { id, text: event.text, at },
-    thresholdReasons: [expect.stringContaining("道具や状況+1")],
     action: {
       message: expect.stringMatching(
         new RegExp(
-          `${finding}[\\s\\S]*後から届く品物はありません[\\s\\S]*record-observation で observationId に ${id}`,
+          `${finding}[\\s\\S]*record-observation で observationId に ${id}`,
         ),
       ),
     },
   });
+  expect(result).not.toHaveProperty("outcome");
   expect(await f.send(0, observe)).toEqual(result);
   expect((await access.botPlay.dailySp(f.world, actor)).remaining).toBe(0);
   const record = {
@@ -370,7 +364,7 @@ test("観察で提示した結果を共有グラフから読み、後の申請�
   expect(
     (await f.send(0, { command: "search", query: { kind: "memos" } })).material,
   ).toContainEqual(expect.objectContaining({ id: memo?.id, text: memo?.text }));
-  expect(decide).toHaveBeenCalledTimes(1);
+  expect(decide).not.toHaveBeenCalled();
   expect(f.calls).not.toHaveBeenCalled();
 });
 
@@ -380,7 +374,7 @@ test("観察の結果をセッションの同席者全員に提示し、受け�
   await f.send(1, { command: "contact", targetId: observer });
   await giveTurn(f, 0);
   const finding = "棚の手前に、頭に十字の溝がある銀色のねじが2本見える。";
-  mockCraft();
+  await inscribe(f, f.place, finding);
   const requestId = randomUUID();
   const result = await f.send(0, {
     command: "observe",
@@ -388,11 +382,10 @@ test("観察の結果をセッションの同席者全員に提示し、受け�
     dependencies: [],
     targetId: f.place,
     text: "棚の手前を見る",
-    finding,
   });
   const id = derivedId(`${requestId}:observation`);
   expect(result).toMatchObject({
-    action: { message: expect.stringContaining("generate で取り出し") },
+    action: { message: expect.stringContaining(finding) },
     resultAudience: {
       pendingFor: [expect.objectContaining({ actorId: companion })],
     },
@@ -493,32 +486,20 @@ test("現在地が持つ物と、道でつながる隣の場所だけをその�
       },
     },
   );
-  const decide = mockCraft();
   const observe = (i: number, targetId: string) =>
     f.send(i, {
-      command: "apply",
-      expectedSp: 1,
+      command: "observe",
       dependencies: [],
-      action: {
-        type: "observe",
-        targetId,
-        text: "様子を確かめる",
-        finding: "表面に光が反射して見えた。",
-      },
+      targetId,
+      text: "様子を確かめる",
     });
-  for (const target of [hearth, shed]) {
+  for (const [target, name] of [
+    [hearth, "共同の炉"],
+    [shed, "納屋"],
+  ] as const)
     await expect(observe(0, target)).resolves.toMatchObject({
-      observation: { text: expect.stringContaining("見えた。") },
+      observation: { text: expect.stringContaining(name) },
     });
-    expect(decide.mock.calls.at(-1)![2]).toMatchObject({
-      nodes: expect.arrayContaining([
-        expect.objectContaining({
-          node: expect.objectContaining({ id: target }),
-        }),
-      ]),
-    });
-  }
-  expect(decide).toHaveBeenCalledTimes(2);
   // 道を2つ先へたどる場所と、別の場所にいる者から見た炉は、その場から調べられない。
   for (const [i, target] of [
     [0, cellar],
@@ -527,181 +508,16 @@ test("現在地が持つ物と、道でつながる隣の場所だけをその�
     await expect(observe(i, target)).rejects.toMatchObject({
       code: "OBSERVATION_TARGET_NOT_AVAILABLE",
     });
-  expect(decide).toHaveBeenCalledTimes(2);
   expect(f.calls).not.toHaveBeenCalled();
 });
 
-test("中身の無い物だけを観察で1度だけ書き足し、以後はだれの観察にも定まった中身を渡す（ADR-196）", async () => {
+test("観察は読める記録だけを種類ごとに返し、まだ無い中身はその旨を返す（ADR-221）", async () => {
   const f = await fixture();
   const holder = f.actors[1]!;
-  const [book, box, letter, secret, commitId] = Array.from({ length: 5 }, () =>
+  const [book, letter, secret, commitId] = Array.from({ length: 4 }, () =>
     randomUUID(),
-  ) as [string, string, string, string, string];
-  const context = f.store.context(f.graph);
+  ) as [string, string, string, string];
   const origin = "帳面×1をゲスタ×4でお譲りします。";
-  await f.store.commit(await f.store.claim(f.graph, commitId), context, {
-    commitId,
-    at: 0,
-    changes: {
-      nodes: [
-        { id: book, kind: "existence", text: "帳面" },
-        { id: box, kind: "existence", text: "木箱" },
-        { id: letter, kind: "existence", text: "封書" },
-        { id: secret, kind: "script", text: "密かな約束", viewers: [holder] },
-      ],
-      edges: [
-        ...[
-          [holder, book, origin],
-          [f.place, box],
-          [holder, letter],
-        ].map(([source, target, text]) => ({
-          id: randomUUID(),
-          kind: "has" as const,
-          source: source!,
-          target: target!,
-          ...(text && { text }),
-          period: { from: 0 },
-        })),
-        {
-          id: randomUUID(),
-          kind: "status",
-          role: "content",
-          source: letter,
-          target: secret,
-          period: { from: 0 },
-        },
-      ],
-      revisions: [],
-      endEdges: [],
-    },
-  });
-  const page = "荷運びの依頼。北の山道まで、報酬40ゲスタ。";
-  const decide = mockCraft();
-  const dice = vi.mocked(diceRuntime.rollDice).mockClear();
-  const observe = (
-    i: number,
-    targetId: string,
-    proposal: Record<string, unknown> = {},
-  ) =>
-    f.send(i, {
-      command: "observe",
-      dependencies: [],
-      targetId,
-      text: "中を確かめる",
-      ...proposal,
-    });
-  const contents = async (item: string) =>
-    (
-      (await access.botPlay.inventoryDescription(f.world, holder, item))
-        ?.states ?? []
-    ).map((state) => state.replace(/（付いた時刻: .*$/, ""));
-  // 読める記録だけでは中身を決められない。必要な案がなければ0 SPで戻す。
-  const missing = await observe(0, book);
-  expect(missing).toMatchObject({
-    spentSp: 0,
-    outcome: { reason: "OBSERVATION_PROPOSAL_REQUIRED" },
-    action: { message: expect.stringContaining("contents") },
-  });
-  expect(dice).not.toHaveBeenCalled();
-  expect(await contents(book)).toEqual([]);
-  // 場所を調べても別の物の中を確定できない。
-  await observe(0, f.place, {
-    finding: "木箱の蓋が閉まっている。",
-    contents: page,
-  });
-  expect(decide.mock.calls[0]![2]).not.toHaveProperty("targetContents");
-  expect(decide.mock.calls[0]![2]).not.toHaveProperty("contents");
-  expect(await contents(box)).toEqual([]);
-  // 観察に成功した物そのものだけに1件残る。再送は同じ記録を返す。
-  const request = { requestId: randomUUID(), contents: page };
-  decide.mockResolvedValueOnce({ ...craftScores, needsContents: 1 });
-  const first = await observe(0, book, request);
-  expect(first).toMatchObject({
-    spentSp: 0,
-    observation: { text: expect.stringContaining(page) },
-  });
-  expect(await observe(0, book, request)).toEqual(first);
-  expect(decide).toHaveBeenCalledTimes(2);
-  expect(decide.mock.calls[1]![2]).toMatchObject({
-    targetContents: null,
-    targetOrigin: origin,
-    contents: page,
-  });
-  expect(await contents(book)).toEqual([page]);
-  expect(await contents(box)).toEqual([]);
-  // 持ち主が別の文を提案しても、初めに確定した中身を渡す。
-  const reread = await observe(1, book, { contents: "別の記載" });
-  expect(reread.observation).toMatchObject({
-    text: expect.stringContaining(page),
-  });
-  expect(decide.mock.calls[2]![2]).toMatchObject({ targetContents: page });
-  expect(decide.mock.calls[2]![2]).not.toHaveProperty("contents");
-  const review = (i: number) =>
-    decide.mock.calls[i]![3].observationConflict!.instructions;
-  expect(review(1)).toContain("contents");
-  expect(review(1)).not.toContain("targetContents");
-  expect(review(2)).toContain("targetContents");
-  expect(review(2)).not.toMatch(/finding|\bcontents\b/);
-  expect(await contents(book)).toEqual([page]);
-  // 観察者に読めない中身はJevにも渡さない。外見を見られても書き足せない。
-  const hidden = await observe(0, letter, {
-    finding: "封は閉じている。",
-    contents: "別の記載",
-  });
-  const packet = decide.mock.calls[3]![2];
-  expect(packet).not.toHaveProperty("targetContents");
-  expect(JSON.stringify(packet)).not.toContain("密かな約束");
-  expect(JSON.stringify(hidden)).not.toContain("密かな約束");
-  expect(await contents(letter)).toEqual(["密かな約束"]);
-  // 持ち主が観察者でも、同席者に非公開の文章は共有しない。
-  await f.send(0, { command: "contact", targetId: holder });
-  await giveTurn(f, 1);
-  const shared = await observe(1, letter, { finding: "封書に封がしてある。" });
-  expect(shared.observation).toMatchObject({
-    text: expect.stringContaining("封書に封がしてある。"),
-  });
-  expect(JSON.stringify(decide.mock.calls.at(-1)![2])).not.toContain(
-    "密かな約束",
-  );
-  await giveTurn(f, 0);
-  expect(JSON.stringify((await f.status(0)).entries)).not.toContain(
-    "密かな約束",
-  );
-  expect(f.calls).not.toHaveBeenCalled();
-});
-
-test("由来だけの品は中身と区別して来歴を読み、観察しても新たな状態を付けない", async () => {
-  const f = await fixture(1),
-    actor = f.actors[0]!;
-  const basis = "港の古物商から買った帳面";
-  const item = (
-    await f.apply([{ type: "create", holder: actor, label: "古帳面", basis }])
-  ).changes.nodes[0]!.id;
-  const decide = mockCraft();
-  const read = await f.send(0, {
-    command: "observe",
-    dependencies: [],
-    targetId: item,
-    text: "帳面の来歴をたどる",
-    finding: basis,
-  });
-  expect(read.observation).toMatchObject({
-    text: expect.stringContaining(basis),
-  });
-  expect(decide.mock.calls[0]![2]).toMatchObject({
-    targetContents: null,
-    targetOrigin: basis,
-  });
-  expect(
-    (await access.botPlay.inventoryDescription(f.world, actor, item))?.states,
-  ).toEqual([]);
-});
-
-test("中身の案を照合できないときと抽選に失敗したときは記載や観測を残さない", async () => {
-  const f = await fixture(1),
-    actor = f.actors[0]!;
-  const targetId = randomUUID(),
-    commitId = randomUUID();
   await f.store.commit(
     await f.store.claim(f.graph, commitId),
     f.store.context(f.graph),
@@ -709,216 +525,128 @@ test("中身の案を照合できないときと抽選に失敗したときは�
       commitId,
       at: 0,
       changes: {
-        nodes: [{ id: targetId, kind: "existence", text: "封書" }],
+        nodes: [
+          { id: book, kind: "existence", text: "帳面" },
+          { id: letter, kind: "existence", text: "封書" },
+          { id: secret, kind: "script", text: "密かな約束", viewers: [holder] },
+        ],
         edges: [
+          ...[book, letter].map((target) => ({
+            id: randomUUID(),
+            kind: "has" as const,
+            source: holder,
+            target,
+            ...(target === book && { text: origin }),
+            period: { from: 0 },
+          })),
           {
             id: randomUUID(),
-            kind: "has",
-            source: actor,
-            target: targetId,
+            kind: "status",
+            role: "content",
+            source: letter,
+            target: secret,
             period: { from: 0 },
           },
         ],
-        endEdges: [],
         revisions: [],
+        endEdges: [],
       },
     },
   );
-  const decide = mockCraft({ needsContents: 1 });
-  const dice = vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(18);
-  const ask = (requestId: string) =>
-    f.send(0, {
-      command: "observe",
-      requestId,
-      targetId,
-      dependencies: [],
-      text: "封書を開いて読む",
-      contents: "明日、広場で会おう。",
-    });
-  for (const [score, reason] of [
-    [0.5, "JUDGMENT_UNAVAILABLE"],
-    [1, "OBSERVATION_PROPOSAL_REQUIRED"],
-  ] as const) {
-    decide.mockResolvedValueOnce({
-      ...craftScores,
-      needsContents: 1,
-      observationConflict: score,
-    });
-    expect(await ask(randomUUID())).toMatchObject({
-      spentSp: 0,
-      outcome: { reason },
-    });
-  }
-  expect(dice).not.toHaveBeenCalled();
-  const requestId = randomUUID();
-  expect(await ask(requestId)).toMatchObject({
-    spentSp: 0,
-    outcome: { roll: 18, success: false },
+  const decide = mockCraft();
+  const dice = vi.mocked(diceRuntime.rollDice).mockClear();
+  const observe = async (i: number, targetId: string, record?: string) =>
+    (
+      (
+        await f.send(i, {
+          command: "observe",
+          dependencies: [],
+          targetId,
+          text: "巻末の地図の縮尺を確かめる",
+          ...(record && { record }),
+        })
+      ).observation as { text: string }
+    ).text;
+  const states = async (item: string) =>
+    (await access.botPlay.inventoryDescription(f.world, holder, item))?.states;
+  // 中身が無ければ無いと返し、来歴と、調べたい点として書いた文を中身にしない。
+  const unread = await observe(1, book);
+  expect(unread).toContain(origin);
+  expect(unread).toContain("記録は、まだない");
+  expect(unread).not.toContain("縮尺");
+  expect(await states(book)).toEqual([]);
+  // 他人の手持ちの品からは、入手の経緯を読めない。
+  expect(await observe(0, book)).not.toContain(origin);
+  await expect(observe(0, book, "states")).rejects.toMatchObject({
+    code: "OBSERVATION_RECORD_NOT_AVAILABLE",
   });
-  expect(
-    await f.store.context(f.graph).node(derivedId(requestId + ":observation")),
-  ).toBeUndefined();
-  expect(
-    (await access.botPlay.inventoryDescription(f.world, actor, targetId))
-      ?.states,
-  ).toEqual([]);
+  // 記載が定まった物は、だれが読んでも同じ記載を原文のまま返す。
+  const page = "荷運びの依頼。北の山道まで、報酬40ゲスタ。";
+  await inscribe(f, book, page);
+  for (const i of [0, 1]) {
+    const read = await observe(i, book, "states");
+    expect(read).toContain(page);
+    expect(read).not.toContain(origin);
+  }
+  // 本人だけの観察では読める文章も、同席者の誰かが読めなければ共有しない。
+  expect(await observe(0, letter)).not.toContain("密かな約束");
+  expect(await observe(1, letter)).toContain("密かな約束");
+  await f.send(0, { command: "contact", targetId: holder });
+  await giveTurn(f, 1);
+  expect(await observe(1, letter)).not.toContain("密かな約束");
+  await giveTurn(f, 0);
+  expect(JSON.stringify((await f.status(0)).entries)).not.toContain(
+    "密かな約束",
+  );
+  expect(decide).not.toHaveBeenCalled();
+  expect(dice).not.toHaveBeenCalled();
   expect(f.calls).not.toHaveBeenCalled();
 });
 
-test("観察のJevへ、対象の場所に今いて観察者に見える人物だけを上限まで渡す", async () => {
-  const f = await fixture(4);
-  const hidden = f.actors[3]!;
-  const context = f.store.context(f.graph);
-  const [location] = await locationRecords(context, hidden);
-  await isolated.databases.postgres.query(
-    "INSERT INTO bot_stealth(world_id,actor_id,id,place_id,discovered) VALUES($1,$2,$3,$4,$5)",
-    [f.world, hidden, location!.id, f.place, []],
-  );
-  const decide = mockCraft();
-  const inputs = () =>
-    decide.mock.calls.map(
-      ([, , state]) => state as { present: unknown[]; presentMore?: true },
-    );
+test("場所を観察すると置かれた物の個数が分かり、登録された保管先の中身は分からない", async () => {
+  const f = await fixture();
+  const maker = f.actors[1]!;
+  await f.apply([
+    {
+      type: "create",
+      holder: f.place,
+      label: "実った林檎",
+      count: 17,
+      basis: "枝に実っている",
+    },
+  ]);
+  const choices = async (picks: Record<string, string>) =>
+    (
+      await access.botChoices(f.people[0]!.id, f.world, {
+        template: "observe",
+        requestId: randomUUID(),
+        picks,
+        evidence: [],
+      })
+    ).fields;
+  const records = async () =>
+    (await choices({ target: f.place })).find((v) => v.slot === "record")
+      ?.options;
   const observe = () =>
     f.send(0, {
       command: "observe",
       dependencies: [],
       targetId: f.place,
-      text: "人物2が運び込まれた台を見る",
-      finding: "台は空だ。",
+      text: "木を見上げる",
     });
-  await observe();
-  expect(inputs()[0]!.present).toHaveLength(2);
-  expect(inputs()[0]!.present).toEqual(
-    expect.arrayContaining([{ name: "人物0" }, { name: "人物1" }]),
-  );
-  expect(inputs()[0]!.presentMore).toBeUndefined();
-  // 人物が上限を超えても、渡すのは上限までにして一部だと示す。
-  const crowd = Array.from({ length: 31 }, () => randomUUID());
-  await f.store.commit(await f.store.claim(f.graph, randomUUID()), context, {
-    commitId: randomUUID(),
-    at: 0,
-    changes: {
-      nodes: crowd.map((id) => ({ id, kind: "existence", text: "見物人" })),
-      edges: [],
-      revisions: [],
-      endEdges: [],
-    },
-  });
-  for (const id of crowd)
-    await isolated.databases.postgres.query(
-      "INSERT INTO world_controlled_actor(world_id,actor_id) VALUES($1,$2)",
-      [f.graph, id],
-    );
-  await f.apply(
-    crowd.map((subjectId) => ({
-      type: "locate",
-      subjectId,
-      text: "広場",
-      aboutIds: [f.place],
-    })),
-  );
-  await observe();
-  expect(inputs()[1]!.present).toHaveLength(32);
-  expect(inputs()[1]!.presentMore).toBe(true);
-});
-
-test("同じ会話の相手を観察するとき、双方に届いた発言をJevへ渡し、相手が新しく動けば前回の失敗を使い回さない", async () => {
-  const f = await fixture(2);
-  const target = f.actors[1]!;
-  const privateItem = "封筒にしまった日記";
-  await f.apply([
-    {
-      type: "create",
-      holder: target,
-      label: privateItem,
-      basis: "自分で書いた",
-    },
-  ]);
-  await f.send(0, { command: "contact", targetId: target });
-  await giveTurn(f, 1);
-  await f.send(1, { command: "say", text: "木剣を振り下ろして止める" });
-  await giveTurn(f, 0);
-  const decide = mockCraft();
-  const inputs = () =>
-    decide.mock.calls
-      .filter(([, role]) => role === "world-dice-fields")
-      .map(
-        ([, , state]) =>
-          state as { conversation?: { speaker: string; text: string }[] },
-      );
-  vi.mocked(diceRuntime.rollDice).mockReturnValue(18);
-  const observe = () =>
-    f.send(0, {
-      command: "observe",
-      dependencies: [],
-      targetId: target,
-      text: "止めた剣先が揺れていないかを見る",
-      finding: "剣先がわずかに揺れていた。",
-    });
-  await observe();
-  expect(inputs()[0]!.conversation).toContainEqual(
+  // 選べるのは対象にある記録だけで、自由に書く欄は出ない。
+  expect(await records()).toEqual([
     expect.objectContaining({
-      speaker: target,
-      text: "木剣を振り下ろして止める",
+      id: "items",
+      label: "そこにある物と個数（1種類）",
     }),
-  );
-  expect(inputs()[0]).toMatchObject({
-    nodes: expect.arrayContaining([
-      expect.objectContaining({
-        node: expect.objectContaining({ id: target }),
-      }),
-    ]),
-  });
-  expect(JSON.stringify(inputs()[0])).not.toContain(privateItem);
-  // 相手がその後に何もしていなければ、同じ観察は前回の失敗を返す。
-  await expect(observe()).resolves.toMatchObject({
-    outcome: { repeated: true },
-  });
-  expect(inputs()).toHaveLength(1);
-  await giveTurn(f, 1);
-  await f.send(1, { command: "say", text: "腰を落として、もう一度振る" });
-  await giveTurn(f, 0);
-  await expect(observe()).resolves.not.toMatchObject({
-    outcome: { repeated: true },
-  });
-  expect(inputs()).toHaveLength(2);
-  expect(inputs()[1]!.conversation).toContainEqual(
-    expect.objectContaining({
-      speaker: target,
-      text: "腰を落として、もう一度振る",
-    }),
-  );
-});
-
-test("観察する対象が持つ品の成立時の文をJevへ渡し、登録された保管先の中身は渡さない", async () => {
-  const f = await fixture();
-  const [, maker] = f.actors as [string, string];
-  const rules = "決まり五つ。一、出発と帰還は帳面に残す。";
-  await conditionalChange(f, [
-    { type: "create", holder: maker, label: "決まり書き", basis: rules },
   ]);
-  const item = (await readBelongings(f.store.context(f.graph), maker)).items[0]!
-    .id;
-  await conditionalChange(f, [
-    { type: "move", item, from: maker, to: f.place, basis: "入口に置く" },
-  ]);
-  const decide = mockCraft();
-  const observe = () =>
-    f.send(0, {
-      command: "apply",
-      expectedSp: 1,
-      dependencies: [],
-      action: {
-        type: "observe",
-        targetId: f.place,
-        text: "入口に置かれた書面を手に取って読む",
-        finding: "入口から書面を探した。",
-      },
-    });
-  await observe();
-  expect(JSON.stringify(decide.mock.calls[0]![2])).toContain(rules);
-  // 同じ場所が誰かの登録した保管先になると、中身は外から読めない。
+  expect(
+    (await choices({ target: f.place })).some((field) => field.input),
+  ).toBe(false);
+  expect((await observe()).observation).toMatchObject({
+    text: expect.stringContaining("「実った林檎」×17"),
+  });
   const commitId = randomUUID();
   await f.store.commit(
     await f.store.claim(f.graph, commitId),
@@ -943,191 +671,7 @@ test("観察する対象が持つ品の成立時の文をJevへ渡し、登録�
       },
     },
   );
-  await observe();
-  expect(JSON.stringify(decide.mock.calls[1]![2])).not.toContain(rules);
-});
-
-test("本人が観察する対象の確定経験を資料選別からJevへ渡す", async () => {
-  const f = await fixture(1);
-  const actor = f.actors[0]!;
-  const marks = ["左端に真鍮の鋲が打たれた", "右端に藍色の糸が張られた"];
-  const decoy = "横から見ると風見の布が垂れている";
-  const markPlace = async (
-    targetId: string,
-    text: string,
-    description: string,
-  ) => {
-    mockCraft();
-    const result = await f.send(0, {
-      command: "apply",
-      expectedSp: 1,
-      dependencies: [],
-      action: {
-        type: "state",
-        targetId,
-        text,
-        description,
-        performed: description,
-      },
-    });
-    expect(result.outcome).toMatchObject({ success: true });
-  };
-  await markPlace(f.place, "左端に鋲を打つ", marks[0]!);
-  await markPlace(f.place, "右端に糸を張る", marks[1]!);
-  await f.move(0, f.far);
-  await markPlace(f.far, "風見に布を掛ける", decoy);
-  await f.move(0, f.place);
-  const decide = mockCraft().mockClear();
-  const finding =
-    "以前、自分で左端に鋲を打ち、右端に糸を張った。横から見ると、糸の下に細い影が伸びている。";
-  const observed = await f.send(0, {
-    command: "apply",
-    expectedSp: 1,
-    dependencies: [],
-    action: {
-      type: "observe",
-      targetId: f.place,
-      text: "横から表面を調べて、今の様子を確かめる",
-      finding,
-    },
-  });
-  expect(decide).toHaveBeenCalledTimes(1);
-  const wire = decide.mock.calls[0]![2] as { nodes: unknown[] };
-  for (const mark of marks) {
-    expect(wire?.nodes).toContainEqual(
-      expect.objectContaining({
-        experiencedBy: actor,
-        node: expect.objectContaining({ text: expect.stringContaining(mark) }),
-        sharedReferences: expect.arrayContaining([
-          expect.objectContaining({ id: f.place, match: "sameId" }),
-        ]),
-      }),
-    );
-  }
-  expect(wire).toHaveProperty("observerId", actor);
-  expect(wire).not.toHaveProperty("changes");
-  expect(wire?.nodes).not.toContainEqual(
-    expect.objectContaining({
-      node: expect.objectContaining({ text: expect.stringContaining(decoy) }),
-      sharedReferences: expect.arrayContaining([
-        expect.objectContaining({ id: f.place, match: "sameId" }),
-      ]),
-    }),
-  );
-  expect(observed.observation).toMatchObject({
-    text: expect.stringContaining(finding),
-  });
-});
-
-test("他者が観察する申請は観察者が受領してから同じ本文を確定する", async () => {
-  const f = await fixture();
-  const [senderId, targetId, observerId] = f.actors;
-  await f.move(2, f.place);
-  await f.send(1, { command: "contact", targetId: senderId });
-  await f.send(2, { command: "contact", targetId: senderId });
-  const requestId = randomUUID();
-  const id = derivedId(`${requestId}:observation`);
-  const finding = "手を動かすと袖口の継ぎ目が開き、裏側の青い糸が見える。";
-  const decide = mockCraft();
-  expect(
-    await f.send(0, {
-      command: "apply",
-      requestId,
-      expectedSp: 1,
-      dependencies: [],
-      action: {
-        type: "observe",
-        observerId,
-        targetId,
-        text: "同席者に上着の袖を観察してもらう",
-        finding,
-      },
-    }),
-  ).toMatchObject({ state: "receiving" });
-  expect(decide.mock.calls[0]![2]).toMatchObject({
-    actor: senderId,
-    observerId,
-    targetId,
-    finding,
-  });
-  const preview = (await f.status(2)).receiving?.changes?.nodes[0];
-  expect(preview).toMatchObject({ id, text: expect.stringContaining(finding) });
-  expect(await f.store.context(f.graph).node(id)).toBeUndefined();
-  expect(
-    await f.send(1, {
-      command: "receive",
-      applicationId: requestId,
-      accept: true,
-    }),
-  ).toMatchObject({ application: { state: "waiting" } });
-  expect(await f.store.context(f.graph).node(id)).toBeUndefined();
-  expect(
-    await f.send(2, {
-      command: "receive",
-      applicationId: requestId,
-      accept: true,
-    }),
-  ).toMatchObject({
-    application: {
-      state: "confirmed",
-      observation: { id, text: preview?.text },
-      message: expect.stringMatching(
-        new RegExp(
-          `${finding}[\\s\\S]*後から届く品物はありません[\\s\\S]*observationId に ${id}`,
-        ),
-      ),
-    },
-  });
-  expect(await f.store.context(f.graph).node(id)).toMatchObject({
-    id,
-    text: preview?.text,
-  });
-});
-
-test("観察で使い切った観察者本人の状態を、観察と同じ確定で終える", async () => {
-  const f = await fixture();
-  const [actor] = f.actors as [string];
-  const states: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
-  const used = "手にした地図に、一度だけ働く印が付いている";
-  mark(states, actor, used);
-  mark(states, f.place, "広場の石畳が濡れている");
-  const [own, other] = states.edges;
-  const commitId = randomUUID();
-  await f.store.commit(
-    await f.store.claim(f.graph, commitId),
-    f.store.context(f.graph),
-    { commitId, at: 0, changes: states },
-  );
-  const decide = mockCraft();
-  const result = await f.send(0, {
-    command: "apply",
-    requestId: randomUUID(),
-    expectedSp: 1,
-    dependencies: [],
-    action: {
-      type: "observe",
-      targetId: f.place,
-      text: "地図の印を働かせて、広場の道筋を見分ける",
-      finding: "地図の印が光って消え、広場の道筋が見分けられた。",
-      aids: [{ id: own!.id, when: "used" }],
-    },
-  });
-  const packet = decide.mock.calls[0]![2] as { nodes: unknown[] };
-  expect(packet.nodes).toContainEqual(
-    expect.objectContaining({
-      node: expect.objectContaining({ id: actor }),
-      states: expect.arrayContaining([
-        expect.objectContaining({ relationId: own!.id }),
-      ]),
-    }),
-  );
-  expect(JSON.stringify(packet)).not.toContain(other!.id);
-  expect(result.stateChanges).toEqual([
-    { actorId: actor, change: "ended", text: used },
-  ]);
-  const context = f.store.context(f.graph);
-  expect((await context.edge(own!.id))?.period.until).toBeDefined();
-  expect((await context.edge(other!.id))?.period.until).toBeUndefined();
+  expect(JSON.stringify(await observe())).not.toContain("実った林檎");
 });
 
 test("一括の技能判定で補助の消費条件を照合し、次の案には残った状態だけを渡す", async () => {
@@ -2126,11 +1670,16 @@ test("厳格審査は本人と管理者だけが読め、本人のGM申請だけ
     const decide = mockCraft();
     const before = decide.mock.calls.length;
     await f.send(i, {
-      command: "observe",
+      command: "apply",
+      expectedSp: 1,
       dependencies: [],
-      targetId: f.place,
-      text: "空を見上げる",
-      finding: "広場に日が差している。",
+      action: {
+        type: "state",
+        targetId: f.actors[i]!,
+        text: "背筋を伸ばす",
+        description: "背筋が伸びている",
+        performed: "背筋が伸びた",
+      },
     });
     expect(decide).toHaveBeenCalledTimes(before + 1);
     const packet = JSON.stringify(decide.mock.calls.at(-1)![2]);
@@ -14731,17 +14280,6 @@ test("公開法則の委任、成果、改訂を抽選前に検査し、無効�
           { outcome: { kind: "state", text: "紙を乾燥中" }, waitMinutes: 1 },
           { outcome: { kind: "item", text: "厚紙", count: 2 }, waitMinutes: 1 },
         ],
-      },
-    }),
-  ).rejects.toMatchObject({ code: "LAW_NOT_APPLICABLE" });
-  await expect(
-    f.send(0, {
-      ...cmd(),
-      action: {
-        type: "observe",
-        targetId: f.place,
-        text: "広場を見渡す",
-        finding: "広場の端が見えた",
       },
     }),
   ).rejects.toMatchObject({ code: "LAW_NOT_APPLICABLE" });
@@ -33050,13 +32588,13 @@ test("技能の根拠には、成功した観察の申請文に代えて見分�
   const claim = "石の中に熱が蓄えられるのを見届けた";
   const requestId = randomUUID();
   const decide = mockCraft();
+  await inscribe(f, f.place, observation);
   await f.send(0, {
     requestId,
     command: "observe",
     dependencies: [],
     targetId: f.place,
     text: claim,
-    finding: observation,
   });
   decide.mockClear().mockResolvedValueOnce({ ...craftScores, forbidden: 1 });
   const r = await f.send(0, {
@@ -33083,7 +32621,8 @@ test("技能の根拠には、成功した観察の申請文に代えて見分�
     practice: [expect.objectContaining({ experienceRequest: requestId })],
   });
   const packet = JSON.stringify(input);
-  expect(packet.split(observation)).toHaveLength(2);
+  // 場所に残る記録と、それを読んだ経験の2か所だけに入る。
+  expect(packet.split(observation)).toHaveLength(3);
   expect(packet).not.toContain(claim);
   expect(r.outcome).toMatchObject({
     success: false,
@@ -35059,17 +34598,11 @@ test("掲示板は依頼の型から組ごとに依頼を貼り、行き先で�
       dependencies: [],
       query: { kind: "subject", targetId: f.far },
     });
-  mockCraft();
   const studied = await f.send(0, {
-    command: "apply",
-    expectedSp: 0,
+    command: "observe",
     dependencies: [],
-    action: {
-      type: "observe",
-      targetId: f.far,
-      text: "辺りを近くから目で確かめる",
-      finding: "草が踏み倒されている。",
-    },
+    targetId: f.far,
+    text: "辺りを近くから目で確かめる",
   });
   expect(studied.appearances).toMatchObject([
     { kind: "instant-npc", species: "灰色狼", count: 1 },
@@ -37718,6 +37251,7 @@ test("担当NPCの受領資料は共有メモの同文を参照し、成立と�
 test("サーバーNPCは実物を観察の申請で確かめ、同じ手番で結果を読んで続きを選ぶ", async () => {
   const f = await serverNpcScene();
   const finding = "石畳の継ぎ目に、細い割れが東へ伸びている。";
+  await inscribe(f, f.place, finding);
   const inputs: string[] = [];
   const decide = mockCraft();
   f.calls.mockImplementation(async (id, role, messages) => {
@@ -37731,7 +37265,6 @@ test("サーバーNPCは実物を観察の申請で確かめ、同じ手番で�
             args: {
               targetId: f.place,
               text: "石畳の継ぎ目を目で追う",
-              finding,
             },
           }
         : { operation: "pass_turn", args: {} },
@@ -37741,7 +37274,7 @@ test("サーバーNPCは実物を観察の申請で確かめ、同じ手番で�
   expect((await f.status(0)).actorId).toBe(f.npc);
   await access.botPlay.tickNpcs(f.world);
   expect(inputs).toHaveLength(2);
-  expect(decide).toHaveBeenCalledTimes(1);
+  expect(decide).not.toHaveBeenCalled();
   const recent = JSON.parse(inputs[1]!).recentWork.at(-1);
   expect(recent).toMatchObject({
     thisTurn: true,
@@ -41772,17 +41305,16 @@ test("別件について観察した共有グラフの結果を、冒頭の用�
     )
   ).rows[0]!;
   const finding = "係留柱の結び目は見える。舟底は水面の反射で見えない。";
+  await inscribe(f, f.place, finding);
   f.calls.mockImplementationOnce(async (id) =>
     answer(id, {
       operation: "examine",
       args: {
         targetId: f.place,
         text: "船着き場の綱の結び目と舟底を見る。",
-        finding,
       },
     }),
   );
-  mockCraft();
   await play.tickNpcs(f.world);
   const step = (
     await db.query(
@@ -42077,6 +41609,7 @@ test("用件に紐付いた観察は直近の実行記録から外れても報�
   const play = access.botPlay,
     db = isolated.databases.postgres;
   const finding = "係留柱の綱は見える。舟底は反射で見えない。";
+  await inscribe(f, f.place, finding);
   const task = randomUUID();
   await db.query(
     `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,counterpart_id,proof)
@@ -42087,7 +41620,7 @@ test("用件に紐付いた観察は直近の実行記録から外れても報�
     const input = JSON.parse(String(messages[1]!.content));
     return answer(id, {
       operation: "examine",
-      args: { targetId: f.place, text: "船着き場の様子を見る。", finding },
+      args: { targetId: f.place, text: "船着き場の様子を見る。" },
       work: {
         taskRef: input.tasks.candidates.find(
           (row: { id: string }) => row.id === task,
@@ -46278,15 +45811,14 @@ test("観察した場所の記録と申請を分け、由来を説明できな�
   const f = await fixture(1);
   const actor = f.actors[0]!;
   const finding = "床に青い光が反射した。光源は見分けられない。";
-  const decide = mockCraft({ appearanceConflict: 1 });
+  await inscribe(f, f.place, finding);
+  mockCraft({ appearanceConflict: 1 });
   await f.send(0, {
     command: "observe",
-    finding,
     dependencies: [],
     targetId: f.place,
     text: "床を調べる",
   });
-  expect(decide.mock.calls[0]![2]).toMatchObject({ finding });
   const speech = await f.send(0, {
     command: "say",
     text: "飛行船から降りてきた",
@@ -47610,7 +47142,7 @@ test("環境のプリセットを系統へ適用すると、周囲の確認と�
     return {
       ...craftScores,
       demandConflict: 0,
-      s0Scale: key === "observe" ? 1 : 0,
+      s0Scale: key === "state" ? 1 : 0,
     };
   });
   const inputs = (key: string) =>
@@ -47731,35 +47263,40 @@ test("環境のプリセットを系統へ適用すると、周囲の確認と�
   });
   await f.move(0, square);
 
-  // 観察の失敗は、環境が同じあいだだけ使い回す。プリセットを直すと適用済みの系統へ連動する。
+  // 判定の失敗は、環境が同じあいだだけ使い回す。プリセットを直すと適用済みの系統へ連動する。
   await f.send(0, { command: "contact", targetId: target });
   await giveTurn(f, 1);
   await f.send(1, { command: "say", text: "水たまりを踏んで歩いてきた" });
   await giveTurn(f, 0);
-  const observe = (text = "足元の様子を見る") =>
+  const dry = (text = "靴の泥を落とす") =>
     f.send(0, {
-      command: "observe",
+      command: "apply",
+      expectedSp: 1,
       dependencies: [],
-      targetId: target,
-      text,
-      finding: "靴が濡れていた。",
+      action: {
+        type: "state",
+        targetId: actor,
+        text,
+        description: "靴の泥が落ちている",
+        performed: "靴の泥が落ちた",
+      },
     });
-  expect((await observe()).outcome).toMatchObject({ success: false });
-  expect(inputs("observe")[0]!.environment).toMatchObject(shown);
-  await expect(observe()).resolves.toMatchObject({
+  expect((await dry()).outcome).toMatchObject({ success: false });
+  expect(inputs("state")[0]!.environment).toMatchObject(shown);
+  await expect(dry()).resolves.toMatchObject({
     outcome: { repeated: true },
   });
-  expect(inputs("observe")).toHaveLength(1);
+  expect(inputs("state")).toHaveLength(1);
   expect(await put(admin, preset("霧が晴れた"), 1)).toEqual({
     name,
     version: 2,
   });
   const cleared = { series, text: "切り立った谷の底。\n霧が晴れた" };
   expect(await surroundings()).toEqual(cleared);
-  await expect(observe()).resolves.not.toMatchObject({
+  await expect(dry()).resolves.not.toMatchObject({
     outcome: { repeated: true },
   });
-  expect(inputs("observe")[1]!.environment).toMatchObject(cleared);
+  expect(inputs("state")[1]!.environment).toMatchObject(cleared);
 
   // 現在地の説明は、合わせて600字に収まる分だけを添える。
   const context = f.store.context(f.graph);
@@ -47881,9 +47418,9 @@ test("環境のプリセットを系統へ適用すると、周囲の確認と�
   await giveTurn(f, 0);
   f.calls.mockReset();
   expect(await surroundings()).toBeUndefined();
-  await observe("袖口の様子を見る");
-  expect(inputs("observe")).toHaveLength(3);
-  expect(inputs("observe").at(-1)!.environment).toBeUndefined();
+  await dry("靴の紐を結び直す");
+  expect(inputs("state")).toHaveLength(3);
+  expect(inputs("state").at(-1)!.environment).toBeUndefined();
 
   // 運営が直した既定のプリセットは、起動時の登録で元に戻らない。
   const forest = listed.find((item) => item.name === "森林")!;
@@ -49566,6 +49103,7 @@ test.each([
         },
       ])
     ).changes.nodes[0]!.id;
+    await inscribe(f, target, finding);
     const workId = randomUUID();
     await endTurn();
     await endTurn();
@@ -49661,11 +49199,10 @@ test.each([
         );
       return answer(id, {
         operation: "examine",
-        args: { targetId: target, text: `${subject}を調べる。`, finding },
+        args: { targetId: target, text: `${subject}を調べる。` },
         ...(registered && { work: progress(workId, 1, source.ref) }),
       });
     });
-    mockCraft();
     await tick();
     expect(await recovery()).toEqual(firstRecovery!);
     expect(await steps()).toEqual([
@@ -54924,7 +54461,7 @@ test("選択式で製作・習得・予約・増量・観察・状態・登場�
     ["learn", { subject: proof, plan: "now" }],
     ["learn", { subject: proof, plan: "stages" }],
     ["increase-count", { item: proof, means: f.place, quantity: "1" }],
-    ["observe", { target: proof, finding: "appearance" }],
+    ["observe", { target: proof, record: "description" }],
     ["state", { target: actor, effect: "rest", plan: "now" }],
     ["appear", { role: "worker", subject: f.place }],
     ["explore", { route: "edge" }],
@@ -57051,12 +56588,6 @@ test.each([
     { stateConflict: 0.5 },
     "JUDGMENT_UNAVAILABLE",
     ["（target）", "（property）", "誰のどの状態が変わるか"],
-  ],
-  [
-    "observe",
-    { observationConflict: 1 },
-    "OBSERVATION_PROPOSAL_REQUIRED",
-    ["（property）", "見分けられる特徴だけ"],
   ],
 ] as const)(
   "選択式の新規提案が止まると、抽選・消費の前に、見た欄と直し方を返す（%s・%o）",

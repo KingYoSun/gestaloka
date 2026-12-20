@@ -6,7 +6,6 @@ export const LawScope = z.enum([
   "learn",
   "increase-count",
   "state",
-  "observe",
   "explore",
   "oppose",
   "seize",

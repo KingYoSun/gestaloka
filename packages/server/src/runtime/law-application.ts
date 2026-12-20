@@ -46,12 +46,6 @@ function proposal(input: Submission, actor: string, law: ExtensionLaw) {
       input.terms.kind === "trade" ? input.terms.count : 1,
     );
   if (input.command === "explore") return single("explore");
-  if (
-    input.command === "observe" &&
-    !input.query &&
-    (!input.observerId || input.observerId === actor)
-  )
-    return single("observe");
   if (input.command === "apply") {
     const a = input.action;
     const stages = "stages" in a ? a.stages : undefined;
@@ -83,8 +77,6 @@ function proposal(input: Submission, actor: string, law: ExtensionLaw) {
         picks: Object.entries(a.picks),
       };
     if (a.type === "increase-count") return single(a.type, a.count);
-    if (a.type === "observe" && (!a.observerId || a.observerId === actor))
-      return single(a.type);
     if (a.type === "state" || a.type === "oppose" || a.type === "seize") {
       const count =
         a.type === "seize"

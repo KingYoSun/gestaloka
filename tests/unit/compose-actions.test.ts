@@ -65,7 +65,6 @@ const routes: [string, Record<string, string>, string][] = [
   ["replace", { state: state.id }, "action.effects.0.states.0.text"],
   ["end", { state: state.id }, "action.text"],
   ["oppose", { target }, "action.effects.0.states.0.text"],
-  ["observe", { target }, "finding"],
   ["companion-request", { target }, "text"],
   ["travel", { destination: next.id }, "action.text"],
   ["demand", { target, method: "action" }, "terms.action"],

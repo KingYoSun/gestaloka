@@ -27,12 +27,7 @@ export function decisionState(
     state &&
     typeof state === "object" &&
     "stateTarget" in state;
-  if (
-    !questions.materialConflict &&
-    !questions.observationConflict &&
-    !stateChange &&
-    !selection.getStore()
-  )
+  if (!questions.materialConflict && !stateChange && !selection.getStore())
     return state;
   if (state && typeof state === "object") {
     const source =
@@ -73,7 +68,7 @@ export function decisionState(
           /^(?:id|actor|experiencedBy|about|holder|person|storage|consumeSkillIds|relationId)$/.test(
             field,
           ) ||
-          ((questions.observationConflict || stateChange) &&
+          (stateChange &&
             /^(?:actorId|observerId|targetId|seriesId)$/.test(field)) ||
           (stateChange &&
             /^(?:stateTarget|endEdges|endStateIds|requestId|source|target|pointedItems)$/.test(

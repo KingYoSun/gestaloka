@@ -1,6 +1,6 @@
 # ADR-149 同じ会話にいる相手の観察に、双方に届いた会話を渡す
 
-状態: 採用。2026年12月6日のユーザー判断を記録する（Issue #997）。[ADR-061](ADR-061-decision-model-and-repeated-applications.md) の「会話は渡らない」を、要求と観察について改める。
+状態: 採用。観察に関する決定は、2026年12月20日に [ADR-221](ADR-221-observation-reads-records.md) で取り消し、要求だけに残す。2026年12月6日のユーザー判断を記録する（Issue #997）。[ADR-061](ADR-061-decision-model-and-repeated-applications.md) の「会話は渡らない」を、要求と観察について改める。
 
 ## 問題
 

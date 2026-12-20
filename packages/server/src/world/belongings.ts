@@ -1206,7 +1206,7 @@ export async function heldItems(
   context: WorldContext,
   holder: string,
   at = LATEST,
-  viewer?: string,
+  viewer?: string | readonly string[],
   preview = false,
 ) {
   const held = (await context.relations(holder, "has", "out", at)).filter(
@@ -1233,7 +1233,7 @@ export async function heldItems(
       : await context.node(edge.target, at);
     if (
       node?.kind === "existence" &&
-      (!viewer || visibleTo(node, viewer, true))
+      [viewer ?? []].flat().every((id) => visibleTo(node, id, true))
     )
       items.push({
         id: edge.target,

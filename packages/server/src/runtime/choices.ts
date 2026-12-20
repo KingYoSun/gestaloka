@@ -82,7 +82,7 @@ export function choices(
   const custom =
     template === "craft"
       ? picks.product === "compose"
-      : template !== "direct" &&
+      : !["direct", "observe"].includes(template) &&
         !(
           template === "consume" &&
           (!picks.item ||
