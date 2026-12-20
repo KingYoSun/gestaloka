@@ -1,4 +1,5 @@
 import {
+  ObservationRecord,
   applicationSp,
   ConversationOffer,
   CraftMaterials,
@@ -1149,20 +1150,13 @@ ${orderStatus(row)}`,
     if (peers.length)
       add(
         "examine",
-        "今いる場所、道でつながる隣の場所、その場にある物、手持ちの品、同席者を自分の目で調べる。知覚できることの案を添え、確定した結果を見てから返事や次の操作を選べる。",
+        "今いる場所、道でつながる隣の場所、その場にある物、手持ちの品、同席者を自分の目で調べ、記録に残っている説明・記載・状態・物と個数を読む。記録に無いことは分からない。結果を見てから返事や次の操作を選べる。",
         z.object({
           targetId: z.uuid().describe("見る対象のID"),
-          text: message.describe("何をどう見て、何を確かめたいか"),
-          finding: message
-            .max(1200)
-            .optional()
-            .describe(
-              "その方法で見分けられる特徴の案。仮説や解釈を事実にしない",
-            ),
-          contents: message
-            .max(1200)
-            .optional()
-            .describe("中身がまだ決まっていない物を読む場合だけ、記載の案"),
+          text: message.describe("見るときの本人の様子。結果には影響しない"),
+          record: ObservationRecord.optional().describe(
+            "読む記録の種類。description は説明、states は記載・中身・付いた状態、items はそこにある物と個数。省くと全部",
+          ),
         }),
         (v) => ({
           action: { command: "observe", ...v, dependencies: [] },

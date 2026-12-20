@@ -118,7 +118,6 @@ function relevant(scope: Selection, key: string, chosen: Fact[]) {
       "forbidden",
       "appearanceConflict",
       "stateConflict",
-      "observationConflict",
       "exploreConflict",
     ].includes(key)
   )

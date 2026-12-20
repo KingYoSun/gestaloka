@@ -65,6 +65,7 @@ export {
   PlayCommand,
   PlayerPlayCommand,
   PlaySelection,
+  ObservationRecord,
   EvidenceOption,
   EvidenceEdit,
   BookQuery,

@@ -689,24 +689,9 @@ export const stateTargets = (action: { targetId: string | string[] }) => [
 const opposeTargetId = targetIds.describe(
   "対抗の相手。1回の行動で複数の相手に、または同じ相手に続けて働きかけるときは配列に並べる（合計5件まで）。同じIDを並べた数が、その相手へ働きかける回数になる。判定は1回で、並べた数が多いほど厳しくなる",
 );
-const observation = {
-  targetId: id,
-  observerId: id.optional(),
-  text,
-  finding: text
-    .max(1200)
-    .optional()
-    .describe(
-      "この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない",
-    ),
-  contents: text
-    .max(1200)
-    .optional()
-    .describe(
-      "対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案",
-    ),
-  aids: craft.aids,
-};
+// 観察で読む記録の種類。説明、記載・中身・付いた状態、そこにある物と個数（ADR-221）。
+export const ObservationRecord = z.enum(["description", "states", "items"]);
+export type ObservationRecord = z.infer<typeof ObservationRecord>;
 
 const remaining = z.strictObject({
   text,
@@ -963,7 +948,6 @@ export const WorldApplication = z.xor([
     endStateIds: z.array(id).nonempty(),
     description: text.optional(),
   }),
-  z.strictObject({ type: z.literal("observe"), ...observation }),
   z.strictObject({
     type: z.literal("record-observation"),
     observationId: id,
@@ -1059,7 +1043,6 @@ export function applicationSp(action: WorldApplication): number {
     action.type === "remove-place-item" ||
     action.type === "clarify" ||
     action.type === "interpret" ||
-    action.type === "observe" ||
     action.type === "record-observation" ||
     action.type === "revise-memo"
   )
@@ -1808,25 +1791,18 @@ export const PlayerPlayCommand = z.discriminatedUnion("command", [
     .strictObject({
       ...request,
       command: z.literal("observe"),
-      ...selectedLaw,
-      targetId: observation.targetId.optional(),
-      observerId: observation.observerId,
-      text: observation.text.optional(),
-      finding: observation.finding,
-      contents: observation.contents,
-      aids: observation.aids,
+      targetId: id.optional(),
+      text: text.optional(),
+      record: ObservationRecord.optional().describe(
+        "読む記録の種類。省くと、対象にある記録をすべて読む",
+      ),
       query: ObservationQuery.optional(),
       dependencies,
     })
     .refine(
-      ({ query, targetId, observerId, text, finding, contents, aids }) =>
+      ({ query, targetId, text, record }) =>
         query
-          ? targetId === undefined &&
-            observerId === undefined &&
-            finding === undefined &&
-            contents === undefined &&
-            aids === undefined &&
-            text === undefined
+          ? targetId === undefined && record === undefined && text === undefined
           : targetId !== undefined && text !== undefined,
       "観察の対象と調べ方、または観察の種類を指定してください",
     ),
@@ -1871,7 +1847,6 @@ export function requiredTemplate(
         case "oppose":
         case "increase-count":
         case "attach":
-        case "observe":
         case "remove-place-item":
         case "law":
           return a.type;
@@ -2336,7 +2311,6 @@ export const ReceiptResult = z.object({
   turn: z.number().int(),
   at: z.iso.datetime(),
   message: z.string(),
-  observation: z.strictObject({ id, text, at: z.iso.datetime() }).optional(),
   code: z.string().optional(),
   rejectedBy: z.object({ actorId: z.uuid(), name: z.string() }).optional(),
   unanswered: z.array(z.uuid()).optional(),

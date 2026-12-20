@@ -11779,81 +11779,6 @@
                                       "type": {
                                         "type": "string",
                                         "enum": [
-                                          "observe"
-                                        ]
-                                      },
-                                      "targetId": {
-                                        "type": "string",
-                                        "format": "uuid",
-                                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                      },
-                                      "observerId": {
-                                        "type": "string",
-                                        "format": "uuid",
-                                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                      },
-                                      "text": {
-                                        "type": "string",
-                                        "minLength": 1
-                                      },
-                                      "finding": {
-                                        "description": "この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない",
-                                        "type": "string",
-                                        "minLength": 1,
-                                        "maxLength": 1200
-                                      },
-                                      "contents": {
-                                        "description": "対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案",
-                                        "type": "string",
-                                        "minLength": 1,
-                                        "maxLength": 1200
-                                      },
-                                      "aids": {
-                                        "type": "array",
-                                        "items": {
-                                          "type": "object",
-                                          "properties": {
-                                            "id": {
-                                              "type": "string",
-                                              "format": "uuid",
-                                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                                              "description": "使い切る状態の関係ID、または使用後に変化が残る品のID"
-                                            },
-                                            "when": {
-                                              "type": "string",
-                                              "enum": [
-                                                "used",
-                                                "success"
-                                              ],
-                                              "description": "使用時はused、成功時だけならsuccess"
-                                            },
-                                            "text": {
-                                              "description": "品に残る変化。状態を終えるときは省く",
-                                              "type": "string",
-                                              "minLength": 1
-                                            }
-                                          },
-                                          "required": [
-                                            "id",
-                                            "when"
-                                          ],
-                                          "additionalProperties": false
-                                        }
-                                      }
-                                    },
-                                    "required": [
-                                      "type",
-                                      "targetId",
-                                      "text"
-                                    ],
-                                    "additionalProperties": false
-                                  },
-                                  {
-                                    "type": "object",
-                                    "properties": {
-                                      "type": {
-                                        "type": "string",
-                                        "enum": [
                                           "record-observation"
                                         ]
                                       },
@@ -12641,24 +12566,7 @@
                                   "observe"
                                 ]
                               },
-                              "lawId": {
-                                "description": "本人が今回使う公開中の拡張法則ID。未指定なら通常の申請",
-                                "type": "string",
-                                "format": "uuid",
-                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                              },
-                              "lawRevision": {
-                                "description": "確認した内容の改訂を検出する値。旧版の指定には使えない",
-                                "type": "string",
-                                "format": "uuid",
-                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                              },
                               "targetId": {
-                                "type": "string",
-                                "format": "uuid",
-                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                              },
-                              "observerId": {
                                 "type": "string",
                                 "format": "uuid",
                                 "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -12667,49 +12575,14 @@
                                 "type": "string",
                                 "minLength": 1
                               },
-                              "finding": {
-                                "description": "この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない",
+                              "record": {
+                                "description": "読む記録の種類。省くと、対象にある記録をすべて読む",
                                 "type": "string",
-                                "minLength": 1,
-                                "maxLength": 1200
-                              },
-                              "contents": {
-                                "description": "対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案",
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 1200
-                              },
-                              "aids": {
-                                "type": "array",
-                                "items": {
-                                  "type": "object",
-                                  "properties": {
-                                    "id": {
-                                      "type": "string",
-                                      "format": "uuid",
-                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                                      "description": "使い切る状態の関係ID、または使用後に変化が残る品のID"
-                                    },
-                                    "when": {
-                                      "type": "string",
-                                      "enum": [
-                                        "used",
-                                        "success"
-                                      ],
-                                      "description": "使用時はused、成功時だけならsuccess"
-                                    },
-                                    "text": {
-                                      "description": "品に残る変化。状態を終えるときは省く",
-                                      "type": "string",
-                                      "minLength": 1
-                                    }
-                                  },
-                                  "required": [
-                                    "id",
-                                    "when"
-                                  ],
-                                  "additionalProperties": false
-                                }
+                                "enum": [
+                                  "description",
+                                  "states",
+                                  "items"
+                                ]
                               },
                               "query": {
                                 "oneOf": [
@@ -18282,81 +18155,6 @@
                                   "type": {
                                     "type": "string",
                                     "enum": [
-                                      "observe"
-                                    ]
-                                  },
-                                  "targetId": {
-                                    "type": "string",
-                                    "format": "uuid",
-                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                  },
-                                  "observerId": {
-                                    "type": "string",
-                                    "format": "uuid",
-                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                  },
-                                  "text": {
-                                    "type": "string",
-                                    "minLength": 1
-                                  },
-                                  "finding": {
-                                    "description": "この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない",
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 1200
-                                  },
-                                  "contents": {
-                                    "description": "対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案",
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 1200
-                                  },
-                                  "aids": {
-                                    "type": "array",
-                                    "items": {
-                                      "type": "object",
-                                      "properties": {
-                                        "id": {
-                                          "type": "string",
-                                          "format": "uuid",
-                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                                          "description": "使い切る状態の関係ID、または使用後に変化が残る品のID"
-                                        },
-                                        "when": {
-                                          "type": "string",
-                                          "enum": [
-                                            "used",
-                                            "success"
-                                          ],
-                                          "description": "使用時はused、成功時だけならsuccess"
-                                        },
-                                        "text": {
-                                          "description": "品に残る変化。状態を終えるときは省く",
-                                          "type": "string",
-                                          "minLength": 1
-                                        }
-                                      },
-                                      "required": [
-                                        "id",
-                                        "when"
-                                      ],
-                                      "additionalProperties": false
-                                    }
-                                  }
-                                },
-                                "required": [
-                                  "type",
-                                  "targetId",
-                                  "text"
-                                ],
-                                "additionalProperties": false
-                              },
-                              {
-                                "type": "object",
-                                "properties": {
-                                  "type": {
-                                    "type": "string",
-                                    "enum": [
                                       "record-observation"
                                     ]
                                   },
@@ -19144,24 +18942,7 @@
                               "observe"
                             ]
                           },
-                          "lawId": {
-                            "description": "本人が今回使う公開中の拡張法則ID。未指定なら通常の申請",
-                            "type": "string",
-                            "format": "uuid",
-                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                          },
-                          "lawRevision": {
-                            "description": "確認した内容の改訂を検出する値。旧版の指定には使えない",
-                            "type": "string",
-                            "format": "uuid",
-                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                          },
                           "targetId": {
-                            "type": "string",
-                            "format": "uuid",
-                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                          },
-                          "observerId": {
                             "type": "string",
                             "format": "uuid",
                             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -19170,49 +18951,14 @@
                             "type": "string",
                             "minLength": 1
                           },
-                          "finding": {
-                            "description": "この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない",
+                          "record": {
+                            "description": "読む記録の種類。省くと、対象にある記録をすべて読む",
                             "type": "string",
-                            "minLength": 1,
-                            "maxLength": 1200
-                          },
-                          "contents": {
-                            "description": "対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案",
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 1200
-                          },
-                          "aids": {
-                            "type": "array",
-                            "items": {
-                              "type": "object",
-                              "properties": {
-                                "id": {
-                                  "type": "string",
-                                  "format": "uuid",
-                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                                  "description": "使い切る状態の関係ID、または使用後に変化が残る品のID"
-                                },
-                                "when": {
-                                  "type": "string",
-                                  "enum": [
-                                    "used",
-                                    "success"
-                                  ],
-                                  "description": "使用時はused、成功時だけならsuccess"
-                                },
-                                "text": {
-                                  "description": "品に残る変化。状態を終えるときは省く",
-                                  "type": "string",
-                                  "minLength": 1
-                                }
-                              },
-                              "required": [
-                                "id",
-                                "when"
-                              ],
-                              "additionalProperties": false
-                            }
+                            "enum": [
+                              "description",
+                              "states",
+                              "items"
+                            ]
                           },
                           "query": {
                             "oneOf": [
@@ -23325,31 +23071,6 @@
                             "message": {
                               "type": "string"
                             },
-                            "observation": {
-                              "type": "object",
-                              "properties": {
-                                "id": {
-                                  "type": "string",
-                                  "format": "uuid",
-                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                },
-                                "text": {
-                                  "type": "string",
-                                  "minLength": 1
-                                },
-                                "at": {
-                                  "type": "string",
-                                  "format": "date-time",
-                                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
-                                }
-                              },
-                              "required": [
-                                "id",
-                                "text",
-                                "at"
-                              ],
-                              "additionalProperties": false
-                            },
                             "code": {
                               "type": "string"
                             },
@@ -26538,81 +26259,6 @@
                                   "type": {
                                     "type": "string",
                                     "enum": [
-                                      "observe"
-                                    ]
-                                  },
-                                  "targetId": {
-                                    "type": "string",
-                                    "format": "uuid",
-                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                  },
-                                  "observerId": {
-                                    "type": "string",
-                                    "format": "uuid",
-                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                  },
-                                  "text": {
-                                    "type": "string",
-                                    "minLength": 1
-                                  },
-                                  "finding": {
-                                    "description": "この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない",
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 1200
-                                  },
-                                  "contents": {
-                                    "description": "対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案",
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 1200
-                                  },
-                                  "aids": {
-                                    "type": "array",
-                                    "items": {
-                                      "type": "object",
-                                      "properties": {
-                                        "id": {
-                                          "type": "string",
-                                          "format": "uuid",
-                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                                          "description": "使い切る状態の関係ID、または使用後に変化が残る品のID"
-                                        },
-                                        "when": {
-                                          "type": "string",
-                                          "enum": [
-                                            "used",
-                                            "success"
-                                          ],
-                                          "description": "使用時はused、成功時だけならsuccess"
-                                        },
-                                        "text": {
-                                          "description": "品に残る変化。状態を終えるときは省く",
-                                          "type": "string",
-                                          "minLength": 1
-                                        }
-                                      },
-                                      "required": [
-                                        "id",
-                                        "when"
-                                      ],
-                                      "additionalProperties": false
-                                    }
-                                  }
-                                },
-                                "required": [
-                                  "type",
-                                  "targetId",
-                                  "text"
-                                ],
-                                "additionalProperties": false
-                              },
-                              {
-                                "type": "object",
-                                "properties": {
-                                  "type": {
-                                    "type": "string",
-                                    "enum": [
                                       "record-observation"
                                     ]
                                   },
@@ -27400,24 +27046,7 @@
                               "observe"
                             ]
                           },
-                          "lawId": {
-                            "description": "本人が今回使う公開中の拡張法則ID。未指定なら通常の申請",
-                            "type": "string",
-                            "format": "uuid",
-                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                          },
-                          "lawRevision": {
-                            "description": "確認した内容の改訂を検出する値。旧版の指定には使えない",
-                            "type": "string",
-                            "format": "uuid",
-                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                          },
                           "targetId": {
-                            "type": "string",
-                            "format": "uuid",
-                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                          },
-                          "observerId": {
                             "type": "string",
                             "format": "uuid",
                             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -27426,49 +27055,14 @@
                             "type": "string",
                             "minLength": 1
                           },
-                          "finding": {
-                            "description": "この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない",
+                          "record": {
+                            "description": "読む記録の種類。省くと、対象にある記録をすべて読む",
                             "type": "string",
-                            "minLength": 1,
-                            "maxLength": 1200
-                          },
-                          "contents": {
-                            "description": "対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案",
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 1200
-                          },
-                          "aids": {
-                            "type": "array",
-                            "items": {
-                              "type": "object",
-                              "properties": {
-                                "id": {
-                                  "type": "string",
-                                  "format": "uuid",
-                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                                  "description": "使い切る状態の関係ID、または使用後に変化が残る品のID"
-                                },
-                                "when": {
-                                  "type": "string",
-                                  "enum": [
-                                    "used",
-                                    "success"
-                                  ],
-                                  "description": "使用時はused、成功時だけならsuccess"
-                                },
-                                "text": {
-                                  "description": "品に残る変化。状態を終えるときは省く",
-                                  "type": "string",
-                                  "minLength": 1
-                                }
-                              },
-                              "required": [
-                                "id",
-                                "when"
-                              ],
-                              "additionalProperties": false
-                            }
+                            "enum": [
+                              "description",
+                              "states",
+                              "items"
+                            ]
                           },
                           "query": {
                             "oneOf": [
@@ -33628,81 +33222,6 @@
                               "type": {
                                 "type": "string",
                                 "enum": [
-                                  "observe"
-                                ]
-                              },
-                              "targetId": {
-                                "type": "string",
-                                "format": "uuid",
-                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                              },
-                              "observerId": {
-                                "type": "string",
-                                "format": "uuid",
-                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                              },
-                              "text": {
-                                "type": "string",
-                                "minLength": 1
-                              },
-                              "finding": {
-                                "description": "この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない",
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 1200
-                              },
-                              "contents": {
-                                "description": "対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案",
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 1200
-                              },
-                              "aids": {
-                                "type": "array",
-                                "items": {
-                                  "type": "object",
-                                  "properties": {
-                                    "id": {
-                                      "type": "string",
-                                      "format": "uuid",
-                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                                      "description": "使い切る状態の関係ID、または使用後に変化が残る品のID"
-                                    },
-                                    "when": {
-                                      "type": "string",
-                                      "enum": [
-                                        "used",
-                                        "success"
-                                      ],
-                                      "description": "使用時はused、成功時だけならsuccess"
-                                    },
-                                    "text": {
-                                      "description": "品に残る変化。状態を終えるときは省く",
-                                      "type": "string",
-                                      "minLength": 1
-                                    }
-                                  },
-                                  "required": [
-                                    "id",
-                                    "when"
-                                  ],
-                                  "additionalProperties": false
-                                }
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "targetId",
-                              "text"
-                            ],
-                            "additionalProperties": false
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "enum": [
                                   "record-observation"
                                 ]
                               },
@@ -34490,24 +34009,7 @@
                           "observe"
                         ]
                       },
-                      "lawId": {
-                        "description": "本人が今回使う公開中の拡張法則ID。未指定なら通常の申請",
-                        "type": "string",
-                        "format": "uuid",
-                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                      },
-                      "lawRevision": {
-                        "description": "確認した内容の改訂を検出する値。旧版の指定には使えない",
-                        "type": "string",
-                        "format": "uuid",
-                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                      },
                       "targetId": {
-                        "type": "string",
-                        "format": "uuid",
-                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                      },
-                      "observerId": {
                         "type": "string",
                         "format": "uuid",
                         "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -34516,49 +34018,14 @@
                         "type": "string",
                         "minLength": 1
                       },
-                      "finding": {
-                        "description": "この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない",
+                      "record": {
+                        "description": "読む記録の種類。省くと、対象にある記録をすべて読む",
                         "type": "string",
-                        "minLength": 1,
-                        "maxLength": 1200
-                      },
-                      "contents": {
-                        "description": "対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案",
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 1200
-                      },
-                      "aids": {
-                        "type": "array",
-                        "items": {
-                          "type": "object",
-                          "properties": {
-                            "id": {
-                              "type": "string",
-                              "format": "uuid",
-                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                              "description": "使い切る状態の関係ID、または使用後に変化が残る品のID"
-                            },
-                            "when": {
-                              "type": "string",
-                              "enum": [
-                                "used",
-                                "success"
-                              ],
-                              "description": "使用時はused、成功時だけならsuccess"
-                            },
-                            "text": {
-                              "description": "品に残る変化。状態を終えるときは省く",
-                              "type": "string",
-                              "minLength": 1
-                            }
-                          },
-                          "required": [
-                            "id",
-                            "when"
-                          ],
-                          "additionalProperties": false
-                        }
+                        "enum": [
+                          "description",
+                          "states",
+                          "items"
+                        ]
                       },
                       "query": {
                         "oneOf": [
@@ -41725,31 +41192,6 @@
                             "message": {
                               "type": "string"
                             },
-                            "observation": {
-                              "type": "object",
-                              "properties": {
-                                "id": {
-                                  "type": "string",
-                                  "format": "uuid",
-                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                },
-                                "text": {
-                                  "type": "string",
-                                  "minLength": 1
-                                },
-                                "at": {
-                                  "type": "string",
-                                  "format": "date-time",
-                                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
-                                }
-                              },
-                              "required": [
-                                "id",
-                                "text",
-                                "at"
-                              ],
-                              "additionalProperties": false
-                            },
                             "code": {
                               "type": "string"
                             },
@@ -42148,7 +41590,6 @@
                                       "learn",
                                       "increase-count",
                                       "state",
-                                      "observe",
                                       "explore",
                                       "oppose",
                                       "seize",
@@ -42557,7 +41998,6 @@
                           "learn",
                           "increase-count",
                           "state",
-                          "observe",
                           "explore",
                           "oppose",
                           "seize",
@@ -42805,7 +42245,6 @@
                                       "learn",
                                       "increase-count",
                                       "state",
-                                      "observe",
                                       "explore",
                                       "oppose",
                                       "seize",
@@ -57401,7 +56840,6 @@
                                     "learn",
                                     "increase-count",
                                     "state",
-                                    "observe",
                                     "explore",
                                     "oppose",
                                     "seize",
@@ -57445,7 +56883,6 @@
                                       "learn",
                                       "increase-count",
                                       "state",
-                                      "observe",
                                       "explore",
                                       "oppose",
                                       "seize",
@@ -57487,7 +56924,6 @@
                                           "learn",
                                           "increase-count",
                                           "state",
-                                          "observe",
                                           "explore",
                                           "oppose",
                                           "seize",

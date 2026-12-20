@@ -1,4 +1,5 @@
 import {
+  type ObservationRecord,
   applicationSp,
   durationText,
   type ExtensionLaw,
@@ -69,6 +70,8 @@ export type ChoiceFacts = {
   laws: (ChoiceOption & { law: ExtensionLaw; revision?: string })[];
   // 選んだ法則の枠が、IDで指した存在。
   named?: ChoiceOption[];
+  // 選んだ観察の対象にある記録（ADR-221）。
+  records?: (ChoiceOption & { id: ObservationRecord })[];
   // 選んだ法則の「$枠の名前」ごとの、対になる物（ADR-219）。
   pairs?: Record<string, ChoiceOption[]>;
 };
@@ -131,7 +134,6 @@ const scope: Record<string, ExtensionLaw["scope"]> = {
   treat: "state",
   replace: "state",
   end: "state",
-  observe: "observe",
   oppose: "oppose",
   explore: "explore",
   demand: "demand",
@@ -753,29 +755,19 @@ export function choiceAction(
     };
   }
   if (template === "observe") {
-    const target = pick("target", "観察する対象", subjects);
+    const target = pick(
+      "target",
+      "観察する対象",
+      subjects.filter((s) => !others.some((p) => p.instant && p.id === s.id)),
+    );
     if (!target) return;
-    const finding = proposal
-      ? { label: proposal.property }
-      : pick(
-          "finding",
-          "確かめたい点",
-          [
-            {
-              id: "appearance",
-              label: `「${target.label}」の外見を見分けた。`,
-            },
-            ...(target.detail ? [{ id: "detail", label: target.detail }] : []),
-            ...lawOutput,
-          ].filter((o) => o.label.length <= 1200),
-        );
-    if (!finding) return;
+    const record = pick("record", "読む記録", f.records ?? [], true);
     return {
       ...withDependencies,
       command: "observe",
       targetId: target.id,
       text: `「${target.label}」を近くから目で確かめる。`,
-      finding: finding.label,
+      ...(record && { record: record.id }),
     };
   }
   if (template === "explore") {
