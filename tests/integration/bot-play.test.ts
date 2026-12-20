@@ -2827,11 +2827,19 @@ test.each([
           );
           await access.botPlay.expire(f.world);
         } else {
+          // 要求で開いた受領も、待つ間に増えた代価の束を上書きしない（ADR-117）。
+          const [coin] = await f.store
+            .context(f.graph)
+            .materialIds(buyer, "銀貨");
+          await f.apply([
+            { type: "update", id: coin, count: 60, basis: "受領前の受け取り" },
+          ]);
           await f.send(0, {
             command: "receive",
             applicationId: input.requestId,
             accept: mode === "accept",
           });
+          expect(await stock(buyer, "銀貨")).toBe(mode === "accept" ? 33 : 60);
         }
       }
       expect((await f.status(1)).actorId).toBe(seller);
@@ -4683,7 +4691,8 @@ test("同じセッションの受領は申請者が検索で見た周囲の変�
       applicationId: stale.applicationId,
       state: "rejected",
       code: "WORLD_CHANGED",
-      message: "申請時の前提が変わりました。対象を確認して申請し直してください",
+      message:
+        "受け渡しの対象の保持先が変わりました。対象を確認して申請し直してください",
     },
   });
   expect((await f.status(1)).receiving).toBeNull();
@@ -38656,6 +38665,244 @@ test.each([true, false])(
     expect(await ctx().reserved(price)).toBe(81);
   },
 );
+
+// 対面の受領でも、申請から承認までに増減した束は、承認時の個数から一度だけ動かす（ADR-117）。
+test.each([
+  // 売り手と買い手の束が両方とも増える。
+  { buyerCount: 100, sellerCount: 50, expected: [96, 54] },
+  // 買い手の束が減っても、代価には足りる。
+  { buyerCount: 10, sellerCount: 1, expected: [6, 5] },
+])(
+  "会話の売買は承認時の束から代価を移す（買い手 $buyerCount）",
+  async ({ buyerCount, sellerCount, expected }) => {
+    const f = await fixture(2);
+    const [buyer, seller] = f.actors as [string, string];
+    const ctx = () => f.store.context(f.graph);
+    await f.apply([
+      {
+        type: "create",
+        holder: buyer,
+        label: "青石",
+        count: 83,
+        basis: "初期設定",
+      },
+      {
+        type: "create",
+        holder: seller,
+        label: "青石",
+        count: 20,
+        basis: "初期設定",
+      },
+      { type: "create", holder: seller, label: "布", basis: "初期設定" },
+    ]);
+    const stack = async (holder: string) =>
+      (await readBelongings(ctx(), holder)).items.find(
+        (item) => item.label === "青石",
+      )!;
+    const [paid, earned] = [await stack(buyer), await stack(seller)];
+    await f.send(0, { command: "contact", targetId: seller });
+    await giveTurn(f, 1);
+    await setNpc(f, 1, "bot");
+    const { applicationId } = await f.send(1, {
+      command: "offer-exchange",
+      buyerId: buyer,
+      itemLabel: "布",
+      count: 1,
+      paymentLabel: "青石",
+      paymentCount: 4,
+    });
+    await f.apply([
+      { type: "update", id: paid.id, count: buyerCount, basis: "受領前の増減" },
+      {
+        type: "update",
+        id: earned.id,
+        count: sellerCount,
+        basis: "受領前の増減",
+      },
+    ]);
+    const approve = {
+      command: "receive",
+      requestId: randomUUID(),
+      applicationId,
+      accept: true,
+    };
+    const result = await f.send(0, approve);
+    expect(result).toMatchObject({ application: { state: "confirmed" } });
+    expect(await f.send(0, approve)).toEqual(result);
+    expect([(await stack(buyer)).count, (await stack(seller)).count]).toEqual(
+      expected,
+    );
+  },
+);
+
+// 対面の会話売買。売り手は布を、買い手は青石を持つ。
+async function conversationTradeFixture() {
+  const f = await fixture(3);
+  const [buyer, seller, other] = f.actors as [string, string, string];
+  await f.apply([
+    {
+      type: "create",
+      holder: buyer,
+      label: "青石",
+      count: 4,
+      basis: "初期設定",
+    },
+    { type: "create", holder: seller, label: "布", basis: "初期設定" },
+  ]);
+  const held = async (holder: string, label: string) =>
+    (await readBelongings(f.store.context(f.graph), holder)).items.filter(
+      (item) => item.label === label,
+    );
+  await f.send(0, { command: "contact", targetId: seller });
+  await giveTurn(f, 1);
+  await setNpc(f, 1, "bot");
+  const offer = async () =>
+    (
+      await f.send(1, {
+        command: "offer-exchange",
+        buyerId: buyer,
+        itemLabel: "布",
+        count: 1,
+        paymentLabel: "青石",
+        paymentCount: 4,
+      })
+    ).applicationId as string;
+  const accept = (applicationId: string, requestId = randomUUID()) =>
+    f.send(0, { command: "receive", applicationId, accept: true, requestId });
+  const give = async (from: string, label: string) => {
+    const [item] = await held(from, label);
+    await f.apply([
+      {
+        type: "move",
+        item: item!.id,
+        from,
+        to: other,
+        ...(item!.count && { count: item!.count }),
+        basis: "別の受け渡し",
+      },
+    ]);
+  };
+  const counts = async (label: string) =>
+    Promise.all(
+      [buyer, seller, other].map(async (holder) =>
+        (await held(holder, label)).reduce((n, i) => n + (i.count ?? 1), 0),
+      ),
+    );
+  return { ...f, buyer, seller, offer, accept, give, counts, held };
+}
+
+test("代価の束が別の束に替わっても、足りていれば会話の売買は一度だけ成立する", async () => {
+  const f = await conversationTradeFixture();
+  const applicationId = await f.offer();
+  await f.give(f.buyer, "青石");
+  await f.apply([
+    {
+      type: "create",
+      holder: f.buyer,
+      label: "青石",
+      count: 9,
+      basis: "別の受け取り",
+    },
+  ]);
+  expect(await f.accept(applicationId)).toMatchObject({
+    application: { state: "confirmed" },
+  });
+  expect(await f.counts("青石")).toEqual([5, 4, 4]);
+  expect(await f.counts("布")).toEqual([1, 0, 0]);
+});
+
+test.each([
+  { gone: "青石", reason: "青石×4" },
+  // 持っていた品を渡す申し出では、足りなくなった品を作り直さない。
+  { gone: "布", reason: "布×1の持ち合わせがなく" },
+])(
+  "会話の売買で品か代価（$gone）が足りなくなれば、何も移さず理由を両者に返し、別の申し出を受けられる",
+  async ({ gone, reason }) => {
+    const f = await conversationTradeFixture();
+    const applicationId = await f.offer();
+    await f.give(gone === "布" ? f.seller : f.buyer, gone);
+    const before = [await f.counts("青石"), await f.counts("布")];
+    const requestId = randomUUID();
+    const refused = await f.accept(applicationId, requestId);
+    expect(refused).toMatchObject({
+      application: {
+        applicationId,
+        state: "rejected",
+        code: "EXCHANGE_UNAVAILABLE",
+        message: expect.stringContaining(reason),
+      },
+    });
+    expect(await f.accept(applicationId, requestId)).toEqual(refused);
+    expect([await f.counts("青石"), await f.counts("布")]).toEqual(before);
+    for (const index of [0, 1])
+      expect((await f.status(index)).receiving).toBeNull();
+    // 足りない品がそろえば、新しい申し出は別の取引として成立する。
+    await f.apply([
+      {
+        type: "create",
+        holder: gone === "布" ? f.seller : f.buyer,
+        label: gone,
+        ...(gone === "青石" && { count: 4 }),
+        basis: "別の受け取り",
+      },
+    ]);
+    await giveTurn(f, 1);
+    const next = await f.offer();
+    expect(next).not.toBe(applicationId);
+    expect(await f.accept(next)).toMatchObject({
+      application: { state: "confirmed" },
+    });
+    expect(await f.held(f.buyer, "布")).toHaveLength(1);
+  },
+);
+
+test("会話の売買の計画と確定の間に束が変わったときは、読み直して一度だけ移す", async () => {
+  const f = await conversationTradeFixture();
+  const applicationId = await f.offer();
+  const [stones] = await f.held(f.buyer, "青石");
+  const commit = f.store.commit.bind(f.store);
+  let attempts = 0;
+  vi.spyOn(f.store, "commit").mockImplementation(
+    async (lease, context, input, fromBelongingOperations) => {
+      if (input.commitId === applicationId && ++attempts === 1)
+        await f.apply([
+          { type: "update", id: stones!.id, count: 9, basis: "確定直前の増加" },
+        ]);
+      return commit(lease, context, input, fromBelongingOperations);
+    },
+  );
+  const requestId = randomUUID();
+  const [first, second] = await Promise.all([
+    f.accept(applicationId, requestId),
+    f.accept(applicationId, requestId),
+  ]);
+  expect(first).toMatchObject({ application: { state: "confirmed" } });
+  expect(second).toEqual(first);
+  expect(attempts).toBe(2);
+  expect(await f.counts("青石")).toEqual([5, 4, 0]);
+  expect(await f.counts("布")).toEqual([1, 0, 0]);
+});
+
+test("対面の手渡しは、承認までに増減した束の個数を上書きしない", async () => {
+  const f = await deferredHandoffFixture();
+  await f.move(2, f.place);
+  await f.send(2, { command: "contact", targetId: f.sender });
+  await giveTurn(f, 0);
+  const { applicationId } = await f.send(0, {
+    command: "update",
+    text: "銀貨を渡す",
+    dependencies: [],
+    operations: f.give(f.recipient, 200),
+  });
+  await f.apply([
+    { type: "update", id: f.source, count: 900, basis: "受領前の使用" },
+    { type: "update", id: f.target, count: 500, basis: "受領前の受け取り" },
+  ]);
+  expect(await f.accept(applicationId)).toMatchObject({
+    application: { state: "confirmed" },
+  });
+  expect(await f.amounts()).toEqual([700, 700]);
+});
 
 const tradeCases = [
   { controller: "server", series: true },

@@ -1787,18 +1787,26 @@ export class WorldContext {
   }
 
   // 自由入力の呼称を現物に結び付ける。1件に決めたいときは、2件あれば曖昧なのでそれ以上は読まない。
-  async materialIds(holder: string, label: string, limit = 2) {
+  // 数が限られるときは、preferの現物から先に選ぶ。
+  async materialIds(
+    holder: string,
+    label: string,
+    limit = 2,
+    prefer: string[] = [],
+  ) {
     return this.#read(relationKey(holder, "has", "out"), async (tx) => {
       const { records } = await tx.run(
         `MATCH (n:WorldNode) USING TEXT INDEX n:WorldNode(data)
          WHERE n.worldId=$world AND n.kind='existence' AND n.data CONTAINS $text
          MATCH (:WorldNode {worldId:$world,id:$holder})-[h:has]->(n)
-         WHERE h.validTo IS NULL AND h.role IS NULL RETURN DISTINCT n.id AS id LIMIT $limit`,
+         WHERE h.validTo IS NULL AND h.role IS NULL
+         WITH DISTINCT n.id AS id ORDER BY NOT id IN $prefer LIMIT $limit RETURN id`,
         {
           world: this.worldId,
           holder,
           text: '"text":' + JSON.stringify(label),
           limit: int(limit),
+          prefer,
         },
       );
       return records.map((row) => row.get("id") as string);
