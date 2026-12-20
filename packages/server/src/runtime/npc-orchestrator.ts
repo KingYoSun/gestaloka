@@ -241,20 +241,25 @@ function orderResult(
   payment?: unknown,
 ): OrderResult {
   const proof = row.proof;
-  const item =
+  const matched =
     proof?.kind === "item" && outcome === "accepted"
-      ? z
+      ? (z
           .array(ItemOutcome)
           .safeParse(items)
-          .data?.find(
+          .data?.filter(
             (i) =>
               i.label === proof.label &&
-              (i.count ?? 1) >= (proof.count ?? 1) &&
               // 受領は、注文主に渡った同じ呼称の品で確かめる。用意の記録は求めない（ADR-154）。
               (stage === "production"
                 ? i.holding?.fromId === null
                 : i.holding?.toId === proof.toId),
-          )
+          ) ?? [])
+      : [];
+  // 複数の束に分けて渡った品は、合わせた数で確かめる。
+  const count = matched.reduce((sum, i) => sum + (i.count ?? 1), 0);
+  const item =
+    proof?.kind === "item" && count >= (proof.count ?? 1)
+      ? matched[0]
       : undefined;
   const paid = z
     .object({ label: z.string(), count: z.int(), from: z.uuid(), to: z.uuid() })
@@ -264,7 +269,7 @@ function orderResult(
   return {
     requestId,
     outcome,
-    ...(item && { itemId: item.itemId, count: item.count ?? 1 }),
+    ...(item && { itemId: item.itemId, count }),
     ...(holder !== row.actor_id && { holderId: holder }),
     ...(item &&
       paid?.from === proof?.toId &&

@@ -3814,12 +3814,29 @@ export class BotPlay {
         proof: create.proof && { ...create.proof, toId: person },
       });
     }
+    // 場所の記録を指していない移動は、名前が同じ場所に結ぶ。結び付かない所在では、道・探索・ホームが使えない。
+    let unknown: string | undefined;
+    if (command.command === "apply" && command.action.type === "direct")
+      for (const op of command.action.operations)
+        if (op.type === "locate" && !op.aboutIds.length && !op.directPlaceId) {
+          const world = await this.world(npc.world_id);
+          const places = await this.store
+            .context(world.id)
+            .namedPlaces(op.text);
+          if (places.length === 1) op.aboutIds = places;
+          else unknown = op.text;
+        }
     await this.npcWork.prepare(
       choice.orchestration!,
       command.requestId,
       command,
       choice,
     );
+    if (unknown)
+      reject(
+        "NPC_PLACE_UNKNOWN",
+        `「${unknown}」という名前の場所を、記録から1か所に決められません。場所の名前を確かめてください`,
+      );
     if ((name || create?.proof) && !person)
       reject(
         "NPC_PERSON_UNKNOWN",
@@ -5429,7 +5446,7 @@ export class BotPlay {
                 (errand && !solo
                   ? 'tasks.selectedは裁定で引き受けた用件です。本人の知識と性格から、この用件を進める操作をavailableOperationsから選び、JSONのoperationとargsに入れます。必要な発言や報告もできます。work.taskには{action:"progress",note,state}を返します。noteにはこの一手で行う内容を書きます。続けられるならready、完了条件を満たす一手ならcompleted、決めた時刻まで後回しにするならwaitingとwaitにその時刻を返します。'
                   : errand
-                    ? 'あなたは一人の担当人物で、いまは同席者のいない場で、引き受けた用件を進めています。tasks.selectedがこの手番で進める用件です。purposeが用件、termsが条件、completionが完了の基準で、directiveとevidenceにはこれまでの指示と経過が入ります。tasks.selected.heard は相手から受け取った答えです。指示で確認するよう求められた各条件を、heardと照らします。既に具体的に答えが届いている条件を一から聞き直すと、用件は進みません。答えのない部分と仮に決まっている部分を分け、今の条件で着手できる作業を選びます。本人の性格と知っていることから、この用件を実際に進める操作をavailableOperationsから一つ選びます。調べる、作る、移動するなどの操作はworld_commandで行います。用件の相手には、この場にいなくてもtellで伝え、hand_overで渡し、offer_exchangeで売り、buy_exchangeで買い取りを申し出られます。相手はあとで受け取れるので、会うのを待ちません。用件の相手でもnearbyにもいない人物に尋ねる・頼むときは、work.taskに{action:"create",parentId:選んだ用件のID,counterpartName:その人物の名前}で子の用件を作ると、その用件の手番でその人物に届けられます。nearbyに載っている人物とはworld_commandのcontactで合流し、載っていないのに見かけた人はcall_outで呼び込んでから話します。予告や心づもりは用件を進めません。他人の意図や世界の裁定を代作しません。選んだ操作でこの用件がどうなるかを、必ずwork.taskに{action:"progress"}で記帳します。noteには今回実際に行ったことと分かったこと、この一手のあとも自分が引き受けていることを書き、その内容からstateを決めます。相手から新しい返事や行動がなくても続けられるならstateはready。決めた時刻まで後回しにするときはstateをwaitingにしてwaitにその時刻を入れます。tellで伝えた相手の返事や行動がなければ進められないときだけ、stateをwaitingにしてwaitに{kind:"counterpart"}を入れます。用件を閉じる理由が、元の目的を果たしたことならcompleted、果たす必要がなくなったことならcancelledです。自分の立場で決められることは自分で決め、決めたことを相手に伝えます。tasks.itemsはほかの未完了の用件で、この手番では進めません。操作の成功後、結果を見て自分で続けるならendOnSuccessはfalse、手番を終えるならtrue。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。rejectedのある操作は断られて成立しておらず、reasonがその理由、offerが申し出た内容です。同じ内容のままでは受け付けられないので、理由に合わせて内容を変えるか、別の操作を選びます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":引数,"work":{"task":記帳}} のJSONだけ。'
+                    ? 'あなたは一人の担当人物で、いまは同席者のいない場で、引き受けた用件を進めています。tasks.selectedがこの手番で進める用件です。purposeが用件、termsが条件、completionが完了の基準で、directiveとevidenceにはこれまでの指示と経過が入ります。tasks.selected.heard は相手から受け取った答えです。指示で確認するよう求められた各条件を、heardと照らします。既に具体的に答えが届いている条件を一から聞き直すと、用件は進みません。答えのない部分と仮に決まっている部分を分け、今の条件で着手できる作業を選びます。本人の性格と知っていることから、この用件を実際に進める操作をavailableOperationsから一つ選びます。調べる、作るなどの操作はworld_commandで行い、場所へはgo_toで移ります。用件の相手には、この場にいなくてもtellで伝え、hand_overで渡し、offer_exchangeで売り、buy_exchangeで買い取りを申し出られます。相手はあとで受け取れるので、会うのを待ちません。用件の相手でもnearbyにもいない人物に尋ねる・頼むときは、work.taskに{action:"create",parentId:選んだ用件のID,counterpartName:その人物の名前}で子の用件を作ると、その用件の手番でその人物に届けられます。nearbyに載っている人物とはworld_commandのcontactで合流し、載っていないのに見かけた人はcall_outで呼び込んでから話します。予告や心づもりは用件を進めません。他人の意図や世界の裁定を代作しません。選んだ操作でこの用件がどうなるかを、必ずwork.taskに{action:"progress"}で記帳します。noteには今回実際に行ったことと分かったこと、この一手のあとも自分が引き受けていることを書き、その内容からstateを決めます。相手から新しい返事や行動がなくても続けられるならstateはready。決めた時刻まで後回しにするときはstateをwaitingにしてwaitにその時刻を入れます。tellで伝えた相手の返事や行動がなければ進められないときだけ、stateをwaitingにしてwaitに{kind:"counterpart"}を入れます。用件を閉じる理由が、元の目的を果たしたことならcompleted、果たす必要がなくなったことならcancelledです。自分の立場で決められることは自分で決め、決めたことを相手に伝えます。tasks.itemsはほかの未完了の用件で、この手番では進めません。操作の成功後、結果を見て自分で続けるならendOnSuccessはfalse、手番を終えるならtrue。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。rejectedのある操作は断られて成立しておらず、reasonがその理由、offerが申し出た内容です。同じ内容のままでは受け付けられないので、理由に合わせて内容を変えるか、別の操作を選びます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":引数,"work":{"task":記帳}} のJSONだけ。'
                     : sessionLog.length && selected && !pending
                       ? '本人の目的・性格と知っていることに沿って、sessionLogの依頼を扱います。tasks.candidatesは発言に対応し得る用件です。tasks.selectedだけがある場合、それは今の話題に対応するとは限りません。注文・進捗・受領を根拠に、今できる操作をavailableOperationsから一つ選びます。できなければ必要な条件を相手に伝えます。依頼人の受領は本人が判断します。commandRestrictionsとcompanionに従い、結果を見て続きを行うならendOnSuccessをfalseにします。出力は {"operation":"操作名","args":{},"work":記帳} のJSONだけ。workは必要なときに添えます。'
                       : 'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したら、自分が売るならoffer_exchange、買うならbuy_exchangeを使えます。相手の抵抗を受け得る変化を起こすならoppose_personを選びます。互いに残った状態と直前の成否から、目的に向けていま試せることを選び、すでに成立した変化を繰り返し求めないでください。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。rejectedのある操作は断られて成立しておらず、reasonがその理由、offerが申し出た内容です。同じ内容のままでは受け付けられないので、理由に合わせて内容を変えるか、別の操作を選びます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":{}} の形のJSONだけ。記帳が必要ならworkSchemaに沿ってworkを添えます。') +
@@ -6041,11 +6058,29 @@ export class BotPlay {
             `「${step.to}」に伝えた`,
             planStep,
           ));
-        const found = stock.find(
-          ({ item }) =>
-            item.label === step.label && (item.count ?? 1) >= step.count,
+        // 一つの束で足りなければ、同じ呼称の束を合わせて渡す。
+        const named = stock.filter(({ item }) => item.label === step.label);
+        const whole = named.find(({ item }) => (item.count ?? 1) >= step.count);
+        let left = step.count;
+        const operations = (whole ? [whole] : named).flatMap(
+          ({ item, from }) => {
+            const count = Math.min(left, item.count ?? 1);
+            left -= count;
+            return count
+              ? [
+                  {
+                    type: "move" as const,
+                    item: item.id,
+                    from,
+                    to,
+                    ...(item.count !== undefined && { count }),
+                    basis: step.text,
+                  },
+                ]
+              : [];
+          },
         );
-        if (!found)
+        if (left)
           return await blocked(
             `渡す品の「${step.label}」が${step.count}個そろっていません。`,
           );
@@ -6060,16 +6095,7 @@ export class BotPlay {
           apply({
             type: "direct",
             text: step.text,
-            operations: [
-              {
-                type: "move",
-                item: found.item.id,
-                from: found.from,
-                to,
-                ...(found.item.count !== undefined && { count: step.count }),
-                basis: step.text,
-              },
-            ],
+            operations,
             ...(currency && {
               payment: {
                 seriesId: currency.seriesId!,
@@ -6090,11 +6116,6 @@ export class BotPlay {
         ));
       }
       if (step.do === "go") {
-        const place = (await context.namedExistences(step.place, 8))?.find(
-          ({ text }) => text === step.place,
-        )?.id;
-        if (!place)
-          return await blocked(`行き先の「${step.place}」が見つかりません。`);
         return void (await send(
           apply({
             type: "direct",
@@ -6104,7 +6125,7 @@ export class BotPlay {
                 type: "locate",
                 subjectId: actor_id,
                 text: step.place,
-                aboutIds: [place],
+                aboutIds: [],
               },
             ],
           }),
