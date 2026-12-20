@@ -54605,7 +54605,7 @@ test("選択式の増量は製作と同じ照合で量を確かめ、足りな�
   vi.mocked(diceRuntime.rollDice).mockClear();
   const decide = mockCraft();
   const sp = await access.botPlay.dailySp(f.world, actor);
-  const choose = (means = f.place) =>
+  const choose = (means: string = f.place) =>
     chosen(f, 0, {
       requestId: randomUUID(),
       template: "increase-count",
@@ -54615,7 +54615,7 @@ test("選択式の増量は製作と同じ照合で量を確かめ、足りな�
   const stopped = async (
     scores: Record<string, number>,
     message: string,
-    means?: typeof thread,
+    means?: string,
   ) => {
     decide.mockClear().mockResolvedValue({ ...craftScores, ...scores });
     expect(
