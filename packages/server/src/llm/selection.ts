@@ -41,6 +41,8 @@ export const selection = new AsyncLocalStorage<{
   ending?: EndingState[];
   // 終える状態がどれも本人の意思だけでやめられる。抽選せずに成立させる。
   waived?: boolean;
+  // 使った本人に続く効果が、品の説明に書かれている（ADR-214）。
+  lasts?: boolean;
   // 消費の照合で認めた回復量。選んだ量が明確に否定されれば、それより少ない。
   restored?: number;
   evidence: Evidence;
