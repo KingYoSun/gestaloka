@@ -64,7 +64,7 @@ const routes: [string, Record<string, string>, string][] = [
   ["treat", { state: state.id }, "action.effects.0.states.0.text"],
   ["replace", { state: state.id }, "action.effects.0.states.0.text"],
   ["end", { state: state.id }, "action.text"],
-  ["oppose", { target }, "action.effects.0.states.0.text"],
+  ["oppose", { target, effect: "state" }, "action.effects.0.states.0.text"],
   ["companion-request", { target }, "text"],
   ["travel", { destination: next.id }, "action.text"],
   ["demand", { target, method: "action" }, "terms.action"],
@@ -98,16 +98,17 @@ test.each(routes)(
   },
 );
 
-test("出現個体への対抗を自分で書くときは、状態を残すか倒すかを選ぶまで申請を組み立てない", () => {
+test("対抗を自分で書くときは、状態を残すか傷を与えるかを選ぶまで申請を組み立てない", () => {
   const ask = (picks = {}) =>
     choose("oppose", { ...design, target: guest.id, ...picks });
   const { command, preview } = ask();
   expect(command).toBeUndefined();
   expect(preview.summary).toContain("成功したときの結果");
   const text = expect.stringContaining(property);
+  const state = expect.objectContaining({ text, minutes: 10 });
   for (const [effect, result] of [
-    ["defeat", { states: [], fatal: true }],
-    ["state", { states: [expect.objectContaining({ text, minutes: 10 })] }],
+    ["damage", { states: [state], damage: true }],
+    ["state", { states: [state] }],
   ] as const)
     expect(ask({ effect }).command).toMatchObject({
       action: {

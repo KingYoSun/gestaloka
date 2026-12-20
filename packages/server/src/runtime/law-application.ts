@@ -90,8 +90,7 @@ function proposal(input: Submission, actor: string, law: ExtensionLaw) {
             e.states.length +
             (e.endStateIds?.length ?? 0) +
             Number("placeId" in e && !!e.placeId) +
-            Number("fatal" in e && !!e.fatal) +
-            ("reduction" in e ? Number(e.reduction ?? 0) : 0) +
+            Number("damage" in e && !!e.damage) +
             ("separate" in e ? Number(e.separate ?? 0) : 0),
           0,
         ) ?? ("endStateIds" in a ? a.endStateIds.length : 0);

@@ -841,26 +841,28 @@ export function choiceAction(
       unique([...skills, ...items]),
       true,
     );
-    // 本文に「倒す」と書いても、個体が倒れるかは選んだ結果だけで決まる。
-    const attack = !proposal
-      ? menu("effect", "試みる作用", {
-          block: "進路に立ち、足を止めさせる",
-          push: "押して体勢を崩す",
-          ...(person.instant && { defeat: "隙を突き、一体を倒す" }),
-        })
-      : person.instant
-        ? menu("effect", "成功したときの結果", {
+    // 傷を与える試みで相手が倒れるかは、相手に付いた不利な状態の数と手ごわさで決まる（ADR-226）。
+    const attack = menu(
+      "effect",
+      proposal ? "成功したときの結果" : "試みる作用",
+      proposal
+        ? {
             state: "提案した内容を、約10分続く状態として相手に残す",
-            defeat: "一体を倒す",
-          })
-        : { id: "state", label: "" };
+            damage: "提案した内容を、傷として相手に残す",
+          }
+        : {
+            block: "進路に立ち、足を止めさせる",
+            push: "押して体勢を崩す",
+            damage: "隙を突き、傷を負わせる",
+          },
+    );
     if (!attack) return;
     const targetId = person.id;
-    const defeat = attack.id === "defeat";
+    const damage = attack.id === "damage";
     const description =
       proposal?.property ??
-      (defeat
-        ? "一体が倒れる。"
+      (damage
+        ? "傷を負っている。"
         : attack.id === "push"
           ? "体勢が崩れている。"
           : "行く手を遮られて足が止まっている。");
@@ -872,22 +874,16 @@ export function choiceAction(
       effects: [
         {
           targetId,
-          ...(defeat
-            ? {
-                states: [],
-                ...(person.count === undefined
-                  ? { fatal: true }
-                  : { reduction: 1 }),
-              }
-            : {
-                states: [
-                  {
-                    text: description,
-                    minutes: 10,
-                    release: "体勢を整え、進路を確保する。",
-                  },
-                ],
-              }),
+          states: [
+            {
+              text: description,
+              minutes: 10,
+              release: damage
+                ? "傷の手当てを受ける。"
+                : "体勢を整え、進路を確保する。",
+            },
+          ],
+          ...(damage && { damage }),
         },
       ],
     });

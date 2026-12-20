@@ -898,25 +898,6 @@ type Evidence = {
   consumable?: { id: string }[];
 };
 
-type StateHolder = {
-  id?: string;
-  node?: { id: string };
-  states?: (
-    | string
-    | {
-        text?: string;
-        node?: {
-          kind?: string;
-          text?: string;
-          spawn?: unknown;
-          type?: unknown;
-        };
-        since?: number;
-        location?: boolean;
-      }
-  )[];
-};
-
 const reasons = {
   preparation: "手順や備え",
   world: "世界の基準",
@@ -1063,6 +1044,8 @@ export async function judgeChecks(
     strikes?: number;
     // 出現時の設定にある、対抗を受けるときの補正。
     adjustment?: number;
+    // 相手に今付いている状態。新しい順に3件まで。
+    opposingStates?: readonly string[];
   }[],
   extras: Record<string, DecisionQuestion> = {},
   materialSelection?: JudgmentSelection,
@@ -1091,33 +1074,6 @@ export async function judgeChecks(
     questions.preparation = preparation(
       text ? "text" : typeof action === "string" ? "action" : "action.text",
     );
-  // 相手に付いている状態を、新しい順に3件まで1件ずつ照合する（ADR-224）。
-  const { nodes, materials } = input as {
-    nodes?: StateHolder[];
-    materials?: StateHolder[];
-  };
-  const opposing = checks.map((c) =>
-    [...(nodes ?? []), ...(materials ?? [])]
-      .filter((row) => c.opponents?.includes(row.node?.id ?? row.id ?? ""))
-      .flatMap((row) => row.states ?? [])
-      .flatMap((s) => {
-        const state = typeof s === "string" ? { text: s } : s;
-        // 所在や出現の規則など、状態の文でない記録は数えない。
-        const { node } = state;
-        const text =
-          state.text ??
-          (node?.kind === "script" &&
-          !node.spawn &&
-          !node.type &&
-          !state.location
-            ? node.text
-            : undefined);
-        return text ? [{ text, since: state.since ?? 0 }] : [];
-      })
-      .sort((a, b) => b.since - a.since)
-      .slice(0, 3)
-      .map(({ text }) => text),
-  );
   for (const [i, c] of checks.entries()) {
     const field = (name: string, what: string, side = "actorId") => {
       questions[`s${i}${name}`] = q(
@@ -1140,7 +1096,8 @@ export async function judgeChecks(
           : "道具や状況が対抗に役立つか",
         "opponents",
       );
-      for (const n of opposing[i]!.keys())
+      // 相手に付いている状態を1件ずつ照合する（ADR-224）。
+      for (const n of (c.opposingStates ?? []).keys())
         field(
           "OpposingAdverse" + n,
           `この側に付いているopposingStates[${n}]の状態が、対抗を難しくするか`,
@@ -1165,12 +1122,11 @@ export async function judgeChecks(
   let state: object = {
     ...input,
     // 補正の値は計算だけに使い、照合には渡さない。
-    checks: checks.map((c, i) => ({
-      ...Object.fromEntries(
+    checks: checks.map((c) =>
+      Object.fromEntries(
         Object.entries(c).filter(([key]) => key !== "adjustment"),
       ),
-      ...(opposing[i]!.length && { opposingStates: opposing[i] }),
-    })),
+    ),
     ...review?.state,
   };
   const name = model.decision?.model;

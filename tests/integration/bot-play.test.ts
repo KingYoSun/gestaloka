@@ -11438,7 +11438,9 @@ test("隠密中の対抗行動は所持・負傷・死亡を確定し、行為�
       ...fields,
       ...(publicState && {
         anonymous: publicState,
-        effects: [{ targetId: victim, states: [{ text: publicState }], fatal }],
+        effects: [
+          { targetId: victim, states: [{ text: publicState }], damage: fatal },
+        ],
       }),
       dependencies: [],
     };
@@ -19624,9 +19626,9 @@ test("一団の出現時に設定を一度だけ確定し、その手持ちを�
   });
   expect(opposed.outcome).toHaveProperty("roll");
   inspect();
-  // 出現時の設定の補正が成功上限に出て、相手に付いた状態を1件ずつ尋ねる（ADR-224）。
+  // 状態を付けるだけの対抗には出現時の設定の補正の半分が出て、相手に付いた状態を1件ずつ尋ねる（ADR-224、ADR-226）。
   expect(opposed.thresholdReasons).toEqual([
-    expect.stringContaining("相手の強さ-4"),
+    expect.stringContaining("相手の強さ-2"),
   ]);
   const [, , judged, asked] = decide.mock.calls[0]!;
   expect(
@@ -23915,7 +23917,7 @@ test("対抗の相手が既にいないときと状態のIDを指したときは
       target: bird,
       design: "compose",
       property: "足元の石を拾って投げ、鳥を倒す",
-      effect: "defeat",
+      effect: "damage",
     },
     evidence: [],
   });
@@ -24101,12 +24103,12 @@ test("1回の対抗が複数の一団を相手にすると、一団ごとの減�
     dependencies: [],
     action: {
       type: "oppose",
-      targetId: [birds, mice],
+      targetId: [birds, mice, mice],
       text: "鳥と鼠に続けて石を投げる",
       description: "石が当たった",
       effects: [
-        { targetId: birds, states: [], reduction: 1 },
-        { targetId: mice, states: [], reduction: 2 },
+        { targetId: birds, states: [], damage: true },
+        { targetId: mice, states: [], damage: true },
       ],
     },
   });
@@ -29979,14 +29981,15 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
   const attempt = (
     text: string,
     state: string,
-    change?: { separate?: number; reduction?: number; stays?: boolean },
+    change?: { separate?: number; damage?: boolean; stays?: boolean },
+    strikes = 1,
   ) => ({
     command: "oppose",
     requestId: randomUUID(),
     text,
     dependencies: [],
     effect: {
-      targetId: group!.id,
+      targetId: Array<string>(strikes).fill(group!.id),
       state,
       effects: [{ targetId: group!.id, states: [], ...change }],
     },
@@ -30120,7 +30123,9 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
       ),
     };
   });
-  const hit = attempt("鳥に対抗する", "鳥が攻撃を受けた", { reduction: 2 });
+  // 重ねた回数の補正を越える出目にする。
+  vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(3);
+  const hit = attempt("鳥に対抗する", "鳥が攻撃を受けた", { damage: true }, 2);
   const killed = await f.send(0, hit);
   expect(killed.instantReduction).toMatchObject({
     remaining: 1,
@@ -30356,7 +30361,7 @@ test("倒した個体の死体に、倒した行為の記録と刺さったま�
       },
     ],
   });
-  const [body] = (await oppose({ states: [], fatal: true }, slain))
+  const [body] = (await oppose({ states: [], damage: true }, slain))
     .appearances as { id: string; until: number }[];
   const clock = vi.spyOn(Date, "now").mockReturnValue(body!.until - 1);
   const states = async () => {
@@ -30441,7 +30446,7 @@ test("対抗の照合には、手持ちの死体に残る倒した記録を渡�
     });
   };
   const [body] = (
-    await oppose(await appear(), { states: [], fatal: true }, slain)
+    await oppose(await appear(), { states: [], damage: true }, slain)
   ).appearances as { id: string }[];
   await giveTurn(f, 0);
   const made = await f.send(0, {
@@ -30500,7 +30505,7 @@ test("対抗の照合には、手持ちの死体に残る倒した記録を渡�
       .sort(),
   ).toEqual([struck, chipped].sort());
   expect(rows.some((r) => r.node?.id === body!.id)).toBe(false);
-  expect(state.instruction).toContain("reduction は倒れる個体数");
+  expect(state.instruction).toContain("damage は states の傷を与える試み");
   expect(questions.oppositionConflict!.instructions).toContain(
     "抽選にかけられないと明確に言える理由",
   );
@@ -30541,7 +30546,7 @@ test("隠れて倒した個体の死体には、行為者の分かる文を残�
       requestId,
       command: "oppose",
       text: "人物0が物陰からクマを射る",
-      effects: [{ targetId: bear, states: [], fatal: true }],
+      effects: [{ targetId: bear, states: [], damage: true }],
       performed: slain,
       anonymous: "クマが倒れている。",
       dependencies: [],
@@ -30556,6 +30561,85 @@ test("隠れて倒した個体の死体には、行為者の分かる文を残�
       ),
     ),
   ).toEqual(["クマが倒されて残った。"]);
+});
+test("傷を与える対抗は、相手に付いた不利な状態の数が手ごわさに届くまで傷だけを残し、届くと倒す", async () => {
+  const f = await fixture(),
+    source = randomUUID(),
+    bear = derivedId(source + ":manual:0"),
+    setup = randomUUID();
+  await f.send(1, { command: "contact", targetId: f.actors[0] });
+  const decide = mockCraft();
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "クマが足を止めた",
+    instantNpcs: ["クマ"],
+  });
+  // 強さの補正が−2の個体は、手ごわさ2になる（ADR-226）。
+  await f.store.commit(
+    await f.store.claim(f.graph, setup),
+    f.store.context(f.graph),
+    {
+      commitId: setup,
+      at: 0,
+      management: {
+        editorId: (await auth.person()).id,
+        reason: "クマの出現時の設定",
+        requestHash: "d".repeat(64),
+      },
+      changes: {
+        nodes: [
+          {
+            id: derivedId(bear + ":profile"),
+            kind: "script",
+            text: "クマの出現時の設定",
+            instantProfile: {
+              items: [],
+              skills: [],
+              states: [],
+              opposedAdjustment: -2,
+            },
+            viewers: [],
+          },
+        ],
+        edges: [],
+        endEdges: [],
+      },
+    },
+  );
+  const strike = async (text: string, adverse: number) => {
+    decide.mockResolvedValue({
+      ...craftScores,
+      ...Object.fromEntries(
+        [0, 1, 2].map((n) => ["s0OpposingAdverse" + n, +(n < adverse)]),
+      ),
+    });
+    await giveTurn(f, 0);
+    vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(3);
+    return f.send(0, {
+      command: "oppose",
+      effects: [{ targetId: bear, states: [{ text }], damage: true }],
+      text: "クマに短槍で挑む",
+      dependencies: [],
+      effect: { targetId: bear, state: "クマが攻撃を受けた" },
+    });
+  };
+  const wounds = ["肩に傷を負っている。", "脚に傷を負っている。"];
+  for (const [adverse, text] of wounds.entries()) {
+    expect((await strike(text, adverse)).appearances ?? []).toEqual([]);
+    expect((await f.status(1)).characters).toContainEqual(
+      expect.objectContaining({ actorId: bear }),
+    );
+  }
+  const [, , judged, asked] = decide.mock.calls.at(-1)!;
+  expect(asked).not.toHaveProperty("standing0");
+  expect(
+    (judged as { checks: { opposingStates?: string[] }[] }).checks[0]!
+      .opposingStates,
+  ).toEqual([wounds[0]]);
+  expect((await strike("首に傷を負っている。", 2)).appearances).toMatchObject([
+    { species: "クマの死体", count: 1 },
+  ]);
 });
 test("発言で登場した個体が死亡すると、期限つきの死体がその場の発見物として残り、拾わずに材料にできる", async () => {
   const f = await fixture(),
@@ -30573,7 +30657,7 @@ test("発言で登場した個体が死亡すると、期限つきの死体が�
     slain = "学者はクマとの対抗に勝った。";
   const killed = await f.send(0, {
     command: "oppose",
-    effects: [{ targetId: bear, states: [], fatal: true }],
+    effects: [{ targetId: bear, states: [], damage: true }],
     requestId: opposed,
     performed: slain,
     text: "クマに対抗する",
@@ -30788,7 +30872,7 @@ test("人物への対抗行動で死亡と判定されると、対象はセッ�
         {
           targetId: f.actors[1]!,
           states: [{ text: crushed.text }],
-          fatal: true,
+          damage: true,
         },
       ],
     },
@@ -30855,7 +30939,7 @@ test("人物への対抗行動で死亡と判定されると、対象はセッ�
   await configure("death_place_id", null);
   await f.send(0, {
     ...attack(2),
-    effects: [{ targetId: f.actors[2], states: [], fatal: true }],
+    effects: [{ targetId: f.actors[2], states: [], damage: true }],
   });
   expect(await present(0)).toEqual([f.actors[0]]);
   expect(await whereabouts(2)).toEqual([f.far]);
@@ -30973,7 +31057,7 @@ test("対抗行動を確定すると、WebとCLIで双方がその手番中に�
       effect: {
         targetId: target,
         state: "倒れて動かなくなる。",
-        effects: [{ targetId: target, states: [], fatal: true }],
+        effects: [{ targetId: target, states: [], damage: true }],
         performed: "相手を突き倒した。",
       },
       dependencies: [],
@@ -31044,7 +31128,9 @@ test("復帰したユニークNPCへの再接触で以前の遺体に対する�
       effect: {
         targetId: target,
         state,
-        effects: [{ targetId: target, states: [{ text: state }], fatal }],
+        effects: [
+          { targetId: target, states: [{ text: state }], damage: fatal },
+        ],
         performed: fatal ? death : undefined,
       },
       dependencies: [],
@@ -31130,7 +31216,7 @@ test("現在地をHomeに設定すると、手番とSPを消費せず、死亡�
   mockCraft();
   const result = await f.send(0, {
     command: "oppose",
-    effects: [{ targetId: target, states: [], fatal: true }],
+    effects: [{ targetId: target, states: [], damage: true }],
     text: "斬りかかって道具を奪う",
     operations: [
       {
@@ -31689,7 +31775,7 @@ test("リスポーンが有効な世界でも、作成時に無効を選んだ�
       action: {
         type: "oppose",
         targetId,
-        effects: [{ targetId, states: [], fatal: true }],
+        effects: [{ targetId, states: [], damage: true }],
         text: "致命的な結果となる対抗をする",
         description: "相手が死亡する。",
       },
@@ -31752,7 +31838,7 @@ test("管理者が既存の人物のリスポーンを無効にすると次の�
       action: {
         type: "oppose",
         targetId,
-        effects: [{ targetId, states: [], fatal: true }],
+        effects: [{ targetId, states: [], damage: true }],
         text: "致命的な結果となる対抗をする",
         description: "相手が死亡する。",
       },
@@ -31798,7 +31884,7 @@ test("リスポーン無効時は死亡した人物の履歴を保持して操�
   const attack = {
     requestId: randomUUID(),
     command: "oppose",
-    effects: [{ targetId: victim, states: [], fatal: true }],
+    effects: [{ targetId: victim, states: [], damage: true }],
     text: "致命的な力で相手を押さえ、手に持つ品を奪う",
     operations: [
       { type: "move", item, from: victim, to: actor, basis: "奪う" },
@@ -52237,7 +52323,7 @@ test("新しく作る物品の効果は申請と同時に照合し、死亡は�
     effect: {
       targetId: victim,
       state: "深手を負う",
-      effects: [{ targetId: victim, states: [], fatal: true }],
+      effects: [{ targetId: victim, states: [], damage: true }],
     },
   });
   expect(await ctx().marked(victim, "status", `need:${needId}`)).toHaveLength(
