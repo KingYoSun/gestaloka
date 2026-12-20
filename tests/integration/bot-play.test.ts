@@ -54171,6 +54171,7 @@ test("選択式の見積りで本人に見える根拠を選び、判定と再�
   expect(Object.keys(questions).sort()).toEqual([
     "extra",
     "large",
+    "lasts",
     "max",
     "serving",
     "sip",
@@ -54273,10 +54274,81 @@ const mealScores = {
   large: 0,
   max: 0,
   extra: 0,
+  lasts: 0,
   absent: 0,
   limited: 0,
   short: 0,
 };
+
+test("説明に続く効果が書かれた品を使うと、本人に説明の文が10手番の状態として付き、次の行動の根拠に選べる", async () => {
+  const { f, actor, needId, item, self, endTurn } = await needFixture({
+    turns: 100,
+  });
+  const user = f.people[0]!.id;
+  const label = "薄荷の茶";
+  const tea = await item(label, 3);
+  const decide = mockCraft(mealScores);
+  const buffs = async () =>
+    (await self()).states.filter((s) => s.relation.text === "buff");
+  const drink = async (lasts: number, place = false) => {
+    decide.mockResolvedValueOnce({ ...mealScores, lasts });
+    const cmd = await chosen(f, 0, {
+      template: "consume",
+      requestId: randomUUID(),
+      evidence: [],
+      picks: {
+        item: place ? f.place : tea,
+        ...(place && { source: "drink" }),
+        need: needId,
+        restore: "25",
+      },
+    });
+    const result = await access.botCommand(user, f.world, cmd);
+    expect(await access.botCommand(user, f.world, cmd)).toMatchObject({
+      commitId: cmd.requestId,
+    });
+    return result;
+  };
+  // 書かれていると言い切れなければ付けない。消費は成立する。
+  await drink(0.79);
+  expect(decide.mock.calls.at(-1)![3]).toHaveProperty("lasts");
+  expect(await buffs()).toEqual([]);
+  // 場所の供給では尋ねない。
+  await drink(1, true);
+  expect(decide.mock.calls.at(-1)![3]).not.toHaveProperty("lasts");
+  expect(await buffs()).toEqual([]);
+  await expect(drink(1)).resolves.toMatchObject({
+    stateChanges: expect.arrayContaining([
+      expect.objectContaining({
+        actorId: actor,
+        text: expect.stringContaining("用意した"),
+      }),
+    ]),
+  });
+  const [state, ...others] = await buffs();
+  expect(others).toEqual([]);
+  expect(state).toMatchObject({
+    relation: { turns: 10, release: "本人が手番を10回終える。" },
+    node: {
+      text: `本人は「${label}」を使った者として、次の説明にある効果を受けている。用意した`,
+    },
+  });
+  // 効果は品に保存しない。残りの品も、使うたびに説明を読む。
+  expect(await f.store.context(f.graph).node(tea)).not.toHaveProperty("use");
+  const panel = await access.botChoices(user, f.world, {
+    requestId: randomUUID(),
+    template: "craft",
+    picks: {},
+    evidence: [],
+  });
+  expect(panel.evidence).toContainEqual(
+    expect.objectContaining({ id: state!.relation.id, kind: "state" }),
+  );
+  for (let i = 0; i < 9; i++) await endTurn();
+  expect(await buffs()).toHaveLength(1);
+  await endTurn();
+  expect(await buffs()).toEqual([]);
+});
 
 test.each(["場所の所持品", "地面の発見物", "手持ち"])(
   "選択式の飲食で%sを1個ずつ使い、残りの量を選び直せる。再送と場所の供給では減らない",

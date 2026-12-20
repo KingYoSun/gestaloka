@@ -1,6 +1,7 @@
 import { choices, chosenCommand, digest } from "./choices.js";
 import { researchChoices, saveNote, type BookFacts } from "./evidence.js";
 import {
+  lastingEffect,
   selfStateTextLimit,
   stageMaterials,
   type ChoiceFacts,
@@ -17550,17 +17551,18 @@ export class BotPlay {
         () =>
           this.#itemUse(world, context, actor, id, node, needs, use, supply),
       );
+    const used = await this.#usedItem(
+      world,
+      context,
+      actor,
+      node,
+      supply !== undefined,
+    );
     await reviewProposal(
       this.construction.agent.model,
       id,
       {
-        ...(await this.#usedItem(
-          world,
-          context,
-          actor,
-          node,
-          supply !== undefined,
-        )),
+        ...used,
         text: supply,
         use,
         needs: needs.map(({ id, label, turns }) => ({ id, label, turns })),
@@ -17568,7 +17570,16 @@ export class BotPlay {
       // 実際の設問は、欲求と量に応じて eligibility が組み立てる。
       q("この品を使う効果案は成立するか", "成立する", "成立しない"),
     );
-    return use!;
+    // 続く効果は説明の文のまま残す。長さは一律にし、別に尋ねない。
+    return selection.getStore()!.lasts
+      ? {
+          ...use!,
+          buff: {
+            text: lastingEffect(node.text, used.item.description!),
+            turns: 10,
+          },
+        }
+      : use!;
   }
   async #itemsForSale(db: Db, world: string, place: string, ids: string[]) {
     const { rows } = await db.query<{ id: string }>(

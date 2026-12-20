@@ -20,6 +20,10 @@ export const selfStateTextLimit = 200;
 // 品に引き継ぐ技能の説明。製作の可否は技能そのものを照合するので、申請の成果には数えない。
 export const skillOrigin = ({ label, detail }: ChoiceOption) =>
   detail && detail !== label ? `\n技能「${label}」の説明: ${detail}` : "";
+// 使った本人に残す状態の本文。材料や工程の記録は効果ではないので、製作時に付けた文から外す。
+export const lastingEffect = (label: string, description: string) =>
+  `本人は「${label}」を使った者として、次の説明にある効果を受けている。` +
+  description.replace(/^製作記録。.*?(?=性質・用途は|$)/m, "").trim();
 export const skillPractice = (subject: string, skill: string) =>
   `「${subject}」を題材に、手順を一つずつ確かめて繰り返し練習する。新たに身につけるのは「${skill}」。`;
 export const skillReplacement = (names: string[]) =>
