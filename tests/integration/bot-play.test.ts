@@ -19545,6 +19545,7 @@ test("一団の出現時に設定を一度だけ確定し、その手持ちを�
               ],
               skills: [{ name: "目利き", text: "干した果物を見分ける" }],
               states: ["家の果物を完売したい。"],
+              opposedAdjustment: -4,
             },
           },
         ],
@@ -19612,17 +19613,24 @@ test("一団の出現時に設定を一度だけ確定し、その手持ちを�
       JSON.stringify(materials).split("干した果物を見分ける"),
     ).toHaveLength(2);
   };
-  expect(
-    (
-      await f.send(0, {
-        command: "oppose",
-        text: "行商に品物の真贋を問いかける",
-        dependencies: [],
-        effect: { targetId: group, state: "品物を確かめた" },
-      })
-    ).outcome,
-  ).toHaveProperty("roll");
+  const opposed = await f.send(0, {
+    command: "oppose",
+    text: "行商に品物の真贋を問いかける",
+    dependencies: [],
+    effect: { targetId: group, state: "品物を確かめた" },
+  });
+  expect(opposed.outcome).toHaveProperty("roll");
   inspect();
+  // 出現時の設定の補正が成功上限に出て、相手に付いた状態を1件ずつ尋ねる（ADR-224）。
+  expect(opposed.thresholdReasons).toEqual([
+    expect.stringContaining("相手の強さ-4"),
+  ]);
+  const [, , judged, asked] = decide.mock.calls[0]!;
+  expect(
+    (judged as { checks: { opposingStates?: string[] }[] }).checks[0]!
+      .opposingStates,
+  ).toEqual([expect.stringContaining("家の果物を完売したい。")]);
+  expect(asked).toHaveProperty("s0OpposingAdverse0");
   f.calls.mockClear();
   const offer = (
     appeared.exchangeOffers as { id: string; itemId: string }[]
@@ -46033,8 +46041,8 @@ test("対抗を受けた側は自分の判定内訳を読める", async () => {
           description: "足を止めている",
         },
       },
-      message: "相手側の道具や状況-1、相手側の不利+1",
-      scores: { s0OpposingSupport: 1, s0OpposingAdverse: 1 },
+      message: "相手側の道具や状況-1、相手側の不利+2",
+      scores: { s0OpposingSupport: 1, s0OpposingAdverse0: 1 },
     },
   ];
   for (const { request, message, scores } of inputs) {
