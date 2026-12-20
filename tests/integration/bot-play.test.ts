@@ -54140,8 +54140,8 @@ test("選択式の初回飲食は、断る理由を区別して消費せず、�
   expect(await f.store.context(f.graph).node(f.place)).not.toHaveProperty(
     "use",
   );
-  // 一人前を選んでも、裏付けがひと口までなら、ひと口分で成立する。
-  decide.mockResolvedValueOnce({ ...pass, serving: 0.5 });
+  // 一人前が明確に否定されれば、ひと口分で成立する。
+  decide.mockResolvedValueOnce({ ...pass, serving: 0.2 });
   await expect(submit(false)).resolves.toMatchObject({
     spentSp: 0,
     stateChanges: expect.arrayContaining([
@@ -54167,7 +54167,6 @@ const mealScores = {
   absent: 0,
   limited: 0,
   short: 0,
-  leavesConflict: 0,
 };
 
 test.each(["場所の所持品", "地面の発見物", "手持ち"])(

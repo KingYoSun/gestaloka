@@ -41,7 +41,7 @@ export const selection = new AsyncLocalStorage<{
   ending?: EndingState[];
   // 終える状態がどれも本人の意思だけでやめられる。抽選せずに成立させる。
   waived?: boolean;
-  // 消費の照合で認めた回復量。選んだ量に裏付けが足りなければ、それより少ない。
+  // 消費の照合で認めた回復量。選んだ量が明確に否定されれば、それより少ない。
   restored?: number;
   evidence: Evidence;
   actor: string;

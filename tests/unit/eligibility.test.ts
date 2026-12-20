@@ -97,7 +97,7 @@ test("製作の成立条件は加点と分け、現地の裏付けで購入の�
   });
 });
 
-test("選んだ量に裏付けが足りなければ、Jevが認めた最大量で成立させる。どの量も裏付けられなければ＋1も通さない", async () => {
+test("選んだ量が明確に否定されれば、その手前の量で成立させる。どの量も否定されれば＋1も通さない", async () => {
   const scores = {
     tiny: 0.5,
     sip: 1,
@@ -155,19 +155,25 @@ test("選んだ量に裏付けが足りなければ、Jevが認めた最大量�
   expect(decide.mock.calls[0]![2]).toHaveProperty("inventory");
   decide.mockResolvedValueOnce({ ...scores, strict: 0.5 });
   await expect(ask("10", 10)).rejects.toMatchObject(fail);
-  // どの量も裏付けがないときは、違うと分かったのか、読み取れないのかを分けて伝える。
-  for (const [tiny, reason] of [
-    [0.5, "記録から読み取れません"],
-    [0, "この品では「空腹」を満たせません"],
+  // 曖昧な量は認める。大きい量に足りるなら、小さい量の否定より優先する。
+  for (const [given, restored] of [
+    [{ serving: 0.21, large: 0.21 }, 50],
+    [{ serving: 0.21, max: 0.79 }, 25],
+    [{ tiny: 0, sip: 0.5 }, undefined],
+    [{ sip: 0.2, serving: 0.5 }, 1],
+    [{ tiny: 0, sip: 0, max: 0.8 }, 100],
   ] as const) {
-    decide.mockResolvedValueOnce({ ...scores, tiny, sip: 0 });
-    await expect(ask("1", 1)).rejects.toMatchObject({
-      ...fail,
-      message: expect.stringContaining(reason),
-    });
+    decide.mockResolvedValueOnce({ ...scores, ...given });
+    const result = expect(ask("100", 100));
+    await (restored
+      ? result.resolves.toMatchObject({ restored })
+      : result.rejects.toMatchObject({
+          ...fail,
+          message: expect.stringContaining("「空腹」を満たせません"),
+        }));
   }
-  // 残る品は、違うとはっきりしたときだけ断る。品と別の名前は、残ると確かめられたときだけ認める。
-  for (const leaves of [undefined, "「対象」の空き容器", "「対象」の残り"]) {
+  // 残る品は、違うとはっきりしたときだけ断る。
+  for (const leaves of [undefined, "「対象」の空き容器", "空の瓶"]) {
     decide.mockResolvedValueOnce({ ...scores, extra: 0.79 });
     await expect(ask("10", 10, false, leaves)).resolves.toMatchObject({
       restored: 10,
@@ -175,12 +181,6 @@ test("選んだ量に裏付けが足りなければ、Jevが認めた最大量�
     decide.mockResolvedValueOnce({ ...scores, extra: 0.8 });
     await expect(ask("10", 10, false, leaves)).rejects.toMatchObject(fail);
   }
-  decide.mockResolvedValueOnce({ ...scores, leavesConflict: 0.2 });
-  await expect(ask("10", 10, false, "銀の指輪")).resolves.toMatchObject({
-    restored: 10,
-  });
-  decide.mockResolvedValueOnce({ ...scores, leavesConflict: 0.21 });
-  await expect(ask("10", 10, false, "銀の指輪")).rejects.toMatchObject(fail);
   // その場の供給は、使えない理由がはっきりしたときだけ断る。
   const supply = { absent: 0.79, limited: 0.79, short: 0.79, strict: 1 };
   decide.mockResolvedValueOnce(supply);
