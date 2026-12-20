@@ -727,6 +727,7 @@ test("選択の有無で本人の加点だけを絞り、相手の技能と目�
     s0OpposingSkill: 1,
     s0Adverse: 1,
     s1Skill: 1,
+    aid0: 1,
   });
   const ask = (evidence: Evidence) =>
     selection.run({ actor: "a", picks: {}, evidence }, () =>
@@ -744,10 +745,10 @@ test("選択の有無で本人の加点だけを絞り、相手の技能と目�
   expect(decide.mock.calls[1]).toEqual(decide.mock.calls[0]);
   const [, , state, questions] = decide.mock.calls[2]!;
   expect(state.evidence).toEqual(evidence[0]);
-  expect(Object.keys(questions)).toEqual(["s0Support", "used0", "success0"]);
+  expect(Object.keys(questions)).toEqual(["aid0", "used0", "success0"]);
   expect(decide.mock.calls[1]![3]).toHaveProperty("s0OpposingSkill");
 });
-test("選んだ状態が今回の使用で終わるなら、必ず有利に数えて本人の判定にだけ終了を残す", async () => {
+test("選んだ状態は有利に数えて終わり方が分かるときだけ、本人の判定に終了を残す", async () => {
   const decide = vi.fn();
   const ask = (scores: Record<string, number>) => {
     decide.mockResolvedValue(scores);
@@ -768,18 +769,24 @@ test("選んだ状態が今回の使用で終わるなら、必ず有利に数�
     );
   };
   for (const when of ["used", "success"]) {
-    const result = await ask({ [when + "1"]: 0.8 });
+    const result = await ask({ aid1: 0.8, [when + "1"]: 0.8 });
     expect(result?.settings.oppose).toMatchObject({
       thresholdBasis: "道具や状況+1",
       ops: [{ op: "end", id: "glow", when }],
     });
     expect(result?.settings.witness).not.toHaveProperty("ops");
   }
-  const kept = await ask({ s0Support: 1, used1: 0.79, success1: 0.79 });
-  expect(kept?.settings.oppose).toMatchObject({
-    thresholdBasis: "道具や状況+1",
-  });
-  expect(kept?.settings.oppose).not.toHaveProperty("ops");
+  // 別の根拠で有利になっても、当てはまらない状態は終えない。
+  for (const scores of [
+    { aid1: 1, used1: 0.79, success1: 0.79 },
+    { s0Support: 1, aid1: 0.79, used1: 1 },
+  ]) {
+    const kept = await ask(scores);
+    expect(kept?.settings.oppose).toMatchObject({
+      thresholdBasis: "道具や状況+1",
+    });
+    expect(kept?.settings.oppose).not.toHaveProperty("ops");
+  }
 });
 test("根拠を追加しても必須照合と選択済みの照合は変わらず、各質問の回答だけを採用する", async () => {
   const skill = { kind: "skill" as const, id: "a", label: "技術" },

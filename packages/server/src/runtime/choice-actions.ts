@@ -1480,13 +1480,8 @@ export function choiceAction(
           type: "create",
           holder: actor,
           label,
-          // 技能だけで作る品は、何ができるかが技能の説明にしかない。
-          basis:
-            "製作記録。" +
-            text +
-            (skill && !proposal && !gather && !parts.length
-              ? skillOrigin(skill)
-              : ""),
+          // 技能の作用は技能の説明にしかないので、品の由来として残す。
+          basis: "製作記録。" + text + (skill ? skillOrigin(skill) : ""),
           count,
           ...(summons && { summons }),
         },

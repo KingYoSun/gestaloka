@@ -135,6 +135,7 @@ const sure = {
 };
 const craftScores = {
   feasible: 1,
+  impossible: 0,
   missing: 0,
   registered: 0,
   appearanceConflict: 0,
@@ -54580,7 +54581,7 @@ test("選択式で製作・習得・予約・増量・観察・状態・登場�
   expect(await access.botPlay.dailySp(f.world, actor)).toEqual(before);
 });
 
-test("選択式の増量は製作と同じ照合で量を確かめ、足りないときと確かめきれないときを分けて返す", async () => {
+test("選択式の増量は、手段や量が明らかに成り立たないときだけ断り、迷うときは抽選に進む", async () => {
   const { f, actor, item } = await needFixture();
   const user = f.people[0]!.id;
   const thread = await item("麻糸", 4);
@@ -54612,59 +54613,44 @@ test("選択式の増量は製作と同じ照合で量を確かめ、足りな�
       picks: { item: thread, means, quantity: "2" },
       evidence: [],
     });
-  const stopped = async (
-    scores: Record<string, number>,
-    message: string,
-    means?: string,
-  ) => {
-    decide.mockClear().mockResolvedValue({ ...craftScores, ...scores });
+  const work = () => {
+    const call = decide.mock.calls.find((c) => c[3].impossible)!;
+    const asked = decide.mock.calls.flatMap((c) => Object.keys(c[3]));
+    for (const key of ["feasible", "missing", "excess", "overclaim"])
+      expect(asked).not.toContain(key);
+    return call[2];
+  };
+  for (const means of [f.place, flax]) {
+    decide.mockClear().mockResolvedValue({ ...craftScores, impossible: 0.8 });
     expect(
       await access.botCommand(user, f.world, await choose(means)),
     ).toMatchObject({
       outcome: {
         reason: "JUDGMENT_UNAVAILABLE",
-        message: expect.stringContaining(message),
+        message: expect.stringContaining("合わない点があります"),
       },
       spentSp: 0,
     });
-    const asked = decide.mock.calls.flatMap(([, , , questions]) =>
-      Object.keys(questions),
-    );
-    expect(asked).toContain("feasible");
-    expect(asked).not.toContain("missing");
-    expect(asked).not.toContain("overclaim");
-    const [, , work, questions] = decide.mock.calls.find((c) => c[3].feasible)!;
-    return { asked, work, instructions: questions.feasible!.instructions };
-  };
-  // 現地で探す個数は製作の採取と同じく別に尋ね、状態は文だけを渡す。IDや時刻を混ぜない。
-  const gathered = await stopped({ feasible: 0 }, "合わない点があります");
-  expect(gathered.asked).toContain("excess");
-  expect(gathered.work).toMatchObject({
-    供給元: ["軒先に麻の束が干してある"],
-  });
-  expect(gathered.work).not.toHaveProperty("作る個数");
-  expect(
-    decide.mock.calls.find((c) => c[3].excess)?.[3].excess?.instructions,
-  ).toContain("2個");
-  await stopped({ feasible: 0.5 }, "確かめきれませんでした");
-  await stopped({ excess: 0.5 }, "一人で一度に持ち帰れる個数か");
-  // 材料から作る個数は、製作と同じく工程の照合に添える。
-  const made = await stopped({ feasible: 0.5 }, "確かめきれませんでした", flax);
-  expect(made.asked).not.toContain("excess");
-  expect(made.work).toMatchObject({ 作る個数: 2 });
-  expect(made.instructions).toContain("明らかに足りない場合");
+    expect(work()).toMatchObject({ 作る個数: 2 });
+    // 現地の状態は文だけを渡す。IDや時刻を混ぜない。
+    if (means === f.place)
+      expect(work()).toMatchObject({ 供給元: ["軒先に麻の束が干してある"] });
+  }
   expect(diceRuntime.rollDice).not.toHaveBeenCalled();
   expect(await access.botPlay.dailySp(f.world, actor)).toEqual(sp);
   expect(await f.store.context(f.graph).node(thread)).toMatchObject({
     count: 4,
   });
-  // 手段を確かめられれば抽選に進む。
-  decide.mockClear().mockResolvedValue(craftScores);
-  await access.botCommand(user, f.world, await choose());
+  // 決めきれないときは、裏付けを求めずに抽選へ進める。
+  decide.mockClear().mockResolvedValue({ ...craftScores, impossible: 0.5 });
   expect(
-    decide.mock.calls.flatMap(([, , , questions]) => Object.keys(questions)),
-  ).not.toContain("overclaim");
-  expect(diceRuntime.rollDice).toHaveBeenCalled();
+    await access.botCommand(user, f.world, await choose(flax)),
+  ).toMatchObject({ outcome: { success: true } });
+  work();
+  expect(diceRuntime.rollDice).toHaveBeenCalledTimes(1);
+  expect(await f.store.context(f.graph).node(thread)).toMatchObject({
+    count: 6,
+  });
 });
 
 test("選択式で系列品を増やすとき、払い手と対価を確かめられなければ何も変えず、成立した分は一度だけ反映する", async () => {
@@ -54726,6 +54712,12 @@ test("選択式で系列品を増やすとき、払い手と対価を確かめ�
       instructions: expect.stringContaining("系列品の払い手と対価"),
     });
   }
+  // 通貨などの系列品は、手段を確かめきれないときも進めない。
+  mockCraft({ feasible: 0.5 });
+  expect(await access.botCommand(user, f.world, await choose())).toMatchObject({
+    outcome: { success: false, reason: "JUDGMENT_UNAVAILABLE" },
+    spentSp: 0,
+  });
   expect(diceRuntime.rollDice).not.toHaveBeenCalled();
   expect(await counts()).toEqual([100, 2]);
   expect(await access.botPlay.dailySp(f.world, actor)).toEqual(sp);
@@ -55200,12 +55192,12 @@ test("根拠に選んだ状態は使い切る条件どおりに終わり、当�
     picks: { target: peer, effect: "push" },
   };
   for (const [request, scores, roll, ends] of [
-    [craft, { used: 1 }, 18, true],
-    [oppose, { used: 1 }, 18, true],
-    [oppose, { success: 1 }, 18, false],
-    [oppose, { success: 1 }, 3, true],
-    [craft, {}, 3, false],
-    [craft, { used: 1, supplyLimit: 0 }, 3, false],
+    [craft, { aid: 1, used: 1 }, 18, true],
+    [oppose, { aid: 1, used: 1 }, 18, true],
+    [oppose, { aid: 1, success: 1 }, 18, false],
+    [oppose, { aid: 1, success: 1 }, 3, true],
+    [craft, { used: 1 }, 3, false],
+    [craft, { aid: 1, used: 1, supplyLimit: 0 }, 3, false],
   ] as const) {
     const changes: Change = {
       nodes: [],
@@ -55228,7 +55220,7 @@ test("根拠に選んだ状態は使い切る条件どおりに終わり、当�
         Object.keys(questions).map((k) => [
           k,
           ({ ...craftScores, ...scores } as Record<string, number>)[
-            k.replace(/^(used|success)\d+$/, "$1")
+            k.replace(/^(aid|used|success)\d+$/, "$1")
           ] ?? 0,
         ]),
       ),
@@ -55256,8 +55248,8 @@ test("根拠に選んだ状態は使い切る条件どおりに終わり、当�
   }
 });
 
-test("技能だけで作った品は技能の説明を引き継いで飲食の照合に届き、製作の照合の成果には数えない", async () => {
-  const { f, actor, needId } = await needFixture({ turns: 100 });
+test("技能を使って作った品は材料や提案の有無によらず技能の説明を引き継いで飲食の照合に届き、製作の照合の成果には数えない", async () => {
+  const { f, actor, item, needId } = await needFixture({ turns: 100 });
   const user = f.people[0]!.id;
   const detail = "名のない雫を一人分の飲み水として器に満たす。";
   const skill = (
@@ -55271,39 +55263,55 @@ test("技能だけで作った品は技能の説明を引き継いで飲食の�
       },
     ])
   ).changes.edges.find((e) => e.role === "skill")!.target;
-  const decide = mockCraft();
+  const jar = await item("素焼きの壺", 2);
   vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
-  const made = await access.botCommand(
-    user,
-    f.world,
-    await chosen(f, 0, {
-      template: "craft",
-      requestId: randomUUID(),
-      picks: { product: "sample", method: "skill", skill, plan: "now" },
-      evidence: [],
-    }),
-  );
-  const { itemId } = (made as { items: { itemId: string }[] }).items[0]!;
-  const held = await f.store.context(f.graph).holding(itemId);
-  expect(held!.text).toContain(`技能「銀の雫」の説明: ${detail}`);
-  const review = decide.mock.calls.find(([, , , qs]) => qs.forbidden)![2];
-  expect(review).toMatchObject({
-    results: [{ description: expect.not.stringContaining(detail) }],
-  });
-  decide.mockClear().mockResolvedValue({ ...craftScores, ...mealScores });
-  await access.botCommand(
-    user,
-    f.world,
-    await chosen(f, 0, {
-      template: "consume",
-      requestId: randomUUID(),
-      picks: { item: itemId, need: needId, restore: "25" },
-      evidence: [],
-    }),
-  );
-  expect(decide.mock.calls.find(([, , , qs]) => qs.serving)![2]).toMatchObject({
-    item: { description: expect.stringContaining(detail) },
-  });
+  for (const picks of [
+    {
+      product: "compose",
+      title: "銀の壺",
+      property: "注ぎやすい壺。",
+      method: "process",
+      material: jar,
+      quantity: "1",
+    },
+    { product: "sample", method: "skill" },
+  ]) {
+    const decide = mockCraft();
+    const made = await access.botCommand(
+      user,
+      f.world,
+      await chosen(f, 0, {
+        template: "craft",
+        requestId: randomUUID(),
+        picks: { ...picks, skill, plan: "now" },
+        evidence: [],
+      }),
+    );
+    const { itemId } = (made as { items: { itemId: string }[] }).items[0]!;
+    const held = await f.store.context(f.graph).holding(itemId);
+    expect(held!.text).toContain(`技能「銀の雫」の説明: ${detail}`);
+    const review = decide.mock.calls.find(([, , , qs]) => qs.forbidden)![2];
+    expect(review).toMatchObject({
+      results: [{ description: expect.not.stringContaining(detail) }],
+    });
+    if (picks.product !== "sample") continue;
+    decide.mockClear().mockResolvedValue({ ...craftScores, ...mealScores });
+    await access.botCommand(
+      user,
+      f.world,
+      await chosen(f, 0, {
+        template: "consume",
+        requestId: randomUUID(),
+        picks: { item: itemId, need: needId, restore: "25" },
+        evidence: [],
+      }),
+    );
+    expect(
+      decide.mock.calls.find(([, , , qs]) => qs.serving)![2],
+    ).toMatchObject({
+      item: { description: expect.stringContaining(detail) },
+    });
+  }
 });
 
 test("製作の失敗後は任意の根拠を替えても再抽選せず、材料が変われば新しく判定する", async () => {

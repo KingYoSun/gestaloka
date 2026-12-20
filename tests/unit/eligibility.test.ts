@@ -82,7 +82,7 @@ test("製作の成立条件は加点と分け、現地の裏付けで購入の�
     result: { feasible: 0.1 },
     proofs: [],
   });
-  // 増量も製作と同じ扱いで、現地の裏付けは未決だけを補う。
+  // 系列品の増量は製作と同じ扱いで、現地の裏付けは未決だけを補う。
   scope.template = "increase-count";
   scope.picks = { means: "p" };
   expect(await ask(0.5)).toMatchObject({
@@ -93,6 +93,26 @@ test("製作の成立条件は加点と分け、現地の裏付けで購入の�
     result: { feasible: 0.1 },
     proofs: [],
   });
+  // ほかの品の増量は、明らかに成り立たないときだけ断る。未決なら裏付けを求めずに進める。
+  for (const [impossible, feasible] of [
+    [0.1, 1],
+    [0.5, 1],
+    [0.8, 0],
+  ] as const) {
+    const decide = vi
+      .fn()
+      .mockResolvedValueOnce({ forbidden: 0 })
+      .mockResolvedValueOnce({ impossible });
+    expect(
+      await selection.run(scope, () =>
+        askFixed({ decision, decide }, "r", {}, { forbidden: check }, [], {
+          state: {},
+          questions: { impossible: check },
+        }),
+      ),
+    ).toMatchObject({ feasible });
+    expect(decide).toHaveBeenCalledTimes(2);
+  }
   scope.template = "craft";
   scope.picks = { product: "compose", method: "process" };
   scope.proposal = { title: "綴じ帳", property: "糸を使い、紙を綴じる。" };

@@ -525,7 +525,7 @@ export function eligibility(
         insufficient("必要な照合項目の回答を取得できませんでした", AccessError);
       if (workCheck) {
         // 取り分けは抽選の有無だけを決める。得られることの証明には要らない。
-        const { supplyLimit, ...required } = workCheck.questions;
+        const { supplyLimit, impossible, ...required } = workCheck.questions;
         if (
           scope.proposal &&
           scope.template === "craft" &&
@@ -535,13 +535,15 @@ export function eligibility(
           insufficient(
             "提案した工程で使い切る品が、すべて材料欄にあるか確認できません。消費する品は補足や道具に入れず、材料と個数を選んでください",
           );
-        answers.feasible = no(decision.supplyLimit)
-          ? 1 // 取り分けるだけなら、得られることも確かめてある。
-          : decision.feasible!;
+        // 取り分けるだけなら、得られることも確かめてある。増量は、明らかに成り立たないときだけ断る。
+        answers.feasible =
+          no(decision.supplyLimit) || impossible
+            ? +!yes(decision.impossible)
+            : decision.feasible!;
         if (supplyLimit) answers.supplyLimit = decision.supplyLimit!;
         if (
           !yes(answers.feasible) &&
-          !no(decision.feasible) &&
+          unknown(decision.feasible) &&
           (await prove(
             scope,
             ask,

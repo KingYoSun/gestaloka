@@ -263,9 +263,6 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     ? undefined
     : input.fromPlace;
   const sources = declared.filter((m) => m.purpose === "source");
-  const added = increase ? increase.count - increase.before : 0;
-  // 選択式の増量のうち、現在地で探して加える個数。
-  const found = selectedCraft && sources.length ? added : 0;
   const learning = operations
     .filter((op) => op.type === "learn")
     .map(({ person, text, basis, consumeSkillIds }) => ({
@@ -353,13 +350,15 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
         ),
       }),
     ...(supply && !selectedCraft && { supplyLimit }),
-    ...((found > 1 || (supply && products.some((p) => (p.count ?? 1) > 1))) && {
-      excess: q(
-        `今回得る個数（${found ? found + "個" : "resultsのcount"}）は、一人が一度に持ち帰るには多すぎるか。袋や籠は使えるものとする。空の容器を消費して中身を入れる品なら、consumeの容器のcountとも比べる。`,
-        "数百個など、袋や籠を使っても一人では運べない重さやかさになる。容器に入れる品の個数が、消費する容器のcountより多い。または、現在地の記録にある残りの数より多い",
-        "袋や籠に入れれば一人で運べる。果物や石、枝なら数十個、樽や丸太なら一つまで。容器に入れる品の個数が、消費する容器のcount以下",
-      ),
-    }),
+    ...(supply &&
+      !increase &&
+      products.some((p) => (p.count ?? 1) > 1) && {
+        excess: q(
+          "今回得る個数（resultsのcount）は、一人が一度に持ち帰るには多すぎるか。袋や籠は使えるものとする。空の容器を消費して中身を入れる品なら、consumeの容器のcountとも比べる。",
+          "数百個など、袋や籠を使っても一人では運べない重さやかさになる。容器に入れる品の個数が、消費する容器のcountより多い。または、現在地の記録にある残りの数より多い",
+          "袋や籠に入れれば一人で運べる。果物や石、枝なら数十個、樽や丸太なら一つまで。容器に入れる品の個数が、消費する容器のcount以下",
+        ),
+      }),
     ...(input.revisions?.length && {
       revisionConflict: q(
         "対象の場所の説明をrevisionsに改めると、成功した行為による変化以外の記録も変わるか。関係IDごとに元の状態と照合する。",
@@ -438,7 +437,11 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       (m) => m.purpose !== "source" && m.purpose !== "payment",
     );
     // 現在地から得る個数は excess で確かめる。ここに混ぜると、取り分けの答えがぶれる。
-    const count = supply || found ? 1 : added || (products[0]?.count ?? 1);
+    const count = supply
+      ? 1
+      : increase
+        ? increase.count - increase.before
+        : (products[0]?.count ?? 1);
     const task = {
       作りたい品: increase?.label ?? label,
       ...(count > 1 && { 作る個数: count }),
@@ -498,7 +501,16 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     workCheck = {
       state: task,
       questions: {
-        feasible,
+        // 通貨などの系列品は、増やせる根拠を確かめられたときだけ進める。
+        ...(increase && !increase.series
+          ? {
+              impossible: q(
+                "選んだ手段で、作りたい品を「作る個数」だけ手に入れる試みは、明らかに成り立たないか。「作る個数」がなければ1個。手段は、消費する材料があれば材料、なければ習得済みの技能か現在地の供給元。難しさ、珍しさ、道具や細かな副資材、出来ばえ、成功の見込みは抽選で決まるので考えない。道筋が一つでも思い当たるときや、決めきれないときは、明らかではない。",
+                "消費する材料のどれも本体の素材にならない。材料の要る品なのに、材料も採れる場所もなく技能の手順しかない。技能が品と無関係。その地形や部屋にまず無い物。又は、材料や資源の量が「作る個数」に明らかに足りない、一人では持ち帰れないほど多い",
+                "材料から作れる、技能自体の作用で生じる、又は現在地の資源から得られる見込みがある。量が足りるか迷うだけの場合も含む",
+              ),
+            }
+          : { feasible }),
         ...(supply && { supplyLimit }),
         ...(scope.proposal &&
           !increase && {
