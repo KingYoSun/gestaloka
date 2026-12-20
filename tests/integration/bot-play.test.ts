@@ -36149,6 +36149,7 @@ test("同行が成立したユニークNPCは、本人の移動に付いてき�
   ).rejects.toMatchObject({ code: "COMPANION_REQUIRED" });
 
   // 出現個体は、先に昇格させる必要がある。
+  mockCraft();
   const source = randomUUID();
   await f.send(0, {
     requestId: source,
