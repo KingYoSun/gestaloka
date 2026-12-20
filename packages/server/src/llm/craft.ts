@@ -1002,12 +1002,6 @@ export async function judgeCraft(
         "property",
       ],
       aidConflict: ["補助の使用時点と残る状態", conflicts.aidConflict!],
-      personEffect: [
-        "他者への作用と受領の要否",
-        "本人が得る成果だけにし、他の人物への働きかけは別に申請してください。",
-        "title",
-        "property",
-      ],
       productConflict: ["完成品の用途と追加の効果", conflicts.productConflict!],
       storageConflict: ["保管先の利用権と枠数", conflicts.storageConflict!],
       revisionConflict: ["現状と場所の改訂内容", conflicts.revisionConflict!],
@@ -1022,10 +1016,6 @@ export async function judgeCraft(
   if (issue === "unknown") {
     const key = decision.review;
     if (!key) return unknown();
-    if (key === "personEffect")
-      return unknown(
-        "本人が得る成果と、他の人物に働きかける行為を分け、相手と変更内容を確認してください。",
-      );
     return unknown(conflicts[key]);
   }
   if (issue) return conflicts[issue] ? refuse(conflicts[issue]!) : unknown();

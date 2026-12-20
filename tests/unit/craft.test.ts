@@ -618,16 +618,18 @@ test("申告した品・技能だけなら範囲の曖昧さだけで抽選を�
   for (const plan of [input, lesson]) {
     const judge = (answers: Record<string, number>) =>
       judgeCraft(
-        model({ overclaim: 0.79, skillConflict: 0, ...answers }),
+        model({
+          overclaim: 0.79,
+          personEffect: 0.79,
+          skillConflict: 0,
+          ...answers,
+        }),
         "limited",
         defaultDice,
         plan,
       );
     expect(await judge({ materialConflict: 0.2, risk: 0.2 })).toMatchObject({
       successThrough: 10,
-    });
-    expect(await judge({ personEffect: 0.21 })).toMatchObject({
-      reason: "JUDGMENT_UNAVAILABLE",
     });
     for (const materialConflict of [0.2, 0.79])
       expect(await judge({ materialConflict, risk: 0.79 })).toMatchObject({
@@ -636,7 +638,7 @@ test("申告した品・技能だけなら範囲の曖昧さだけで抽選を�
     expect(await judge({ overclaim: 0.8 })).toMatchObject({
       reason: plan === input ? "ITEM_POLICY_REJECTED" : "SKILL_POLICY_REJECTED",
     });
-    expect(await judge({ personEffect: 1 })).toMatchObject({
+    expect(await judge({ personEffect: 0.8 })).toMatchObject({
       reason: "PERSON_REFERENCE_REQUIRED",
     });
     // 予約の開始でも進行でも、範囲と段取りの食い違いは分かるときだけ断る（#1522）。
@@ -656,6 +658,7 @@ test("申告した品・技能だけなら範囲の曖昧さだけで抽選を�
         judgeCraft(
           model({
             overclaim: 0.79,
+            personEffect: 0.79,
             reservationConflict: 0.79,
             skillConflict: 0,
             advance0: 0.79,
@@ -683,7 +686,6 @@ test("申告した品・技能だけなら範囲の曖昧さだけで抽選を�
           { overclaim: 0.8 },
           plan === input ? "ITEM_POLICY_REJECTED" : "SKILL_POLICY_REJECTED",
         ],
-        [{ personEffect: 0.21 }, "JUDGMENT_UNAVAILABLE"],
         [{ personEffect: 0.8 }, "PERSON_REFERENCE_REQUIRED"],
       ] as const)
         expect(await start(answers)).toMatchObject({ reason });
@@ -978,18 +980,18 @@ test("取り分けでも、本文で選ばれた支払いか危険があれば�
     expect(risky).toMatchObject({ successThrough: 10, fumble: { through: 3 } });
     expect(risky).not.toHaveProperty("apply");
   }
-  for (const outcome of [
-    judge(0.2, 0.8, null),
-    judge(0.2, 0.8, 0.5, { personEffect: 0.5 }),
-  ])
-    expect(await outcome).toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
+  expect(await judge(0.2, 0.8, null)).toMatchObject({
+    reason: "JUDGMENT_UNAVAILABLE",
+  });
   expect(await judge(0.5, 0.2)).toMatchObject({
     reason: "JUDGMENT_UNAVAILABLE",
   });
-  // 消費が食い違うか決めきれないときは、断らず、0 SPにもしない。
-  const unsure = await judge(0.2, 0.2, 0, { materialConflict: 0.5 });
-  expect(unsure).toMatchObject({ successThrough: 10 });
-  expect(unsure).not.toHaveProperty("apply");
+  // 消費の食い違いや他の人物への作用を決めきれないときは、断らず、0 SPにもしない。
+  for (const key of ["materialConflict", "personEffect"]) {
+    const unsure = await judge(0.2, 0.2, 0, { [key]: 0.5 });
+    expect(unsure).toMatchObject({ successThrough: 10 });
+    expect(unsure).not.toHaveProperty("apply");
+  }
   // 危険も制限も、当たると分かるときだけ抽選に回す。
   expect(await judge(0.2, 0.79, 0.79)).toMatchObject({ apply: true });
   const limited = await judge(0.2, 0.2, 0.8);
