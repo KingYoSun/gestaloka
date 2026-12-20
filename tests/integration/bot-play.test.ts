@@ -54,7 +54,10 @@ import {
 } from "../../proofs/examples.js";
 import { run, type Scenario } from "../../proofs/reference.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
-import { decisionRequest } from "../../packages/server/src/llm/decision-request.js";
+import {
+  decisionRequest,
+  withinDecisionLimit,
+} from "../../packages/server/src/llm/decision-request.js";
 import {
   stalledFact,
   stalledMessage,
@@ -47659,11 +47662,6 @@ test("探索は接続元からつながる既知の場所を判定に渡し、�
     spentSp: 0,
     outcome: { reason: "EXPLORE_POLICY_REJECTED" },
   });
-  decide.mockResolvedValueOnce({ ...craftScores, same0: 0.5 });
-  expect(await f.send(0, { ...shed(), geography })).toMatchObject({
-    spentSp: 0,
-    outcome: { reason: "JUDGMENT_UNAVAILABLE" },
-  });
   const request = {
     ...shed(),
     geography: {
@@ -47772,6 +47770,128 @@ test("探索の12か所は相手ごとに数え、満杯の場所は同一地点
     1,
   );
   await refuse();
+});
+
+test("隣接地・状態・持ち物が多くても、選択式と担当NPCの探索は1回の照会枠に収めて抽選し、拒否と再送ではSPと道を重ねない", async () => {
+  const { f, context, ids, link, explore } = await explorationMap();
+  await link(...spokes("広場", 10));
+  const actor = f.actors[0]!,
+    user = f.people[0]!.id;
+  // 資料の全量は照会の枠（30 KiB）を大きく超える。
+  const states: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
+  for (const source of [actor, ...ids.values()])
+    for (let n = 0; n < 10; n++) {
+      const id = randomUUID();
+      states.nodes.push({
+        id,
+        kind: "script",
+        text: `記録${n}。${"石畳と古い看板が続く。".repeat(12)}`,
+      });
+      states.edges.push({
+        id: randomUUID(),
+        kind: "status",
+        source,
+        target: id,
+        role: "content",
+        period: { from: n },
+      });
+    }
+  await f.store.commit(await f.store.claim(f.graph, randomUUID()), context(), {
+    commitId: randomUUID(),
+    at: 0,
+    changes: states,
+  });
+  await f.apply(
+    Array.from({ length: 60 }, (_, n) => ({
+      type: "create",
+      label: `道具${n}`,
+      holder: actor,
+      basis: "工房で譲り受けた。".repeat(20),
+    })),
+  );
+  let scores: Record<string, number> = {};
+  const fits: boolean[] = [];
+  const decide = mockCraft().mockImplementation(
+    async (_id, _role, state, questions) => {
+      fits.push(
+        withinDecisionLimit(
+          decisionRequest("fixture/decision", state, questions),
+        ),
+      );
+      return Object.fromEntries(
+        Object.keys(questions).map((key) => [key, scores[key] ?? 0]),
+      );
+    },
+  );
+  vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
+  const choose = async (title: string) =>
+    access.botCommand(
+      user,
+      f.world,
+      await chosen(f, 0, {
+        requestId: randomUUID(),
+        template: "explore",
+        picks: {
+          route: "edge",
+          design: "compose",
+          title,
+          property: "木立に囲まれた静かな場所。",
+        },
+        evidence: [],
+      }),
+    );
+  const sp = async () => (await f.status(0)).dailySp;
+  const before = await sp();
+  const refusal = {
+    spentSp: 0,
+    outcome: {
+      success: false,
+      reason: "EXPLORE_POLICY_REJECTED",
+      message: expect.stringMatching(
+        /「新しい名称」（title）.*に合わない点があります/,
+      ),
+    },
+  };
+  scores = { exploreConflict: 1 };
+  expect(await choose("静かな庭")).toMatchObject(refusal);
+  scores = { exploreConflict: 0.5, same0: 0.8 };
+  await expect(choose("静かな裏庭")).rejects.toMatchObject({
+    code: "EXPLORE_SAME_PLACE",
+  });
+  expect(await sp()).toEqual(before);
+  expect(diceRuntime.rollDice).not.toHaveBeenCalled();
+  // どちらの条件も明確に否定できなければ、抽選に進む。
+  scores = { exploreConflict: 0.79, same0: 0.79 };
+  const request = await chosen(f, 0, {
+    requestId: randomUUID(),
+    template: "explore",
+    picks: { route: "inside" },
+    evidence: [],
+  });
+  // 二つ目は、担当NPCと同じく選択を経ない申請。
+  for (const send of [
+    () => access.botCommand(user, f.world, request),
+    (
+      (input) => () =>
+        f.send(0, input)
+    )(explore("裏手の林")),
+  ]) {
+    const { remaining } = (await sp())!;
+    const found = await send();
+    expect(found).toMatchObject({ spentSp: 1, outcome: { success: true } });
+    const asked = decide.mock.calls.length;
+    expect((await send()).placeId).toBe(found.placeId);
+    expect(decide).toHaveBeenCalledTimes(asked);
+    expect((await sp())!.remaining).toBe(remaining - 1);
+    expect(
+      await context().routesBetween(found.placeId as string, f.place),
+    ).toHaveLength(1);
+  }
+  // 比べる隣接地はどちらの経路でも全件残る。
+  expect(
+    (decide.mock.calls.at(-1)![2] as { neighbors: object[] }).neighbors,
+  ).toHaveLength(11);
+  expect(fits).not.toContain(false);
 });
 
 test("探索の指定先と戻り道を含めて新地点の道は12か所まで", async () => {
@@ -53473,10 +53593,9 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
       "この手段が使えるか",
       { forbidden: 0.21, materialConflict: 0 },
     ],
-    ["消費する材料が不明", "消費する品と数量", { materialConflict: 0.5 }],
     [
       "材料・危険・他者への作用が不明",
-      "消費する品と数量",
+      "他の人物に働きかける行為",
       { materialConflict: 0.21, risk: 0.79, personEffect: 0.21 },
     ],
     [
@@ -54893,39 +55012,84 @@ test("選択した根拠が上限を超えると抽選とSP消費の前で止ま
   ).toBe(true);
 });
 
-test("選択式の製作で加工後に残る品の候補は端材と呼び、材料の設問は残品だけを尋ねる", async () => {
+test("選択式の加工は、端材なら残品を尋ねず、手持ちの別の品名なら尋ね、成立分だけを一度反映する", async () => {
   const { f, item } = await needFixture();
   const user = f.people[0]!.id,
-    material = await item("木の板", 5);
-  const decide = mockCraft();
-  vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
-  const req = {
-    template: "craft",
-    requestId: randomUUID(),
-    picks: {
-      method: "process",
-      material,
-      quantity: "1",
-      leaves: "part",
-      product: "part",
-      plan: "now",
-    },
-    evidence: [],
+    holder = f.actors[0]!,
+    material = await item("木の板", 5),
+    rod = await item("銀の棒", 1);
+  const dice = vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
+  const inventory = async () =>
+    Object.fromEntries(
+      (await readBelongings(f.store.context(f.graph), holder)).items.map(
+        ({ label, count }) => [label, count ?? 1],
+      ),
+    );
+  const send = async (
+    picks: Record<string, string>,
+    scores: Record<string, number> = {},
+  ) => {
+    const decide = mockCraft(scores).mockClear();
+    const req = {
+      template: "craft",
+      requestId: randomUUID(),
+      picks: {
+        method: "process",
+        material,
+        quantity: "1",
+        product: "part",
+        plan: "now",
+        ...picks,
+      },
+      evidence: [],
+    };
+    const panel = await access.botChoices(user, f.world, req);
+    const body = {
+      ...req,
+      command: "choose" as const,
+      revision: panel.revision!,
+    };
+    const sent = await access.botCommand(user, f.world, body);
+    const again = await access.botCommand(user, f.world, body);
+    const asked = decide.mock.calls.find((c) => "materialConflict" in c[3]);
+    return { sent, again, asked };
   };
-  const panel = await access.botChoices(user, f.world, req);
-  await access.botCommand(user, f.world, {
-    ...req,
-    command: "choose",
-    revision: panel.revision!,
+  const before = await inventory();
+  expect((await send({ leaves: "part" }, { feasible: 0 })).sent).toMatchObject({
+    spentSp: 0,
+    outcome: { success: false },
   });
-  const asked = decide.mock.calls.find((c) => "materialConflict" in c[3])!;
-  expect(asked[2]).toMatchObject({
-    consume: [{ count: 1, leaves: "木の板の端材", leavesCount: 1 }],
+  // 手持ちの別の品名を残品に選ぶと、使用分から残り得るかを尋ねる。
+  const other = await send({ leaves: rod }, { materialConflict: 0.8 });
+  expect(other.sent).toMatchObject({
+    spentSp: 0,
+    outcome: { success: false, reason: "ITEM_POLICY_REJECTED" },
   });
-  // 必要な材料がそろうかは feasible で確かめ、ここでは尋ねない。
-  const question = JSON.stringify(asked[3].materialConflict);
-  expect(question).toContain("残品が使用分から残り得るか");
-  expect(question).not.toMatch(/必要な消費|不可欠な消費/);
+  expect(other.asked![2]).toMatchObject({
+    consume: [{ count: 1, leaves: "銀の棒", leavesCount: 1 }],
+  });
+  expect(JSON.stringify(other.asked![3].materialConflict)).toContain(
+    "残品が使用分から残り得るか",
+  );
+  expect(dice).not.toHaveBeenCalled();
+  expect(await inventory()).toEqual(before);
+
+  const made = await send({ leaves: "part" });
+  expect(made.asked).toBeUndefined();
+  expect(made.sent).toMatchObject({ spentSp: 1, outcome: { success: true } });
+  expect(made.again).toEqual(made.sent);
+  expect(dice).toHaveBeenCalledTimes(1);
+  expect(await inventory()).toEqual({
+    ...before,
+    木の板: 4,
+    木の板の端材: 1,
+    木の板の小片: 1,
+  });
+
+  // 食い違いを決めきれないだけなら、断らずに抽選する。
+  expect(
+    (await send({ leaves: rod }, { materialConflict: 0.5 })).sent,
+  ).toMatchObject({ spentSp: 1, outcome: { success: true, roll: 3 } });
 });
 
 test("選択式の採取は、取り分けるだけならSP残量0でも0 SPで成立し、それ以外は1 SPで抽選する", async () => {
