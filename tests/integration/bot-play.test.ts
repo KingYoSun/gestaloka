@@ -54642,6 +54642,78 @@ test("選択式の増量は本文と個数の食い違いをJevに尋ねず、�
   expect(diceRuntime.rollDice).toHaveBeenCalled();
 });
 
+test("選択式で系列品を増やすとき、払い手と対価を確かめられなければ何も変えず、成立した分は一度だけ反映する", async () => {
+  const { f, actor, item } = await needFixture();
+  const user = f.people[0]!.id;
+  const coin = await item("銅貨", 100);
+  const ring = await item("銀の指輪", 2);
+  const admin = await auth.person();
+  const commitId = randomUUID();
+  const node = (await f.store.context(f.graph).node(coin)) as Extract<
+    WorldNode,
+    { kind: "existence" }
+  >;
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    {
+      commitId,
+      at: 0,
+      changes: {
+        nodes: [],
+        edges: [],
+        endEdges: [],
+        revisions: [
+          { ...node, seriesId: randomUUID(), unitsPerSlot: "unlimited" },
+        ],
+      },
+      management: {
+        editorId: admin.id,
+        reason: "通貨の系列",
+        requestHash: "c".repeat(64),
+      },
+    },
+  );
+  const counts = async () => {
+    const { items } = await readBelongings(f.store.context(f.graph), actor);
+    return [coin, ring].map((id) => items.find((i) => i.id === id)?.count);
+  };
+  const choose = () =>
+    chosen(f, 0, {
+      requestId: randomUUID(),
+      template: "increase-count",
+      picks: { item: coin, means: ring, quantity: "3" },
+      evidence: [],
+    });
+  const sp = await access.botPlay.dailySp(f.world, actor);
+  // 支払いの根拠がない場合も、確かめきれない場合も、抽選しない。
+  for (const [overclaim, reason] of [
+    [1, "ITEM_POLICY_REJECTED"],
+    [0.5, "JUDGMENT_UNAVAILABLE"],
+  ] as const) {
+    const decide = mockCraft({ overclaim });
+    expect(
+      await access.botCommand(user, f.world, await choose()),
+    ).toMatchObject({ outcome: { success: false, reason }, spentSp: 0 });
+    expect(
+      decide.mock.calls.find(([, , , q]) => q.overclaim)?.[3].overclaim,
+    ).toMatchObject({
+      instructions: expect.stringContaining("系列品の払い手と対価"),
+    });
+  }
+  expect(diceRuntime.rollDice).not.toHaveBeenCalled();
+  expect(await counts()).toEqual([100, 2]);
+  expect(await access.botPlay.dailySp(f.world, actor)).toEqual(sp);
+  mockCraft();
+  const command = await choose();
+  expect(await access.botCommand(user, f.world, command)).toMatchObject({
+    outcome: { success: true },
+  });
+  await access.botCommand(user, f.world, command);
+  expect(await counts()).toEqual([103, 1]);
+  expect(diceRuntime.rollDice).toHaveBeenCalledTimes(1);
+});
+
 test("技能習得で補足を選んでも題材と必須照合は変わらず、選択枠を超えると照会の準備前に止まる", async () => {
   const { f, actor, item } = await needFixture();
   const topic = await item("平たい砥石", 1);
