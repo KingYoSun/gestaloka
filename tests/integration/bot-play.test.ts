@@ -17775,29 +17775,33 @@ test("登録した保管先と誰も登録していない場所には、その�
     [f.actors[0]!, "改めた名前"],
   ] as const)
     expect(await f.store.context(f.graph).node(id)).toMatchObject({ text });
-  decide.mockResolvedValueOnce({ ...craftScores, recorded: 0 });
-  const mixed = await update({
-    changes: {
-      nodes: [],
-      revisions: [{ id: state, kind: "script", text: "背が少し縮んだ" }],
-      edges: [],
-      endEdges: [],
-    },
-  });
-  expect(mixed.outcome).toMatchObject({
-    success: true,
-    setting: { successThrough: 10 },
-  });
-  expect(await f.store.context(f.graph).node(state)).toMatchObject({
-    text: "背が少し縮んだ",
-  });
+  // 転記でも、矛盾がないと確かめきれなければ抽選に進む。
+  for (const [scores, text] of [
+    [{ recorded: 0 }, "背が少し縮んだ"],
+    [{ recorded: 1, stateConflict: 0.79 }, "背が少し伸びた"],
+  ] as const) {
+    decide.mockResolvedValueOnce({ ...craftScores, ...scores });
+    const mixed = await update({
+      changes: {
+        nodes: [],
+        revisions: [{ id: state, kind: "script", text }],
+        edges: [],
+        endEdges: [],
+      },
+    });
+    expect(mixed.outcome).toMatchObject({
+      success: true,
+      setting: { successThrough: 10 },
+    });
+    expect(await f.store.context(f.graph).node(state)).toMatchObject({ text });
+  }
   await update({
     changes: { nodes: [], revisions: [], edges: [], endEdges: [content] },
   });
   expect(
     (await f.store.context(f.graph).edge(content))?.period.until,
   ).toBeDefined();
-  expect(decide).toHaveBeenCalledTimes(3);
+  expect(decide).toHaveBeenCalledTimes(4);
   // 申請者が持たない物品への申請でも、その物品の成立時と現在の保持の経緯が判定に届く。
   await f.apply([
     { type: "create", label: "杭", holder: f.actors[0], basis: "削り出した" },
@@ -55761,7 +55765,7 @@ test("自分で書いた状態では、選んだ技能の記録と本文の期�
   const skill = (
     await f.apply([{ type: "learn", person: actor, text, basis: "練習" }])
   ).changes.edges.find((e) => e.role === "skill")!.target;
-  const decide = mockCraft({ waive: 1, blocked: 0 });
+  const decide = mockCraft({ waive: 1, blocked: 0, stateConflict: 0.79 });
   const send = async (template: string, picks: Record<string, string>) => {
     decide.mockClear();
     const request = await chosen(f, 0, {
@@ -55773,8 +55777,12 @@ test("自分で書いた状態では、選んだ技能の記録と本文の期�
     expect(
       await access.botCommand(f.people[0]!.id, f.world, request),
     ).toMatchObject({ outcome: { success: true } });
-    const asked = decide.mock.calls.find(([, , , qs]) => qs.stateConflict)!;
-    return { requestId: request.requestId, state: asked[2], qs: asked[3] };
+    // 未決なら抽選に進む。選んだ根拠を1件ずつ添えて尋ね直さない。
+    const [asked, ...again] = decide.mock.calls.filter(
+      ([, , , qs]) => qs.stateConflict,
+    );
+    expect(again).toEqual([]);
+    return { requestId: request.requestId, state: asked![2], qs: asked![3] };
   };
   const light = {
     target: actor,

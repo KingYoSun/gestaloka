@@ -16954,22 +16954,15 @@ export class BotPlay {
               }),
             },
           );
-          const conflict = result?.verdicts.stateConflict;
-          if (!result || conflict == null) {
+          if (!result) {
             refusals.set(proposal.index, {
               success: false,
               reason: "JUDGMENT_UNAVAILABLE",
-              message: result
-                ? explain(
-                    false,
-                    "行為と直後に変化する対象・状態の対応",
-                    "今回の行動だけで変化する対象と、その直後の状態を示してください。",
-                    ["target", "item", "effect", "state", "property"],
-                  )
-                : unavailableReview,
+              message: unavailableReview,
             });
             continue;
           }
+          const conflict = result.verdicts.stateConflict;
           if (conflict) {
             refusals.set(proposal.index, {
               success: false,
@@ -16993,7 +16986,8 @@ export class BotPlay {
                 })),
               ),
               requiredMaterials: declared ?? [],
-              ...(allowApply[i] &&
+              ...(conflict === false &&
+                allowApply[i] &&
                 result.verdicts.recorded && {
                   apply: true as const,
                 }),
