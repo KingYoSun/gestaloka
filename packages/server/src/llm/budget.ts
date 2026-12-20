@@ -156,6 +156,34 @@ export class BudgetLedger {
       key text PRIMARY KEY,call_id uuid NOT NULL,name text,expires_at timestamptz,
       tokens integer);`);
     await WorldBudget.setup(this.pool);
+    await defineSchema(
+      this.pool,
+      `
+      SELECT pg_advisory_xact_lock(hashtextextended(current_schema()||':llm_cost_hour',0));
+      CREATE TABLE IF NOT EXISTS llm_cost_hour(bucket timestamptz PRIMARY KEY, report jsonb);
+      CREATE INDEX IF NOT EXISTS llm_cost_pending_hour ON llm_cost_hour(bucket) WHERE report IS NULL;
+      DO $$ BEGIN
+        IF NOT EXISTS(SELECT FROM pg_trigger WHERE tgrelid='llm_call'::regclass AND tgname='cost_hour_dirty') THEN
+          CREATE FUNCTION cost_hour_dirty() RETURNS trigger LANGUAGE plpgsql AS $fn$
+          DECLARE h timestamptz := date_trunc('hour',coalesce(NEW.created_at,OLD.created_at),'UTC');
+          BEGIN
+            -- 集計前の当時間は同じ行を精算のたびにロックしない。
+            IF h=date_trunc('hour',clock_timestamp(),'UTC') THEN
+              INSERT INTO llm_cost_hour(bucket) VALUES(h) ON CONFLICT DO NOTHING;
+              RETURN NULL;
+            END IF;
+            INSERT INTO llm_cost_hour(bucket) VALUES(h)
+            ON CONFLICT(bucket) DO UPDATE SET report=NULL WHERE llm_cost_hour.report IS NOT NULL;
+            RETURN NULL;
+          END $fn$;
+          CREATE TRIGGER cost_hour_dirty AFTER INSERT OR UPDATE OR DELETE ON llm_call
+            FOR EACH ROW EXECUTE FUNCTION cost_hour_dirty();
+          INSERT INTO llm_cost_hour(bucket)
+          SELECT generate_series(date_trunc('hour',min(created_at),'UTC'),date_trunc('hour',max(created_at),'UTC'),interval '1 hour')
+          FROM llm_call ON CONFLICT DO NOTHING;
+        END IF;
+      END $$;`,
+    );
     const result = await this.pool.query<{ limit_nano: string | null }>(
       `INSERT INTO llm_budget (id, limit_nano) VALUES ($1, $2)
        ON CONFLICT (id) DO UPDATE SET id = EXCLUDED.id RETURNING limit_nano`,

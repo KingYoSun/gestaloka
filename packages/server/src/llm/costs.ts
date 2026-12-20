@@ -28,6 +28,134 @@ const groupKeys = {
   model: "coalesce(request->'request'->>'model',response->>'model')",
 };
 
+// 集計には本文、申請ID、利用者IDを残さない。未集計の時間帯も同じ式で読む。
+const hourReport = `(SELECT coalesce(jsonb_agg(g),'[]') FROM (
+  SELECT world_id,request->>'role' task,${groupKeys.model} model,
+    request#>>'{connection,provider}' provider,count(*) calls,
+    coalesce(sum(charged_nano) FILTER(WHERE state='complete'),0) nano,
+    count(*) FILTER(WHERE state<>'complete') unsettled,
+    count(*) FILTER(WHERE response->'usage' IS NULL) missing,
+    sum(${tokens("prompt_tokens")}) input,
+    sum(${tokens("prompt_cache_hit_tokens")}) cached,
+    sum(${tokens("completion_tokens")}) output
+  FROM llm_call WHERE created_at>=h.bucket AND created_at<h.bucket+interval '1 hour'
+    AND delivery<>'skipped' GROUP BY 1,2,3,4
+) g)`;
+
+export async function summarizeCostHour(db: Pick<pg.Pool, "query">) {
+  await db.query(`UPDATE llm_cost_hour h SET report=${hourReport}
+    WHERE bucket=(SELECT bucket FROM llm_cost_hour WHERE report IS NULL
+      AND bucket<date_trunc('hour',now(),'UTC') ORDER BY bucket DESC LIMIT 1 FOR UPDATE SKIP LOCKED)`);
+}
+
+async function economics(
+  db: Pick<pg.Pool, "query">,
+  q: z.infer<typeof CostQuery>,
+) {
+  const assumptions = q.assumptions!;
+  const {
+    rows: [data],
+  } = await db.query(
+    `WITH
+    activity AS (
+      SELECT day,user_id,sum(turns) turns FROM player_report_usage
+      WHERE day>=($1::timestamptz AT TIME ZONE 'Asia/Tokyo')::date
+        AND day<($2::timestamptz AT TIME ZONE 'Asia/Tokyo')::date
+        AND turns>0 AND ($3::uuid IS NULL OR world_id=$3) GROUP BY 1,2
+    ), costs AS (
+      SELECT (h.bucket AT TIME ZONE 'Asia/Tokyo')::date AS day,c.*
+      FROM llm_cost_hour h CROSS JOIN LATERAL jsonb_to_recordset(coalesce(h.report,${hourReport}))
+        AS c(world_id uuid,task text,model text,provider text,calls int,nano numeric,
+          unsettled int,missing int,input float8,cached float8,output float8)
+      WHERE h.bucket>=$1 AND h.bucket<$2 AND
+        ($3::uuid IS NULL OR c.world_id=(SELECT world_id FROM world_build WHERE run_id=$3))
+    ), breakdown AS (
+      SELECT task,model,provider,sum(calls) calls,sum(nano)::text "calculatedNanoUsd",
+        sum(unsettled) "unsettledCalls",sum(missing) "usageMissingCalls",
+        sum(input) "inputTokens",sum(cached) "cachedInputTokens",sum(output) "outputTokens"
+      FROM costs GROUP BY 1,2,3 ORDER BY sum(nano) DESC,task,model,provider
+    ), daily AS (
+      SELECT to_char(d.day,'YYYY-MM-DD') AS day,coalesce(accounts,0) accounts,
+        coalesce(turns,0) turns,coalesce(calls,0) calls,coalesce(nano,0)::text "calculatedNanoUsd"
+      FROM generate_series($1::timestamptz AT TIME ZONE 'Asia/Tokyo',
+        ($2::timestamptz AT TIME ZONE 'Asia/Tokyo')-interval '1 day',interval '1 day') d(day)
+      LEFT JOIN (SELECT day,count(*) accounts,sum(turns) turns FROM activity GROUP BY day) a USING(day)
+      LEFT JOIN (SELECT day,sum(calls) calls,sum(nano) nano FROM costs GROUP BY day) c USING(day)
+    )
+    SELECT now() AS at,count(DISTINCT user_id)::int accounts,count(*)::int AS days,
+      (SELECT sum(1 / extract(day FROM date_trunc('month', day::timestamp) + interval '1 month - 1 day'))::float8 FROM daily) AS fraction,
+      coalesce(sum(turns),0)::float8 turns,
+      (SELECT json_agg(daily ORDER BY day) FROM daily) daily,
+      (SELECT coalesce(json_agg(breakdown),'[]') FROM breakdown) breakdown
+    FROM activity`,
+    [q.from, q.to, q.worldId],
+  );
+  const { accounts, days, turns, daily, breakdown, fraction } = data;
+  const {
+    yenPerUsd,
+    monthlyPriceYen,
+    paidShare,
+    feeRate,
+    openaiCreditUsd,
+    lunaReplacementRatio,
+  } = assumptions;
+  let nano = 0n,
+    calls = 0,
+    openai = 0,
+    luna = 0;
+  for (const row of breakdown) {
+    calls += row.calls;
+    nano += BigInt(row.calculatedNanoUsd);
+    if (row.provider === "openai") {
+      openai += Number(row.calculatedNanoUsd) / 1e9;
+      if (row.model === "gpt-6-luna")
+        luna += Number(row.calculatedNanoUsd) / 1e9;
+    }
+  }
+  const usd = Number(nano) / 1e9,
+    appliedCreditUsd = Math.min(openaiCreditUsd, openai);
+  const unit = monthlyPriceYen * (1 - feeRate) * fraction,
+    netRevenueYen = accounts * paidShare * unit;
+  function scenario(amount: number) {
+    const costYen = amount * yenPerUsd;
+    return {
+      costYen,
+      yenPerAccount: accounts ? costYen / accounts : null,
+      yenPerActiveDay: days ? costYen / days : null,
+      yenPerTurn: turns ? costYen / turns : null,
+      breakEvenSubscribers: Math.ceil(costYen / unit),
+      breakEvenShare: accounts ? costYen / unit / accounts : null,
+      contributionYen: netRevenueYen - costYen,
+    };
+  }
+  return CostReport.parse({
+    currency: "USD",
+    basis: "calculated",
+    next: null,
+    economics: {
+      assumptions,
+      from: q.from,
+      to: q.to,
+      asOf: data.at.toISOString(),
+      accounts,
+      activeDays: days,
+      turns,
+      calls,
+      calculatedNanoUsd: nano.toString(),
+      daily,
+      breakdown,
+      monthFraction: fraction,
+      openaiUsd: openai,
+      lunaUsd: luna,
+      appliedCreditUsd,
+      netRevenueYen,
+      afterCredit: scenario(usd - appliedCreditUsd),
+      withoutCredit: scenario(usd),
+      atScale: scenario(usd - luna + luna * lunaReplacementRatio),
+    },
+  });
+}
+
 /** The ledger is the sole source of amounts; reports never recompute old charges. */
 export async function readCosts(
   db: Pick<pg.Pool, "query">,
@@ -40,6 +168,7 @@ export async function readCosts(
       "c.created_at < $2::timestamptz",
       "c.delivery <> 'skipped'",
     ];
+  if (q.view === "economics") return economics(db, q);
   for (const [key, expression] of [
     ["provider", "c.request->'connection'->>'provider'"],
     ["worldId", "b.run_id"],

@@ -17702,7 +17702,15 @@ export interface paths {
                                 /** Format: uuid */
                                 callId?: string;
                                 /** @enum {string} */
-                                view: "summary" | "calls" | "timeline" | "groups";
+                                view: "summary" | "calls" | "timeline" | "groups" | "economics";
+                                assumptions?: {
+                                    yenPerUsd: number;
+                                    monthlyPriceYen: number;
+                                    paidShare: number;
+                                    feeRate: number;
+                                    openaiCreditUsd: number;
+                                    lunaReplacementRatio: number;
+                                };
                                 /**
                                  * @default day
                                  * @enum {string}

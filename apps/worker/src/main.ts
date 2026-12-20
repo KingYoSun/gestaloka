@@ -2,6 +2,7 @@ import {
   RuntimeMonitor,
   InspectionWorker,
   indexJudgmentMaterials,
+  summarizeCostHour,
   connectDatabases,
 } from "@gestaloka/server";
 import { LlmClient } from "@gestaloka/server/llm";
@@ -71,6 +72,7 @@ try {
     async () => {
       await Promise.all([
         play.npcWork.indexMemory().catch(console.error),
+        summarizeCostHour(databases.postgres).catch(console.error),
         indexJudgmentMaterials(
           construction.agent.store,
           databases.postgres,

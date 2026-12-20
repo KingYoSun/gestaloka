@@ -603,6 +603,7 @@ test("外部MCPクライアントが世界を構築・完了・読取・編集�
     "worlds.edit",
     "requests.read",
     "costs.read",
+    "activity.read",
     "jobs.list",
   ]);
   const app = await createApp(
@@ -703,6 +704,30 @@ test("外部MCPクライアントが世界を構築・完了・読取・編集�
         },
       }),
     ).toMatchObject({ basis: "calculated", totals: { calls } });
+    expect(
+      await call("costs_read", {
+        query: {
+          from: "2025-04-01T00:00:00+09:00",
+          to: "2025-05-01T00:00:00+09:00",
+          worldId,
+          view: "economics",
+          assumptions: {
+            yenPerUsd: 150,
+            monthlyPriceYen: 600,
+            paidShare: 0.2,
+            feeRate: 0.043,
+            openaiCreditUsd: 200,
+            lunaReplacementRatio: 0.505,
+          },
+        },
+      }),
+    ).toMatchObject({
+      economics: {
+        accounts: 0,
+        activeDays: 0,
+        atScale: { breakEvenShare: null },
+      },
+    });
     expect(await call("jobs_list", { query: { worldId } })).toMatchObject({
       items: [{ id: worldId, state: "finished" }],
     });
@@ -967,6 +992,26 @@ test("限定対象・scopeの縮小・一般ユーザー・別audienceを共通�
     invoke({ operation: "costs.read", query: q }),
   ).rejects.toMatchObject({ code: "MCP_TARGET_DENIED" });
   await invoke({ operation: "costs.read", query: { ...q, worldId: world } });
+  await expect(
+    invoke({
+      operation: "costs.read",
+      query: {
+        ...q,
+        worldId: world,
+        from: "2025-04-01T00:00:00+09:00",
+        to: "2025-05-01T00:00:00+09:00",
+        view: "economics",
+        assumptions: {
+          yenPerUsd: 150,
+          monthlyPriceYen: 600,
+          paidShare: 0.2,
+          feeRate: 0.043,
+          openaiCreditUsd: 200,
+          lunaReplacementRatio: 0.505,
+        },
+      },
+    }),
+  ).rejects.toMatchObject({ code: "MCP_SCOPE_DENIED" });
   const client = (
     await auth.operations.mcp.clients(isolated.databases.postgres)
   ).items.find((c) => c.id === principal.clientId)!;
