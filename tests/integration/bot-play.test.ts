@@ -56440,6 +56440,87 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
   expect(dice).not.toHaveBeenCalled();
 });
 
+test("選択式の手当て・終了で同席者・品・現在地の状態を選べ、相手の状態は承認の後に変わる", async () => {
+  const { f, actor, peer, user, changes, commit, add, ctx } =
+    await selfStateFixture();
+  const wound = add(peer, actor, "腕に切り傷があり、血がにじんでいる。");
+  const secret = add(peer, peer, "人に言えない約束を抱えている。");
+  Object.assign(
+    changes.nodes.find((n) => n.id === secret.target)!,
+    {
+      viewers: [peer],
+    },
+  );
+  const dust = add(f.place, actor, "床一面に砂がまかれている。");
+  const made = await f.apply([
+    { type: "create", label: "木の椀", holder: actor, basis: "手作り" },
+    { type: "learn", person: actor, text: "止血の手順", basis: "練習" },
+  ]);
+  const bowl = made.changes.nodes.find((n) => n.text === "木の椀")!.id;
+  const skill = made.changes.edges.find((e) => e.role === "skill")!.target;
+  const crack = add(bowl, actor, "縁が欠けている。");
+  await commit(changes);
+  await f.send(0, { command: "contact", targetId: peer });
+  await giveTurn(f, 0);
+  const decide = mockCraft();
+  const send = async (template: string, picks: Record<string, string>) =>
+    access.botCommand(
+      user,
+      f.world,
+      await chosen(f, 0, {
+        requestId: randomUUID(),
+        template,
+        picks,
+        evidence: [skill],
+      }),
+    );
+  // 候補に出すのは、申請者が読める状態だけ。
+  const { fields } = await access.botChoices(user, f.world, {
+    requestId: randomUUID(),
+    template: "treat",
+    picks: { target: peer },
+    evidence: [],
+  });
+  expect(
+    fields.find((x) => x.slot === "state")!.options.map((o) => o.id),
+  ).toEqual([wound.id]);
+  const ended = async (id: string) =>
+    (await ctx().edge(id))!.period.until !== undefined;
+  const offer = await send("treat", { target: peer, state: wound.id });
+  expect(offer).toMatchObject({ state: "receiving", spentSp: 1 });
+  expect(await ended(wound.id)).toBe(false);
+  await f.send(1, {
+    command: "receive",
+    applicationId: offer.applicationId,
+    accept: true,
+  });
+  expect(await ended(wound.id)).toBe(true);
+  for (const [template, target, state] of [
+    ["end", f.place, dust.id],
+    ["replace", bowl, crack.id],
+  ] as const) {
+    await giveTurn(f, 0);
+    decide.mockClear();
+    const result = await send(template, { target, state });
+    expect(result).toMatchObject({
+      state: "accepted",
+      outcome: { success: true },
+      spentSp: 1,
+    });
+    expect(await ended(state)).toBe(true);
+    const asked = decide.mock.calls.map(([, , , qs]) => qs);
+    // 自分の意思でやめられるかは、本人の状態だけに尋ねる。
+    expect(asked.some((qs) => qs.waive)).toBe(false);
+    expect(
+      decide.mock.calls.find(([, , , qs]) => qs.stateConflict)![2],
+    ).toMatchObject({ basis: [{ kind: "skill" }] });
+  }
+  const left = (await ctx().relations(bowl, "status", "out", Date.now()))
+    .filter((e) => e.role === "content")
+    .map((e) => e.id);
+  expect(left).toHaveLength(1);
+});
+
 test("自己付与は予約込みで12件・新規200字まで。超過後も同じ本文の旧状態を個別に置換・終了できる", async () => {
   const { f, actor, peer, user, ctx, commit, changes, add } =
     await selfStateFixture();

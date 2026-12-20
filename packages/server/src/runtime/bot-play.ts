@@ -16591,7 +16591,8 @@ export class BotPlay {
         if (stateProposal) {
           const { targets, effects, performed } = stateProposal;
           const choice = selection.getStore();
-          if (choice?.template === "end") {
+          // 自分の意思でやめられるか、解除条件を満たしたかは、本人の状態だけで確かめる。
+          if (choice?.template === "end" && targets[0] === actor) {
             const { changes } = proposal;
             const changed = () =>
               reject(
@@ -16601,7 +16602,6 @@ export class BotPlay {
             if (
               choice.actor !== actor ||
               targets.length !== 1 ||
-              targets[0] !== actor ||
               endStateTargets?.length !== 1 ||
               endStateTargets[0] !== actor ||
               effects?.length ||
@@ -16663,7 +16663,7 @@ export class BotPlay {
           // 行動文を資料の先頭に置く。長い記録の後ろにあると、Jevは妥当な変化でも矛盾の有無を決めきれない。
           const { text: actionText, ...material } = selectedMaterial;
           // 選んだ根拠が照合に無いと、技能による変化が裏付けのない変化に見える。
-          const basis = endStateTargets ? [] : selectedBasis();
+          const basis = choice?.ending ? [] : selectedBasis();
           const decision = await check(
             {
               text: actionText,
@@ -25556,8 +25556,27 @@ export class BotPlay {
           ? await this.#counterparts(ctx, world, actor, first.id, picked)
           : [];
     }
+    const stateOwner =
+      ["treat", "replace", "end"].includes(template) &&
+      input.picks.target !== actor &&
+      z.uuid().safeParse(input.picks.target).data;
     const facts: ChoiceFacts = {
       ...book,
+      ...(stateOwner && {
+        targetStates: (
+          await this.#physicalStates(ctx, stateOwner, true, actor)
+        ).states
+          .filter(
+            ({ relation, id, text }) =>
+              editableStatus(relation, { id, kind: "script", text }) &&
+              !notScenery.includes(relation.text ?? ""),
+          )
+          .map(({ relationId, text, relation }) => ({
+            id: relationId,
+            label: text,
+            detail: stateNote(relation),
+          })),
+      }),
       requestId,
       template,
       pairs,
