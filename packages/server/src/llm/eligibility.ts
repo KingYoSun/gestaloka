@@ -661,10 +661,7 @@ export function eligibility(
           insufficient("技能の使用条件と世界の禁止事項を照合できません");
         if (test && !yes(answers.forbidden)) {
           answers.forbidden = decision.forbidden!;
-          if (
-            !yes(answers.forbidden) &&
-            (!no(decision.missing) || unknown(answers.forbidden))
-          ) {
+          if (!yes(answers.forbidden) && !no(decision.missing)) {
             if (
               !(await prove(
                 scope,
@@ -675,9 +672,7 @@ export function eligibility(
               ))
             )
               insufficient(
-                !no(decision.missing)
-                  ? "この技能に必要な資格・道具・代価の記録を確認できません。本人が条件を満たす記録を選んでください"
-                  : "習得後も技能の制限や代価を守れるか確認できません。題材と元技能の使用条件を確認してください",
+                "この技能に必要な資格・道具・代価の記録を確認できません。本人が条件を満たす記録を選んでください",
               );
             answers.forbidden = 0;
           }
@@ -686,7 +681,8 @@ export function eligibility(
       if (!chosen.length) return answers;
       // 明示された制約、人数・権限、法則の条件、再申請の同一性を補足で変更しない。
       for (const [key, original] of Object.entries(qs)) {
-        if (!unknown(answers[key])) continue;
+        // 習得の禁止は、曖昧なら抽選で決める。記録で確かめ直しても結果は変わらない。
+        if (!unknown(answers[key]) || (learn && key === "forbidden")) continue;
         const candidates = relevant(scope, key, chosen);
         if (!candidates.length) continue;
         const check = { state, questions: { [key]: original } };
@@ -696,9 +692,7 @@ export function eligibility(
             ask,
             check,
             candidates,
-            learn && key === "forbidden"
-              ? "今回の技能を習得するための資格・前提条件"
-              : "今回の行為がこの照合条件を満たすこと",
+            "今回の行為がこの照合条件を満たすこと",
           )
         )
           answers[key] = against(key) ? 0 : 1;

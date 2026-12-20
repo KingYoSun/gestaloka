@@ -628,7 +628,7 @@ test("申告した品・技能だけなら範囲の曖昧さだけで抽選を�
     expect(await judge({ materialConflict: 0.2, risk: 0.2 })).toMatchObject({
       successThrough: 10,
     });
-    for (const k of ["materialConflict", "forbidden", "personEffect"])
+    for (const k of ["materialConflict", "personEffect"])
       expect(await judge({ [k]: 0.21 })).toMatchObject({
         reason: "JUDGMENT_UNAVAILABLE",
       });
@@ -646,6 +646,43 @@ test("申告した品・技能だけなら範囲の曖昧さだけで抽選を�
       reason: "PERSON_REFERENCE_REQUIRED",
     });
   }
+});
+test("習得だけの案は、禁止をはっきり認めたときと回答が欠けたときだけ止め、製作を含む案は曖昧でも止める", async () => {
+  const judge = (forbidden: number | undefined, plan = {}) => {
+    const m = model({});
+    m.decide.mockResolvedValue({
+      ...(forbidden !== undefined && { forbidden }),
+      overclaim: 0,
+      personEffect: 0,
+      materialConflict: 0,
+      skillConflict: 0,
+      supplyLimit: 0,
+      risk: 0,
+    });
+    return judgeCraft(m, "lesson", defaultDice, { ...lesson, ...plan });
+  };
+  for (const forbidden of [0.2, 0.21, 0.79])
+    expect(await judge(forbidden)).toMatchObject({ successThrough: 10 });
+  expect(await judge(0.8)).toMatchObject({ reason: "SKILL_POLICY_REJECTED" });
+  expect(await judge(undefined)).toMatchObject({
+    reason: "JUDGMENT_UNAVAILABLE",
+  });
+  // 曖昧なまま、抽選なしの取り分けとして成立させない。
+  const supply = { fromPlace: "place", consume: [] };
+  expect(await judge(0.2, supply)).toMatchObject({ apply: true });
+  const unsure = await judge(0.21, supply);
+  expect(unsure).toMatchObject({ successThrough: 10 });
+  expect(unsure).not.toHaveProperty("apply");
+  const made = {
+    type: "create" as const,
+    label: "石粉",
+    holder: input.actor,
+    basis: "砕いて分けた",
+  };
+  for (const operations of [[made], [learn, made]])
+    expect(await judge(0.21, { operations })).toMatchObject({
+      reason: "JUDGMENT_UNAVAILABLE",
+    });
 });
 test("成果の回答が欠ける場合や、別の作用・抽選なしの取得まで含む場合は範囲の確認を省かない", async () => {
   const missing = model({});
@@ -726,7 +763,7 @@ test("複数の成果と技能、補助の消費時点を一度に問い、製�
   });
 });
 
-test.each(["forbidden", "skillConflict", "aidConflict"])(
+test.each(["skillConflict", "aidConflict"])(
   "技能と補助がある案で %s が不一致なら拒否し、確度が中間なら抽選しない",
   async (key) => {
     const judge = (scores: Record<string, number>) =>

@@ -551,6 +551,15 @@ test("技能の消費は本人の正本と照合し、資格不足を技能の�
   expect(decide.mock.calls[1]![2]).toMatchObject({
     skills: [{ id: "old", after: "成功時に失う" }],
   });
+  // 禁止が曖昧なときは確かめ直さず、確度をそのまま合否の判定へ渡す。
+  for (const forbidden of [0.5, 0.9]) {
+    decide
+      .mockClear()
+      .mockResolvedValueOnce(base)
+      .mockResolvedValueOnce({ forbidden, missing: 0.1 });
+    await expect(ask(state)).resolves.toMatchObject({ forbidden });
+    expect(decide).toHaveBeenCalledTimes(2);
+  }
   decide
     .mockResolvedValueOnce(base)
     .mockResolvedValueOnce({ forbidden: 0.12, missing: 0.9 });

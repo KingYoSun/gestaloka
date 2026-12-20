@@ -54652,11 +54652,16 @@ test.each([
   ["既定の説明", 1],
   ["自分で書いた説明", 0.79],
 ] as const)(
-  "選択式の習得は、成果の範囲をはっきり否定できなければ抽選に進む（%s）",
+  "選択式の習得は、成果の範囲や禁止への抵触をはっきり認めなければ抽選に進む（%s）",
   async (kind, overclaim) => {
     const { f, actor, item } = await needFixture();
     const subject = await item("麻ひも", 1);
-    const decide = mockCraft({ blocked: 0, valid: 1, overclaim });
+    const decide = mockCraft({
+      blocked: 0,
+      valid: 1,
+      overclaim,
+      forbidden: 0.79,
+    });
     const property = "結び目で荷を見分け、見た人の目を引きつける。";
     const proposed = kind === "自分で書いた説明";
     const cmd = await chosen(f, 0, {
@@ -56918,7 +56923,7 @@ test.each([
   ],
   [
     "learn",
-    { forbidden: 1 },
+    { forbidden: 0.8 },
     "SKILL_POLICY_REJECTED",
     ["（property）", "手段と世界の制約の整合性に合わない点"],
   ],

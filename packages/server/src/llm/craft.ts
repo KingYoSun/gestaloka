@@ -825,6 +825,9 @@ export async function judgeCraft(
         declaredOnly:
           !!selection.getStore()?.proposal ||
           (selfOnly && !questions.productConflict),
+        // 習得だけの案。製作や保管先の登録を含む案は、禁止の曖昧さを抽選に任せない。
+        learnOnly:
+          !!learning.length && learning.length === input.operations?.length,
         skill: skill || bonuses.some((b) => !!b.questions.skill),
         practice:
           !!state.practice.length ||
