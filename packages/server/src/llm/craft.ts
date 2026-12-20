@@ -18,6 +18,7 @@ import {
   failureEffect,
   failureProposal,
   q,
+  spentStates,
   evaluate,
   extensionReview,
   selectedLawEvidence,
@@ -652,7 +653,11 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
         ...(holder && holder !== actor && { holder }),
         label,
         count: count ?? 1,
-        description: basis,
+        // 品に引き継ぐ技能の説明は確定済みの記録。今回の成果の主張として照合しない。
+        description:
+          selectedCraft && basis.includes(text)
+            ? basis.slice(0, basis.indexOf(text) + text.length)
+            : basis,
         ...(summons && { summons }),
         ...(use && { use }),
         ...(carrySlots !== undefined && { carrySlots }),
@@ -778,6 +783,7 @@ export async function judgeCraft(
     payment: purpose === "payment",
   });
   const skill = !!held?.skills.length;
+  const spent = spentStates(answers, ["property"]);
   const selfOnly =
     !increase &&
     !input.revisions?.length &&
@@ -1038,6 +1044,7 @@ export async function judgeCraft(
     ...reservation,
     omitProduct,
     ...(supply && { apply: true as const }),
+    ...(spent.length && { ops: spent }),
     thresholdBasis: `${material ? material + "を使う" : ""}${purpose}。${base.thresholdBasis}。`,
     ...failureEffect(decision, fumble, `${purpose}に伴う危険。`),
     requiredMaterials: consume.map(({ id, count, leaves, purpose }) => ({

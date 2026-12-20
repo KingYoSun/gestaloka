@@ -17,6 +17,9 @@ import { derivedId } from "../world/model.js";
 
 export type NativeCommand = z.infer<typeof PlayerPlayCommand>;
 export const selfStateTextLimit = 200;
+// 品に引き継ぐ技能の説明。製作の可否は技能そのものを照合するので、申請の成果には数えない。
+export const skillOrigin = ({ label, detail }: ChoiceOption) =>
+  detail && detail !== label ? `\n技能「${label}」の説明: ${detail}` : "";
 export const skillPractice = (subject: string, skill: string) =>
   `「${subject}」を題材に、手順を一つずつ確かめて繰り返し練習する。新たに身につけるのは「${skill}」。`;
 export const skillReplacement = (names: string[]) =>
@@ -1471,7 +1474,13 @@ export function choiceAction(
           type: "create",
           holder: actor,
           label,
-          basis: "製作記録。" + text,
+          // 技能だけで作る品は、何ができるかが技能の説明にしかない。
+          basis:
+            "製作記録。" +
+            text +
+            (skill && !proposal && !gather && !parts.length
+              ? skillOrigin(skill)
+              : ""),
           count,
           ...(summons && { summons }),
         },

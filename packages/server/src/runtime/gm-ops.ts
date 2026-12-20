@@ -104,6 +104,13 @@ export type OpScope = {
   storages?: readonly string[];
 };
 
+// 判定で決まった使い切りを残したまま、申請の操作を加える。
+export const withOps = <T extends { ops?: SavedOp[] | undefined }>(
+  setting: T,
+  ops: readonly SavedOp[],
+): T =>
+  ops.length ? { ...setting, ops: [...ops, ...(setting.ops ?? [])] } : setting;
+
 // 現物を使い切る操作と、個数を減らす操作。個数のある現物は、使い切るときも減る個数を添える。
 export function consumeOp(item: Item, used?: number, leaves?: string): SavedOp {
   return {
