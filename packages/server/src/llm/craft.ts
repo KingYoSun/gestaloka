@@ -542,14 +542,6 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
             }
           : { feasible }),
         ...(supply && { supplyLimit }),
-        ...(scope.proposal &&
-          !increase && {
-            missing: q(
-              "性質と用途の案で、今回の材料に含まれていない別の物品を塗ったり組み込んだりして消費すると明記しているか。単に作業に使える道具や供給は除く。材料の適性や他に必要そうな物はこの質問では考慮しない。",
-              "消費欄にない追加の物品を明示的に消費する",
-              "使うと明記した消耗品は全て消費欄の中にある。又は追加の物品の指定なし",
-            ),
-          }),
       },
     };
     // 必要な材料がそろうかは feasible で確かめる。ここで消費の抜けまで尋ねると、残品のない製作もJevが決めきれない。
@@ -828,7 +820,7 @@ export async function judgeCraft(
   const decision = await evaluate(
     pool,
     workCheck?.questions.supplyLimit
-      ? { ...questions, supplyLimit }
+      ? { ...questions, ...workCheck.questions }
       : questions,
     answers,
     {
@@ -878,7 +870,12 @@ export async function judgeCraft(
   const pickupHint = groundSources.length
     ? `その場にある「${label}」を手に取るときは、製作ではなくmoveを使ってください。`
     : "";
-  if (!issue && workCheck && !(answers.feasible! >= 0.8)) {
+  // 成り立たないと分かるときだけ断る。系列品の増量は、手段を確かめられたときだけ進める。
+  if (
+    !issue &&
+    workCheck &&
+    (answers.feasible! <= 0.2 || (increase?.series && answers.feasible! < 0.8))
+  ) {
     const inputs = selection.getStore()?.stagesMaterials ?? declared;
     const [detail, hint, ...slots] = increase
       ? [
