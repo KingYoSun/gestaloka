@@ -739,7 +739,6 @@ async function askReviews(
   const auxiliary = role !== "world-dice-fields";
   if (!name) return;
   const collected: Record<string, number> = {};
-  const fragments = new Map<object, Record<string, number>>();
   for (const { state, questions, fragment } of parts) {
     const wire = decisionState(state, questions);
     const key: unknown[] = [name, state, questions];
@@ -757,38 +756,19 @@ async function askReviews(
     )
       unresolved();
     if (!player || !answers) return answers;
-    // 資料自体の矛盾が明確なら、禁止を示す片方だけで不成立と断定しない。
-    if (fragment && answers.unclear! >= 0.8) unresolved();
+    // 行動を禁じる条件は、明確に当たるときだけ止める。決めきれない答えは抽選へ進める。
     if (questions.blocked) {
-      if ((answers.blocked ?? 0) >= 0.8)
+      if (!Number.isFinite(answers.blocked)) return;
+      if (answers.blocked! >= 0.8)
         throw new AccessError(
           409,
           "ACTION_RESTRICTED",
           "現在の状態に今回の行動を禁止する条件があります。状態と解除条件を確認してください。抽選せず、SPも消費していません。",
         );
-      if (answers.blocked! > 0.2)
-        unresolved(
-          "現在の状態が今回の行動を禁じているかを確かめきれませんでした。状態と解除条件を確認し、手順を変えてください。",
-        );
-      if (!Number.isFinite(answers.blocked)) return;
     }
-    // 同じ条件の断片を、別々の有利な証拠として最大値で採用しない。
-    if (fragment) {
-      if (!(answers.unclear! <= 0.2)) unresolved();
-      const prior = fragments.get(fragment);
-      for (const field of Object.keys(questions)) {
-        const score = answers[field]!;
-        const yes = score >= 0.8;
-        if (!yes && score > 0.2) unresolved();
-        if (prior) {
-          const previousYes = prior[field]! >= 0.8;
-          if (yes !== previousYes) unresolved();
-        }
-      }
-      fragments.set(fragment, answers);
-    }
+    // 分けて読んだ断片も、ほかの分割と同じく設問ごとの最大値で合わせる。
     for (const [field, score] of Object.entries(answers)) {
-      if (!Object.hasOwn(questions, field) || field === "unclear") continue;
+      if (!Object.hasOwn(questions, field)) continue;
       collected[field] = Math.max(collected[field] ?? 0, score);
     }
   }

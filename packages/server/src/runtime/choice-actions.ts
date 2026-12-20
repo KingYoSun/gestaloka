@@ -22,6 +22,18 @@ export const skillOrigin = ({ label, detail }: ChoiceOption) =>
   detail && detail !== label ? `\n技能「${label}」の説明: ${detail}` : "";
 export const skillPractice = (subject: string, skill: string) =>
   `「${subject}」を題材に、手順を一つずつ確かめて繰り返し練習する。新たに身につけるのは「${skill}」。`;
+// 題材だけで得た技能の定型文。名前がなければ全文が呼称になるので、重ねずに段数で数える。
+const practiced = "。手順を確かめてから一人で実践できる。";
+const applied = new RegExp(`の応用(?:（(\\d+)段目）)?${practiced}$`);
+const practicedSkill = (text: string) => {
+  let level = 0;
+  for (let m; (m = applied.exec(text)); text = text.slice(0, m.index))
+    level += Number(m[1] ?? 1);
+  if (text.endsWith(practiced)) text = text.slice(0, -practiced.length);
+  const name = (n: number) =>
+    n ? `${text}の応用${n > 1 ? `（${n}段目）` : ""}` : text;
+  return { label: name(level), lesson: name(level + 1) };
+};
 export const skillReplacement = (names: string[]) =>
   names.length
     ? `${names.map((name) => "「" + name + "」").join("、")}を失い、新しい技能に置き換える。`
@@ -1147,16 +1159,15 @@ export function choiceAction(
   }
   if (template === "learn") {
     const source = pick("subject", "練習の題材", [
-      ...skills.map((s) => ({ ...s, lesson: `${s.label}の応用` })),
+      ...skills.map((s) => ({ ...s, ...practicedSkill(s.label) })),
       ...items.map((i) => ({ ...i, lesson: `${i.label}の扱い方` })),
       ...places.map((p) => ({ ...p, lesson: `${p.label}での道順の見分け方` })),
       ...lawOutput.map((o) => ({ ...o, lesson: o.label })),
     ]);
     if (!source) return;
-    const skill =
-      proposal?.property ??
-      `${source.lesson}。手順を確かめてから一人で実践できる。`;
-    const definition = (s: string) => s.normalize("NFKC").trim();
+    const skill = proposal?.property ?? source.lesson + practiced;
+    const definition = (s: string) =>
+      practicedSkill(s.trim()).label.normalize("NFKC");
     if (
       skills.some((s) => definition(s.detail ?? s.label) === definition(skill))
     )
