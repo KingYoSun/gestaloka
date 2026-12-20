@@ -647,15 +647,21 @@ async function hourly() {
       limit,
       responses: capped,
     });
+  // 運用AIの設定で変えられる、判断モデル1回の費用の基準(USD)。超えた呼び出しを知らせる。
+  const { decisionCostUsd = 0.002 } = read("openclaw.json", {});
   const [decision] = sql(`
     SELECT count(*) AS calls, count(*) FILTER (WHERE state <> 'complete' OR NOT (response ? 'usage')) AS failed,
-      count(*) FILTER (WHERE charged_nano > 1e6) AS expensive
+      count(*) FILTER (WHERE charged_nano > ${Number(decisionCostUsd) * 1e9}) AS expensive
     FROM llm_call WHERE created_at > '${since}' AND request->>'role'='world-creation-repeat'`);
   if (
     (decision.calls >= 3 && decision.failed * 2 >= decision.calls) ||
     decision.expensive > 0
   )
-    findings.push({ condition: "F:判断モデルの失敗・費用の変化", ...decision });
+    findings.push({
+      condition: "F:判断モデルの失敗・費用の変化",
+      decisionCostUsd,
+      ...decision,
+    });
   if (findings.length && !first)
     await notify(
       "costs",

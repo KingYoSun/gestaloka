@@ -245,6 +245,8 @@ Geminiの明示キャッシュ作成は`prompt-cache`として記録する。5�
 
 ワーカーは初期値で60秒ごとに監視する。`runtime.put` の `sampleIntervalSeconds` と `retentionDays` で取得間隔と保持日数を変更できる。初期の保持期間は30日。対象は監視標本・集計用の実行指標・通知履歴であり、世界履歴・費用・操作監査は削除しない。`monitor.samples` と `monitor.notifications` は `query.before` で50件ずつ取得し、総件数を打ち切らない。監視履歴の読取監査に標本の全文を重ねて保存しない。
 
+本番監視（[monitor.mjs](../infra/production/monitor/monitor.mjs)）は、判断モデル1回の計算額が基準を超えると費用の異常として運用AIへ知らせる。基準は、監視スクリプトの隣にある運用AIの設定 `openclaw.json` の `decisionCostUsd`（USD、省略時は0.002）で変える。毎時の監視のたびに読むため、再配備や再起動は要らない。
+
 `configuration.thresholds` は次の指標名と閾値の対応を指定する。値が閾値を上回ると異常、既知の値が閾値以下へ戻ると回復を通知する。未取得の指標は `null` とし、0や回復へ変換しない。初期値は空で、通知条件を追加しない。
 
 | 指標                                      | 単位・意味                                               |
