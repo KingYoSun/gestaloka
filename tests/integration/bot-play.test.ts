@@ -16074,6 +16074,13 @@ test.each([
     expect(JSON.stringify(asked[3].stateConflict)).toContain(
       "その状態になろうとする行為として読む",
     );
+    // 居場所は所在の記録が決める。今いる場所を渡し、別の場所にいることになる状態を矛盾として尋ねる。
+    expect(asked[2]).toMatchObject({
+      location: [(await f.store.context(f.graph).node(f.place))!.text],
+    });
+    expect(JSON.stringify(asked[3].stateConflict)).toContain(
+      "location 以外の場所",
+    );
     const treated = (await f.store.receipt(
       f.graph,
       requestId,
@@ -16305,6 +16312,8 @@ test("現在地の現行状態は説明なしで終了でき、異なる対象�
   });
   // 終了だけの申請に新しい状態の危険を照合する基準は不要。
   expect(input).not.toHaveProperty("fumbleCriteria");
+  // 終了だけの申請は居場所を述べないので、今いる場所を渡さない。
+  expect(input).not.toHaveProperty("location");
   expect(input).toMatchObject({
     criteria: expect.stringContaining("世界の外"),
   });
