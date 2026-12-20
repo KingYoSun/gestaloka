@@ -41,6 +41,7 @@
     "check": "pnpm generate:check && pnpm typecheck && pnpm lint && pnpm format:check && pnpm test && pnpm build",
     "db:up": "docker compose up -d --wait",
     "db:stop": "docker compose stop",
+    "player:version": "node scripts/player-version.mjs && prettier --write packages/player-cli/gameplay-changes.json",
     "build:player-cli": "pnpm --filter @gestaloka/player-cli build && pnpm --filter @gestaloka/player-cli pack --pack-destination artifacts/player-cli && node scripts/player-release.mjs"
   },
   "devDependencies": {

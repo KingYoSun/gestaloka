@@ -128,7 +128,7 @@ const residue = (
   [
     ...options({ container: `「${source}」の空き容器`, part }),
     ...stock.filter((i) => i.label !== source),
-  ].filter((i) => i.label.length <= 400);
+  ].filter((i) => i.label && i.label.length <= 400);
 const scope: Record<string, ExtensionLaw["scope"]> = {
   craft: "generate",
   learn: "learn",
@@ -1364,7 +1364,14 @@ export function choiceAction(
             "leaves" + suffix,
             `使う${count}個から残る品（未使用の${material.count - count}個は別）`,
             // 加工で残る品は「残り」と呼ぶと未使用の在庫と区別できず、Jevが残品の成否を決めきれない。
-            residue(material.label, stock, `${material.label}の端材`),
+            // 端材からさらに端材を残すと、1つの材料から際限なく作れるので選ばせない。
+            residue(
+              material.label,
+              stock,
+              material.label.endsWith("の端材")
+                ? ""
+                : `${material.label}の端材`,
+            ),
             true,
           )?.label ??
           null);
