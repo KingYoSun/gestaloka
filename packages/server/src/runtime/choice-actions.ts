@@ -841,13 +841,19 @@ export function choiceAction(
       unique([...skills, ...items]),
       true,
     );
-    const attack = proposal
-      ? { id: "compose", label: proposal.property }
-      : menu("effect", "試みる作用", {
+    // 本文に「倒す」と書いても、個体が倒れるかは選んだ結果だけで決まる。
+    const attack = !proposal
+      ? menu("effect", "試みる作用", {
           block: "進路に立ち、足を止めさせる",
           push: "押して体勢を崩す",
           ...(person.instant && { defeat: "隙を突き、一体を倒す" }),
-        });
+        })
+      : person.instant
+        ? menu("effect", "成功したときの結果", {
+            state: "提案した内容を、約10分続く状態として相手に残す",
+            defeat: "一体を倒す",
+          })
+        : { id: "state", label: "" };
     if (!attack) return;
     const targetId = person.id;
     const defeat = attack.id === "defeat";
@@ -860,7 +866,7 @@ export function choiceAction(
           : "行く手を遮られて足が止まっている。");
     return apply({
       type: "oppose",
-      text: `「${person.label}」に対し、${aid ? `「${aid.label}」を使って` : ""}${attack.label}。`,
+      text: `「${person.label}」に対し、${aid ? `「${aid.label}」を使って` : ""}${proposal?.property ?? attack.label}。`,
       targetId,
       description,
       effects: [
