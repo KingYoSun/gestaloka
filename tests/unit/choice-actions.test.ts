@@ -772,6 +772,32 @@ test("材料ごとの個数と残品を在庫から分け、取り分け限定�
   });
 });
 
+test("増量では同じ品の別の束を材料に出さず、束をまとめる操作を案内する", () => {
+  const twin = { ...option(material.label), count: 3 };
+  const means = (items: ChoiceFacts["items"]) =>
+    choices(
+      {
+        template: "increase-count",
+        requestId: facts.requestId,
+        picks: { item: material.id },
+        evidence: [],
+      },
+      { ...facts, template: "increase-count", items },
+      [],
+    ).preview.fields.find((f) => f.slot === "means")!;
+  const ids = facts.items.slice(1).map((i) => i.id);
+  const plain = means(facts.items);
+  const twins = means([...facts.items, twin]);
+  for (const field of [plain, twins])
+    expect(field.options.map((o) => o.id)).toEqual([
+      skill.id,
+      ...ids,
+      place.id,
+    ]);
+  expect(plain.label).not.toContain("into");
+  expect(twins.label).toContain("move の into");
+});
+
 test("場所の説明から特定する品の引用と配置済みのIDを保ち、新規保管枠の数を選べる", () => {
   const state = option("入口に「手桶」がある。奥に「麻布」がある。");
   const bucket = { ...option("手桶"), placeId: place.id };
