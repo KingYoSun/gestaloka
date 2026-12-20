@@ -54648,6 +54648,42 @@ test("選択式の増量は本文と個数の食い違いをJevに尋ねず、�
   expect(diceRuntime.rollDice).toHaveBeenCalled();
 });
 
+test.each([
+  ["既定の説明", 1],
+  ["自分で書いた説明", 0.79],
+] as const)(
+  "選択式の習得は、成果の範囲をはっきり否定できなければ抽選に進む（%s）",
+  async (kind, overclaim) => {
+    const { f, actor, item } = await needFixture();
+    const subject = await item("麻ひも", 1);
+    const decide = mockCraft({ blocked: 0, valid: 1, overclaim });
+    const property = "結び目で荷を見分け、見た人の目を引きつける。";
+    const proposed = kind === "自分で書いた説明";
+    const cmd = await chosen(f, 0, {
+      requestId: randomUUID(),
+      template: "learn",
+      picks: {
+        subject,
+        plan: "now",
+        ...(proposed && { design: "compose", title: "荷印の結び方", property }),
+      },
+      evidence: [],
+    });
+    expect(
+      await access.botCommand(f.people[0]!.id, f.world, cmd),
+    ).toMatchObject({ outcome: { success: true }, spentSp: 1 });
+    expect(
+      decide.mock.calls.some(([, , , questions]) => questions.overclaim),
+    ).toBe(proposed);
+    const { skills } = await readBelongings(f.store.context(f.graph), actor);
+    expect(skills).toContainEqual(
+      expect.objectContaining({
+        text: proposed ? property : expect.stringContaining("麻ひもの扱い方"),
+      }),
+    );
+  },
+);
+
 test("技能習得で補足を選んでも題材と必須照合は変わらず、選択枠を超えると照会の準備前に止まる", async () => {
   const { f, actor, item } = await needFixture();
   const topic = await item("平たい砥石", 1);
@@ -56885,6 +56921,12 @@ test.each([
     { forbidden: 1 },
     "SKILL_POLICY_REJECTED",
     ["（property）", "手段と世界の制約の整合性に合わない点"],
+  ],
+  [
+    "learn",
+    { overclaim: 0.8 },
+    "SKILL_POLICY_REJECTED",
+    ["（property）", "世界の決まりの範囲に合わない点", "法則提案"],
   ],
   [
     "state",

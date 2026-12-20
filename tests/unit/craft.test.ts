@@ -9,6 +9,10 @@ import {
   type Evidence,
 } from "../../packages/server/src/llm/selection.js";
 import { decisionRequest } from "../../packages/server/src/llm/decision-request.js";
+import {
+  skillPractice,
+  skillReplacement,
+} from "../../packages/server/src/runtime/choice-actions.js";
 import { shortId } from "../../packages/server/src/runtime/judgment-materials.js";
 
 const item = { id: "ore", label: "青い鉱石", count: 1 };
@@ -1053,6 +1057,52 @@ test("自分で書いた性質の照合に選んだ根拠の原文を渡し、�
   };
   expect(await ask(0.79)).toHaveProperty("successThrough");
   expect(await ask(0.8)).toMatchObject({ reason: "ITEM_POLICY_REJECTED" });
+});
+
+test("選択式の習得では、既定の説明に成果の範囲を尋ねず、自分で書いた説明は決まりの書き換えだけを断る", async () => {
+  const text = "空き瓶の扱い方。手順を確かめてから一人で実践できる。";
+  const practice = skillPractice("空き瓶", text) + skillReplacement([]);
+  const ask = async (overclaim: number, proposed: boolean) => {
+    const m = model({ overclaim, skillConflict: 0 });
+    const result = await selection.run(
+      {
+        actor: input.actor,
+        template: "learn",
+        summary: "習得する",
+        picks: { subject: "jar" },
+        evidence: [],
+        ...(proposed && { proposal: { title: "瓶の匠", property: text } }),
+      },
+      () =>
+        judgeCraft(m, "learn", defaultDice, {
+          ...lesson,
+          text: practice,
+          operations: [
+            {
+              type: "learn",
+              person: input.actor,
+              text,
+              basis: practice,
+              consumeSkillIds: [],
+            },
+          ],
+          consume: [],
+        }),
+    );
+    return { result, question: m.decide.mock.calls[0]![3].overclaim };
+  };
+  const standard = await ask(1, false);
+  expect(standard.question).toBeUndefined();
+  expect(standard.result).toHaveProperty("successThrough");
+  const proposed = await ask(0.79, true);
+  expect(proposed.result).toHaveProperty("successThrough");
+  // 題材からの飛躍や直接の作用を、断る理由にしない。
+  expect(proposed.question!.instructions).toContain("練習で目指す目標");
+  expect(proposed.question!.criteria.false).toContain("直接の効果");
+  expect((await ask(0.8, true)).result).toMatchObject({
+    reason: "SKILL_POLICY_REJECTED",
+    message: expect.stringContaining("今回の成果の効力"),
+  });
 });
 
 test("公開法則による許可で、申請外の行為や他者の同意を補わない", async () => {
