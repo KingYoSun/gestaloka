@@ -975,6 +975,7 @@ export async function judgeCraft(
         "method",
         "skill",
         "subject",
+        "consumeSkill",
         "title",
         "property",
       ],

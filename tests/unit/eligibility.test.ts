@@ -557,7 +557,7 @@ test("提供品の照合に別の品の記録を使えず、選んだ現物の�
   });
 });
 
-test("技能の消費は本人の正本と照合し、資格不足を技能の消費や無関係な根拠で補えない", async () => {
+test("技能の消費は本人の正本と照合し、はっきり禁止に当たるときだけ通さない", async () => {
   const scope = {
     ...player,
     template: "learn",
@@ -589,7 +589,6 @@ test("技能の消費は本人の正本と照合し、資格不足を技能の�
   };
   const decide = vi.fn().mockResolvedValueOnce(base).mockResolvedValueOnce({
     forbidden: 0.12,
-    missing: 0.1,
     scale: 0,
     risk: 1,
     preparation: 0,
@@ -617,20 +616,34 @@ test("技能の消費は本人の正本と照合し、資格不足を技能の�
   expect(decide.mock.calls[1]![2]).toMatchObject({
     skills: [{ id: "old", after: "成功時に失う" }],
   });
-  // 禁止が曖昧なときは確かめ直さず、確度をそのまま合否の判定へ渡す。
-  for (const forbidden of [0.5, 0.9]) {
+  // 必須条件の不足も禁止と同じ設問で答える。
+  expect(Object.keys(decide.mock.calls[1]![3])).toEqual(["forbidden"]);
+  for (const [first, second, forbidden] of [
+    [0.79, 0.79, 0.79],
+    [0, 0.8, 0.8],
+    [0.8, 0, 0.8],
+  ]) {
     decide
-      .mockClear()
-      .mockResolvedValueOnce(base)
-      .mockResolvedValueOnce({ forbidden, missing: 0.1 });
+      .mockResolvedValueOnce({ ...base, forbidden: first })
+      .mockResolvedValueOnce({ forbidden: second });
     await expect(ask(state)).resolves.toMatchObject({ forbidden });
-    expect(decide).toHaveBeenCalledTimes(2);
   }
-  decide
-    .mockResolvedValueOnce(base)
-    .mockResolvedValueOnce({ forbidden: 0.12, missing: 0.9 });
-  await expect(ask(state)).rejects.toMatchObject({
-    code: "JUDGMENT_UNAVAILABLE",
-    message: expect.stringContaining("資格"),
-  });
+  // 新規習得には専用の照合がなく、主の照会の答えだけを使う。
+  const fresh = {
+    ...state,
+    attempt: skillPractice("製本", text) + skillReplacement([]),
+    learning: [{ text, consumeSkillIds: [] }],
+  };
+  for (const [first, forbidden] of [
+    [0.79, 0.79],
+    [0.8, 0.8],
+  ]) {
+    decide.mockClear().mockResolvedValueOnce({ ...base, forbidden: first });
+    await expect(
+      selection.run({ ...scope, picks: { subject: "topic" } }, () =>
+        askFixed({ decision, decide }, "r", fresh, questions),
+      ),
+    ).resolves.toMatchObject({ forbidden });
+    expect(decide).toHaveBeenCalledTimes(1);
+  }
 });

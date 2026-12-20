@@ -195,6 +195,7 @@ async function prove(
       yes(result.supports) &&
       Object.keys(review.questions).every(
         (key) =>
+          key === "lasts" ||
           (amounts && Object.values(doseKeys).includes(key)) ||
           satisfied(key, result),
       ) &&
@@ -264,7 +265,7 @@ function learning(scope: Selection, state: Row): Review | undefined {
     );
   // 新規習得に失う技能はない。世界の禁止については元の照合を使える。
   if (!ids.length) return;
-  // 周辺の記録と本人の状態は載せない。必須条件の裏付けは、本人が選んだ記録で確かめる。
+  // 周辺の記録と本人の状態は載せない。
   return {
     state: {
       rules: state.rules,
@@ -282,11 +283,6 @@ function learning(scope: Selection, state: Row): Review | undefined {
         "rules の前提と技能基準に照らし、今回の練習又は習得後の技能の使用が禁止事項に抵触するか。制限・代価の迂回、他人の権利侵害、実績の捏造、技能を組み合わせた万能化を含めて調べる。",
         "習得や使用自体の明示禁止、又は必須条件を満たしていないと確認できる場合。記録が足りないだけなら違反とは断定しない",
         "禁止や条件違反はない。経験の少なさ、関連の薄さ、成功の難しさは別項目",
-      ),
-      missing: question(
-        "この技能の習得には規則に明記された必須条件があるのに、習得者本人が満たしている裏付けが欠けているか。任意の加点や成功率の要素を除く。",
-        "必須の許可、資格、支払いや道具を記録で確認できない",
-        "適用される必須条件は全て確認できる。必須条件なしもこちら",
       ),
     },
   };
@@ -463,6 +459,14 @@ function consumption(scope: Selection, state: Row) {
                 "使った後に残ると書かれた品や容器があるのに、それを消してしまう",
                 "書かれていない。作ったときに残った物だけが書かれている場合もこちら",
               ),
+          // 続く効果の有無は消費の成否を決めない。
+          ...((state.item as Row).description !== undefined && {
+            lasts: question(
+              "item.description に、この品を使った本人の体・気分・力に、使った後もしばらく続く変化が書かれているか。空腹や渇きなどの欲求が満たされることは含めない。",
+              "書かれている。温まる、集中しやすくなる、力や加護を得る、眠くなるなど、使った本人への作用",
+              "書かれていない。欲求の回復、味・見た目・作り方・取引だけ、又は作り手の技能や品そのものの性質だけ",
+            ),
+          }),
         },
   };
   return { review, enough, n, portions, label, reasons };
@@ -592,6 +596,7 @@ export function eligibility(
             scope.restored = most!.n;
           }
         }
+        scope.lasts = yes(decision.lasts);
         return { valid: 1, ...(qs.strict && { strict: 1 }) };
       }
       if (end && test && scope.ending) {
@@ -651,24 +656,9 @@ export function eligibility(
         answers.materialConflict = 0;
         if (!Number.isFinite(answers.forbidden))
           insufficient("技能の使用条件と世界の禁止事項を照合できません");
-        if (test && !yes(answers.forbidden)) {
+        // はっきり禁止に当たるときだけ断る。元技能を失う習得では、周辺の記録を除いた専用の照合の答えを使う。
+        if (test && !yes(answers.forbidden))
           answers.forbidden = decision.forbidden!;
-          if (!yes(answers.forbidden) && !no(decision.missing)) {
-            if (
-              !(await prove(
-                scope,
-                ask,
-                test,
-                relevant(scope, "forbidden", chosen),
-                "今回の技能を習得するための資格・前提条件",
-              ))
-            )
-              insufficient(
-                "この技能に必要な資格・道具・代価の記録を確認できません。本人が条件を満たす記録を選んでください",
-              );
-            answers.forbidden = 0;
-          }
-        }
       }
       if (!chosen.length) return answers;
       // 明示された制約、人数・権限、法則の条件、再申請の同一性を補足で変更しない。

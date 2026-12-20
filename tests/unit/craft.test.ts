@@ -606,16 +606,16 @@ test("新規習得でも置換の申告漏れを照合し、別の技能を加�
   expect(questions.materialConflict!.instructions).not.toMatch(
     /candidates|groundSources|aids|revisions/,
   );
-  for (const [skillConflict, reason] of [
-    [0.5, "JUDGMENT_UNAVAILABLE"],
-    [0.8, "SKILL_POLICY_REJECTED"],
+  for (const [skillConflict, result] of [
+    [0.79, { successThrough: 10 }],
+    [0.8, { reason: "SKILL_POLICY_REJECTED" }],
   ] as const) {
     expect(
       await judgeCraft(model({ skillConflict }), "replace", defaultDice, {
         ...plan,
         text: "石を砕く技法を粒度の見分け方に置き換える",
       }),
-    ).toMatchObject({ reason });
+    ).toMatchObject(result);
   }
 });
 test("申告した品・技能だけなら範囲の曖昧さだけで抽選を止めない", async () => {
@@ -824,8 +824,8 @@ test("複数の成果と技能、補助の消費時点を一度に問い、製�
   });
 });
 
-test.each(["skillConflict", "aidConflict"])(
-  "技能と補助がある案で %s が不一致なら拒否し、確度が中間なら抽選しない",
+test.each(["forbidden", "skillConflict", "aidConflict"])(
+  "技能と補助がある案で %s が不一致なら拒否し、補助の食い違いだけは確度が中間でも抽選しない",
   async (key) => {
     const judge = (scores: Record<string, number>) =>
       judgeCraft(model(scores), "request", defaultDice, {
@@ -836,9 +836,11 @@ test.each(["skillConflict", "aidConflict"])(
     expect(await judge({ ...clear, [key]: 1 })).toMatchObject({
       reason: "SKILL_POLICY_REJECTED",
     });
-    expect(await judge({ ...clear, [key]: 0.5 })).toMatchObject({
-      reason: "JUDGMENT_UNAVAILABLE",
-    });
+    expect(await judge({ ...clear, [key]: 0.5 })).toMatchObject(
+      key === "aidConflict"
+        ? { reason: "JUDGMENT_UNAVAILABLE" }
+        : { successThrough: 10 },
+    );
   },
 );
 

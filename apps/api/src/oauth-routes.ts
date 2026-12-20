@@ -105,6 +105,10 @@ export async function oauthRoutes(
         );
         return reply.redirect(authorization.href);
       }
+      const allow =
+        configuration && data.requested_scope.includes("offline_access")
+          ? '<p>継続利用を許可すると、アクセストークンの期限が切れた後も、このアプリは再ログインなしで同じ範囲の操作を続けられます。</p><button name="decision" value="continue">継続利用を許可</button><button name="decision" value="accept">今回のみ</button>'
+          : '<button name="decision" value="accept">許可する</button>';
       const targets = configuration?.worldIds;
       const csrf = randomBytes(32).toString("hex");
       reply.setCookie("gestaloka_consent", csrf, {
@@ -117,7 +121,7 @@ export async function oauthRoutes(
       return authPage(
         reply,
         "アクセスの許可",
-        `<p>${escape(data.client.client_name ?? data.client.client_id)}</p><p>要求する権限: ${escape(data.requested_scope.join(", "))}</p>${targets === undefined ? "" : `<p>対象の世界: ${targets === null ? "すべての世界" : targets.length ? escape(targets.join(", ")) : "なし"}</p>`}<form method="post"><input type="hidden" name="challenge" value="${escape(challenge)}"><input type="hidden" name="csrf" value="${csrf}"><button name="decision" value="accept">許可する</button><button name="decision" value="reject">拒否する</button></form>`,
+        `<p>${escape(data.client.client_name ?? data.client.client_id)}</p><p>要求する権限: ${escape(data.requested_scope.join(", "))}</p>${targets === undefined ? "" : `<p>対象の世界: ${targets === null ? "すべての世界" : targets.length ? escape(targets.join(", ")) : "なし"}</p>`}<form method="post"><input type="hidden" name="challenge" value="${escape(challenge)}"><input type="hidden" name="csrf" value="${csrf}">${allow}<button name="decision" value="reject">拒否する</button></form>`,
       );
     },
   );
@@ -132,14 +136,22 @@ export async function oauthRoutes(
         !saved ||
         Buffer.byteLength(csrf) !== Buffer.byteLength(saved) ||
         !timingSafeEqual(Buffer.from(csrf), Buffer.from(saved)) ||
-        !["accept", "reject"].includes(decision ?? "")
+        !["accept", "continue", "reject"].includes(decision ?? "")
       )
         throw new IdentityError(401);
-      const { data } = await consent(request.headers.cookie, challenge);
-      const result = await hydra<{ redirect_to: string }>(
-        `consent/${decision}`,
+      const { data, configuration } = await consent(
+        request.headers.cookie,
         challenge,
-        decision === "accept"
+      );
+      if (configuration && decision === "accept")
+        data.requested_scope = data.requested_scope.filter(
+          (scope) => scope !== "offline_access",
+        );
+      const accept = decision !== "reject";
+      const result = await hydra<{ redirect_to: string }>(
+        `consent/${accept ? "accept" : "reject"}`,
+        challenge,
+        accept
           ? {
               grant_scope: data.requested_scope,
               grant_access_token_audience: data.requested_scope.includes(

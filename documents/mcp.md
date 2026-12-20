@@ -28,6 +28,15 @@ callbackは接続するクライアントが指定する値に合わせる。ク
 
 本人の同意画面はクライアント名、要求scope、対象の世界を示す。一般ユーザー、BANされた人、無効なクライアント、登録外のscope・リソースは管理MCPを利用できない。認証・同意は操作の成功を意味せず、世界構築等の受付後は返されたIDでジョブの状態を確認する。
 
+## ChatGPTの読み取り接続を継続する
+
+MCPは保護リソースのメタデータとHTTP 401の `WWW-Authenticate` で、接続用の `mcp.connect` と更新用の `offline_access` を案内する。既存の許可には更新権限が加わらない。定期実行に使う接続は次の手順で移行する。
+
+1. 管理者は、発行者の `/.well-known/openid-configuration` で `scopes_supported` に `offline_access`、`grant_types_supported` に `refresh_token` があることを確認する。Hydraの対象クライアントでも `scope` と `grant_types` にそれぞれ同じ値があるか確認する。
+2. ChatGPTでアプリを再接続する。同意画面に `offline_access` が出なければ、[OpenAIの手順](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)に沿って同じMCPのURLとクライアントIDでアプリを作り直し、メタデータを再取得する。定期実行の接続先も確認する。
+3. 本人がクライアント名、読み取り操作、対象の世界を確認し、「継続利用を許可」を選ぶ。「今回のみ」を選ぶと、アクセストークンの期限が切れたときに再認証が必要になる。「拒否する」を選ぶと新しい許可は発行されない。
+4. 管理者は `mcp.grants.list` で新しい許可に `offline_access` と `stories.stats` があることを確認する。ChatGPTから1時間ごとに3回、毎回新しい `requestId` で `stories_stats` を呼び、初回のアクセストークンの期限後も再認証なしで読めることを確かめる。認可コードやトークンの値は記録しない。
+
 ## API・ツール・scopeの対応
 
 共通操作はすべて`POST /api/operations`で扱う。MCPでは同じ操作名の`.`を`_`に置き換えたツールを公開し、scopeには元の操作名を使う。契約の`Operation.options`から全ツールを生成し、試験で一覧の一致を確認する。入力から`operation`を除き、`requestId`を付けて呼び出す。
