@@ -32868,9 +32868,9 @@ test("旧版の届く予定は、起動時に予約した確定へ移して届�
   ).toContainEqual(expect.objectContaining({ label: "干し草", count: 2 }));
 });
 
-test("取り寄せの条件が曖昧なときは生成に切り替えず、時間や出目を確定しない", async () => {
+test("取り寄せの条件が食い違うときは生成に切り替えず、時間や出目を確定しない", async () => {
   const f = await fixture(1);
-  const decide = mockCraft({ reservationConflict: 0.5, successThrough: 17 });
+  const decide = mockCraft({ reservationConflict: 0.8, successThrough: 17 });
   const result = await f.send(0, {
     command: "update",
     text: "木の札を取り寄せる",
@@ -32888,7 +32888,7 @@ test("取り寄せの条件が曖昧なときは生成に切り替えず、時�
   });
   expect(result).toMatchObject({
     spentSp: 0,
-    outcome: { success: false, reason: "JUDGMENT_UNAVAILABLE" },
+    outcome: { success: false, reason: "CONDITION_UNRESOLVED" },
   });
   expect(result).not.toHaveProperty("arrival");
   expect(decide).toHaveBeenCalledOnce();
@@ -33793,6 +33793,84 @@ test("人物の多段の予約は、成果を段ごとに混ぜ、行動・品�
   expect(await states()).toContain(firm);
   expect(await pendings()).toBeUndefined();
   expect(f.calls).not.toHaveBeenCalled();
+});
+
+test("選択式で二段階の習得を始め、手順の確認と練習を1回ずつ数えて技能が付く（#1522、ADR-190）", async () => {
+  const f = await fixture(1);
+  const actor = f.actors[0]!,
+    user = f.people[0]!.id;
+  const plan = () =>
+    chosen(f, 0, {
+      requestId: randomUUID(),
+      template: "learn",
+      picks: { subject: f.place, plan: "stages" },
+      evidence: [],
+    });
+  const left = async () =>
+    (await access.botPlay.dailySp(f.world, actor)).remaining;
+  const pendings = async () =>
+    (await f.send(0, { command: "search", query: { kind: "self" } }))
+      .pendingStates;
+  const skills = async () =>
+    (await readBelongings(f.store.context(f.graph), actor)).skills;
+  const sp = await left();
+  // 他者への作用、明らかな範囲の逸脱、段取りの食い違いは、抽選の前に止める。
+  for (const [scores, reason] of [
+    [{ personEffect: 0.5 }, "JUDGMENT_UNAVAILABLE"],
+    [{ overclaim: 0.8 }, "SKILL_POLICY_REJECTED"],
+    [{ reservationConflict: 1 }, "CONDITION_UNRESOLVED"],
+  ] as const) {
+    mockCraft(scores);
+    expect(await access.botCommand(user, f.world, await plan())).toMatchObject({
+      outcome: { reason },
+      spentSp: 0,
+    });
+  }
+  expect(diceRuntime.rollDice).not.toHaveBeenCalled();
+  expect(await pendings()).toBeUndefined();
+  expect(await left()).toBe(sp);
+  // 成果の範囲と段取りの食い違いが曖昧なだけなら、抽選に進む。
+  mockCraft({ overclaim: 0.5, reservationConflict: 0.5 });
+  const start = await plan();
+  for (let i = 0; i < 2; i++)
+    expect(await access.botCommand(user, f.world, start)).toMatchObject({
+      outcome: { success: true },
+      spentSp: 1,
+    });
+  expect(await left()).toBe(sp - 1);
+  expect(await skills()).toEqual([]);
+  mockCraft({ advance0: 1, overclaim: 0.5 });
+  for (const [i, label] of [
+    "手順を確認する",
+    "を練習して手順を確かめる",
+  ].entries()) {
+    expect(await pendings()).toMatchObject([
+      {
+        remainingStages: 1 - i,
+        requirements: [
+          { label: expect.stringContaining(label), count: 1, provided: 0 },
+        ],
+      },
+    ]);
+    const action = {
+      command: "apply",
+      requestId: randomUUID(),
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "state",
+        targetId: actor,
+        text: "広場の道順を歩いて確かめる",
+        description: "広場の道順を確かめている。",
+      },
+    };
+    const first = await f.send(0, action);
+    expect(first.advanced).toMatchObject({ counted: true, provided: 1 });
+    expect((await f.send(0, action)).commitId).toBe(first.commitId);
+    expect(await left()).toBe(sp - 2 - i);
+  }
+  expect(await pendings()).toBeUndefined();
+  expect(await skills()).toHaveLength(1);
 });
 
 test("多段の予約を進めた練習が前の段と同じ状態を付けても予約は続き、成果が別の申請で終われば理由を知らせて取りやめる（#1265、ADR-190）", async () => {
