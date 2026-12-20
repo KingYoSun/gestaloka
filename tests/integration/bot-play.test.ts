@@ -55345,6 +55345,43 @@ test("技能を使って作った品は材料や提案の有無によらず技�
   }
 });
 
+test("題材だけの習得を重ねると、段数だけが増えた短い説明の技能が残る", async () => {
+  const { f, actor } = await needFixture({}, 2);
+  const user = f.people[0]!.id;
+  let subject = (
+    await f.apply([
+      { type: "learn", person: actor, text: "木彫り", basis: "指導を受けた" },
+    ])
+  ).changes.edges.find((e) => e.role === "skill")!.target;
+  mockCraft();
+  vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(1);
+  for (const level of ["", "（2段目）"]) {
+    const text = `木彫りの応用${level}。手順を確かめてから一人で実践できる。`;
+    const result = await access.botCommand(
+      user,
+      f.world,
+      await chosen(f, 0, {
+        template: "learn",
+        requestId: randomUUID(),
+        picks: { subject, plan: "now" },
+        evidence: [],
+      }),
+    );
+    expect(result.outcome).toMatchObject({ success: true });
+    const { fields } = await access.botChoices(user, f.world, {
+      template: "learn",
+      requestId: randomUUID(),
+      picks: {},
+      evidence: [],
+    });
+    const saved = fields
+      .find((v) => v.slot === "subject")!
+      .options.find((o) => o.detail === text)!;
+    expect(saved.label).toBe("木彫りの応用" + level);
+    subject = saved.id;
+  }
+});
+
 test("製作の失敗後は任意の根拠を替えても再抽選せず、材料が変われば新しく判定する", async () => {
   const { f, actor, item } = await needFixture();
   const user = f.people[0]!.id,
