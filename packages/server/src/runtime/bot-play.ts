@@ -408,6 +408,7 @@ import {
   usableRecords,
   usedStates,
   usedAids,
+  withOps,
   consumeOp,
   consumed,
   consumptionByItem,
@@ -11454,11 +11455,13 @@ export class BotPlay {
       }),
     );
     // 隠密と捜索の判定は確定する変更を持たないので、状態の終了だけを受け取る。
-    const aids = checks.some(
-      ({ key }) => key === "action" || key.startsWith("seek:"),
-    )
-      ? usableRecords(materials, [action.actor])
-      : [];
+    // 選択式では、根拠に選んだ状態の照合がこれを兼ねる。
+    const scope = selection.getStore();
+    const aids =
+      !scope &&
+      checks.some(({ key }) => key === "action" || key.startsWith("seek:"))
+        ? usableRecords(materials, [action.actor])
+        : [];
     const [evidence] = await this.#selectJudgment(
       context,
       materials,
@@ -11503,22 +11506,33 @@ export class BotPlay {
         "使わないか、継続するか、成否にかかわらず終了する",
       );
     }
-    const decision = await judgeChecks(
-      this.construction.agent.model,
-      request,
-      pool,
-      {
-        action,
-        places,
-        materials: stripJudgmentPreview(evidence.rows),
-        environment,
-        criteria:
-          "actionは物品の移転、departure・arrival・attemptは出発・到着・試みの目撃、seekは捜索。各判定は独立。本人の経験は本人の行為にのみ使う。",
-      },
-      trials,
-      extras,
-      evidence.selection,
-    );
+    const review = () =>
+      judgeChecks(
+        this.construction.agent.model,
+        request,
+        pool,
+        {
+          action,
+          places,
+          materials: stripJudgmentPreview(evidence.rows),
+          environment,
+          criteria:
+            "actionは物品の移転、departure・arrival・attemptは出発・到着・試みの目撃、seekは捜索。各判定は独立。本人の経験は本人の行為にのみ使う。",
+        },
+        trials,
+        extras,
+        evidence.selection,
+      );
+    // 前の捜索で使い切った状態は、続く捜索の根拠にしない。
+    const decision = await (scope && ended.length
+      ? selection.run(
+          {
+            ...scope,
+            evidence: scope.evidence.filter(({ id }) => !ended.includes(id)),
+          },
+          review,
+        )
+      : review());
     if (!decision)
       reject("JUDGMENT_UNAVAILABLE", "隠密行動や捜索の条件を照合できません。");
     const ops: SavedOp[] = [];
@@ -16338,10 +16352,10 @@ export class BotPlay {
               count,
             })),
           );
-          settings.set(proposal.index, {
-            ...decision.settings.appearance!,
-            ...(ops.length && { ops }),
-          });
+          settings.set(
+            proposal.index,
+            withOps(decision.settings.appearance!, ops),
+          );
           continue;
         }
         if (decidingRequest.getStore()?.extension?.law.effects) {
@@ -16548,7 +16562,8 @@ export class BotPlay {
               successThrough: decision.certainThrough,
               thresholdBasis: "現在地の記録と道筋から確実に到着できる。",
             }),
-            ops: scopeOps(ops, scopeOf(i)),
+            ops: withOps(decision.settings.explore!, scopeOps(ops, scopeOf(i)))
+              .ops,
           });
           continue;
         }
@@ -16739,9 +16754,8 @@ export class BotPlay {
           }
           answers = [
             {
-              ...decision.settings.state!,
+              ...withOps(decision.settings.state!, ops),
               ...progress,
-              ops,
               performed,
               requiredMaterials: declared ?? [],
             },
@@ -16894,7 +16908,7 @@ export class BotPlay {
                 ...(carrySlots !== undefined && { carrySlots }),
               });
             }
-          answers = [{ ...judged, ...(ops.length && { ops }) }];
+          answers = [withOps(judged, ops)];
         } else {
           const { text: actionText, ...material } = selectedMaterial;
           const result = await check(
@@ -16960,13 +16974,13 @@ export class BotPlay {
           }
           answers = [
             {
-              ...result.settings.action!,
-              ...(proposal.statusReview?.requestedEnds.length && {
-                ops: proposal.statusReview.requestedEnds.map((id) => ({
+              ...withOps(
+                result.settings.action!,
+                (proposal.statusReview?.requestedEnds ?? []).map((id) => ({
                   op: "end" as const,
                   id,
                 })),
-              }),
+              ),
               requiredMaterials: declared ?? [],
               ...(allowApply[i] &&
                 result.verdicts.recorded && {
@@ -17165,7 +17179,13 @@ export class BotPlay {
           if (performed) performedActions.set(p.index, performed);
           if (short.length) shortages.set(p.index, short);
           if (apply)
-            applied.set(p.index, { success: true, ops: setting.ops ?? [] });
+            applied.set(p.index, {
+              success: true,
+              // 抽選しない申請では、判定を助ける状態を使わない。
+              ops: (setting.ops ?? []).filter(
+                (op) => !("when" in op && op.when),
+              ),
+            });
           else settings.set(p.index, setting);
         }
       }
@@ -19361,10 +19381,13 @@ export class BotPlay {
           : terms.kind === "action"
             ? `相手は「${terms.action}」という要求に応じます。`
             : ""));
+    const at = trade?.at ?? w.at,
+      changes = success ? (trade?.changes ?? empty()) : empty();
+    await this.#settleAids(context, at, changes, actor, setting, success);
     return {
       context,
-      at: trade?.at ?? w.at,
-      changes: success ? (trade?.changes ?? empty()) : empty(),
+      at,
+      changes,
       recipients: success && offerOnly ? [actor] : [],
       ...(success && trade?.items ? { items: trade.items } : {}),
       outcome: { setting, roll, success },
@@ -23474,7 +23497,11 @@ export class BotPlay {
     );
     const scope: OpScope = {
       states: stateEnds,
-      aids: [...usableRecords(materials, [actorId, ...affected]), ...stateEnds],
+      aids: [
+        ...usableRecords(materials, [actorId, ...affected]),
+        ...stateEnds,
+        ...(selection.getStore()?.evidence ?? []).map(({ id }) => id),
+      ],
       items: consumable,
       subjects: [
         ...affected,
@@ -23718,8 +23745,7 @@ export class BotPlay {
       yes("drop" + i) ? [{ id, name: label }] : [],
     );
     const setting: SavedDice = {
-      ...decision.settings.opposition!,
-      ...((checked.length || spent.length) && { ops: [...checked, ...spent] }),
+      ...withOps(decision.settings.opposition!, [...checked, ...spent]),
       ...(fatal.length && { fatal }),
       ...(reductions.length && {
         instantReduction: reductions.length === 1 ? reductions[0]! : reductions,
