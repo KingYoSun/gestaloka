@@ -611,7 +611,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       : undefined;
   const bonuses = bonusParts(questions, text, [{ actorId: actor }], true, work);
   if (workCheck) {
-    // 技術の加点では選んだ工程を明示し、使う技能の説明を作業側に重ねない。
+    // 技術と状態の加点では選んだ工程を明示し、使う技能の名前や説明を作業側に重ねない。
     const attempt = {
       ...workCheck.state,
       習得済みの技能: undefined,
@@ -622,7 +622,11 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
           : undefined,
     };
     for (const bonus of bonuses) {
-      if (bonus.questions.skill || bonus.questions.practice)
+      if (
+        bonus.questions.skill ||
+        bonus.questions.practice ||
+        bonus.state.evidence.kind === "state"
+      )
         bonus.state.attempt = attempt;
       if (bonus.questions.skill)
         bonus.questions.skill = q(
