@@ -55147,12 +55147,12 @@ test("根拠に選んだ状態は使い切る条件どおりに終わり、当�
     picks: { target: peer, effect: "push" },
   };
   for (const [request, scores, roll, ends] of [
-    [craft, { used: 1 }, 18, true],
-    [oppose, { used: 1 }, 18, true],
-    [oppose, { success: 1 }, 18, false],
-    [oppose, { success: 1 }, 3, true],
-    [craft, {}, 3, false],
-    [craft, { used: 1, supplyLimit: 0 }, 3, false],
+    [craft, { aid: 1, used: 1 }, 18, true],
+    [oppose, { aid: 1, used: 1 }, 18, true],
+    [oppose, { aid: 1, success: 1 }, 18, false],
+    [oppose, { aid: 1, success: 1 }, 3, true],
+    [craft, { used: 1 }, 3, false],
+    [craft, { aid: 1, used: 1, supplyLimit: 0 }, 3, false],
   ] as const) {
     const changes: Change = {
       nodes: [],
@@ -55175,7 +55175,7 @@ test("根拠に選んだ状態は使い切る条件どおりに終わり、当�
         Object.keys(questions).map((k) => [
           k,
           ({ ...craftScores, ...scores } as Record<string, number>)[
-            k.replace(/^(used|success)\d+$/, "$1")
+            k.replace(/^(aid|used|success)\d+$/, "$1")
           ] ?? 0,
         ]),
       ),
@@ -55203,8 +55203,8 @@ test("根拠に選んだ状態は使い切る条件どおりに終わり、当�
   }
 });
 
-test("技能だけで作った品は技能の説明を引き継いで飲食の照合に届き、製作の照合の成果には数えない", async () => {
-  const { f, actor, needId } = await needFixture({ turns: 100 });
+test("技能を使って作った品は材料や提案の有無によらず技能の説明を引き継いで飲食の照合に届き、製作の照合の成果には数えない", async () => {
+  const { f, actor, item, needId } = await needFixture({ turns: 100 });
   const user = f.people[0]!.id;
   const detail = "名のない雫を一人分の飲み水として器に満たす。";
   const skill = (
@@ -55218,39 +55218,55 @@ test("技能だけで作った品は技能の説明を引き継いで飲食の�
       },
     ])
   ).changes.edges.find((e) => e.role === "skill")!.target;
-  const decide = mockCraft();
+  const jar = await item("素焼きの壺", 2);
   vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
-  const made = await access.botCommand(
-    user,
-    f.world,
-    await chosen(f, 0, {
-      template: "craft",
-      requestId: randomUUID(),
-      picks: { product: "sample", method: "skill", skill, plan: "now" },
-      evidence: [],
-    }),
-  );
-  const { itemId } = (made as { items: { itemId: string }[] }).items[0]!;
-  const held = await f.store.context(f.graph).holding(itemId);
-  expect(held!.text).toContain(`技能「銀の雫」の説明: ${detail}`);
-  const review = decide.mock.calls.find(([, , , qs]) => qs.forbidden)![2];
-  expect(review).toMatchObject({
-    results: [{ description: expect.not.stringContaining(detail) }],
-  });
-  decide.mockClear().mockResolvedValue({ ...craftScores, ...mealScores });
-  await access.botCommand(
-    user,
-    f.world,
-    await chosen(f, 0, {
-      template: "consume",
-      requestId: randomUUID(),
-      picks: { item: itemId, need: needId, restore: "25" },
-      evidence: [],
-    }),
-  );
-  expect(decide.mock.calls.find(([, , , qs]) => qs.serving)![2]).toMatchObject({
-    item: { description: expect.stringContaining(detail) },
-  });
+  for (const picks of [
+    {
+      product: "compose",
+      title: "銀の壺",
+      property: "注ぎやすい壺。",
+      method: "process",
+      material: jar,
+      quantity: "1",
+    },
+    { product: "sample", method: "skill" },
+  ]) {
+    const decide = mockCraft();
+    const made = await access.botCommand(
+      user,
+      f.world,
+      await chosen(f, 0, {
+        template: "craft",
+        requestId: randomUUID(),
+        picks: { ...picks, skill, plan: "now" },
+        evidence: [],
+      }),
+    );
+    const { itemId } = (made as { items: { itemId: string }[] }).items[0]!;
+    const held = await f.store.context(f.graph).holding(itemId);
+    expect(held!.text).toContain(`技能「銀の雫」の説明: ${detail}`);
+    const review = decide.mock.calls.find(([, , , qs]) => qs.forbidden)![2];
+    expect(review).toMatchObject({
+      results: [{ description: expect.not.stringContaining(detail) }],
+    });
+    if (picks.product !== "sample") continue;
+    decide.mockClear().mockResolvedValue({ ...craftScores, ...mealScores });
+    await access.botCommand(
+      user,
+      f.world,
+      await chosen(f, 0, {
+        template: "consume",
+        requestId: randomUUID(),
+        picks: { item: itemId, need: needId, restore: "25" },
+        evidence: [],
+      }),
+    );
+    expect(
+      decide.mock.calls.find(([, , , qs]) => qs.serving)![2],
+    ).toMatchObject({
+      item: { description: expect.stringContaining(detail) },
+    });
+  }
 });
 
 test("製作の失敗後は任意の根拠を替えても再抽選せず、材料が変われば新しく判定する", async () => {
