@@ -17842,7 +17842,7 @@ test("登録した保管先と誰も登録していない場所には、その�
   expect(
     facts.find((fact) => fact.node.id === square)?.belongings?.items,
   ).toContainEqual(expect.objectContaining({ id: stake, basis: "検証" }));
-  expect(decide).toHaveBeenCalledTimes(4);
+  expect(decide).toHaveBeenCalledTimes(5);
   await move(stake, square, f.actors[0]!);
   await f.apply([{ type: "consume", id: stake }]);
   // 誰も登録していない場所を保管先にする申請は、新しく得る申請としてダイスで判定する。
@@ -55606,6 +55606,7 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
   glow.period.until = until;
   const buff = add(actor, actor, "体が軽くなっている。");
   Object.assign(buff, { turns: 3 }).period.until = until;
+  const hum = add(actor, actor, "鼻歌を歌っている。");
   await commit(changes);
   const before = await access.botPlay.dailySp(f.world, actor);
   const decide = mockCraft();
@@ -55635,7 +55636,7 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
   // 手番数でも続く状態は、任意放棄に肯定があっても抽選なしでは終えない。
   dice.mockReturnValue(18);
   for (const [scores, both, state] of [
-    [{ waive: 0.21, stateConflict: 0.79 }, false, posture.id],
+    [{ waive: 0.21, stateConflict: 0.79 }, false, hum.id],
     [{}, true, posture.id],
     [{}, false, buff.id],
   ] as const) {
