@@ -55103,12 +55103,12 @@ test("根拠に選んだ状態は使い切る条件どおりに終わり、当�
     picks: { target: peer, effect: "push" },
   };
   for (const [request, scores, roll, ends] of [
-    [craft, { used: 1 }, 18, true],
-    [oppose, { used: 1 }, 18, true],
-    [oppose, { success: 1 }, 18, false],
-    [oppose, { success: 1 }, 3, true],
-    [craft, {}, 3, false],
-    [craft, { used: 1, supplyLimit: 0 }, 3, false],
+    [craft, { aid: 1, used: 1 }, 18, true],
+    [oppose, { aid: 1, used: 1 }, 18, true],
+    [oppose, { aid: 1, success: 1 }, 18, false],
+    [oppose, { aid: 1, success: 1 }, 3, true],
+    [craft, { used: 1 }, 3, false],
+    [craft, { aid: 1, used: 1, supplyLimit: 0 }, 3, false],
   ] as const) {
     const changes: Change = {
       nodes: [],
@@ -55131,7 +55131,7 @@ test("根拠に選んだ状態は使い切る条件どおりに終わり、当�
         Object.keys(questions).map((k) => [
           k,
           ({ ...craftScores, ...scores } as Record<string, number>)[
-            k.replace(/^(used|success)\d+$/, "$1")
+            k.replace(/^(aid|used|success)\d+$/, "$1")
           ] ?? 0,
         ]),
       ),
