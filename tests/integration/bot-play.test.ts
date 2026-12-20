@@ -42138,6 +42138,52 @@ test("1421 担当NPCの段取りから届いたメモにも一度だけ対応の
     (await answeringTasks(f.world, f.npc)).map((t) => t.counterpart_id).sort(),
   ).toEqual([f.peer, other, other].sort());
   expect(await answeringTasks(f.world, other)).toHaveLength(2);
+  // 対応の判断で段取りを書けば、その後は判断を求めずに実行する。その間に届いたメモには、別に対応を決める（ADR-212）。
+  answered = 0;
+  const memo = (text: string) =>
+    f.send(0, {
+      command: "memo",
+      text,
+      participants: [f.npc],
+      dependencies: [],
+    });
+  f.calls.mockImplementation(async (id) => {
+    const first = !answered++;
+    return answer(id, {
+      operation: "tell",
+      args: { to: f.peer, text: first ? "集めておきます" : "分かりました" },
+      work: {
+        task: first
+          ? {
+              action: "progress",
+              note: "引き受けた",
+              state: "ready",
+              plan: [
+                {
+                  do: "tell",
+                  to: (await f.store.context(f.graph).node(f.peer))!.text,
+                  text: "集め終わりました",
+                },
+              ],
+            }
+          : { action: "progress", note: "返事をした", state: "completed" },
+      },
+    });
+  });
+  await memo("薬草を集めてください");
+  for (let i = 0; i < 4 && !answered; i++) await play.tickNpcs(f.world);
+  await memo("急ぎません");
+  for (let i = 0; i < 12; i++) await play.tickNpcs(f.world);
+  expect(answered).toBe(2);
+  expect(
+    (
+      await isolated.databases.postgres.query(
+        `SELECT state,plan->'next' AS next FROM npc_task
+         WHERE world_id=$1 AND actor_id=$2 AND plan#>>'{steps,0,text}'='集め終わりました'`,
+        [f.world, f.npc],
+      )
+    ).rows,
+  ).toEqual([{ state: "completed", next: 1 }]);
 });
 
 test("用件への追加情報は元の照会を改訂し、別の用件の裁定には混ぜない", async () => {
@@ -42558,7 +42604,10 @@ test("1241/1250 担当NPCは名前で指した人物を相手と報告先にし�
     )
   ).rows[0]!;
   vi.spyOn(console, "error").mockImplementation(() => {});
-  const child = (counterpartName?: string) =>
+  const child = (
+    counterpartName?: string,
+    proof: object = { kind: "report" },
+  ) =>
     f.calls.mockImplementationOnce(async (id, _role, messages) => {
       const { selected } = JSON.parse(String(messages[1]!.content)).tasks;
       expect(selected.id).toBe(parent);
@@ -42571,7 +42620,7 @@ test("1241/1250 担当NPCは名前で指した人物を相手と報告先にし�
             purpose: "人物2に鍋の値段を聞く",
             completion: "値段を聞く",
             parentId: parent,
-            proof: { kind: "report" },
+            proof,
             plan: [
               { do: "tell", to: "人物2", text: "鍋の値段を教えてください。" },
             ],
@@ -42583,6 +42632,8 @@ test("1241/1250 担当NPCは名前で指した人物を相手と報告先にし�
   // 報告先を名前で指さなければ作らない。「人物」は人物0と人物2のどちらとも決まらない。「物2」は人物2だけが含む。
   child();
   child("人物");
+  // 品を渡して終わる用件の段取りに「渡す」がなければ、選び直す（ADR-212）。
+  child("物2", { kind: "item", label: "鍋" });
   child("物2");
   // 同席者のいる手番で、段取りを添えて用件を作る（ADR-212）。
   for (let tick = 0; tick < 8; tick++) {
@@ -42595,6 +42646,10 @@ test("1241/1250 担当NPCは名前で指した人物を相手と報告先にし�
     if ((await f.status(0)).actorId !== f.npc)
       await f.send(0, { command: "end-turn" });
   }
+  expect(
+    (await db.query("SELECT proof FROM npc_task WHERE parent_id=$1", [parent]))
+      .rows,
+  ).toMatchObject([{ proof: { kind: "report" } }]);
   // 同席者が去ると、判断を求めずに、名前で結んだ人物へメモを送る。相手はこの場にいなくても届く。
   await f.send(0, { command: "finish" });
   await finishServerNpc(f);
@@ -49552,7 +49607,10 @@ test("担当NPCは以前から残る二つの欲求を一つの用件で扱い�
     JSON.stringify(needs),
   ]);
   const meal = await item("携帯食", 1, { satisfies: [needId] });
+  // 同じ呼称でも効かない品は、並び順によらず使わない。
+  const before = await item("温め薬", 3, { satisfies: [] });
   const warmer = await item("温め薬", 1, { satisfies: [second] });
+  const after = await item("温め薬", 3, { satisfies: [] });
   await endTurn();
   await endTurn();
   await f.send(0, { command: "finish" });
@@ -49617,6 +49675,11 @@ test("担当NPCは以前から残る二つの欲求を一つの用件で扱い�
       (i) => i.id,
     ),
   ).not.toEqual(expect.arrayContaining([warmer]));
+  expect(
+    (await readBelongings(f.store.context(f.graph), actor)).items
+      .filter((i) => i.id === before || i.id === after)
+      .map((i) => i.count),
+  ).toEqual([3, 3]);
   expect(await state()).toEqual([{ id: task!.id, state: "completed" }]);
   // 段取りのない元の仕事は、同席者のいる場面まで待つ。
   expect(

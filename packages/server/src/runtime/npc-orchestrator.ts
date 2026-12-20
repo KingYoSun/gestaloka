@@ -1041,7 +1041,7 @@ export class NpcOrchestrator {
 
   // 担当NPCに届いたメモに、応じるかを決める手番を開く（#1421）。送り手との実行可能な用件があれば、
   // 判断中の一手も新しいメモを読んで選び直すよう版を進める。同席者のいない場で判断を求めるのは対応を決める用件だけなので、
-  // 実行可能な対応の用件がなければ作る（ADR-212）。
+  // 実行可能で段取りのまだない対応の用件がなければ作る（ADR-212）。
   // 担当NPCどうしの送り合いが続かないよう、一つの用件から続けて届いたメモでは一度だけ作る。
   // 尋ねる側は、段取りの用件か、用件によらないメモ（プレイヤーなど）への対応の用件である。
   // 尋ねられた側の対応が送るメモでは、尋ねた本人に届いた返事にだけ作り、その返事への対応が送るメモでは作らない。
@@ -1070,7 +1070,7 @@ export class NpcOrchestrator {
     for (const { actor_id } of rows) {
       const ready = await db.query<{ answering: boolean }>(
         `UPDATE npc_task SET version=version+1
-         WHERE world_id=$1 AND actor_id=$2 AND counterpart_id=$3 AND state='ready' RETURNING answering`,
+         WHERE world_id=$1 AND actor_id=$2 AND counterpart_id=$3 AND state='ready' RETURNING answering AND plan IS NULL AS answering`,
         [world, actor_id, sender],
       );
       if (
