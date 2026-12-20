@@ -189,6 +189,14 @@ export const InstantProfile = z
       .describe(
         "敵対しなかった出目がこの値以下なら同席者を警戒する。どちらでもなければ友好的に振る舞う",
       ),
+    opposedAdjustment: z
+      .number()
+      .int()
+      .safe()
+      .optional()
+      .describe(
+        "この個体への対抗の成功上限に足す補正。負の値ほど手ごわい。省略は0",
+      ),
   })
   .strict();
 export type InstantProfile = z.infer<typeof InstantProfile>;

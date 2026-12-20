@@ -12494,6 +12494,8 @@ export interface paths {
                                                 hostileThrough?: number;
                                                 /** @description 敵対しなかった出目がこの値以下なら同席者を警戒する。どちらでもなければ友好的に振る舞う */
                                                 waryThrough?: number;
+                                                /** @description この個体への対抗の成功上限に足す補正。負の値ほど手ごわい。省略は0 */
+                                                opposedAdjustment?: number;
                                             };
                                             drawTable?: {
                                                 /** Format: uuid */
@@ -12779,6 +12781,8 @@ export interface paths {
                                                 hostileThrough?: number;
                                                 /** @description 敵対しなかった出目がこの値以下なら同席者を警戒する。どちらでもなければ友好的に振る舞う */
                                                 waryThrough?: number;
+                                                /** @description この個体への対抗の成功上限に足す補正。負の値ほど手ごわい。省略は0 */
+                                                opposedAdjustment?: number;
                                             };
                                             drawTable?: {
                                                 /** Format: uuid */
@@ -17026,6 +17030,8 @@ export interface paths {
                                         hostileThrough?: number;
                                         /** @description 敵対しなかった出目がこの値以下なら同席者を警戒する。どちらでもなければ友好的に振る舞う */
                                         waryThrough?: number;
+                                        /** @description この個体への対抗の成功上限に足す補正。負の値ほど手ごわい。省略は0 */
+                                        opposedAdjustment?: number;
                                     };
                                     drawTable?: {
                                         /** Format: uuid */
@@ -17311,6 +17317,8 @@ export interface paths {
                                         hostileThrough?: number;
                                         /** @description 敵対しなかった出目がこの値以下なら同席者を警戒する。どちらでもなければ友好的に振る舞う */
                                         waryThrough?: number;
+                                        /** @description この個体への対抗の成功上限に足す補正。負の値ほど手ごわい。省略は0 */
+                                        opposedAdjustment?: number;
                                     };
                                     drawTable?: {
                                         /** Format: uuid */
