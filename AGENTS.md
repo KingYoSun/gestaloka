@@ -114,3 +114,4 @@ NPCに特定の行動をさせること、応答の再現性、応答が世界�
 - 最小変更ではなく、最終的に全体のコード量が最小になる実装をしてください。
 - 新しい設計判断は説明文書の追記ではなく ADR かテストで固定してください。
 - 完了宣言の前に、触った層に対応する検証を必ず実行してください。
+- CLIの版と `gameplay-changes.json` はPRで直接変えず、[packages/player-cli/changes](packages/player-cli/changes/README.md) にPRごとのファイルを足してください。本番へ反映する前に `pnpm player:version` で1つの版にまとめます。
