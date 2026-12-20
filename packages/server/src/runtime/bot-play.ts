@@ -11487,6 +11487,7 @@ export class BotPlay {
           return {
             role: edge.role,
             ...(edge.kind === "status" ? { since: edge.period.from } : {}),
+            ...(edge.text === "location" ? { location: true } : {}),
             node,
             ...(actorId === action.actor && editableStatus(edge, node)
               ? { relationId: edge.id }
@@ -18236,6 +18237,7 @@ export class BotPlay {
       const states = [...chosen].map(({ node, about, relation }) => ({
         node: judgment && node ? { ...node, judgmentNodeId: node.id } : node,
         since: relation.period.from,
+        ...(relation.text === "location" ? { location: true } : {}),
         ...(relation.period.until === undefined
           ? {}
           : { until: relation.period.until }),
@@ -23539,9 +23541,14 @@ export class BotPlay {
     const opponents = opponentId
       ? [opponentId]
       : [...new Set([...affected, ...reasonRecipients])];
-    const environment = await this.#judgmentEnvironment(
-      this.store.context((await this.world(world)).id),
-      actor,
+    const context = this.store.context((await this.world(world)).id);
+    const environment = await this.#judgmentEnvironment(context, actor);
+    // 出現時の設定にある補正。複数の相手では最も小さい値を使う（ADR-224）。
+    const adjustment = Math.min(
+      opponents.length ? Infinity : 0,
+      ...(
+        await Promise.all(opponents.map((id) => instantProfile(context, id)))
+      ).map((profile) => profile?.opposedAdjustment ?? 0),
     );
     const scope: OpScope = {
       states: stateEnds,
@@ -23757,7 +23764,13 @@ export class BotPlay {
           "oppositionは行為への対抗、それ以降は各人が行為自体に気付くか。到着の目撃とは別に判断する。",
       },
       [
-        { key: "opposition", actorId, opponents, strikes: strikes.length },
+        {
+          key: "opposition",
+          actorId,
+          opponents,
+          strikes: strikes.length,
+          adjustment,
+        },
         ...observers.map((id) => ({
           key: id,
           actorId: id,
@@ -23818,7 +23831,7 @@ export class BotPlay {
         factors.push({ recipient, label: "技能や実演", impact: "hindered" });
       if (yes("s0OpposingSupport"))
         factors.push({ recipient, label: "道具や状況", impact: "hindered" });
-      if (yes("s0OpposingAdverse"))
+      if ([0, 1, 2].some((n) => yes("s0OpposingAdverse" + n)))
         factors.push({ recipient, label: "不利な状態", impact: "helped" });
     }
     if (spRequest) await this.#reserveOpposition(spRequest);

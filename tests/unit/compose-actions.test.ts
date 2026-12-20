@@ -107,7 +107,7 @@ test("出現個体への対抗を自分で書くときは、状態を残すか�
   const text = expect.stringContaining(property);
   for (const [effect, result] of [
     ["defeat", { states: [], fatal: true }],
-    ["state", { states: [expect.objectContaining({ text, minutes: 1 })] }],
+    ["state", { states: [expect.objectContaining({ text, minutes: 10 })] }],
   ] as const)
     expect(ask({ effect }).command).toMatchObject({
       action: {

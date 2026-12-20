@@ -605,7 +605,7 @@ flowchart TD
 | 新しい呼び出しの範囲 | 通常プレイの `#creation` は `world-creation-dice` を新たに生成せず、引用やダイス設定を生成モデルに書き直させる再試行も行わない。問い合わせの照合には [Jevの固定質問](../packages/server/src/llm/checks.ts)を使う。                                                                                            |
 
 - サーバーは[4種類の操作](adr/ADR-114-decide-once-and-four-operations.md)を、選別した資料と許可された対象のIDに照らして検証する。対抗では `effects` と材料・補助の申告から操作を組み立てる。死亡と一団の変化は世界の基準、対象と現在の数でも制約する。`performed` と `failed` は成功した行為と失敗した場面の提案で、失敗した出来事を本人の実演にはしない。
-- [Jevの判定](../packages/server/src/llm/checks.ts)では、判定する側の技能か実演で+2、道具や状況で+1、不利で−1、規模超過で−2。対抗する相手の技能・実演、道具や状況、不利は逆向きに反映する。本人の理由には補正を記し、相手側にはその人に帰属する根拠だけを有利・不利の向きに合わせて伝える。原因の非公開名や目撃者の数は理由に含めない。
+- [Jevの判定](../packages/server/src/llm/checks.ts)では、判定する側の技能か実演で+2、道具や状況で+1、不利で−1、規模超過で−2。対抗する相手の技能・実演で−2、道具や状況で−1。相手に付いた状態は新しい順に3件までを `checks[].opposingStates` で渡し、対抗を難しくすると認めた1件につき+2を足す。資料の中の所在の状態には `location` の目印を付け、この3件に数えない。対抗の相手が出現個体なら、出現時の設定の `opposedAdjustment` を照合なしで足し、理由に「相手の強さ」として示す。複数の相手では最も小さい値を使う（[ADR-224](adr/ADR-224-opposition-strength-and-inflicted-states.md)）。本人の理由には補正を記し、相手側にはその人に帰属する根拠だけを有利・不利の向きに合わせて伝える。原因の非公開名や目撃者の数は理由に含めない。
 - 申請者の現在地に環境の設定があれば、選別を通さず `environment` を1件添える（[ADR-172](adr/ADR-172-place-series-environment.md)）。対象は `#creation`、`#oppositionRoll`、`#stealthDice`、`#planDemand`。現在地に系統がなければ `part-of` を外側へたどり、最初に見つかった系統を使う。環境の文は系統・軸・時間枠から計算し、世界には書き込まない。[環境の計算](../packages/server/src/runtime/environment.ts)
 - [正本の復元](../packages/server/src/runtime/judgment-records.ts)では、候補の本文と経緯を読み戻し、プレビュー用の識別子を除く。[資料部分の計量](../packages/server/src/llm/dice-prompt.ts)と[Jevに送るリクエスト全体の計量](../packages/server/src/llm/decision-request.ts)は別に行う。製作・習得などでは、世界の基準や質問を含む実際のリクエストが収まるかを選別中にも確かめる。
 

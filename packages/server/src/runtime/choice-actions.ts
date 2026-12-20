@@ -838,7 +838,7 @@ export function choiceAction(
         })
       : person.instant
         ? menu("effect", "成功したときの結果", {
-            state: "提案した内容を、約1分続く状態として相手に残す",
+            state: "提案した内容を、約10分続く状態として相手に残す",
             defeat: "一体を倒す",
           })
         : { id: "state", label: "" };
@@ -871,7 +871,7 @@ export function choiceAction(
                 states: [
                   {
                     text: description,
-                    minutes: 1,
+                    minutes: 10,
                     release: "体勢を整え、進路を確保する。",
                   },
                 ],
