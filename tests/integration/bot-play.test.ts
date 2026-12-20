@@ -55441,7 +55441,10 @@ test("選択式の採取は、取り分けるだけならSP残量0でも0 SPで�
     const asked = decide.mock.calls.filter((c) => "supplyLimit" in c[3]);
     expect(asked.map((c) => "feasible" in c[3])).toEqual([true]);
   }
-  expect(dice).toHaveBeenCalledTimes(2);
+  // 手番の終わりに欲求の判定で振るダイスは数えない。
+  expect(dice.mock.calls.filter(([s]) => "thresholdBasis" in s)).toHaveLength(
+    2,
+  );
   expect(await f.store.context(f.graph).holding(bottle)).toBeUndefined();
   // 個数も選べる。一人で持ち帰れない個数は、抽選せずに断る。
   const many = await item("木の実", 1);
