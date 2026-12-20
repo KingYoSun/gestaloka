@@ -362,10 +362,13 @@ export async function applyItemUse(
   use: ItemUse,
   needs: readonly Need[],
   remaining?: Map<string, number>,
+  // 本人が選んだ効果案。認めた量がこれより少なければ、本人に伝える。
+  chosen?: ItemUse,
 ) {
   for (const need of needs) {
     const turns = restoreTurns(use, need);
     if (!turns) continue;
+    const hoped = chosen?.restore?.[need.id] ?? 0;
     for (const mark of [needMark(need.id), satisfiedMark(need.id)])
       for (const edge of await context.marked(person, "status", mark))
         if (!changes.endEdges.includes(edge.id)) changes.endEdges.push(edge.id);
@@ -378,9 +381,12 @@ export async function applyItemUse(
       person,
       at,
       satisfiedMark(need.id),
-      remaining
+      (remaining
         ? `「${need.label}」を満たした（+${after - before}、残り${after}/${need.turns}）。`
-        : `「${need.label}」を満たした。`,
+        : `「${need.label}」を満たした。`) +
+        (turns < hoped
+          ? `この品で戻せるのは＋${turns}までで、選んだ＋${hoped}には足りなかった。`
+          : ""),
       { hidden: true, turns: after },
     );
   }

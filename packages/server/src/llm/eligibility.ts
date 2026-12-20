@@ -66,21 +66,6 @@ function relevant(scope: Selection, key: string, chosen: Fact[]) {
         f.subjectId === item &&
         (f.kind === "itemState" || f.kind === "observation"),
     );
-  if (key === "materialConflict" || key === "productConflict") {
-    const used = new Set(
-      Object.entries(picks)
-        .filter(([k]) => /^(item|means|material\d*|lawMaterial)$/.test(k))
-        .map(([, id]) => id),
-    );
-    return chosen.filter(
-      (f) =>
-        (used.has(f.subjectId) &&
-          (f.kind === "itemState" || f.kind === "observation")) ||
-        (template === "craft" &&
-          f.subjectId === placeId &&
-          (f.kind === "placeState" || f.kind === "observation")),
-    );
-  }
   if (
     key === "feasible" &&
     (template === "craft" || template === "increase-count")
@@ -113,14 +98,7 @@ function relevant(scope: Selection, key: string, chosen: Fact[]) {
           ["placeState", "itemState", "observation"].includes(f.kind)),
     );
   }
-  if (
-    ![
-      "forbidden",
-      "appearanceConflict",
-      "stateConflict",
-      "exploreConflict",
-    ].includes(key)
-  )
+  if (!["forbidden", "appearanceConflict", "stateConflict"].includes(key))
     return [];
   const targets = new Set([scope.actor, placeId, ...Object.values(picks)]);
   return chosen.filter(
@@ -230,13 +208,11 @@ async function prove(
 }
 
 const against = (key: string) =>
-  key.endsWith("Conflict") ||
-  key === "forbidden" ||
-  key === "missing" ||
-  key === "extra";
+  key.endsWith("Conflict") || key === "forbidden" || key === "missing";
 
-// その場の供給は、使えない理由がはっきりしたときだけ断る。曖昧なら使える。
-const barred = (key: string) => ["absent", "limited", "short"].includes(key);
+// その場の供給と使用後に残る品は、申請と違う理由がはっきりしたときだけ断る。
+const barred = (key: string) =>
+  ["absent", "limited", "short", "extra"].includes(key);
 
 function satisfied(key: string, scores: Scores) {
   return barred(key)
@@ -419,10 +395,21 @@ function consumption(scope: Selection, state: Row) {
       "不足、上限超過、根拠がない",
     );
   }
-  // Jevが裏付けた最大量まで。端数処理で同じ数値になる選択肢も同じ判定にする。
+  // 端数処理で同じ数値になる選択肢も同じ判定にする。
   const enough = place
     ? []
     : portions.filter((p) => p.n >= n).map((p) => doseKeys[p.id]!);
+  // 断る理由。場所の供給と残る品は、違うとはっきりしたときだけここへ来る。
+  const reasons = {
+    absent:
+      "その場で使える供給が見当たりません。別の供給か場所を選んでください",
+    limited:
+      "選んだ供給は、対価・所有・利用制限のあるものか、使うと減る在庫です。別の供給か、個数のある品を選んでください",
+    short: `選んだ回復量（＋${n}）に足りる供給ではありません。少ない量を選んでください`,
+    extra: use.leaves
+      ? `使った後に「${use.leaves}」は残りません。残る品を選び直してください`
+      : "使った後に残る品が記録にあります。残る品を選んでください",
+  };
   const supply = target ? `「${target}」` : "choice が指す供給";
   const review: Review = {
     state: {
@@ -467,18 +454,18 @@ function consumption(scope: Selection, state: Row) {
           ),
           extra: use.leaves
             ? question(
-                `消費後に「${use.leaves}」を得ようとしている。この残品を得る根拠が欠けているか。元の品の量と回復効果はここでは問わない。`,
-                "残品の記載がない、残らない、又は違う品を残す",
-                "その残品が残ると確認できる",
+                `この品1個を使った後に「${use.leaves}」が残るという申請。この品の名前・性質・記録と食い違うか。元の品の量と回復効果はここでは問わない。`,
+                "食い違う。残らないと書かれている、入れ物や残りがあるとは考えられない品、又は無関係の品",
+                "食い違わない。入れ物に入った品の空き容器や、数や大きさのある品の残りなど、残っておかしくない",
               )
             : question(
-                "この申請では使用後に何も残さない。item に、使用後も残ると明記された品や容器があるか。",
-                "残るものが明記されているのに、それを消してしまう",
-                "残る品が明記されていない、又は残らない",
+                "この申請では、この品を使った後に何も残さない。item に、この品を食べたり飲んだりした後も手元に残ると書かれた品や容器があるか。この品を作ったときに材料から残った容器や、別に取っておく個数は含めない。",
+                "使った後に残ると書かれた品や容器があるのに、それを消してしまう",
+                "書かれていない。作ったときに残った物だけが書かれている場合もこちら",
               ),
         },
   };
-  return { review, enough };
+  return { review, enough, n, portions, label, reasons };
 }
 
 // 申請を成立させる証拠と、ダイスの成功範囲を広げる補足は別に判定する。
@@ -565,26 +552,32 @@ export function eligibility(
               f.kind === "itemState" ||
               (f.kind === "observation" && f.observerId === scope.actor)),
         );
-        const { enough } = consumptionTest;
+        const { enough, n, portions, label, reasons } = consumptionTest;
         const place = !!(state.item as Row).place;
-        const missing = [
-          ["absent", "その場で使える供給"],
-          ["limited", "対価・所有・利用制限や減る在庫に当たらないこと"],
-          ["short", "選んだ回復量に足りる供給"],
-          ["extra", "使用後に残る容器・追加効果の妥当性"],
-          ["strict", "本人の主張と独立した裏付け"],
-        ]
-          .filter(([k]) => k! in test.questions && !satisfied(k!, decision))
-          .map(([, label]) => label);
-        if (!place && !enough.some((key) => yes(decision[key])))
-          missing.push("選んだ回復量に足りる一回分の分量");
-        if (missing.length) {
-          const reason = missing.join("、");
-          if (
-            yes(decision.extra) ||
-            yes(decision.limited) ||
-            no(decision.strict) ||
-            !(await prove(
+        const refused = Object.entries(reasons)
+          .filter(([k]) => k in test.questions && !satisfied(k, decision))
+          .map(([, reason]) => reason);
+        if ("strict" in test.questions && !satisfied("strict", decision))
+          refused.push(
+            no(decision.strict)
+              ? "本人の主張のほかに裏付けがありません"
+              : "本人の主張と独立した裏付けを、記録から読み取れません",
+          );
+        // 明確に否定された量の手前まで。大きい量に足りるなら、小さい量にも足りる。
+        // 選んだ量に届かなければ、この量で成立させる（ADR-214）。
+        const scores = portions.map((p) => decision[doseKeys[p.id]!]);
+        const most = portions.findLast(
+          (p, i) =>
+            p.n <= n &&
+            (scores.slice(i).some(yes) || !scores.slice(0, i + 1).some(no)),
+        );
+        scope.restored = n;
+        if (refused.length || (!place && most?.n !== n)) {
+          const proven =
+            !yes(decision.extra) &&
+            !yes(decision.limited) &&
+            !no(decision.strict) &&
+            (await prove(
               scope,
               ask,
               test,
@@ -593,12 +586,13 @@ export function eligibility(
                 ? "ここにある供給物の用途・量・利用条件"
                 : "この品の一回分の分量・効力・使用後の残品",
               enough,
-            ))
-          )
-            insufficient(
-              reason +
-                "を確認できません。対象の記録と選択した分量・残品を確認してください",
-            );
+            ));
+          if (!proven) {
+            if (!place && !most)
+              refused.push(`この品では「${label}」を満たせません`);
+            if (refused.length) insufficient(refused.join("。"));
+            scope.restored = most!.n;
+          }
         }
         return { valid: 1, ...(qs.strict && { strict: 1 }) };
       }
