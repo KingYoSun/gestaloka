@@ -98,8 +98,7 @@ function relevant(scope: Selection, key: string, chosen: Fact[]) {
           ["placeState", "itemState", "observation"].includes(f.kind)),
     );
   }
-  if (!["forbidden", "appearanceConflict", "stateConflict"].includes(key))
-    return [];
+  if (key !== "forbidden" && key !== "appearanceConflict") return [];
   const targets = new Set([scope.actor, placeId, ...Object.values(picks)]);
   return chosen.filter(
     (f) =>
@@ -280,9 +279,9 @@ function learning(scope: Selection, state: Row): Review | undefined {
     },
     questions: {
       forbidden: question(
-        "rules の前提と技能基準に照らし、今回の練習又は習得後の技能の使用が禁止事項に抵触するか。制限・代価の迂回、他人の権利侵害、実績の捏造、技能を組み合わせた万能化を含めて調べる。",
-        "習得や使用自体の明示禁止、又は必須条件を満たしていないと確認できる場合。記録が足りないだけなら違反とは断定しない",
-        "禁止や条件違反はない。経験の少なさ、関連の薄さ、成功の難しさは別項目",
+        "rules の前提と技能基準に照らし、今回の練習又は習得後の技能の使用が禁止事項に当たると言い切れるか。制限・代価の迂回、他人の権利侵害、実績の捏造、技能を組み合わせた万能化は、rules がそれを禁じていて今回がそれに当たると分かるときだけ該当する。決めきれないときは、いいえ。",
+        "習得や使用自体の明示禁止、又は必須条件を満たしていないと確認できる",
+        "禁止や条件違反と言い切れない。記録が足りないだけの場合や、経験の少なさ、関連の薄さ、成功の難しさは別項目",
       ),
     },
   };
@@ -601,7 +600,7 @@ export function eligibility(
       }
       if (end && test && scope.ending) {
         const current = scope.ending;
-        // 自分の意思だけでやめられる状態は、成否を争わない。解除条件を証明して終えるときは抽選に進む。
+        // 自分の意思だけでやめられる状態は、成否を争わない。それ以外は抽選に進む。
         scope.waived =
           yes(decision.waive) &&
           !current.some(
@@ -613,7 +612,9 @@ export function eligibility(
               r.commandRestrictions?.length ||
               r.turns !== undefined,
           );
-        if (!scope.waived) {
+        // 自分の意思ではやめられないとはっきり分かるときだけ、解除条件の証明を求める。
+        const bound = no(decision.waive);
+        if (bound) {
           const proof = chosen.filter(
             (f) =>
               ((f.kind === "experience" && f.holderId === scope.actor) ||
@@ -644,11 +645,11 @@ export function eligibility(
             ))
           )
             insufficient(
-              "選んだ状態が任意に終了できるか、解除条件を満たしたか確認できません。状態が付いた後の本人の実演や観測を選んでください",
+              "選んだ状態は自分の意思だけではやめられず、解除条件を満たしたことも確認できません。状態が付いた後の本人の実演や観測を選んでください",
             );
         }
         // 終了希望と解除文を転記しただけでは工夫にならない。
-        answers.stateConflict = 0;
+        if (scope.waived || bound) answers.stateConflict = 0;
         answers.preparation = 0;
       }
       if (learn) {
