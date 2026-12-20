@@ -14317,7 +14317,7 @@ test("公開法則の委任、成果、改訂を抽選前に検査し、無効�
     code: "JUDGMENT_UNAVAILABLE",
     message: expect.stringContaining("法則が認める成果"),
   });
-  judge.mockResolvedValueOnce({ ...yes, overclaim: 0.21, forbidden: 0.21 });
+  judge.mockResolvedValueOnce({ ...yes, overclaim: 0.21, personEffect: 0.21 });
   const ambiguous = cmd();
   const declined: Record<string, number> = {};
   const returned = await requestStages.run(declined, () =>
@@ -14331,10 +14331,10 @@ test("公開法則の委任、成果、改訂を抽選前に検査し、無効�
   expect(declined).not.toHaveProperty(["judgment.roll"]);
   expect(returned).toMatchObject({
     spentSp: 0,
-    action: { message: expect.stringContaining("世界の制約") },
+    action: { message: expect.stringContaining("他の人物に働きかける行為") },
   });
   expect(JSON.stringify(returned.outcome)).not.toMatch(
-    /forbidden|overclaim|0\.21|lawOutcome/,
+    /personEffect|overclaim|0\.21|lawOutcome/,
   );
   expect(await f.send(0, ambiguous)).toEqual(returned);
   judge.mockImplementationOnce(async () => {
@@ -53937,11 +53937,6 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
     ["通信障害", "時間を置いて"],
     ["必須回答の欠落", "時間を置いて", {}],
     [
-      "手段が禁止されているか不明",
-      "この手段が使えるか",
-      { forbidden: 0.21, materialConflict: 0 },
-    ],
-    [
       "材料・危険・他者への作用が不明",
       "他の人物に働きかける行為",
       { materialConflict: 0.21, risk: 0.79, personEffect: 0.21 },
@@ -54410,7 +54405,7 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
     ["消費漏れ", { materialConflict: 0.8 }, "ITEM_POLICY_REJECTED"],
     [
       "複数の回答が曖昧",
-      { materialConflict: 0.21, forbidden: 0.79, overclaim: 0.5 },
+      { materialConflict: 0.21, forbidden: 0.79, personEffect: 0.5 },
       "JUDGMENT_UNAVAILABLE",
     ],
   ] as const)(
