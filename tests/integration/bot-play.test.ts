@@ -55909,7 +55909,7 @@ async function selfStateFixture() {
   return { f, actor, peer, user, ctx, commit, changes, add };
 }
 
-test("1件だけで照会を超える旧状態も分割し、末尾で未決か禁止なら抽選・SP消費前に止める", async () => {
+test("1件だけで照会を超える旧状態も分割し、末尾が明確な禁止なら抽選・SP消費前に止め、決めきれないだけなら抽選へ進める", async () => {
   const { f, actor, peer, user, changes, commit, add } =
     await selfStateFixture();
   add(actor, peer, "小さな鈴を身につけている。".repeat(700) + "末尾の条件。");
@@ -55922,10 +55922,12 @@ test("1件だけで照会を超える旧状態も分割し、末尾で未決か�
   await commit(changes);
   const decide = mockCraft();
   const before = await access.botPlay.dailySp(f.world, actor);
-  for (const code of ["JUDGMENT_UNAVAILABLE", "ACTION_RESTRICTED"]) {
+  const dice = vi.mocked(diceRuntime.rollDice);
+  for (const blocked of [1, 0.5]) {
     decide.mockClear();
+    dice.mockClear();
     const request = await chosen(f, 0, {
-      ...(code === "JUDGMENT_UNAVAILABLE"
+      ...(blocked < 1
         ? {
             template: "state",
             picks: { target: actor, effect: "rest", plan: "now" },
@@ -55943,21 +55945,22 @@ test("1件だけで照会を超える旧状態も分割し、末尾で未決か�
       return Object.fromEntries(
         Object.keys(questions).map((k) => [
           k,
-          Number(
-            last &&
-              k === (code === "ACTION_RESTRICTED" ? "blocked" : "unclear"),
-          ),
+          k === "blocked"
+            ? Number(last) * blocked
+            : (craftScores[k as keyof typeof craftScores] ?? 0),
         ]),
       );
     });
-    await expect(
-      access.botCommand(user, f.world, request),
-    ).rejects.toMatchObject({ code });
+    const sent = access.botCommand(user, f.world, request);
+    if (blocked < 1) await expect(sent).resolves.toBeDefined();
+    else
+      await expect(sent).rejects.toMatchObject({ code: "ACTION_RESTRICTED" });
     expect(
-      decide.mock.calls.filter(([, , , questions]) => questions.unclear).length,
+      decide.mock.calls.filter(([, , , questions]) => questions.blocked).length,
     ).toBeGreaterThan(1);
-    expect(diceRuntime.rollDice).not.toHaveBeenCalled();
-    expect(await access.botPlay.dailySp(f.world, actor)).toEqual(before);
+    expect(dice.mock.calls.length > 0).toBe(blocked < 1);
+    if (blocked === 1)
+      expect(await access.botPlay.dailySp(f.world, actor)).toEqual(before);
   }
 });
 
