@@ -10079,6 +10079,7 @@ export interface paths {
                             /** Format: uuid */
                             nextEvidence?: string;
                             ready: boolean;
+                            notes?: string[];
                             summary?: string;
                             revision?: string;
                             usedBytes: number;

@@ -55472,6 +55472,48 @@ test("選択式の技能発展は、名前か使用条件が通らなければ�
   expect(await now()).toEqual(after);
 });
 
+test("見積もりは照合の時点を添え、手番・SP・技能枠で止まると分かるときはその理由も返す", async () => {
+  const f = await fixture(2);
+  mockCraft();
+  const notes = async (person: number) =>
+    (
+      await access.botChoices(f.people[person]!.id, f.world, {
+        requestId: randomUUID(),
+        template: "learn",
+        picks: {
+          subject: f.place,
+          plan: "now",
+          design: "compose",
+          title: "石畳の継ぎ目を読む",
+          property: "石畳の継ぎ目から人通りの多い道筋を見分ける。",
+        },
+        evidence: [],
+      })
+    ).notes;
+  const review = expect.stringContaining("照合は送信後");
+  expect(await notes(0)).toEqual([review]);
+  await f.send(1, { command: "contact", targetId: f.actors[0]! });
+  expect(await notes(1)).toEqual([
+    review,
+    expect.stringContaining("本人の通常手番ではありません"),
+  ]);
+  await f.store.configureInventory(f.graph, false, { skillSlots: 1 });
+  await f.apply([
+    { type: "learn", person: f.actors[0], text: "実習", basis: "習得済み" },
+  ]);
+  const { resetsAt } = await access.botPlay.dailySp(f.world, f.actors[0]!);
+  await isolated.databases.postgres.query(
+    `INSERT INTO bot_request(id,actor_id,world_id,hash,sp_user,sp_reset)
+      SELECT gen_random_uuid(),$1,$2,'preview-notes-sp',$3,$4 FROM generate_series(1,100)`,
+    [f.actors[0], f.world, f.people[0]!.id, resetsAt],
+  );
+  expect(await notes(0)).toEqual([
+    review,
+    expect.stringContaining("利用可能残量は0"),
+    expect.stringContaining("技能の空き枠が足りません"),
+  ]);
+});
+
 test("技能習得で補足を選んでも題材と必須照合は変わらず、選択枠を超えると照会の準備前に止まる", async () => {
   const { f, actor, item } = await needFixture();
   const topic = await item("平たい砥石", 1);

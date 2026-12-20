@@ -30906,6 +30906,12 @@
                     "ready": {
                       "type": "boolean"
                     },
+                    "notes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
                     "summary": {
                       "type": "string"
                     },

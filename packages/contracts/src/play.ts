@@ -1995,7 +1995,10 @@ export const SelectionPreview = PlayQuote.partial().extend({
   ),
   evidence: z.array(EvidenceOption),
   nextEvidence: id.optional(),
+  // 必須の項目を選び終え、容量に収まっている。記録との照合は送信後に行う。
   ready: z.boolean(),
+  // 送信すると起きること。照合の時点と、規則で止まると分かっている理由。
+  notes: z.array(z.string()).optional(),
   summary: z.string().optional(),
   revision: text.optional(),
   usedBytes: z.number(),

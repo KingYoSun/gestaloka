@@ -1399,15 +1399,15 @@ function rejectRegularTurn(
   data: Session["data"] | undefined,
   actor: string,
 ): never {
+  return reject("TURN_REQUIRED", regularTurnMessage(data, actor));
+}
+function regularTurnMessage(data: Session["data"] | undefined, actor: string) {
   const r = data?.receiving;
-  return reject(
-    "TURN_REQUIRED",
-    !r
-      ? "本人の通常手番ではありません"
-      : receiptOwner(r, actor) === actor
-        ? `本人宛ての受領申請が未決です（申請ID ${r.id}、期限 ${r.deadline}）。receive で承認か却下を決めてから申請してください`
-        : `受領申請（申請ID ${r.id}）の判断を待っています`,
-  );
+  return !r
+    ? "本人の通常手番ではありません"
+    : receiptOwner(r, actor) === actor
+      ? `本人宛ての受領申請が未決です（申請ID ${r.id}、期限 ${r.deadline}）。receive で承認か却下を決めてから申請してください`
+      : `受領申請（申請ID ${r.id}）の判断を待っています`;
 }
 function turnState(session: Session) {
   const actor = turnOwner(session.data);
@@ -26027,6 +26027,15 @@ export class BotPlay {
         extension,
         preview.expectedSp,
       ]);
+      preview.notes = await this.#submitNotes(
+        world,
+        this.store.context(w.id),
+        actor,
+        session,
+        input,
+        command,
+        preview.expectedSp,
+      );
     } else
       preview.summary =
         "選択した内容が容量を超えています。補足や追加した指定を減らしてください。";
@@ -26043,6 +26052,45 @@ export class BotPlay {
       stock,
       stagesMaterials,
     };
+  }
+
+  // 見積もりは照合を行わない。照合の時点と、送信すると規則で止まる理由を添える。
+  async #submitNotes(
+    world: string,
+    context: WorldContext,
+    actor: string,
+    session: Session | undefined,
+    input: PlaySelection,
+    command: { command: string; contributionId?: string | undefined },
+    sp = 0,
+  ) {
+    const notes = [
+      "見積もりは選択と容量だけを確かめています。記録との照合は送信後に行い、合わなければ抽選の前に差し戻します。差し戻しではSPを消費しません。",
+    ];
+    if (
+      command.command !== "receive" &&
+      !isBlueprint(command) &&
+      !isStorageAction(command) &&
+      !command.command.startsWith("companion-") &&
+      (!session || session.data.turn !== actor || session.data.receiving)
+    )
+      notes.push(
+        `${regularTurnMessage(session?.data, actor)}。送信は本人の通常手番に行ってください。`,
+      );
+    if (sp) {
+      const prohibition = await this.#spUseProhibition(context, actor);
+      const { remaining, resetsAt } = await this.dailySp(world, actor);
+      if (prohibition) notes.push(prohibition.message);
+      else if (remaining < sp)
+        notes.push(
+          `新しい抽選に必要な日次SPは${sp}、利用可能残量は${remaining}です。次の回復は${resetsAt}です。`,
+        );
+    }
+    if (input.template === "learn" && !input.picks.consumeSkill) {
+      const full = await context.skillCapacityError(actor);
+      if (full) notes.push(full.message);
+    }
+    return notes;
   }
 
   async preview(
