@@ -659,6 +659,20 @@ test("材料ごとの個数と残品を在庫から分け、取り分け限定�
       ],
     },
   });
+  // 端材からは、さらに端材を残せない。空き容器は選べる。
+  for (const [label, leaves, rest] of [
+    ["木の板", "part", "木の板の端材"],
+    ["木の板の端材", "part", null],
+    ["木の板の端材", "container", "「木の板の端材」の空き容器"],
+  ] as const) {
+    const wood = { ...option(label), count: 1 };
+    const picks = { method: "process", material: wood.id, leaves };
+    expect(
+      selected("craft", { ...picks, product: "part" }, { items: [wood] }),
+    ).toMatchObject({
+      action: { plans: [{ materials: [{ id: wood.id, leaves: rest }] }] },
+    });
+  }
   // 採取と材料なしの技能は意図を付けず、取り分けるだけかどうかを判定に任せる。
   for (const picks of [
     { method: "gather", product: product.id, plan: "now" },
