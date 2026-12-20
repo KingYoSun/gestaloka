@@ -97,10 +97,14 @@ structure Check where
   actor : String
   opposed : Bool
   strikes : Nat
+  -- 出現時の設定にある、対抗を受けるときの補正。
+  adjustment : Int := 0
   deriving FromJson
 
 private def check (p : Pool) (policy : Policy) (a : Json) (prepared : Option String) (i : Nat) (c : Check) : Setting :=
   let pos := fun name => yes a s!"s{i}{name}"
+  -- 相手に付いた不利な状態は、照合した1件ごとに数える。
+  let adverse := ([0, 1, 2].filter fun n => pos s!"OpposingAdverse{n}").length
   setting p policy c.actor (pos "Skill") (pos "Practice") (
     add (prepared == some c.actor) "preparation" 1 ++
     add (pos "Support") "support" 1 ++
@@ -108,7 +112,8 @@ private def check (p : Pool) (policy : Policy) (a : Json) (prepared : Option Str
     add (pos "Scale") "scale" (-2) ++
     add (c.opposed && pos "OpposingSkill") "opposingSkill" (-2) ++
     add (c.opposed && pos "OpposingSupport") "opposingSupport" (-1) ++
-    add (c.opposed && pos "OpposingAdverse") "opposingAdverse" 1 ++
+    add (c.opposed && adverse > 0) "opposingAdverse" (2 * adverse : Nat) ++
+    add (c.opposed && c.adjustment != 0) "opposingStrength" c.adjustment ++
     add (c.strikes > 1) "series" ((c.strikes - 1 : Nat) * (if pos "Series" then -2 else -3 : Int)))
 
 structure Material where

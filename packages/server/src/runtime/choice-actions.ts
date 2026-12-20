@@ -865,7 +865,7 @@ export function choiceAction(
                 states: [
                   {
                     text: description,
-                    minutes: 1,
+                    minutes: 10,
                     release: "体勢を整え、進路を確保する。",
                   },
                 ],
