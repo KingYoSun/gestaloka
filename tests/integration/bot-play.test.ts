@@ -36954,15 +36954,31 @@ test("同行判断に同じ手番ですでに相手が聞いた発言を渡す",
   await heard(f, 0, "会う前のひとり言", [0]);
   await f.send(1, { command: "contact", targetId: owner });
   await heard(f, 0, "橋で荷札を渡します", [0, 1]);
-  const decide = mockCraft({ valid: 0.8 }).mockResolvedValueOnce({
-    valid: 0.79,
-  });
-  const invite = () =>
+  const decide = mockCraft({ valid: 0.8 })
+    .mockResolvedValueOnce({ valid: 0.79 })
+    .mockRejectedValueOnce(new Error("offline"));
+  const invite = (requestId = randomUUID()) =>
     f.send(0, {
+      requestId,
       command: "companion-request",
       targetId: npc,
       text: "一緒に来て",
     });
+  // 確かめきれない申請は却下として結果を残し、同じ要求を送り直しても判定し直さない。
+  const unclear = randomUUID();
+  for (let i = 0; i < 2; i++)
+    expect(await invite(unclear)).toMatchObject({
+      spentSp: 0,
+      dailySp: { remaining: 100 },
+      outcome: {
+        accepted: false,
+        reason: expect.stringContaining("相手に話しかけ"),
+      },
+    });
+  expect(decide).toHaveBeenCalledTimes(1);
+  await f.send(0, { command: "end-turn" });
+  await f.send(1, { command: "end-turn" });
+  // 回答を得られないときは、結果を決めずに止める。
   await expect(invite()).rejects.toMatchObject({
     code: "JUDGMENT_UNAVAILABLE",
   });
