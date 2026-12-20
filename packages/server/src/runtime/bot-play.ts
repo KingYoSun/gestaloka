@@ -20645,16 +20645,23 @@ export class BotPlay {
               "消費する技能は習得する本人が指定してください",
             );
           await affect(op.person);
-          // 習得で付ける呼び名は、判定の前に改名と同じ審査で確かめる。
+          // 習得で付ける呼び名は、判定の前に確かめる。説明も本人の案なので、明らかに合わない名前だけを断る。
           if (op.name) {
-            const named = await this.#review(input.requestId, renameReview, {
-              original: { kind: "script", text: op.text },
-              name: op.name,
-            });
+            const named = await this.#review(
+              input.requestId,
+              { ...renameReview, threshold: 0.2 },
+              { original: { kind: "script", text: op.text }, name: op.name },
+            );
             if (!named.success)
               reject(
                 "SKILL_NAME_REJECTED",
-                `技能の名前「${op.name}」は付けられません。${named.reason}`,
+                `技能の名前「${op.name}」は付けられません。` +
+                  explain(
+                    true,
+                    "技能の名前と説明の対応",
+                    "説明にない能力・規模・実績や、別の存在を示さない名前にしてください。",
+                    ["title"],
+                  ),
               );
           }
           needsCreation = true;

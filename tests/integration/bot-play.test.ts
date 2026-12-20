@@ -13517,11 +13517,13 @@ test("名前欄が空の技能への初回命名と改名の差し戻しはSPを
   expect(PlayerPlayCommand.safeParse(legacy).success).toBe(false);
 });
 
-test("習得で付けた名前は改名審査を通し、技能の判定には渡さず、成功後に名前欄へ入れる", async () => {
+test("習得で付けた名前は明らかに合わないときだけ断り、技能の判定には渡さず、成功後に名前欄へ入れる", async () => {
   const f = await fixture();
   const actor = f.actors[0]!;
   const text = "周囲数歩を照らす";
-  const decide = mockCraft({ valid: 1 }).mockResolvedValueOnce({ valid: 0 });
+  const decide = mockCraft({ valid: 0.21 }).mockResolvedValueOnce({
+    valid: 0.2,
+  });
   const learn = (name: string) =>
     f.send(0, {
       command: "apply",
@@ -27351,7 +27353,7 @@ describe("中断した技能発展のSP精算", () => {
             )
           ).statusCode,
         ).toBe(302);
-        t.decide.mockResolvedValue({ ...craftScores, scale: 1, missing: 0 });
+        t.decide.mockResolvedValue({ ...craftScores, scale: 1 });
         cli.dropNextResponse("choose");
         const lost = await run(
           "play",
@@ -55206,6 +55208,79 @@ test("選択式で系列品を増やすとき、払い手と対価を確かめ�
   await access.botCommand(user, f.world, command);
   expect(await counts()).toEqual([103, 1]);
   expect(diceRuntime.rollDice).toHaveBeenCalledTimes(1);
+});
+
+test("選択式の技能発展は、名前か使用条件が通らなければ直す欄を返し、成立したときだけ元技能を一度入れ替える", async () => {
+  const { f, actor, item } = await needFixture();
+  const user = f.people[0]!.id;
+  const tool = await item("麻縄", 1);
+  const seed = await f.apply([
+    { type: "learn", person: actor, text: "縄を固く結ぶ", basis: "港で習った" },
+  ]);
+  const old = seed.changes.edges.find((e) => e.role === "skill")!.target;
+  const now = async () => ({
+    skills: (await readBelongings(f.store.context(f.graph), actor)).skills.map(
+      (s) => s.name ?? s.id,
+    ),
+    tool: (await f.store.context(f.graph).holding(tool))?.source,
+    sp: (await access.botPlay.dailySp(f.world, actor)).remaining,
+  });
+  const before = await now();
+  expect(before).toMatchObject({ skills: [old], tool: actor });
+  let valid = 0.2,
+    forbidden = 0.8;
+  // 題材の道具と失う元技能はサーバーが確かめるので、この2つの答えでは止まらない。
+  const decide = mockCraft().mockImplementation(async (_, __, ___, qs) =>
+    qs.valid
+      ? { valid }
+      : qs.skillConflict
+        ? { ...craftScores, skillConflict: 0.5, materialConflict: 0.5 }
+        : { ...craftScores, forbidden },
+  );
+  const develop = () =>
+    chosen(f, 0, {
+      requestId: randomUUID(),
+      template: "learn",
+      picks: {
+        design: "compose",
+        title: "ほどける結び",
+        property: "縄を固く結び、片手で引いてほどける",
+        subject: tool,
+        consumeSkill: old,
+        plan: "now",
+      },
+      evidence: [],
+    });
+  await expect(
+    access.botCommand(user, f.world, await develop()),
+  ).rejects.toMatchObject({
+    code: "SKILL_NAME_REJECTED",
+    message: expect.stringMatching(/「ほどける結び」.*（title）/),
+  });
+  expect(decide).toHaveBeenCalledTimes(1);
+  valid = 0.21;
+  const refused = await access.botCommand(user, f.world, await develop());
+  expect(refused).toMatchObject({
+    spentSp: 0,
+    outcome: {
+      success: false,
+      message: expect.stringMatching(
+        /（subject）.*（consumeSkill）.*手段か対象を選び直してください/,
+      ),
+    },
+  });
+  expect(await now()).toEqual(before);
+  // 禁止に当たるか決めきれない案は抽選に進む。
+  forbidden = 0.79;
+  const cmd = await develop();
+  const result = await access.botCommand(user, f.world, cmd);
+  expect(result).toMatchObject({ spentSp: 1, outcome: { success: true } });
+  const after = { ...before, skills: ["ほどける結び"], sp: before.sp - 1 };
+  expect(await now()).toEqual(after);
+  await expect(access.botCommand(user, f.world, cmd)).resolves.toMatchObject({
+    commitId: cmd.requestId,
+  });
+  expect(await now()).toEqual(after);
 });
 
 test("技能習得で補足を選んでも題材と必須照合は変わらず、選択枠を超えると照会の準備前に止まる", async () => {
