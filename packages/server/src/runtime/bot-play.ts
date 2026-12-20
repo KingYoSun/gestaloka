@@ -15956,7 +15956,6 @@ export class BotPlay {
                   storagePlace,
                   ranks: judgment?.ranks,
                   scoped: judgment?.scoped,
-                  supplementOnly: explore && !selection.getStore(),
                   pointed,
                   fits: (rows, i, requiredOnly) => {
                     if (!decision || !direct[fresh[i]!.index]) return true;
@@ -16498,12 +16497,14 @@ export class BotPlay {
           const same = neighbors.filter(
             (_, n) => decision?.verdicts["same" + n],
           );
+          // 同じ場所が一つに決まれば、ほかの条件が未決でもその場所を案内する。
           if (
             !decision ||
             same.length > 1 ||
-            Object.keys(questions).some((key) => {
-              return key !== "certain" && decision.verdicts[key] == null;
-            })
+            (!same.length &&
+              Object.keys(questions).some(
+                (key) => key !== "certain" && decision.verdicts[key] == null,
+              ))
           ) {
             refusals.set(proposal.index, {
               success: false,
