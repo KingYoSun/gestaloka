@@ -55618,7 +55618,7 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
       evidence: [],
     });
   const ok = { ...craftScores, waive: 1, blocked: 0 };
-  decide.mockResolvedValue({ ...ok, waive: 0.5 });
+  decide.mockResolvedValue({ ...ok, waive: 0.2 });
   await expect(
     access.botCommand(user, f.world, await request()),
   ).rejects.toMatchObject({
@@ -55629,30 +55629,49 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
   await expect(
     access.botCommand(user, f.world, await request()),
   ).rejects.toMatchObject({ code: "ACTION_RESTRICTED" });
-  // 任意放棄に肯定があっても、他者の拘束を混ぜて一括解除できない。
-  decide.mockResolvedValue(ok);
-  await expect(
-    access.botCommand(user, f.world, await request(true)),
-  ).rejects.toMatchObject({
-    code: "JUDGMENT_UNAVAILABLE",
-    message: expect.stringContaining("本人の実演や観測"),
-  });
-  expect(
-    decide.mock.calls.findLast(([, , , qs]) => qs.waive)?.[2],
-  ).toMatchObject({
-    records: [
-      { id: posture.id, creator: "self" },
-      { id: restraint.id, creator: "other", release: restraint.release },
-    ],
-  });
-  for (const edge of [posture, restraint])
-    expect((await ctx().edge(edge.id))!.period.until).toBeUndefined();
-  // 期限のほかに手番数でも続く状態は、本人が付けたものでも任意の終了にしない。
-  await expect(
-    access.botCommand(user, f.world, await request(false, buff.id)),
-  ).rejects.toMatchObject({ code: "JUDGMENT_UNAVAILABLE" });
   expect(dice).not.toHaveBeenCalled();
   expect(await access.botPlay.dailySp(f.world, actor)).toEqual(before);
+  // はっきり否定されない終了は抽選に進む。他者の拘束を混ぜた終了と、期限のほかに
+  // 手番数でも続く状態は、任意放棄に肯定があっても抽選なしでは終えない。
+  dice.mockReturnValue(18);
+  for (const [scores, both, state] of [
+    [{ waive: 0.21, stateConflict: 0.79 }, false, posture.id],
+    [{}, true, posture.id],
+    [{}, false, buff.id],
+  ] as const) {
+    decide.mockResolvedValue({ ...ok, ...scores });
+    expect(
+      await access.botCommand(user, f.world, await request(both, state)),
+    ).toMatchObject({ spentSp: 1, outcome: { success: false, roll: 18 } });
+  }
+  // 矛盾がはっきりしていれば、任意にやめられるか曖昧でも抽選の前に断る。
+  decide.mockResolvedValue({ ...ok, waive: 0.5, stateConflict: 0.8 });
+  expect(
+    await access.botCommand(user, f.world, await request(false, glow.id)),
+  ).toMatchObject({
+    spentSp: 0,
+    outcome: { success: false, reason: "STATE_DESCRIPTION_REQUIRED" },
+  });
+  expect(dice).toHaveBeenCalledTimes(3);
+  decide.mockResolvedValue(ok);
+  expect(
+    decide.mock.calls.map(([, , state, qs]) => qs.waive && state),
+  ).toContainEqual(
+    expect.objectContaining({
+      records: [
+        expect.objectContaining({ id: posture.id, creator: "self" }),
+        expect.objectContaining({
+          id: restraint.id,
+          creator: "other",
+          release: restraint.release,
+        }),
+      ],
+    }),
+  );
+  for (const edge of [posture, restraint])
+    expect((await ctx().edge(edge.id))!.period.until).toBeUndefined();
+  const spent = await access.botPlay.dailySp(f.world, actor);
+  dice.mockClear();
   decide.mockClear();
   const cmd = await request();
   expect(decide).not.toHaveBeenCalled();
@@ -55666,7 +55685,7 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
   expect(decide.mock.calls.filter(([, , , qs]) => qs.waive)).toHaveLength(1);
   expect(decide.mock.calls.filter(([, , , qs]) => qs.blocked)).toHaveLength(1);
   expect(dice).not.toHaveBeenCalled();
-  expect(await access.botPlay.dailySp(f.world, actor)).toEqual(before);
+  expect(await access.botPlay.dailySp(f.world, actor)).toEqual(spent);
   expect((await ctx().edge(posture.id))!.period.until).toBeDefined();
   expect((await ctx().edge(restraint.id))!.period.until).toBeUndefined();
   // 期限だけがある状態は、期限を待たずにやめられる。

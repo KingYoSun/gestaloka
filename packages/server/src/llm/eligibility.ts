@@ -597,7 +597,7 @@ export function eligibility(
       }
       if (end && test && scope.ending) {
         const current = scope.ending;
-        // 自分の意思だけでやめられる状態は、成否を争わない。解除条件を証明して終えるときは抽選に進む。
+        // 自分の意思だけでやめられる状態は、成否を争わない。それ以外は抽選に進む。
         scope.waived =
           yes(decision.waive) &&
           !current.some(
@@ -609,7 +609,9 @@ export function eligibility(
               r.commandRestrictions?.length ||
               r.turns !== undefined,
           );
-        if (!scope.waived) {
+        // 自分の意思ではやめられないとはっきり分かるときだけ、解除条件の証明を求める。
+        const bound = no(decision.waive);
+        if (bound) {
           const proof = chosen.filter(
             (f) =>
               ((f.kind === "experience" && f.holderId === scope.actor) ||
@@ -640,11 +642,11 @@ export function eligibility(
             ))
           )
             insufficient(
-              "選んだ状態が任意に終了できるか、解除条件を満たしたか確認できません。状態が付いた後の本人の実演や観測を選んでください",
+              "選んだ状態は自分の意思だけではやめられず、解除条件を満たしたことも確認できません。状態が付いた後の本人の実演や観測を選んでください",
             );
         }
         // 終了希望と解除文を転記しただけでは工夫にならない。
-        answers.stateConflict = 0;
+        if (scope.waived || bound) answers.stateConflict = 0;
         answers.preparation = 0;
       }
       if (learn) {
