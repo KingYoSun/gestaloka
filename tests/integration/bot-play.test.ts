@@ -54076,7 +54076,7 @@ test("選択式の見積りで本人に見える根拠を選び、判定と再�
   );
 });
 
-test("選択式の初回飲食は、断る理由を区別して消費せず、量の裏付けが足りなければ認めた量で成立して本人に伝える", async () => {
+test("選択式の初回飲食は、断る理由を区別して消費せず、量が明確に否定されれば下げた量で成立して本人に伝える", async () => {
   const { f, actor, needId, item, self } = await needFixture({ turns: 100 });
   const user = f.people[0]!.id;
   const food = await item("小さなパン", 2);
@@ -54102,7 +54102,7 @@ test("選択式の初回飲食は、断る理由を区別して消費せず、�
     ["extra", 1, "残る品"],
     ["absent", 1, "その場で使える供給"],
     ["limited", 0.8, "利用制限"],
-    ["short", 1, "選んだ回復量に足りる供給"],
+    ["short", 1, "に足りる供給ではありません"],
   ] as const) {
     decide.mockResolvedValueOnce({ ...pass, [field]: score });
     await expect(
