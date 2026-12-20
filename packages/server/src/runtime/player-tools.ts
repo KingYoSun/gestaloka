@@ -72,6 +72,7 @@ export class PlayerTools {
       user_id uuid NOT NULL,world_id uuid NOT NULL,day date NOT NULL,turns bigint NOT NULL DEFAULT 0,sent bigint NOT NULL DEFAULT 0,
       PRIMARY KEY(user_id,world_id,day));
       CREATE INDEX IF NOT EXISTS player_report_usage_world_day ON player_report_usage(world_id,day);
+      CREATE INDEX IF NOT EXISTS player_report_usage_day ON player_report_usage(day) WHERE turns>0;
       CREATE TABLE IF NOT EXISTS player_report (
       id uuid PRIMARY KEY,world_id uuid NOT NULL,user_id uuid NOT NULL,actor_id uuid,text text NOT NULL,
       created_at timestamptz NOT NULL);

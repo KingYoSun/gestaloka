@@ -53602,8 +53602,53 @@
                                   "summary",
                                   "calls",
                                   "timeline",
-                                  "groups"
+                                  "groups",
+                                  "economics"
                                 ]
+                              },
+                              "assumptions": {
+                                "type": "object",
+                                "properties": {
+                                  "yenPerUsd": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "exclusiveMinimum": true
+                                  },
+                                  "monthlyPriceYen": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "exclusiveMinimum": true,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "paidShare": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 1
+                                  },
+                                  "feeRate": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 1,
+                                    "exclusiveMaximum": true
+                                  },
+                                  "openaiCreditUsd": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  },
+                                  "lunaReplacementRatio": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  }
+                                },
+                                "required": [
+                                  "yenPerUsd",
+                                  "monthlyPriceYen",
+                                  "paidShare",
+                                  "feeRate",
+                                  "openaiCreditUsd",
+                                  "lunaReplacementRatio"
+                                ],
+                                "additionalProperties": false
                               },
                               "interval": {
                                 "default": "day",

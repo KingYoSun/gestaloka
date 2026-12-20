@@ -66,5 +66,6 @@ export { RuntimeControl, RuntimeStopped } from "./runtime/control.js";
 export { RuntimeExecutions } from "./runtime/executions.js";
 
 export { RuntimeMonitor } from "./runtime/monitor.js";
+export { summarizeCostHour } from "./llm/costs.js";
 export { InspectionWorker } from "./inspection/worker.js";
 export { indexJudgmentMaterials } from "./runtime/judgment-records.js";

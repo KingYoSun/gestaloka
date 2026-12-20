@@ -1014,6 +1014,16 @@ export const ModelConfiguration = z
       .optional(),
   })
   .strict();
+const economicsAssumptions = z
+  .object({
+    yenPerUsd: z.number().positive(),
+    monthlyPriceYen: z.number().int().positive(),
+    paidShare: z.number().min(0).max(1),
+    feeRate: z.number().min(0).lt(1),
+    openaiCreditUsd: z.number().nonnegative(),
+    lunaReplacementRatio: z.number().nonnegative(),
+  })
+  .strict();
 export const CostQuery = z
   .object({
     from: z.iso.datetime({ offset: true }),
@@ -1026,7 +1036,8 @@ export const CostQuery = z
     responseId: z.uuid().optional(),
     operationId: z.uuid().optional(),
     callId: z.uuid().optional(),
-    view: z.enum(["summary", "calls", "timeline", "groups"]),
+    view: z.enum(["summary", "calls", "timeline", "groups", "economics"]),
+    assumptions: economicsAssumptions.optional(),
     interval: z.enum(["hour", "day", "month"]).default("day"),
     by: z.enum(["user", "task", "model"]).optional(),
     order: z.enum(["calls", "cost"]).optional(),
@@ -1037,6 +1048,37 @@ export const CostQuery = z
   .refine((v) => Date.parse(v.from) < Date.parse(v.to), {
     message: "期間の終了は開始より後にしてください",
   })
+  .refine(
+    (v) => {
+      if (v.view !== "economics") return !v.assumptions;
+      const day = 86400000;
+      return (
+        v.assumptions &&
+        v.worldId !== null &&
+        v.interval === "day" &&
+        [v.from, v.to].every(
+          (t) => (Date.parse(t) + 9 * 3600000) % day === 0,
+        ) &&
+        Date.parse(v.to) - Date.parse(v.from) <= 31 * day &&
+        [
+          v.provider,
+          v.model,
+          v.userId,
+          v.task,
+          v.responseId,
+          v.operationId,
+          v.callId,
+          v.after,
+          v.limit,
+          v.order,
+        ].every((x) => x === undefined)
+      );
+    },
+    {
+      message:
+        "economicsはassumptionsと日本時間0時で区切った1〜31日を指定します。絞り込みはworldIdだけです。",
+    },
+  )
   .refine((v) => (v.view === "groups") === (v.by !== undefined), {
     message: "集計の単位はview: groupsでだけ指定してください",
   });
@@ -1110,10 +1152,57 @@ export const CostCall = z.object({
     })
     .nullable(),
 });
+const costScenario = z.object({
+  costYen: z.number(),
+  yenPerAccount: z.number().nullable(),
+  yenPerActiveDay: z.number().nullable(),
+  yenPerTurn: z.number().nullable(),
+  breakEvenSubscribers: z.number(),
+  breakEvenShare: z.number().nullable(),
+  contributionYen: z.number(),
+});
+const activityTotals = z.object({
+  accounts: z.number(),
+  turns: z.number(),
+  calls: z.number(),
+  calculatedNanoUsd: nanoAmount,
+});
 export const CostReport = z.object({
   currency: z.literal("USD"),
   basis: z.literal("calculated"),
   totals: CostTotals.optional(),
+  economics: activityTotals
+    .extend({
+      assumptions: economicsAssumptions,
+      from: z.string(),
+      to: z.string(),
+      asOf: z.string(),
+      activeDays: z.number(),
+      monthFraction: z.number(),
+      openaiUsd: z.number(),
+      lunaUsd: z.number(),
+      daily: z.array(activityTotals.extend({ day: z.string() })),
+      breakdown: z.array(
+        z.object({
+          task: z.string().nullable(),
+          model: z.string().nullable(),
+          provider: z.string().nullable(),
+          calls: z.number(),
+          calculatedNanoUsd: nanoAmount,
+          unsettledCalls: z.number(),
+          usageMissingCalls: z.number(),
+          inputTokens: tokens,
+          cachedInputTokens: tokens,
+          outputTokens: tokens,
+        }),
+      ),
+      appliedCreditUsd: z.number(),
+      netRevenueYen: z.number(),
+      afterCredit: costScenario,
+      withoutCredit: costScenario,
+      atScale: costScenario,
+    })
+    .optional(),
   calls: z.array(CostCall).optional(),
   timeline: z.array(CostTotals.extend({ at: z.iso.datetime() })).optional(),
   groups: z

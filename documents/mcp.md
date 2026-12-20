@@ -108,6 +108,36 @@ MCP要求ごとにHydraのトークンの有効性、対象リソース、クラ
 
 `requests_read`は`id`で本人の要求の受付結果を照会する。`requests.read`と元の操作の両方のscopeが必要となる。未受付・受付待ち・受付済み・失敗を区別し、秘密値と元の入力を返さない。管理画面の操作と再読み込み後の確認は[管理画面の操作](operations-auth.md#管理画面の操作)を参照する。
 
+## アカウントごとの原価と損益分岐点を調べる
+
+管理者の `costs_read` に次のように指定する。`costs.read` と `activity.read` の両方が必要。例は4月の全世界を合算し、月額600円で20%が加入した場合を試算する。料金や契約、モデルの設定は変わらない。
+
+```json
+{
+  "requestId": "6d7d3917-44af-44b6-a17e-3fd09688ec49",
+  "query": {
+    "view": "economics",
+    "from": "2026-04-01T00:00:00+09:00",
+    "to": "2026-05-01T00:00:00+09:00",
+    "assumptions": {
+      "monthlyPriceYen": 600,
+      "paidShare": 0.2,
+      "feeRate": 0.043,
+      "yenPerUsd": 150,
+      "openaiCreditUsd": 200,
+      "lunaReplacementRatio": 0.505
+    }
+  }
+}
+```
+
+期間は日本時間の0時から、終了日の0時を含まない1〜31日間。特定の世界だけを見るときは `query.worldId` に世界IDを入れる。世界を限定した許可では省略できない。毎回新しい `requestId` で取得する。同じIDを再送すると前回の集計が返る。
+
+- **活動と費用**　`accounts` は期間中に通常手番を完了したアカウント数。月全体を指定するとMAUになる。複数の人物や世界で遊んでも1人と数える。`activeDays` は毎日の人数の合計。外部botの操作を含み、サーバー担当NPCの手番を除く。費用にはNPCも含む。`daily` で日別の人数・手番・呼び出し回数・費用を比較し、`breakdown` で処理・モデル・提供元ごとの費用とトークン数を調べる。
+- **集計範囲**　ワーカーが終了した時間帯を新しい順に集計し、遅れて精算された分も更新する。集計前の時間帯は台帳を直接読む。`calculatedNanoUsd` は確定した計算額で、10億で割るとドルになる。未精算は `unsettledCalls`、使用量の欠損は `usageMissingCalls` で確認する。台帳外の支払いは含まない。記録開始前や当日を含む場合は、活動日や費用が欠けるため、確定月同士で比較する。
+- **費用の比較**　`withoutCredit` は台帳の計算額を円に換算する。`afterCredit` は対象期間・世界に配分した `openaiCreditUsd` をOpenAIの費用を上限に一度だけ差し引く。複数の世界や期間に同じクレジットを重ねて割り当てない。`atScale` はクレジットを使わず、OpenAIのLuna費用だけに代替モデルとの費用比を掛けた試算。申請数や応答の変化は織り込まない。
+- **収支**　期間中の人数に加入率と手数料控除後の月額を掛け、各月の対象日数で日割りした売上が `netRevenueYen`。各試算の `contributionYen` はそこからAPI費用を引いた額。税・サーバー代・人件費などは含まない。`breakEvenSubscribers` は必要な契約数の切り上げ、`breakEvenShare` は切り上げ前の必要加入率（1を超えると全員加入でも不足）。`yenPerAccount`、`yenPerActiveDay`、`yenPerTurn` はそれぞれアカウント・活動人日・手番あたりの円額。分母が0なら `null` を返す。
+
 ## 検証
 
 `pnpm test:integration`でscope・対象・失効・編集・履歴・再送を、`pnpm test:auth`で実Hydraの事前登録・PKCE・本人同意・トークン失効を確認する。`pnpm test:recovery`は公開用HTTPS構成で実Hydraのトークンを使い、SDKのMCPクライアントからバックアップの設定・取得・一覧・復元を行う。空の隔離環境へ戻し、Identity・権限・世界・費用・保存済みシーンを確認する。試験では有料モデルを呼ばない。

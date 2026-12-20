@@ -631,11 +631,12 @@ export class Operations {
           );
         }
         if (completed || input.operation === "requests.read")
-          await this.#checkStoryReplay(
+          await this.#checkReadReplay(
             database,
             requestId,
             input.operation,
             result,
+            context.mcp,
           );
       } catch (error) {
         if (
@@ -773,6 +774,8 @@ export class Operations {
         ])
       ).rows[0]?.world_id;
     await this.mcp.check(db, p, input.operation, worldId, lock);
+    if (input.operation === "costs.read" && input.query.view === "economics")
+      await this.mcp.check(db, p, "activity.read", worldId, lock);
   }
   async #audit(
     database: Database,
@@ -788,17 +791,21 @@ export class Operations {
     );
   }
   // 過去の応答を一括更新せず、要求の再送と requests.read のどちらでも元の取得時点を照合する。
-  async #checkStoryReplay(
+  async #checkReadReplay(
     db: Database,
     id: string,
     operation: string,
     result: Record<string, unknown>,
+    principal: Context["mcp"],
   ) {
+    const indirect = operation === "requests.read";
     while (operation === "requests.read" && result.result) {
       id = result.id as string;
       operation = result.operation as string;
       result = result.result as Record<string, unknown>;
     }
+    if (indirect && principal && operation === "costs.read" && result.economics)
+      await this.mcp.check(db, principal, "activity.read", undefined, true);
     if (operation !== "stories.read" && operation !== "stories.list") return;
     const items = operation === "stories.read" ? [result.story] : result.items;
     const ids = (items as { id: string }[]).map((item) => item.id);

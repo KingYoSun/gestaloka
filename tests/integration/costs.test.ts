@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CostQuery, CostReport } from "@gestaloka/contracts";
-import { ExecutionBudget } from "@gestaloka/server";
+import { ExecutionBudget, summarizeCostHour } from "@gestaloka/server";
 import { LlmClient } from "@gestaloka/server/llm";
 import { diceStoragePlace } from "../../packages/server/src/llm/dice-prompt.js";
 import { ModelSettings } from "../../packages/server/src/llm/settings.js";
@@ -78,6 +78,107 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await isolated.close();
+});
+
+test("採算は世界をまたぐ同一アカウントを日・月ごとに一度数え、遅れた精算も反映する", async () => {
+  const db = isolated.databases.postgres,
+    world = randomUUID(),
+    graph = randomUUID(),
+    other = randomUUID();
+  await db.query("INSERT INTO world_build VALUES($1,$2)", [world, graph]);
+  await db.query(
+    "CREATE TABLE IF NOT EXISTS player_report_usage(user_id uuid,world_id uuid,day date,turns bigint)",
+  );
+  await db.query(
+    `INSERT INTO player_report_usage(user_id,world_id,day,turns) VALUES
+    ($1,$3,'2025-04-01',1),($1,$4,'2025-04-01',2),($1,$3,'2025-04-02',3),
+    ($2,$4,'2025-04-02',1),($2,$3,'2025-04-03',0)`,
+    [user, admin, world, other],
+  );
+  const q = {
+    view: "economics",
+    from: "2025-04-01T00:00:00+09:00",
+    to: "2025-05-01T00:00:00+09:00",
+    assumptions: {
+      yenPerUsd: 100,
+      monthlyPriceYen: 500,
+      feeRate: 0.04,
+      paidShare: 0.5,
+      openaiCreditUsd: 10,
+      lunaReplacementRatio: 0.5,
+    },
+  } as const;
+  const id = randomUUID();
+  await db.query(
+    `INSERT INTO llm_call(id,budget_id,hash,reserved_nano,charged_nano,request,response,state,delivery,created_at,world_id)
+    VALUES($1,$2,'a',0,2000000000,'{"role":"judge","connection":{"provider":"openai"},"request":{"model":"gpt-6-luna"}}','{"usage":{"prompt_tokens":12}}','complete','reserved',$3,$4),
+    ($5,$2,'b',0,NULL,'{}',NULL,'pending','reserved',$3,NULL),
+    ($6,$2,'c',0,0,'{}',NULL,'complete','skipped',$3,NULL),
+    ($7,$2,'d',0,10,'{}',NULL,'complete','reserved',$8,NULL)`,
+    [
+      randomUUID(),
+      model.ledger.budgetId,
+      q.from,
+      graph,
+      id,
+      randomUUID(),
+      randomUUID(),
+      q.to,
+    ],
+  );
+  const first = (await read(q)).economics!;
+  expect(first).toMatchObject({
+    accounts: 2,
+    activeDays: 3,
+    turns: 7,
+    calls: 2,
+    appliedCreditUsd: 2,
+    netRevenueYen: 480,
+    afterCredit: { costYen: 0 },
+    withoutCredit: { yenPerAccount: 100 },
+    atScale: { costYen: 100, contributionYen: 380, breakEvenSubscribers: 1 },
+  });
+  expect(first.daily).toHaveLength(30);
+  const day = (await read({ ...q, to: "2025-04-02T00:00:00+09:00" }))
+    .economics!;
+  expect(day.netRevenueYen).toBeCloseTo(8);
+  expect(day.withoutCredit.breakEvenShare).toBeCloseTo(12.5);
+  expect(first.daily[0]).toMatchObject({
+    day: "2025-04-01",
+    accounts: 1,
+    turns: 3,
+    calls: 2,
+  });
+  expect(first.daily[2]).toMatchObject({ accounts: 0, turns: 0, calls: 0 });
+  expect(first.breakdown[0]).toMatchObject({ task: "judge", inputTokens: 12 });
+  expect(first.breakdown[1]).toMatchObject({ unsettledCalls: 1 });
+  await summarizeCostHour(db);
+  await summarizeCostHour(db);
+  expect((await read(q)).economics).toEqual({
+    ...first,
+    asOf: expect.any(String),
+  });
+  await db.query(
+    "UPDATE llm_call SET state='complete',charged_nano=1000000000 WHERE id=$1",
+    [id],
+  );
+  expect((await read(q)).economics!.afterCredit.costYen).toBe(100);
+  await summarizeCostHour(db);
+  expect((await read(q)).economics!.calculatedNanoUsd).toBe("3000000000");
+  expect((await read({ ...q, worldId: world })).economics).toMatchObject({
+    accounts: 1,
+    activeDays: 2,
+    turns: 4,
+    calls: 1,
+  });
+  expect(
+    (await read({ ...q, worldId: randomUUID() })).economics!.atScale
+      .yenPerAccount,
+  ).toBeNull();
+  expect(CostQuery.safeParse({ ...q, task: "judge" }).success).toBe(false);
+  expect(
+    CostQuery.safeParse({ ...q, from: "2025-04-01T01:00:00+09:00" }).success,
+  ).toBe(false);
 });
 
 test.each([
