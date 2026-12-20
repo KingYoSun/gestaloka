@@ -288,7 +288,7 @@ function learning(scope: Selection, state: Row): Review | undefined {
     );
   // 新規習得に失う技能はない。世界の禁止については元の照合を使える。
   if (!ids.length) return;
-  // 周辺の記録と本人の状態は載せない。決めきれないときは、本人が選んだ記録を添えて確かめる。
+  // 周辺の記録と本人の状態は載せない。
   return {
     state: {
       rules: state.rules,
@@ -654,9 +654,9 @@ export function eligibility(
         answers.materialConflict = 0;
         if (!Number.isFinite(answers.forbidden))
           insufficient("技能の使用条件と世界の禁止事項を照合できません");
-        // 元技能を失う習得では、周辺の記録を除いた専用の照合の答えを使う。明確な禁止は覆さない。
-        if (test && !yes(answers.forbidden))
-          answers.forbidden = decision.forbidden!;
+        // はっきり禁止に当たるときだけ断る。元技能を失う習得では、周辺の記録を除いた専用の照合の答えも使う。
+        if (!yes(answers.forbidden))
+          answers.forbidden = test && yes(decision.forbidden) ? 1 : 0;
       }
       if (!chosen.length) return answers;
       // 明示された制約、人数・権限、法則の条件、再申請の同一性を補足で変更しない。
@@ -664,19 +664,14 @@ export function eligibility(
         if (!unknown(answers[key])) continue;
         const candidates = relevant(scope, key, chosen);
         if (!candidates.length) continue;
-        const check =
-          learn && test && key === "forbidden"
-            ? test
-            : { state, questions: { [key]: original } };
+        const check = { state, questions: { [key]: original } };
         if (
           await prove(
             scope,
             ask,
             check,
             candidates,
-            learn && key === "forbidden"
-              ? "今回の技能を習得するための資格・前提条件"
-              : "今回の行為がこの照合条件を満たすこと",
+            "今回の行為がこの照合条件を満たすこと",
           )
         )
           answers[key] = against(key) ? 0 : 1;
