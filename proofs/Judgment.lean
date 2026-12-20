@@ -192,16 +192,15 @@ private def reservation (a : Json) (questions : List String) : Result := Id.run 
 
 private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List String) (c : Craft) : Result := Id.run do
   let pos := yes a
-  if pos "personEffect" then return { issue := some "personEffect" }
-  let conflicts := ["storageConflict", "productConflict", "revisionConflict", "forbidden",
+  let conflicts := ["personEffect", "storageConflict", "productConflict", "revisionConflict", "forbidden",
     "overclaim", "materialConflict", "skillConflict", "aidConflict", "excess"]
   for k in conflicts do
     if questions.contains k && pos k then return { issue := some k }
   for k in questions do
-    if (conflicts.contains k || ["risk", "personEffect"].contains k ||
+    if (conflicts.contains k || k == "risk" ||
         k.startsWith "consume" || k.startsWith "pickup") && uncertain a k then
-      -- 数値のある曖昧な回答だけ、追加の効果・優遇を外して本体を判定する。禁止・材料・元技能の指定は、当たると分かるときだけ断る。
-      if (score a k).isSome && (k == "risk" || k == "forbidden" || k == "materialConflict" || k == "skillConflict" || (k == "overclaim" && !c.increase) ||
+      -- 数値のある曖昧な回答だけ、追加の効果・優遇を外して本体を判定する。他の人物への作用・禁止・材料・元技能の指定は、当たると分かるときだけ断る。
+      if (score a k).isSome && (["risk", "personEffect", "forbidden", "materialConflict", "skillConflict"].contains k || (k == "overclaim" && !c.increase) ||
           (k == "productConflict" && c.optionalProduct)) then continue
       let key := if k.startsWith "consume" || k.startsWith "pickup" then "materialConflict" else k
       return { issue := some "unknown", review := (score a k).map fun _ => key }
@@ -235,7 +234,7 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
   return { r with
     settings := [limit]
     apply := c.fromPlace && checkSupply && !pos "supplyLimit" && !pos "risk" &&
-      !["overclaim", "materialConflict", "forbidden", "feasible"].any (fun k => questions.contains k && uncertain a k) && !used.any (·.payment)
+      !["personEffect", "overclaim", "materialConflict", "forbidden", "feasible"].any (fun k => questions.contains k && uncertain a k) && !used.any (·.payment)
     omitProduct := c.optionalProduct && questions.contains "productConflict" && uncertain a "productConflict"
     verdicts := verdicts a questions
     fumbleMinutes := duration a

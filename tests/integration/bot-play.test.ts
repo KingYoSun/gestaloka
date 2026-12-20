@@ -14317,7 +14317,11 @@ test("公開法則の委任、成果、改訂を抽選前に検査し、無効�
     code: "JUDGMENT_UNAVAILABLE",
     message: expect.stringContaining("法則が認める成果"),
   });
-  judge.mockResolvedValueOnce({ ...yes, overclaim: 0.21, personEffect: 0.21 });
+  judge.mockResolvedValueOnce({
+    ...yes,
+    personEffect: 0.21,
+    overclaim: undefined,
+  } as never);
   const ambiguous = cmd();
   const declined: Record<string, number> = {};
   const returned = await requestStages.run(declined, () =>
@@ -14331,7 +14335,7 @@ test("公開法則の委任、成果、改訂を抽選前に検査し、無効�
   expect(declined).not.toHaveProperty(["judgment.roll"]);
   expect(returned).toMatchObject({
     spentSp: 0,
-    action: { message: expect.stringContaining("他の人物に働きかける行為") },
+    action: { message: expect.stringContaining("時間を置いて") },
   });
   expect(JSON.stringify(returned.outcome)).not.toMatch(
     /personEffect|overclaim|0\.21|lawOutcome/,
@@ -33977,9 +33981,8 @@ test("選択式で二段階の習得を始め、手順の確認と練習を1回�
   const skills = async () =>
     (await readBelongings(f.store.context(f.graph), actor)).skills;
   const sp = await left();
-  // 他者への作用、明らかな禁止、段取りの食い違いは、抽選の前に止める。既定の説明には範囲を尋ねない（ADR-223）。
+  // 他者への明らかな作用、明らかな禁止、段取りの食い違いは、抽選の前に止める。既定の説明には範囲を尋ねない（ADR-223）。
   for (const [scores, reason] of [
-    [{ personEffect: 0.5 }, "JUDGMENT_UNAVAILABLE"],
     [{ forbidden: 0.8 }, "SKILL_POLICY_REJECTED"],
     [{ reservationConflict: 1 }, "CONDITION_UNRESOLVED"],
   ] as const) {
@@ -33989,11 +33992,15 @@ test("選択式で二段階の習得を始め、手順の確認と練習を1回�
       spentSp: 0,
     });
   }
+  mockCraft({ personEffect: 0.8 });
+  await expect(
+    access.botCommand(user, f.world, await plan()),
+  ).rejects.toMatchObject({ code: "PERSON_REFERENCE_REQUIRED" });
   expect(diceRuntime.rollDice).not.toHaveBeenCalled();
   expect(await pendings()).toBeUndefined();
   expect(await left()).toBe(sp);
-  // 禁止と段取りの食い違いが曖昧なだけなら、抽選に進む。
-  mockCraft({ forbidden: 0.5, reservationConflict: 0.5 });
+  // 他者への作用・禁止・段取りの食い違いが曖昧なだけなら、抽選に進む。
+  mockCraft({ personEffect: 0.5, forbidden: 0.5, reservationConflict: 0.5 });
   const start = await plan();
   for (let i = 0; i < 2; i++)
     expect(await access.botCommand(user, f.world, start)).toMatchObject({
@@ -53936,21 +53943,6 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
     ["未設定", "未設定"],
     ["通信障害", "時間を置いて"],
     ["必須回答の欠落", "時間を置いて", {}],
-    [
-      "材料・危険・他者への作用が不明",
-      "他の人物に働きかける行為",
-      { materialConflict: 0.21, risk: 0.79, personEffect: 0.21 },
-    ],
-    [
-      "危険・他者への作用が不明",
-      "他の人物に働きかける行為",
-      { materialConflict: 0.2, risk: 0.79, personEffect: 0.21 },
-    ],
-    [
-      "他者への作用が不明",
-      "他の人物に働きかける行為",
-      { materialConflict: 0.2, risk: 0.2, personEffect: 0.21 },
-    ],
   ])("%sでは抽選も消費もせずに差し戻す", async (failure, hint, answers) => {
     const { send, config, decide, dice, inventory, generate } = await prepare();
     if (failure === "未設定") config.mockReturnValue(undefined);
@@ -54405,8 +54397,8 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
     ["消費漏れ", { materialConflict: 0.8 }, "ITEM_POLICY_REJECTED"],
     [
       "複数の回答が曖昧",
-      { materialConflict: 0.21, forbidden: 0.79, personEffect: 0.5 },
-      "JUDGMENT_UNAVAILABLE",
+      { materialConflict: 0.21, forbidden: 0.79, personEffect: 0.79 },
+      undefined,
     ],
   ] as const)(
     "長い世界設定で製作の照合を一度だけ送信し、再送後も同じ精算記録から根拠を追える（%s）",
