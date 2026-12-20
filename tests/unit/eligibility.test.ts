@@ -140,11 +140,12 @@ test("Jevが認めた回復量まで選べる。どの量も裏付けられな�
   decide.mockResolvedValueOnce({ ...scores, sip: 0.5 });
   await expect(ask("1", 1)).rejects.toMatchObject(fail);
   await expect(ask("25", 25)).rejects.toMatchObject(fail);
-  const supply = { ...scores, source: 1, extra: 0 };
+  // その場の供給は、使えない理由がはっきりしたときだけ断る。
+  const supply = { absent: 0.79, limited: 0.79, short: 0.79, strict: 1 };
   decide.mockResolvedValueOnce(supply);
   await expect(ask("10", 10, true)).resolves.toMatchObject({ valid: 1 });
   expect(decide.mock.calls.at(-1)![2]).not.toHaveProperty("inventory");
-  for (const invalid of [{ source: 0.5 }, { extra: 1 }]) {
+  for (const invalid of [{ absent: 0.8 }, { limited: 0.8 }, { short: 0.8 }]) {
     decide.mockResolvedValueOnce({ ...supply, ...invalid });
     await expect(ask("10", 10, true)).rejects.toMatchObject(fail);
   }
@@ -212,9 +213,10 @@ test("主照会の状態は繰り返さず、別の現行記録を1回だけ読�
     sip: 0,
     serving: 0,
     large: 0,
-    max: 1,
-    source: 0.5,
-    extra: 0,
+    max: 0,
+    absent: 1,
+    limited: 0,
+    short: 0,
   };
   const decide = vi.fn().mockResolvedValue(scores);
   const ask = (selected: string[]) =>
@@ -236,11 +238,11 @@ test("主照会の状態は繰り返さず、別の現行記録を1回だけ読�
   expect(decide).toHaveBeenCalledTimes(1);
   decide
     .mockResolvedValueOnce(scores)
-    .mockResolvedValueOnce({ ...scores, source: 1, supports: 1 });
+    .mockResolvedValueOnce({ ...scores, absent: 0.5, supports: 1 });
   await expect(ask(["old", "more"])).resolves.toMatchObject({ valid: 1 });
   expect(decide).toHaveBeenCalledTimes(3);
   expect(JSON.stringify(decide.mock.calls[2]![2]).split(text)).toHaveLength(2);
-  decide.mockResolvedValueOnce({ ...scores, extra: 1 });
+  decide.mockResolvedValueOnce({ ...scores, limited: 1 });
   await expect(ask(["more"])).rejects.toMatchObject({
     code: "JUDGMENT_UNAVAILABLE",
   });
@@ -249,15 +251,9 @@ test("主照会の状態は繰り返さず、別の現行記録を1回だけ読�
 
 test("名前で選んだ対象を周囲の別の供給で代替できない", async () => {
   const decide = vi.fn().mockResolvedValue({
-    source: 1,
-    tiny: 1,
-    sip: 1,
-    serving: 1,
-    large: 1,
-    max: 1,
-    extra: 0,
-    matches: 0,
-    present: 1,
+    absent: 1,
+    limited: 0,
+    short: 0,
   });
   const ask = () =>
     selection.run(
@@ -286,10 +282,12 @@ test("名前で選んだ対象を周囲の別の供給で代替できない", as
     );
   await expect(ask()).rejects.toMatchObject({
     code: "JUDGMENT_UNAVAILABLE",
-    message: expect.stringContaining("選んだ対象"),
+    message: expect.stringContaining("その場で使える供給"),
   });
   expect(decide.mock.calls[0]![2]).toMatchObject({ target: "ベンチ" });
-  expect(decide.mock.calls[0]![3]).toHaveProperty("matches");
+  expect(decide.mock.calls[0]![3].absent.instructions).toContain(
+    "「ベンチ」だけを見る",
+  );
 });
 
 test("消費する技能は練習で使う操作だけで評価し、ほかの技能の加点照会は同じ入力を使う", () => {
