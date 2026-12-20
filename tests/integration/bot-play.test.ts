@@ -54,7 +54,10 @@ import {
 } from "../../proofs/examples.js";
 import { run, type Scenario } from "../../proofs/reference.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
-import { decisionRequest } from "../../packages/server/src/llm/decision-request.js";
+import {
+  decisionRequest,
+  withinDecisionLimit,
+} from "../../packages/server/src/llm/decision-request.js";
 import {
   stalledFact,
   stalledMessage,
@@ -47723,11 +47726,6 @@ test("探索は接続元からつながる既知の場所を判定に渡し、�
     spentSp: 0,
     outcome: { reason: "EXPLORE_POLICY_REJECTED" },
   });
-  decide.mockResolvedValueOnce({ ...craftScores, same0: 0.5 });
-  expect(await f.send(0, { ...shed(), geography })).toMatchObject({
-    spentSp: 0,
-    outcome: { reason: "JUDGMENT_UNAVAILABLE" },
-  });
   const request = {
     ...shed(),
     geography: {
@@ -47836,6 +47834,128 @@ test("探索の12か所は相手ごとに数え、満杯の場所は同一地点
     1,
   );
   await refuse();
+});
+
+test("隣接地・状態・持ち物が多くても、選択式と担当NPCの探索は1回の照会枠に収めて抽選し、拒否と再送ではSPと道を重ねない", async () => {
+  const { f, context, ids, link, explore } = await explorationMap();
+  await link(...spokes("広場", 10));
+  const actor = f.actors[0]!,
+    user = f.people[0]!.id;
+  // 資料の全量は照会の枠（30 KiB）を大きく超える。
+  const states: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
+  for (const source of [actor, ...ids.values()])
+    for (let n = 0; n < 10; n++) {
+      const id = randomUUID();
+      states.nodes.push({
+        id,
+        kind: "script",
+        text: `記録${n}。${"石畳と古い看板が続く。".repeat(12)}`,
+      });
+      states.edges.push({
+        id: randomUUID(),
+        kind: "status",
+        source,
+        target: id,
+        role: "content",
+        period: { from: n },
+      });
+    }
+  await f.store.commit(await f.store.claim(f.graph, randomUUID()), context(), {
+    commitId: randomUUID(),
+    at: 0,
+    changes: states,
+  });
+  await f.apply(
+    Array.from({ length: 60 }, (_, n) => ({
+      type: "create",
+      label: `道具${n}`,
+      holder: actor,
+      basis: "工房で譲り受けた。".repeat(20),
+    })),
+  );
+  let scores: Record<string, number> = {};
+  const fits: boolean[] = [];
+  const decide = mockCraft().mockImplementation(
+    async (_id, _role, state, questions) => {
+      fits.push(
+        withinDecisionLimit(
+          decisionRequest("fixture/decision", state, questions),
+        ),
+      );
+      return Object.fromEntries(
+        Object.keys(questions).map((key) => [key, scores[key] ?? 0]),
+      );
+    },
+  );
+  vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
+  const choose = async (title: string) =>
+    access.botCommand(
+      user,
+      f.world,
+      await chosen(f, 0, {
+        requestId: randomUUID(),
+        template: "explore",
+        picks: {
+          route: "edge",
+          design: "compose",
+          title,
+          property: "木立に囲まれた静かな場所。",
+        },
+        evidence: [],
+      }),
+    );
+  const sp = async () => (await f.status(0)).dailySp;
+  const before = await sp();
+  const refusal = {
+    spentSp: 0,
+    outcome: {
+      success: false,
+      reason: "EXPLORE_POLICY_REJECTED",
+      message: expect.stringMatching(
+        /「新しい名称」（title）.*に合わない点があります/,
+      ),
+    },
+  };
+  scores = { exploreConflict: 1 };
+  expect(await choose("静かな庭")).toMatchObject(refusal);
+  scores = { exploreConflict: 0.5, same0: 0.8 };
+  await expect(choose("静かな裏庭")).rejects.toMatchObject({
+    code: "EXPLORE_SAME_PLACE",
+  });
+  expect(await sp()).toEqual(before);
+  expect(diceRuntime.rollDice).not.toHaveBeenCalled();
+  // どちらの条件も明確に否定できなければ、抽選に進む。
+  scores = { exploreConflict: 0.79, same0: 0.79 };
+  const request = await chosen(f, 0, {
+    requestId: randomUUID(),
+    template: "explore",
+    picks: { route: "inside" },
+    evidence: [],
+  });
+  // 二つ目は、担当NPCと同じく選択を経ない申請。
+  for (const send of [
+    () => access.botCommand(user, f.world, request),
+    (
+      (input) => () =>
+        f.send(0, input)
+    )(explore("裏手の林")),
+  ]) {
+    const { remaining } = (await sp())!;
+    const found = await send();
+    expect(found).toMatchObject({ spentSp: 1, outcome: { success: true } });
+    const asked = decide.mock.calls.length;
+    expect((await send()).placeId).toBe(found.placeId);
+    expect(decide).toHaveBeenCalledTimes(asked);
+    expect((await sp())!.remaining).toBe(remaining - 1);
+    expect(
+      await context().routesBetween(found.placeId as string, f.place),
+    ).toHaveLength(1);
+  }
+  // 比べる隣接地はどちらの経路でも全件残る。
+  expect(
+    (decide.mock.calls.at(-1)![2] as { neighbors: object[] }).neighbors,
+  ).toHaveLength(11);
+  expect(fits).not.toContain(false);
 });
 
 test("探索の指定先と戻り道を含めて新地点の道は12か所まで", async () => {
