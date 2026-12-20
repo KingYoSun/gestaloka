@@ -773,7 +773,7 @@ export function choiceAction(
     return {
       command: "say",
       requestId,
-      text: `「${subject.label}」について、お話を聞かせてもらえませんか。`,
+      text: `「${subject.label}」を手掛かりに、「${role.label}」の姿を探し、呼びかける。`,
       instantNpcs: [
         {
           name: role.label,

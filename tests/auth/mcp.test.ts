@@ -217,73 +217,78 @@ async function readWorlds(token: string) {
     await external.close();
   }
 }
-test("接続時に継続利用を選んだ場合だけ更新でき、許可の取消後は更新しても利用できない", async () => {
-  const challenge = await fetch(resource);
-  expect(challenge.status).toBe(401);
-  const header = challenge.headers.get("www-authenticate")!;
-  const metadata = await (
-    await fetch(header.match(/resource_metadata="([^"]+)"/)![1]!)
-  ).json();
-  const scopes = metadata.scopes_supported;
-  expect(scopes).toEqual(["mcp.connect", "offline_access"]);
-  expect(header).toContain(`scope="${scopes.join(" ")}"`);
-  const id = await client(["worlds.list"]);
-  const requested = [...scopes, "worlds.list"];
-  const once = await authorize(id, requested);
-  expect(once.consentPage?.includes("今回のみ")).toBe(true);
-  expect(Boolean(once.refresh)).toBe(false);
-  expect(
-    (await auth.operations.mcp.verify(`Bearer ${once.token}`)).scopes,
-  ).not.toContain("offline_access");
-  const session = await authorize(id, requested, { decision: "continue" });
-  expect(session.consentPage?.includes("継続利用を許可")).toBe(true);
-  expect(Boolean(session.refresh)).toBe(true);
-  const initial = await auth.operations.mcp.verify(`Bearer ${session.token}`);
-  expect([...initial.scopes].sort()).toEqual([...requested].sort());
-  const grants = await isolated.databases.postgres.query(
-    "SELECT scopes FROM mcp_grant WHERE client_id=$1",
-    [id],
-  );
-  expect(grants.rows.map((row) => row.scopes)).toEqual(
-    expect.arrayContaining([requested, ["mcp.connect", "worlds.list"]]),
-  );
-  const renew = async (refresh_token: string) => {
-    const response = await fetch(`${hydra}/oauth2/token`, {
-      method: "POST",
-      body: new URLSearchParams({
-        client_id: id,
-        grant_type: "refresh_token",
-        refresh_token,
-      }),
+test.each([true, false])(
+  "初回のoffline_access要求が%sでも継続利用を選んだ場合だけ更新でき、取消後は利用できない",
+  async (offline) => {
+    const challenge = await fetch(resource);
+    expect(challenge.status).toBe(401);
+    const header = challenge.headers.get("www-authenticate")!;
+    const metadata = await (
+      await fetch(header.match(/resource_metadata="([^"]+)"/)![1]!)
+    ).json();
+    const scopes = metadata.scopes_supported;
+    expect(scopes).toEqual(["mcp.connect", "offline_access"]);
+    expect(header).toContain(`scope="${scopes.join(" ")}"`);
+    const id = await client(["worlds.list", "costs.read"]);
+    const requested = [...(offline ? scopes : []), "worlds.list"];
+    const granted = ["mcp.connect", "worlds.list", "offline_access"];
+    const once = await authorize(id, requested);
+    expect(once.consentPage?.includes("今回のみ")).toBe(true);
+    expect(Boolean(once.refresh)).toBe(false);
+    expect(
+      (await auth.operations.mcp.verify(`Bearer ${once.token}`)).scopes,
+    ).not.toContain("offline_access");
+    const session = await authorize(id, requested, { decision: "continue" });
+    expect(session.consentPage?.includes("継続利用を許可")).toBe(true);
+    expect(Boolean(session.refresh)).toBe(true);
+    const initial = await auth.operations.mcp.verify(`Bearer ${session.token}`);
+    expect([...initial.scopes].sort()).toEqual([...granted].sort());
+    const grants = await isolated.databases.postgres.query(
+      "SELECT scopes FROM mcp_grant WHERE client_id=$1",
+      [id],
+    );
+    expect(grants.rows.map((row) => row.scopes)).toEqual(
+      expect.arrayContaining([
+        expect.arrayContaining(granted),
+        ["mcp.connect", "worlds.list"],
+      ]),
+    );
+    const renew = async (refresh_token: string) => {
+      const response = await fetch(`${hydra}/oauth2/token`, {
+        method: "POST",
+        body: new URLSearchParams({
+          client_id: id,
+          grant_type: "refresh_token",
+          refresh_token,
+        }),
+      });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const renewed = await renew(session.refresh!);
+    expect(
+      await auth.operations.mcp.verify(`Bearer ${renewed.access_token}`),
+    ).toEqual(initial);
+    await readWorlds(renewed.access_token);
+    await auth.operations.execute(admin, randomUUID(), {
+      operation: "mcp.grants.revoke",
+      grantId: initial.grantId,
+      reason: "継続利用の終了",
     });
-    expect(response.status).toBe(200);
-    return response.json();
-  };
-  const renewed = await renew(session.refresh!);
-  expect(
-    await auth.operations.mcp.verify(`Bearer ${renewed.access_token}`),
-  ).toEqual(initial);
-  await readWorlds(renewed.access_token);
-  await auth.operations.execute(admin, randomUUID(), {
-    operation: "mcp.grants.revoke",
-    grantId: initial.grantId,
-    reason: "継続利用の終了",
-  });
-  const revoked = await renew(renewed.refresh_token);
-  await expect(
-    auth.operations.mcp.verify(`Bearer ${revoked.access_token}`),
-  ).rejects.toMatchObject({ code: "MCP_AUTH_REVOKED" });
-});
+    const revoked = await renew(renewed.refresh_token);
+    await expect(
+      auth.operations.mcp.verify(`Bearer ${revoked.access_token}`),
+    ).rejects.toMatchObject({ code: "MCP_AUTH_REVOKED" });
+  },
+);
 test("一括同意を設定したクライアントは接続用scopeから全操作を本人同意し、世界一覧を取得できる", async () => {
   const scopes = Operation.options.map(
     (option) => option.shape.operation.value,
   );
   const configured = await client(scopes, true);
-  const { token, consentPage } = await authorize(
-    configured,
-    ["offline_access"],
-    { decision: "continue" },
-  );
+  const { token, consentPage } = await authorize(configured, [], {
+    decision: "continue",
+  });
   expect(consentPage).toContain(scopes.join(", "));
   expect(token).toBeTruthy();
   const principal = await auth.operations.mcp.verify(`Bearer ${token}`);

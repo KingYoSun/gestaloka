@@ -14319,7 +14319,11 @@ test("公開法則の委任、成果、改訂を抽選前に検査し、無効�
     code: "JUDGMENT_UNAVAILABLE",
     message: expect.stringContaining("法則が認める成果"),
   });
-  judge.mockResolvedValueOnce({ ...yes, overclaim: 0.21, personEffect: 0.21 });
+  judge.mockResolvedValueOnce({
+    ...yes,
+    personEffect: 0.21,
+    overclaim: undefined,
+  } as never);
   const ambiguous = cmd();
   const declined: Record<string, number> = {};
   const returned = await requestStages.run(declined, () =>
@@ -14333,7 +14337,7 @@ test("公開法則の委任、成果、改訂を抽選前に検査し、無効�
   expect(declined).not.toHaveProperty(["judgment.roll"]);
   expect(returned).toMatchObject({
     spentSp: 0,
-    action: { message: expect.stringContaining("他の人物に働きかける行為") },
+    action: { message: expect.stringContaining("時間を置いて") },
   });
   expect(JSON.stringify(returned.outcome)).not.toMatch(
     /personEffect|overclaim|0\.21|lawOutcome/,
@@ -16076,6 +16080,13 @@ test.each([
     expect(JSON.stringify(asked[3].stateConflict)).toContain(
       "その状態になろうとする行為として読む",
     );
+    // 居場所は所在の記録が決める。今いる場所を渡し、別の場所にいることになる状態を矛盾として尋ねる。
+    expect(asked[2]).toMatchObject({
+      location: [(await f.store.context(f.graph).node(f.place))!.text],
+    });
+    expect(JSON.stringify(asked[3].stateConflict)).toContain(
+      "location 以外の場所",
+    );
     const treated = (await f.store.receipt(
       f.graph,
       requestId,
@@ -16307,6 +16318,8 @@ test("現在地の現行状態は説明なしで終了でき、異なる対象�
   });
   // 終了だけの申請に新しい状態の危険を照合する基準は不要。
   expect(input).not.toHaveProperty("fumbleCriteria");
+  // 終了だけの申請は居場所を述べないので、今いる場所を渡さない。
+  expect(input).not.toHaveProperty("location");
   expect(input).toMatchObject({
     criteria: expect.stringContaining("世界の外"),
   });
@@ -34063,9 +34076,8 @@ test("選択式で二段階の習得を始め、手順の確認と練習を1回�
   const skills = async () =>
     (await readBelongings(f.store.context(f.graph), actor)).skills;
   const sp = await left();
-  // 他者への作用、明らかな禁止、段取りの食い違いは、抽選の前に止める。既定の説明には範囲を尋ねない（ADR-223）。
+  // 他者への明らかな作用、明らかな禁止、段取りの食い違いは、抽選の前に止める。既定の説明には範囲を尋ねない（ADR-223）。
   for (const [scores, reason] of [
-    [{ personEffect: 0.5 }, "JUDGMENT_UNAVAILABLE"],
     [{ forbidden: 0.8 }, "SKILL_POLICY_REJECTED"],
     [{ reservationConflict: 1 }, "CONDITION_UNRESOLVED"],
   ] as const) {
@@ -34075,11 +34087,15 @@ test("選択式で二段階の習得を始め、手順の確認と練習を1回�
       spentSp: 0,
     });
   }
+  mockCraft({ personEffect: 0.8 });
+  await expect(
+    access.botCommand(user, f.world, await plan()),
+  ).rejects.toMatchObject({ code: "PERSON_REFERENCE_REQUIRED" });
   expect(diceRuntime.rollDice).not.toHaveBeenCalled();
   expect(await pendings()).toBeUndefined();
   expect(await left()).toBe(sp);
-  // 禁止と段取りの食い違いが曖昧なだけなら、抽選に進む。
-  mockCraft({ forbidden: 0.5, reservationConflict: 0.5 });
+  // 他者への作用・禁止・段取りの食い違いが曖昧なだけなら、抽選に進む。
+  mockCraft({ personEffect: 0.5, forbidden: 0.5, reservationConflict: 0.5 });
   const start = await plan();
   for (let i = 0; i < 2; i++)
     expect(await access.botCommand(user, f.world, start)).toMatchObject({
@@ -42539,6 +42555,79 @@ test("1421 一人で用件のない担当NPCにメモが届くと、対応を決
   });
 });
 
+test.each([
+  { name: "go_to", operation: "go_to", args: { place: "離れた場所" } },
+  {
+    name: "場所の記録を指さないlocate",
+    operation: "world_command",
+    args: {
+      endOnSuccess: true,
+      action: {
+        command: "apply",
+        action: {
+          type: "direct",
+          text: "離れた場所へ向かう",
+          operations: [{ type: "locate", text: "離れた場所", aboutIds: [] }],
+        },
+      },
+    },
+  },
+])(
+  "メモで移動を頼まれた一人の担当NPCは、名前で選んだ場所の記録へ移る（$name）",
+  async ({ operation, args }) => {
+    const f = await serverNpcScene();
+    const play = access.botPlay;
+    await f.send(0, { command: "finish" });
+    await finishServerNpc(f);
+    await f.move(0, f.far);
+    await f.send(0, { command: "start" });
+    await f.send(0, {
+      command: "memo",
+      text: "離れた場所に来てください",
+      participants: [f.npc],
+      dependencies: [],
+    });
+    await play.tickNpcs(f.world);
+    for (const op of (args as { action?: { action: { operations: object[] } } })
+      .action?.action.operations ?? [])
+      Object.assign(op, { subjectId: f.npc });
+    const work = {
+      task: { action: "progress", note: "頼まれた場所へ向かう" },
+    };
+    const choose = (choice: object, state: string) =>
+      f.calls.mockImplementationOnce(async (id) =>
+        answer(id, {
+          ...choice,
+          work: { task: { ...work.task, state } },
+        }),
+      );
+    // 記録にない名前の場所には移らず、理由を渡して選び直させる。
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    choose({ operation: "go_to", args: { place: "どこにもない庭" } }, "ready");
+    await play.tickNpcs(f.world);
+    logged.mockRestore();
+    expect(await directPlaces(f.store.context(f.graph), f.npc)).toEqual([
+      f.place,
+    ]);
+    const [refused] = await play.npcWork.recent(
+      { world_id: f.world, actor_id: f.npc },
+      1,
+    );
+    expect(refused!.outcome).toMatchObject({
+      code: "NPC_PLACE_UNKNOWN",
+      succeeded: false,
+    });
+    choose({ operation, args }, "completed");
+    await play.tickNpcs(f.world);
+    expect(await directPlaces(f.store.context(f.graph), f.npc)).toEqual([
+      f.far,
+    ]);
+    expect(await answeringTasks(f.world, f.npc)).toMatchObject([
+      { state: "completed" },
+    ]);
+  },
+);
+
 test("1421 担当NPCの段取りから届いたメモにも一度だけ対応の用件を作り、尋ねた本人は届いた返事に一度だけ対応する", async () => {
   const f = await serverNpcScene(false, 4);
   const play = access.botPlay;
@@ -43847,21 +43936,28 @@ test("ADR-212 運営は段取りのない用件に段取りを付けて動かし
   expect(await read(instructed.taskId)).toMatchObject({ plan: { next: 1 } });
 
   // 注文でない用件も、完了の条件の品を相手が受け取ると完了する。
-  await f.apply([
-    { type: "create", holder: f.npc, label: "謝礼の菓子", basis: "手持ち" },
-  ]);
+  // 品が複数の束に分かれていても、合わせて数が足りれば渡せる。
+  await f.apply(
+    [2, 3].map((count) => ({
+      type: "create",
+      holder: f.npc,
+      label: "謝礼の菓子",
+      count,
+      basis: `${count}個の包み`,
+    })),
+  );
   const owed = await put({
     action: "instruct",
     purpose: "約束の菓子を渡す",
     completion: "相手が菓子を受け取る",
     counterpartId: f.peer,
-    proof: { kind: "item", toId: f.peer, label: "謝礼の菓子" },
+    proof: { kind: "item", toId: f.peer, label: "謝礼の菓子", count: 4 },
     plan: [
       {
         do: "give",
         to: (await f.store.context(f.graph).node(f.peer))!.text,
         label: "謝礼の菓子",
-        count: 1,
+        count: 4,
         text: "約束の菓子です。",
       },
     ],
@@ -50418,6 +50514,8 @@ test("担当NPCだけの場で回復も要求もなければ、判断を求め�
     },
     { players: access.players },
   );
+  // 行き先は、だれかが滞在したことのある場所。
+  for (const place of [f.far, f.place]) await f.move(0, place);
   const far = (await f.store.context(f.graph).node(f.far))!.text;
   await db.query(
     "INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,plan) VALUES($1,$2,$3,'work','ready','炉へ鉱石を運ぶ','炉に着く',$4)",
@@ -54022,21 +54120,6 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
     ["未設定", "未設定"],
     ["通信障害", "時間を置いて"],
     ["必須回答の欠落", "時間を置いて", {}],
-    [
-      "材料・危険・他者への作用が不明",
-      "他の人物に働きかける行為",
-      { materialConflict: 0.21, risk: 0.79, personEffect: 0.21 },
-    ],
-    [
-      "危険・他者への作用が不明",
-      "他の人物に働きかける行為",
-      { materialConflict: 0.2, risk: 0.79, personEffect: 0.21 },
-    ],
-    [
-      "他者への作用が不明",
-      "他の人物に働きかける行為",
-      { materialConflict: 0.2, risk: 0.2, personEffect: 0.21 },
-    ],
   ])("%sでは抽選も消費もせずに差し戻す", async (failure, hint, answers) => {
     const { send, config, decide, dice, inventory, generate } = await prepare();
     if (failure === "未設定") config.mockReturnValue(undefined);
@@ -54491,8 +54574,8 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
     ["消費漏れ", { materialConflict: 0.8 }, "ITEM_POLICY_REJECTED"],
     [
       "複数の回答が曖昧",
-      { materialConflict: 0.21, forbidden: 0.79, personEffect: 0.5 },
-      "JUDGMENT_UNAVAILABLE",
+      { materialConflict: 0.21, forbidden: 0.79, personEffect: 0.79 },
+      undefined,
     ],
   ] as const)(
     "長い世界設定で製作の照合を一度だけ送信し、再送後も同じ精算記録から根拠を追える（%s）",
@@ -55558,6 +55641,48 @@ test("選択式の技能発展は、名前か使用条件が通らなければ�
   expect(await now()).toEqual(after);
 });
 
+test("見積もりは照合の時点を添え、手番・SP・技能枠で止まると分かるときはその理由も返す", async () => {
+  const f = await fixture(2);
+  mockCraft();
+  const notes = async (person: number) =>
+    (
+      await access.botChoices(f.people[person]!.id, f.world, {
+        requestId: randomUUID(),
+        template: "learn",
+        picks: {
+          subject: f.place,
+          plan: "now",
+          design: "compose",
+          title: "石畳の継ぎ目を読む",
+          property: "石畳の継ぎ目から人通りの多い道筋を見分ける。",
+        },
+        evidence: [],
+      })
+    ).notes;
+  const review = expect.stringContaining("照合は送信後");
+  expect(await notes(0)).toEqual([review]);
+  await f.send(1, { command: "contact", targetId: f.actors[0]! });
+  expect(await notes(1)).toEqual([
+    review,
+    expect.stringContaining("本人の通常手番ではありません"),
+  ]);
+  await f.store.configureInventory(f.graph, false, { skillSlots: 1 });
+  await f.apply([
+    { type: "learn", person: f.actors[0], text: "実習", basis: "習得済み" },
+  ]);
+  const { resetsAt } = await access.botPlay.dailySp(f.world, f.actors[0]!);
+  await isolated.databases.postgres.query(
+    `INSERT INTO bot_request(id,actor_id,world_id,hash,sp_user,sp_reset)
+      SELECT gen_random_uuid(),$1,$2,'preview-notes-sp',$3,$4 FROM generate_series(1,100)`,
+    [f.actors[0], f.world, f.people[0]!.id, resetsAt],
+  );
+  expect(await notes(0)).toEqual([
+    review,
+    expect.stringContaining("利用可能残量は0"),
+    expect.stringContaining("技能の空き枠が足りません"),
+  ]);
+});
+
 test("技能習得で補足を選んでも題材と必須照合は変わらず、選択枠を超えると照会の準備前に止まる", async () => {
   const { f, actor, item } = await needFixture();
   const topic = await item("平たい砥石", 1);
@@ -56092,6 +56217,15 @@ test("根拠に選んだ状態は使い切る条件どおりに終わり、当�
     });
     const sent = await access.botCommand(user, f.world, cmd);
     expect(sent.state).toBe("accepted");
+    // 状態と同じ名前の品や技能が行動文に並ばないよう、製作では工程だけを照会に渡す。
+    const asked = decide.mock.calls
+      .filter(([, , , qs]) => Object.keys(qs).some((k) => /^aid\d+$/.test(k)))
+      .at(-1)![2] as { attempt: unknown };
+    if (request === craft)
+      expect(asked.attempt).toMatchObject({
+        作りたい品: "飾り紐",
+        習得済みの技能: undefined,
+      });
     const edge = await f.store.context(f.graph).edge(state);
     expect(edge!.period.until !== undefined).toBe(ends);
     if (ends)

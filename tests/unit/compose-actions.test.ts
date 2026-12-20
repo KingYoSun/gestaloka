@@ -151,7 +151,10 @@ test("記録の語をつないだ名称と性質を品・技能・人物・場�
   );
   expect(
     choose("appear", { ...design, ...name, subject: cloth.id }).command,
-  ).toHaveProperty("instantNpcs", [{ name: title, description: basis }]);
+  ).toMatchObject({
+    text: `「${cloth.label}」を手掛かりに、「${title}」の姿を探し、呼びかける。`,
+    instantNpcs: [{ name: title, description: basis }],
+  });
   // 登場する相手の品は、手持ちと同じ呼称の品と、提案に書いた品から個数つきで選べる。
   expect(
     choose("appear", {

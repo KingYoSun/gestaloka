@@ -785,6 +785,11 @@ export function PlayCommandEditor({
                     />
                   </div>
                 )}
+                {panel.notes?.map((note) => (
+                  <p key={note} className="muted text-sm">
+                    {note}
+                  </p>
+                ))}
                 {over && (
                   <p role="alert">
                     申請全体または選んだ資料が上限を超えています。追加した根拠があれば減らしてください。申請していません。
