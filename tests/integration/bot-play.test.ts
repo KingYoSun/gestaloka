@@ -55742,17 +55742,17 @@ test("選択式の採取は、取り分けるだけならSP残量0でも0 SPで�
     [{ supplyLimit: 0.5, feasible: 0.5 }, 0],
   ] as const) {
     expect((await take("supply", scores)).sent).toMatchObject({
-    spentSp: 0,
-    outcome: {
-      success: false,
-      message: expect.stringContaining("method=gather"),
-    },
-  });
+      spentSp: 0,
+      outcome: {
+        success: false,
+        message: expect.stringContaining("method=gather"),
+      },
+    });
     expect((await take("gather", scores)).sent).toMatchObject({
-    spentSp: 1,
-    outcome: { success: true, roll: 3 },
+      spentSp: 1,
+      outcome: { success: true, roll: 3 },
       dailySp: { remaining },
-  });
+    });
   }
   // ここで得られない品は、技能や材料ではなく、品と場所の選び直しを案内する。
   for (const method of ["gather", "supply"])
