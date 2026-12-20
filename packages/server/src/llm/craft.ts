@@ -437,7 +437,11 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       (m) => m.purpose !== "source" && m.purpose !== "payment",
     );
     // 現在地から得る個数は excess で確かめる。ここに混ぜると、取り分けの答えがぶれる。
-    const count = supply ? 1 : (products[0]?.count ?? 1);
+    const count = supply
+      ? 1
+      : increase
+        ? increase.count - increase.before
+        : (products[0]?.count ?? 1);
     const task = {
       作りたい品: increase?.label ?? label,
       ...(count > 1 && { 作る個数: count }),
@@ -445,7 +449,6 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       消費する材料: parts.map((m) => m.label + "×" + (m.count ?? 1)).join("、"),
       使う道具: scope.evidence.find((e) => e.id === picks.tool)?.label,
       習得済みの技能: means?.kind === "skill" ? means.text : undefined,
-      ...(increase && { 追加数: increase.count - increase.before }),
       // 供給元は場所の状態の文だけを渡す。IDや時刻が混じると、Jevが品と場所の対応を決めきれない。
       ...((gather || !parts.length) && {
         現在地: site?.node.text,
@@ -498,7 +501,29 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     workCheck = {
       state: task,
       questions: {
-        feasible,
+        // 通貨などの系列品は、増やせる根拠を確かめられたときだけ進める。
+        ...(increase && !increase.series
+          ? {
+              impossible: parts.length
+                ? q(
+                    "消費する材料は、作りたい品の本体にならないか。難しさ、珍しさ、個数、道具や細かな副資材、出来ばえは考えない。",
+                    "どの材料も、品の本体とは別の素材でできている",
+                    "材料のどれかが本体の素材になり得る",
+                  )
+                : q(
+                    "材料は何も消費しない。作りたい品を得る元が欠けているか。元になるのは、現在地にある物と、それ自体が品を生み出す技能だけ。技能の説明に出てくる素材は、持っていることにならない。難しさ、珍しさ、個数、出来ばえは考えない。",
+                    "現在地の部屋や地形にまず無い物。又は、素材を加工して作る品なのに、その素材が現在地にない。技能が品と無関係な場合も含む",
+                    "品かその素材が現在地の説明にある、又はその地形にあっておかしくない。又は、技能の作用が何もない所から品を生み出す",
+                  ),
+              ...(count > 1 && {
+                short: q(
+                  "「作る個数」は、選んだ手段で一度に得られる量を明らかに超えるか。材料は「×」の後の個数だけを使う。現地で集める・技能で生み出すときは、袋や籠で一人が持ち帰れる量と比べる。",
+                  "材料の大きさや量から見て、何倍もの材料が要る。一つを丸ごと使う品を、材料の数より多く作る。数百個以上など、一人では運べない。記録にある残りの数より多い",
+                  "切り分け、小分け、煮出しなどで届く数。数十個までの小さな物を集める。少し足りないかもしれないだけの場合",
+                ),
+              }),
+            }
+          : { feasible }),
         ...(supply && { supplyLimit }),
         ...(scope.proposal &&
           !increase && {
@@ -508,13 +533,6 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
               "使うと明記した消耗品は全て消費欄の中にある。又は追加の物品の指定なし",
             ),
           }),
-        ...(increase && {
-          missing: q(
-            "今回の供給元・消費する材料・技能で得られる量を追加数が超えているか。手持ちの見本は原料には使えない。",
-            "追加分に対し供給が不足する",
-            "指定した数だけ追加できる",
-          ),
-        }),
       },
     };
     // 必要な材料がそろうかは feasible で確かめる。ここで消費の抜けまで尋ねると、残品のない製作もJevが決めきれない。
@@ -529,9 +547,12 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       "該当する禁止はない。前例のないものも試せる",
     );
     // 選択式の通常製作は本人への1品。本人以外への作用や追加操作は生成しない。
-    // 使用可能数と差分は現物IDで検証済み。意味上の残品・追加効果等は引き続き照合する。
+    // 使用可能数と差分は現物IDで検証済み。残品は、端材・空き容器以外の手持ちの品名を選んだときだけ照合する。
     if (
-      !consume.some((m) => m.leaves) &&
+      !Object.entries(picks).some(
+        ([slot, id]) =>
+          slot.startsWith("leaves") && id !== "part" && id !== "container",
+      ) &&
       !groundSources.length &&
       !candidates.length &&
       !aids?.length &&
@@ -787,15 +808,6 @@ export async function judgeCraft(
   });
   const skill = !!held?.skills.length;
   const spent = spentStates(answers, ["property"]);
-  const selfOnly =
-    !increase &&
-    !input.revisions?.length &&
-    !input.aids?.length &&
-    !input.reservation &&
-    !declared.some((m) => m.purpose === "payment") &&
-    !state.results.some((r) => r.holder || r.summons) &&
-    !learning.some((l) => l.person) &&
-    state.results.length + learning.length === (input.operations?.length ?? 1);
   const decision = await evaluate(
     pool,
     workCheck?.questions.supplyLimit
@@ -805,15 +817,22 @@ export async function judgeCraft(
     {
       craft: {
         actor: input.actor,
-        declaredOnly:
-          !!selection.getStore()?.proposal ||
-          (selfOnly && !questions.productConflict),
+        increase: !!increase,
         skill: skill || bonuses.some((b) => !!b.questions.skill),
         practice:
           !!state.practice.length ||
           bonuses.some((b) => !!b.questions.practice),
         fromPlace: !!input.fromPlace,
-        optionalProduct: selfOnly && !state.law && !learning.length,
+        // 本人が得る品だけの案は、決めきれない追加の効果を外して品だけを作れる。
+        optionalProduct:
+          !increase &&
+          !input.revisions?.length &&
+          !input.aids?.length &&
+          !input.reservation &&
+          !state.law &&
+          !declared.some((m) => m.purpose === "payment") &&
+          !state.results.some((r) => r.holder || r.summons) &&
+          state.results.length === (input.operations?.length ?? 1),
         consume: declared.map(materialFact),
         candidates: candidates.map(materialFact),
         ground: groundSources.map((g) => ({
@@ -847,8 +866,9 @@ export async function judgeCraft(
     const [detail, hint, ...slots] = increase
       ? [
           "増やす分の供給元・材料",
-          "補充する手段を選び直してください。",
+          "補充する手段か、追加する個数を選び直してください。",
           "means",
+          "quantity",
         ]
       : inputs.some((m) => m.purpose === "payment")
         ? [
@@ -987,12 +1007,6 @@ export async function judgeCraft(
   if (issue === "unknown") {
     const key = decision.review;
     if (!key) return unknown();
-    if (key === "overclaim")
-      return unknown(
-        learning.length
-          ? "習得する技能の範囲を確認できませんでした。今回身に付ける技術と、後で実際に使って得る結果を分けてください。"
-          : "今回の成果の範囲を確認できませんでした。作る品の個数と働き、後で設置や試用をして確かめる結果を分けて書いてください。",
-      );
     if (key === "forbidden")
       return unknown(
         "この手段が使えるか確認できませんでした。世界の制約と今の状況に照らし、手順と対象を確認してください。",
