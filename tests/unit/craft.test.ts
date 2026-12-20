@@ -643,6 +643,55 @@ test("申告した品・技能だけなら範囲の曖昧さだけで抽選を�
     expect(await judge({ personEffect: 1 })).toMatchObject({
       reason: "PERSON_REFERENCE_REQUIRED",
     });
+    // 予約の開始でも進行でも、範囲と段取りの食い違いは分かるときだけ断る（#1522）。
+    const stages = [
+      {
+        outcome: { kind: "state" as const, text: "作業の準備が整っている。" },
+        needs: [{ by: "action" as const, label: "手順の確認", count: 1 }],
+        waitMinutes: 0,
+      },
+    ];
+    for (const reservation of [
+      { growth: {}, stages },
+      { when: "工房に着いたら" },
+      { advances: [{ label: "石を砕く稽古" }] },
+    ]) {
+      const start = (answers: Record<string, number | undefined>) =>
+        judgeCraft(
+          model({
+            overclaim: 0.79,
+            reservationConflict: 0.79,
+            skillConflict: 0,
+            advance0: 0.79,
+            ...answers,
+          } as Record<string, number>),
+          "reserved",
+          defaultDice,
+          { ...plan, reservation },
+        );
+      const passed = await start({});
+      expect(passed).toMatchObject({ successThrough: 10 });
+      // 当たると分からない要件は数えない。
+      if ("advances" in reservation)
+        expect(passed).toMatchObject({ advances: null });
+      else
+        for (const [reservationConflict, reason] of [
+          [undefined, "JUDGMENT_UNAVAILABLE"],
+          [0.8, "CONDITION_UNRESOLVED"],
+        ] as const)
+          expect(await start({ reservationConflict })).toMatchObject({
+            reason,
+          });
+      for (const [answers, reason] of [
+        [
+          { overclaim: 0.8 },
+          plan === input ? "ITEM_POLICY_REJECTED" : "SKILL_POLICY_REJECTED",
+        ],
+        [{ personEffect: 0.21 }, "JUDGMENT_UNAVAILABLE"],
+        [{ personEffect: 0.8 }, "PERSON_REFERENCE_REQUIRED"],
+      ] as const)
+        expect(await start(answers)).toMatchObject({ reason });
+    }
   }
 });
 test("習得だけの案は、禁止をはっきり認めたときと回答が欠けたときだけ止め、製作を含む案は曖昧でも止める", async () => {
@@ -682,7 +731,7 @@ test("習得だけの案は、禁止をはっきり認めたときと回答が�
       reason: "JUDGMENT_UNAVAILABLE",
     });
 });
-test("成果の回答が欠ける場合や、別の作用・抽選なしの取得まで含む場合は範囲の確認を省かない", async () => {
+test("範囲が曖昧な案は抽選なしでは成立させず、回答が欠ける場合や増量では抽選にも進めない", async () => {
   const missing = model({});
   missing.decide.mockResolvedValue({
     forbidden: 0,
@@ -709,8 +758,22 @@ test("成果の回答が欠ける場合や、別の作用・抽選なしの取�
     { ...input, product: { ...input.product, carrySlots: 1 } },
   ])
     await expect(
-      judgeCraft(ambiguous, "restricted", defaultDice, plan),
-    ).resolves.toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
+      judgeCraft(ambiguous, "ordinary", defaultDice, plan),
+    ).resolves.toMatchObject({ successThrough: 10 });
+  const increase = {
+    id: item.id,
+    label: item.label,
+    count: 2,
+    before: 1,
+    series: true,
+  };
+  await expect(
+    judgeCraft(ambiguous, "increase", defaultDice, {
+      ...input,
+      product: undefined,
+      increase,
+    }),
+  ).resolves.toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
 });
 test("技能の発展で呼び名を除いた習得内容と元技能を照合し、習得だけを実演にしない", async () => {
   const m = model({ skillConflict: 0, personEffect: 0, skill: 1, practice: 1 });
@@ -868,10 +931,15 @@ test("明示した代価は取り分けを尋ねず、数量と成果を照合�
     requiredMaterials: [{ id: item.id, count: 1, purpose: "payment" }],
   });
   expect(result).not.toHaveProperty("apply");
-  for (const key of ["overclaim", "forbidden"])
-    expect(
-      await judgeCraft(model({ [key]: 0.5 }), "purchase", defaultDice, plan),
-    ).toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
+  expect(
+    await judgeCraft(model({ forbidden: 0.5 }), "purchase", defaultDice, plan),
+  ).toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
+  expect(
+    await judgeCraft(model({ overclaim: 0.79 }), "purchase", defaultDice, plan),
+  ).toMatchObject({ successThrough: 10 });
+  expect(
+    await judgeCraft(model({ overclaim: 0.8 }), "purchase", defaultDice, plan),
+  ).toMatchObject({ reason: "ITEM_POLICY_REJECTED" });
 });
 test("取り分けでも、本文で選ばれた支払いか危険があれば出目を使う", async () => {
   const judge = (

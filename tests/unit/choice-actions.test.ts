@@ -772,6 +772,32 @@ test("材料ごとの個数と残品を在庫から分け、取り分け限定�
   });
 });
 
+test("増量では同じ品の別の束を材料に出さず、束をまとめる操作を案内する", () => {
+  const twin = { ...option(material.label), count: 3 };
+  const means = (items: ChoiceFacts["items"]) =>
+    choices(
+      {
+        template: "increase-count",
+        requestId: facts.requestId,
+        picks: { item: material.id },
+        evidence: [],
+      },
+      { ...facts, template: "increase-count", items },
+      [],
+    ).preview.fields.find((f) => f.slot === "means")!;
+  const ids = facts.items.slice(1).map((i) => i.id);
+  const plain = means(facts.items);
+  const twins = means([...facts.items, twin]);
+  for (const field of [plain, twins])
+    expect(field.options.map((o) => o.id)).toEqual([
+      skill.id,
+      ...ids,
+      place.id,
+    ]);
+  expect(plain.label).not.toContain("into");
+  expect(twins.label).toContain("move の into");
+});
+
 test("場所の説明から特定する品の引用と配置済みのIDを保ち、新規保管枠の数を選べる", () => {
   const state = option("入口に「手桶」がある。奥に「麻布」がある。");
   const bucket = { ...option("手桶"), placeId: place.id };
@@ -895,6 +921,59 @@ test("習得の題材と失う元技能は別に選べるが、既に持つ定�
       }),
     );
   expect(() => learn(option(text))).toThrow("同じ定義");
+});
+test("題材だけで得た技能を重ねて題材にしても、説明を包まずに段数で書く", () => {
+  const practiced = "。手順を確かめてから一人で実践できる。";
+  const learn = (text: string, held: string[] = []) => {
+    const subject = option(text);
+    const { preview, command } = choices(
+      {
+        template: "learn",
+        requestId: facts.requestId,
+        picks: { subject: subject.id, plan: "now" },
+        evidence: [],
+      },
+      {
+        ...facts,
+        template: "learn",
+        skills: [subject, ...held.map((v) => option(v))],
+      },
+      [],
+    );
+    return {
+      label: preview.fields
+        .find((f) => f.slot === "subject")!
+        .options.find((o) => o.id === subject.id)!.label,
+      ...(
+        command as unknown as {
+          action: { plans: [{ text: string; operation: { text: string } }] };
+        }
+      ).action.plans[0],
+    };
+  };
+  let text = "木彫り";
+  for (const name of [
+    "木彫りの応用",
+    "木彫りの応用（2段目）",
+    "木彫りの応用（3段目）",
+  ])
+    expect((text = learn(text).operation.text)).toBe(name + practiced);
+  // 段数で書く前に保存した入れ子も、題材に選んだときは重なりを数える。
+  const nested = `木彫り${`の応用${practiced}`.repeat(11)}`;
+  const next = learn(nested);
+  expect(next).toMatchObject({
+    label: "木彫りの応用（11段目）",
+    operation: { text: `木彫りの応用（12段目）${practiced}` },
+  });
+  expect(next.text).toContain("「木彫りの応用（11段目）」を題材に");
+  expect(
+    learn(`小刀の扱い方${practiced}の応用${practiced}`).operation.text,
+  ).toBe(`小刀の扱い方の応用（2段目）${practiced}`);
+  expect(() =>
+    learn(`木彫りの応用${practiced}`, [
+      `木彫り${`の応用${practiced}`.repeat(2)}`,
+    ]),
+  ).toThrow("同じ定義");
 });
 test("隠密は選んだ本人の移動と奪取だけに付け、乗り物は手の届く物を対象にする", () => {
   for (const template of ["travel", "seize"]) {
