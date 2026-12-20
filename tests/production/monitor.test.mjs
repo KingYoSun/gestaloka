@@ -404,6 +404,7 @@ test("未登録の参加要求は同じジョブの停止履歴で判定し、�
     const minutesAgo = (minutes) =>
       new Date(detected.getTime() - minutes * 60000).toISOString();
     await json("state/hourly.json", { since: minutesAgo(60) });
+    await json("openclaw.json", { decisionCostUsd: 0.003 });
     execFileSync(
       "docker",
       [
@@ -428,6 +429,9 @@ test("未登録の参加要求は同じジョブの停止履歴で判定し、�
           ('${minutesAgo(59)}','pending','reserved','{"role":"world-creation-dice"}'),
           ('${minutesAgo(90)}','complete','reserved','{"role":"world-creation-dice"}'),
           ('${minutesAgo(91)}','pending','reserved','{"role":"world-creation-repeat"}');
+        INSERT INTO llm_call(created_at,state,request,response,charged_nano) VALUES
+          ('${minutesAgo(30)}','complete','{"role":"world-creation-repeat"}','{"usage":{}}',2500000),
+          ('${minutesAgo(30)}','complete','{"role":"world-creation-repeat"}','{"usage":{}}',3500000);
       `,
       },
     );
@@ -435,7 +439,7 @@ test("未登録の参加要求は同じジョブの停止履歴で判定し、�
     await import(`${pathToFileURL(script).href}?scan=hourly`);
     const notice = notifications.find((n) => n.kind === "costs");
     assert.equal(notice.at, detected.toISOString());
-    const [finding] = notice.details.findings;
+    const [finding, decision] = notice.details.findings;
     assert.equal(finding.condition, "D:精算されない呼び出し");
     assert.deepEqual(finding.reservationWindow, {
       after: minutesAgo(120),
@@ -459,5 +463,13 @@ test("未登録の参加要求は同じジョブの停止履歴で判定し、�
         },
       ],
     );
+    // 判断モデルの費用は、運用AIの設定にある基準を超えた分だけを数える。
+    assert.deepEqual(decision, {
+      condition: "F:判断モデルの失敗・費用の変化",
+      decisionCostUsd: 0.003,
+      calls: 2,
+      failed: 0,
+      expensive: 1,
+    });
   });
 });
