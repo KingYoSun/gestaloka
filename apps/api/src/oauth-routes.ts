@@ -88,21 +88,18 @@ export async function oauthRoutes(
         request.headers.cookie,
         challenge,
       );
+      const additional = configuration?.requestAllScopes
+        ? ["offline_access", ...configuration.scopes]
+        : ["offline_access"];
       if (
-        configuration?.requestAllScopes &&
-        configuration.scopes.some(
-          (scope) => !data.requested_scope.includes(scope),
-        )
+        configuration &&
+        additional.some((scope) => !data.requested_scope.includes(scope))
       ) {
+        const scopes = new Set([...data.requested_scope, ...additional]);
         const authorization = new URL(data.request_url);
         authorization.searchParams.delete("login_verifier");
         authorization.searchParams.delete("consent_verifier");
-        authorization.searchParams.set(
-          "scope",
-          [...new Set([...data.requested_scope, ...configuration.scopes])].join(
-            " ",
-          ),
-        );
+        authorization.searchParams.set("scope", [...scopes].join(" "));
         return reply.redirect(authorization.href);
       }
       const allow =
