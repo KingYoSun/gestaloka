@@ -546,9 +546,12 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       "該当する禁止はない。前例のないものも試せる",
     );
     // 選択式の通常製作は本人への1品。本人以外への作用や追加操作は生成しない。
-    // 使用可能数と差分は現物IDで検証済み。意味上の残品・追加効果等は引き続き照合する。
+    // 使用可能数と差分は現物IDで検証済み。残品は、端材・空き容器以外の手持ちの品名を選んだときだけ照合する。
     if (
-      !consume.some((m) => m.leaves) &&
+      !Object.entries(picks).some(
+        ([slot, id]) =>
+          slot.startsWith("leaves") && id !== "part" && id !== "container",
+      ) &&
       !groundSources.length &&
       !candidates.length &&
       !aids?.length &&
