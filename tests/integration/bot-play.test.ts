@@ -33835,10 +33835,10 @@ test("選択式で二段階の習得を始め、手順の確認と練習を1回�
   const skills = async () =>
     (await readBelongings(f.store.context(f.graph), actor)).skills;
   const sp = await left();
-  // 他者への作用、明らかな範囲の逸脱、段取りの食い違いは、抽選の前に止める。
+  // 他者への作用、明らかな禁止、段取りの食い違いは、抽選の前に止める。既定の説明には範囲を尋ねない（ADR-223）。
   for (const [scores, reason] of [
     [{ personEffect: 0.5 }, "JUDGMENT_UNAVAILABLE"],
-    [{ overclaim: 0.8 }, "SKILL_POLICY_REJECTED"],
+    [{ forbidden: 0.8 }, "SKILL_POLICY_REJECTED"],
     [{ reservationConflict: 1 }, "CONDITION_UNRESOLVED"],
   ] as const) {
     mockCraft(scores);
@@ -33850,8 +33850,8 @@ test("選択式で二段階の習得を始め、手順の確認と練習を1回�
   expect(diceRuntime.rollDice).not.toHaveBeenCalled();
   expect(await pendings()).toBeUndefined();
   expect(await left()).toBe(sp);
-  // 成果の範囲と段取りの食い違いが曖昧なだけなら、抽選に進む。
-  mockCraft({ overclaim: 0.5, reservationConflict: 0.5 });
+  // 禁止と段取りの食い違いが曖昧なだけなら、抽選に進む。
+  mockCraft({ forbidden: 0.5, reservationConflict: 0.5 });
   const start = await plan();
   for (let i = 0; i < 2; i++)
     expect(await access.botCommand(user, f.world, start)).toMatchObject({
@@ -55221,6 +55221,47 @@ test("選択式で系列品を増やすとき、払い手と対価を確かめ�
   expect(diceRuntime.rollDice).toHaveBeenCalledTimes(1);
 });
 
+test.each([
+  ["既定の説明", 1],
+  ["自分で書いた説明", 0.79],
+] as const)(
+  "選択式の習得は、成果の範囲や禁止への抵触をはっきり認めなければ抽選に進む（%s）",
+  async (kind, overclaim) => {
+    const { f, actor, item } = await needFixture();
+    const subject = await item("麻ひも", 1);
+    const decide = mockCraft({
+      blocked: 0,
+      valid: 1,
+      overclaim,
+      forbidden: 0.79,
+    });
+    const property = "結び目で荷を見分け、見た人の目を引きつける。";
+    const proposed = kind === "自分で書いた説明";
+    const cmd = await chosen(f, 0, {
+      requestId: randomUUID(),
+      template: "learn",
+      picks: {
+        subject,
+        plan: "now",
+        ...(proposed && { design: "compose", title: "荷印の結び方", property }),
+      },
+      evidence: [],
+    });
+    expect(
+      await access.botCommand(f.people[0]!.id, f.world, cmd),
+    ).toMatchObject({ outcome: { success: true }, spentSp: 1 });
+    expect(
+      decide.mock.calls.some(([, , , questions]) => questions.overclaim),
+    ).toBe(proposed);
+    const { skills } = await readBelongings(f.store.context(f.graph), actor);
+    expect(skills).toContainEqual(
+      expect.objectContaining({
+        text: proposed ? property : expect.stringContaining("麻ひもの扱い方"),
+      }),
+    );
+  },
+);
+
 test("選択式の技能発展は、名前か使用条件が通らなければ直す欄を返し、成立したときだけ元技能を一度入れ替える", async () => {
   const { f, actor, item } = await needFixture();
   const user = f.people[0]!.id;
@@ -56409,6 +56450,87 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
   ).toMatchObject({ spentSp: 0, outcome: { success: true } });
   expect((await ctx().edge(glow.id))!.period.until).toBeLessThan(until);
   expect(dice).not.toHaveBeenCalled();
+});
+
+test("選択式の手当て・終了で同席者・品・現在地の状態を選べ、相手の状態は承認の後に変わる", async () => {
+  const { f, actor, peer, user, changes, commit, add, ctx } =
+    await selfStateFixture();
+  const wound = add(peer, actor, "腕に切り傷があり、血がにじんでいる。");
+  const secret = add(peer, peer, "人に言えない約束を抱えている。");
+  Object.assign(
+    changes.nodes.find((n) => n.id === secret.target)!,
+    {
+      viewers: [peer],
+    },
+  );
+  const dust = add(f.place, actor, "床一面に砂がまかれている。");
+  const made = await f.apply([
+    { type: "create", label: "木の椀", holder: actor, basis: "手作り" },
+    { type: "learn", person: actor, text: "止血の手順", basis: "練習" },
+  ]);
+  const bowl = made.changes.nodes.find((n) => n.text === "木の椀")!.id;
+  const skill = made.changes.edges.find((e) => e.role === "skill")!.target;
+  const crack = add(bowl, actor, "縁が欠けている。");
+  await commit(changes);
+  await f.send(0, { command: "contact", targetId: peer });
+  await giveTurn(f, 0);
+  const decide = mockCraft();
+  const send = async (template: string, picks: Record<string, string>) =>
+    access.botCommand(
+      user,
+      f.world,
+      await chosen(f, 0, {
+        requestId: randomUUID(),
+        template,
+        picks,
+        evidence: [skill],
+      }),
+    );
+  // 候補に出すのは、申請者が読める状態だけ。
+  const { fields } = await access.botChoices(user, f.world, {
+    requestId: randomUUID(),
+    template: "treat",
+    picks: { target: peer },
+    evidence: [],
+  });
+  expect(
+    fields.find((x) => x.slot === "state")!.options.map((o) => o.id),
+  ).toEqual([wound.id]);
+  const ended = async (id: string) =>
+    (await ctx().edge(id))!.period.until !== undefined;
+  const offer = await send("treat", { target: peer, state: wound.id });
+  expect(offer).toMatchObject({ state: "receiving", spentSp: 1 });
+  expect(await ended(wound.id)).toBe(false);
+  await f.send(1, {
+    command: "receive",
+    applicationId: offer.applicationId,
+    accept: true,
+  });
+  expect(await ended(wound.id)).toBe(true);
+  for (const [template, target, state] of [
+    ["end", f.place, dust.id],
+    ["replace", bowl, crack.id],
+  ] as const) {
+    await giveTurn(f, 0);
+    decide.mockClear();
+    const result = await send(template, { target, state });
+    expect(result).toMatchObject({
+      state: "accepted",
+      outcome: { success: true },
+      spentSp: 1,
+    });
+    expect(await ended(state)).toBe(true);
+    const asked = decide.mock.calls.map(([, , , qs]) => qs);
+    // 自分の意思でやめられるかは、本人の状態だけに尋ねる。
+    expect(asked.some((qs) => qs.waive)).toBe(false);
+    expect(
+      decide.mock.calls.find(([, , , qs]) => qs.stateConflict)![2],
+    ).toMatchObject({ basis: [{ kind: "skill" }] });
+  }
+  const left = (await ctx().relations(bowl, "status", "out", Date.now()))
+    .filter((e) => e.role === "content")
+    .map((e) => e.id);
+  expect(left).toHaveLength(1);
 });
 
 test("自己付与は予約込みで12件・新規200字まで。超過後も同じ本文の旧状態を個別に置換・終了できる", async () => {
@@ -57641,9 +57763,15 @@ test.each([
   ],
   [
     "learn",
-    { forbidden: 1 },
+    { forbidden: 0.8 },
     "SKILL_POLICY_REJECTED",
     ["（property）", "手段と世界の制約の整合性に合わない点"],
+  ],
+  [
+    "learn",
+    { overclaim: 0.8 },
+    "SKILL_POLICY_REJECTED",
+    ["（property）", "世界の決まりの範囲に合わない点", "法則提案"],
   ],
   [
     "state",

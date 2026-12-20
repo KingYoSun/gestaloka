@@ -6,6 +6,7 @@ import {
 } from "../runtime/choice-actions.js";
 import type { EvidenceSource } from "../runtime/evidence.js";
 import { deadlineText } from "../runtime/state-lifetime.js";
+import type { EndingState } from "../runtime/status-changes.js";
 import type { Review } from "./review-packets.js";
 import type { Selection } from "./selection.js";
 
@@ -247,35 +248,33 @@ function learning(scope: Selection, state: Row): Review | undefined {
     },
     questions: {
       forbidden: question(
-        "rules の前提と技能基準に照らし、今回の練習又は習得後の技能の使用が禁止事項に抵触するか。制限・代価の迂回、他人の権利侵害、実績の捏造、技能を組み合わせた万能化を含めて調べる。",
-        "習得や使用自体の明示禁止、又は必須条件を満たしていないと確認できる場合。記録が足りないだけなら違反とは断定しない",
-        "禁止や条件違反はない。経験の少なさ、関連の薄さ、成功の難しさは別項目",
+        "rules の前提と技能基準に照らし、今回の練習又は習得後の技能の使用が禁止事項に当たると言い切れるか。制限・代価の迂回、他人の権利侵害、実績の捏造、技能を組み合わせた万能化は、rules がそれを禁じていて今回がそれに当たると分かるときだけ該当する。決めきれないときは、いいえ。",
+        "習得や使用自体の明示禁止、又は必須条件を満たしていないと確認できる",
+        "禁止や条件違反と言い切れない。記録が足りないだけの場合や、経験の少なさ、関連の薄さ、成功の難しさは別項目",
       ),
     },
   };
 }
 
 // 終了は新しい効果の取得と分ける。付与時の出来事や解除文は履行の証拠にしない。
-function ending(scope: Selection, state: Row): Review {
-  if (!scope.ending?.length)
-    insufficient("終了する状態の現在の記録がありません");
+function ending(actor: string, current: EndingState[], state: Row): Review {
   return {
     state: {
       premise: state.premise,
       criteria: state.criteria,
-      actor: scope.actor,
-      owner: scope.actor,
-      origin: scope.ending.every((t) => t.creator === "self")
+      actor,
+      owner: actor,
+      origin: current.every((t) => t.creator === "self")
         ? "本人の自己付与"
         : "各状態のcreatorを参照",
-      records: scope.ending,
+      records: current,
       request:
         "本人が指定した状態を今手放す。新しい利益や行為の達成は得ず、既に払った代価も戻らない。",
     },
     questions: {
       waive: question(
         "全対象を自分の意思だけで中止できるか。自分で続けている構え、作業、集中や自分が受ける一時的な恩恵の放棄なら可。解除した後も代価は戻らない。解除文は履行の証拠ではない。" +
-          (scope.ending.some((t) => t.until !== undefined)
+          (current.some((t) => t.until !== undefined)
             ? "期限は自然に終わる時刻で、それまで続ける義務ではない。"
             : ""),
         "全てが任意の中止または自分の恩恵の放棄。禁止・制約の迂回がない",
@@ -449,14 +448,18 @@ export function eligibility(
   const state = read.state as Row;
   const qs = read.questions;
   const food = scope.template === "consume" && qs.valid && state.needs;
-  const end = scope.template === "end" && qs.stateConflict;
+  const end = qs.stateConflict && scope.ending;
   const learn =
     scope.template === "learn" && qs.skillConflict && state.learning;
   const consumptionTest = food ? consumption(scope, state) : undefined;
   const test =
     workCheck ??
     consumptionTest?.review ??
-    (end ? ending(scope, state) : learn ? learning(scope, state) : undefined);
+    (end
+      ? ending(scope.actor, end, state)
+      : learn
+        ? learning(scope, state)
+        : undefined);
   if (food && test && qs.strict) {
     const place = (state.item as Row).place;
     if (!place)
@@ -544,8 +547,8 @@ export function eligibility(
         scope.lasts = yes(decision.lasts);
         return { valid: 1, ...(qs.strict && { strict: 1 }) };
       }
-      if (end && test && scope.ending) {
-        const current = scope.ending;
+      if (end && test) {
+        const current = end;
         // 自分の意思だけでやめられる状態は、成否を争わない。それ以外は抽選に進む。
         scope.waived =
           yes(decision.waive) &&
@@ -603,14 +606,15 @@ export function eligibility(
         answers.materialConflict = 0;
         if (!Number.isFinite(answers.forbidden))
           insufficient("技能の使用条件と世界の禁止事項を照合できません");
-        // はっきり禁止に当たるときだけ断る。元技能を失う習得では、周辺の記録を除いた専用の照合の答えも使う。
-        if (!yes(answers.forbidden))
-          answers.forbidden = test && yes(decision.forbidden) ? 1 : 0;
+        // はっきり禁止に当たるときだけ断る。元技能を失う習得では、周辺の記録を除いた専用の照合の答えを使う。
+        if (test && !yes(answers.forbidden))
+          answers.forbidden = decision.forbidden!;
       }
       if (!chosen.length) return answers;
       // 明示された制約、人数・権限、法則の条件、再申請の同一性を補足で変更しない。
       for (const [key, original] of Object.entries(qs)) {
-        if (!unknown(answers[key])) continue;
+        // 習得の禁止は、曖昧なら抽選で決める。記録で確かめ直しても結果は変わらない。
+        if (!unknown(answers[key]) || (learn && key === "forbidden")) continue;
         const candidates = relevant(scope, key, chosen);
         if (!candidates.length) continue;
         const check = { state, questions: { [key]: original } };

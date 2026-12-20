@@ -317,6 +317,42 @@ test("出現個体に状態を残す働きかけは、受領や予約を伴わ�
   });
 });
 
+test("手当て・置き換え・終了は選んだ相手の状態を対象にし、出現個体は候補に出さない", () => {
+  const wound = option("腕に切り傷がある。");
+  const picks = { target: npc.id, state: wound.id };
+  const extra = { targetStates: [wound] };
+  for (const template of ["treat", "replace"])
+    expect(selected(template, picks, extra)).toMatchObject({
+      action: {
+        targetId: npc.id,
+        text: expect.stringContaining(`「${npc.label}」`),
+        effects: [{ targetId: npc.id, endStateIds: [wound.id] }],
+      },
+    });
+  expect(selected("end", picks, extra)).toMatchObject({
+    action: {
+      targetId: npc.id,
+      text: `「${npc.label}」の「${wound.label}」を終える。`,
+      endStateIds: [wound.id],
+    },
+  });
+  const { fields } = choices(
+    {
+      template: "end",
+      requestId: facts.requestId,
+      evidence: [],
+      picks: { target: npc.id },
+    },
+    { ...facts, ...extra, template: "end" },
+    [],
+  ).preview;
+  expect(fields.map((f) => f.slot)).toEqual(["design", "target", "state"]);
+  const ids = fields[1]!.options.map((o) => o.id);
+  expect(ids).toEqual(expect.arrayContaining([facts.actor, npc.id, place.id]));
+  expect(ids).not.toContain(group.id);
+  expect(fields[2]!.options).toEqual([wound]);
+});
+
 test("状態・手当て・置き換えでは続く時間を選べ、選ばなければ期限を付けない", () => {
   const day = { duration: "days", durationCount: "1" };
   for (const [template, picks] of [

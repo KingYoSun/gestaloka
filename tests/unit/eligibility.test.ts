@@ -556,7 +556,7 @@ test("技能の消費は本人の正本と照合し、はっきり禁止に当�
   expect(decide).not.toHaveBeenCalled();
   await expect(ask(state)).resolves.toMatchObject({
     ...base,
-    forbidden: 0,
+    forbidden: 0.12,
     materialConflict: 0,
     skillConflict: 0,
   });
@@ -566,8 +566,8 @@ test("技能の消費は本人の正本と照合し、はっきり禁止に当�
   // 必須条件の不足も禁止と同じ設問で答える。
   expect(Object.keys(decide.mock.calls[1]![3])).toEqual(["forbidden"]);
   for (const [first, second, forbidden] of [
-    [0.79, 0.79, 0],
-    [0, 0.8, 1],
+    [0.79, 0.79, 0.79],
+    [0, 0.8, 0.8],
     [0.8, 0, 0.8],
   ]) {
     decide
@@ -582,7 +582,7 @@ test("技能の消費は本人の正本と照合し、はっきり禁止に当�
     learning: [{ text, consumeSkillIds: [] }],
   };
   for (const [first, forbidden] of [
-    [0.79, 0],
+    [0.79, 0.79],
     [0.8, 0.8],
   ]) {
     decide.mockClear().mockResolvedValueOnce({ ...base, forbidden: first });
