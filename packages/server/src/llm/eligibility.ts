@@ -195,6 +195,7 @@ async function prove(
       yes(result.supports) &&
       Object.keys(review.questions).every(
         (key) =>
+          key === "lasts" ||
           (amounts && Object.values(doseKeys).includes(key)) ||
           satisfied(key, result),
       ) &&
@@ -463,6 +464,14 @@ function consumption(scope: Selection, state: Row) {
                 "使った後に残ると書かれた品や容器があるのに、それを消してしまう",
                 "書かれていない。作ったときに残った物だけが書かれている場合もこちら",
               ),
+          // 続く効果の有無は消費の成否を決めない。
+          ...((state.item as Row).description !== undefined && {
+            lasts: question(
+              "item.description に、この品を使った本人の体・気分・力に、使った後もしばらく続く変化が書かれているか。空腹や渇きなどの欲求が満たされることは含めない。",
+              "書かれている。温まる、集中しやすくなる、力や加護を得る、眠くなるなど、使った本人への作用",
+              "書かれていない。欲求の回復、味・見た目・作り方・取引だけ、又は作り手の技能や品そのものの性質だけ",
+            ),
+          }),
         },
   };
   return { review, enough, n, portions, label, reasons };
@@ -592,6 +601,7 @@ export function eligibility(
             scope.restored = most!.n;
           }
         }
+        scope.lasts = yes(decision.lasts);
         return { valid: 1, ...(qs.strict && { strict: 1 }) };
       }
       if (end && test && scope.ending) {

@@ -13,6 +13,7 @@ import {
 import { expect, test } from "vitest";
 import {
   choiceAction,
+  lastingEffect,
   type ChoiceFacts,
   type PickChoice,
 } from "../../packages/server/src/runtime/choice-actions.js";
@@ -1263,4 +1264,18 @@ test("法則の枠は、使える場所で今いる場所を除いた候補か�
   expect(() =>
     selected("law", { law: law.id }, { ...extra, places: [option("野原")] }),
   ).toThrow("使える、変化を起こす法則はありません");
+});
+
+test("使った本人に残す本文は、製作の経緯を外し、性質と技能の説明を残す", () => {
+  const head = "本人は「茶」を使った者として、次の説明にある効果を受けている。";
+  const made = "製作記録。「湯」を1個使い、「茶」を1個作る。";
+  for (const [description, rest] of [
+    [made + "性質・用途は「体が温まる」。", "性質・用途は「体が温まる」。"],
+    [
+      made + "\n技能「茶」の説明: 飲むと体が温まる。",
+      "技能「茶」の説明: 飲むと体が温まる。",
+    ],
+    ["飲むと体が温まる。", "飲むと体が温まる。"],
+  ] as const)
+    expect(lastingEffect("茶", description)).toBe(head + rest);
 });
