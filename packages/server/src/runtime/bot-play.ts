@@ -4320,8 +4320,8 @@ export class BotPlay {
           )
             throw new ExecutionLimit("この手番の操作数が上限に達しました");
           // 同席者のいない場では判断を求めず、用件の段取りの次の手順を実行する（ADR-212）。
-          // 届いたメモへの対応だけは、返事を相手が読むので判断する。
-          if (solo && errand && !errand.answering) {
+          // 届いたメモへの対応は、返事を相手が読むので判断し、その判断で書いた段取りがあれば実行する。
+          if (solo && errand && (!errand.answering || errand.plan)) {
             timing?.mark("runPlan");
             await this.#runPlan(
               npc,
@@ -5216,6 +5216,22 @@ export class BotPlay {
                     "相手待ちはtellで伝えるときか、この用件の相手に伝言が届いた後のend-turnで指定してください",
                 },
               ]);
+            const proof =
+              task?.action === "create"
+                ? task.proof
+                : taskRows.find((row) => row.id === task?.taskId)?.proof;
+            if (
+              task?.plan &&
+              proof?.kind === "item" &&
+              !task.plan.some((step) => step.do === "give")
+            )
+              throw new z.ZodError([
+                {
+                  code: "custom",
+                  path: ["work", "task", "plan"],
+                  message: `この用件は相手が「${proof.label}」を受け取ると完了します。同席者のいない間はplanの手順だけが進むので、相手に差し出すgiveまで書いてください。代価があればpriceに書きます`,
+                },
+              ]);
             if (errand && !refusal?.replies) {
               const waits =
                 task?.action === "progress" && task.state === "waiting";
@@ -6081,7 +6097,10 @@ export class BotPlay {
           planStep,
         ));
       }
-      const used = items.find((item) => item.label === step.label);
+      // 同じ呼称でも効果の違う品があるので、規則で選んだ品はその現物を使う。
+      const used = items.find((item) =>
+        "id" in step ? item.id === step.id : item.label === step.label,
+      );
       if (!used)
         return await blocked(`使う品の「${step.label}」がありません。`);
       await send(
@@ -6130,7 +6149,7 @@ export class BotPlay {
     items: Stock[],
     home?: { id: string; text: string },
   ): Promise<
-    | Extract<NpcPlanStep, { do: "use" }>
+    | (Extract<NpcPlanStep, { do: "use" }> & { id: string })
     | { do: "apply"; action: WorldApplication; note: string }
     | undefined
   > {
@@ -6161,7 +6180,7 @@ export class BotPlay {
           node?.kind === "existence" &&
           node.use?.satisfies.some((id) => active.some((n) => n.id === id))
         )
-          return { do: "use", label: item.label };
+          return { do: "use", id: item.id, label: item.label };
       }
       // 二人以上が満たした場所に着いた後は、別の場所へ移り続けない。
       const arrived = (
