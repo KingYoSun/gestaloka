@@ -138,6 +138,8 @@ const sure = {
 };
 const craftScores = {
   feasible: 1,
+  impossible: 0,
+  short: 0,
   missing: 0,
   registered: 0,
   appearanceConflict: 0,
@@ -54981,10 +54983,11 @@ test("選択式で製作・習得・予約・増量・観察・状態・登場�
   expect(await access.botPlay.dailySp(f.world, actor)).toEqual(before);
 });
 
-test("選択式の増量は本文と個数の食い違いをJevに尋ねず、供給量の照合で止める", async () => {
+test("選択式の増量は、手段や量が明らかに成り立たないときだけ断り、迷うときは抽選に進む", async () => {
   const { f, actor, item } = await needFixture();
   const user = f.people[0]!.id;
   const thread = await item("麻糸", 4);
+  const flax = await item("麻の束", 3);
   mockCraft();
   expect(
     (
@@ -55003,44 +55006,136 @@ test("選択式の増量は本文と個数の食い違いをJevに尋ねず、�
     ).outcome,
   ).toMatchObject({ success: true });
   vi.mocked(diceRuntime.rollDice).mockClear();
-  const decide = mockCraft({ missing: 1 });
+  const decide = mockCraft();
   const sp = await access.botPlay.dailySp(f.world, actor);
-  const choose = () =>
+  const choose = (means: string = f.place) =>
     chosen(f, 0, {
       requestId: randomUUID(),
       template: "increase-count",
-      picks: { item: thread, means: f.place, quantity: "2" },
+      picks: { item: thread, means, quantity: "2" },
       evidence: [],
     });
-  expect(await access.botCommand(user, f.world, await choose())).toMatchObject({
-    outcome: {
-      reason: "JUDGMENT_UNAVAILABLE",
-      message: expect.stringContaining("増やす分の供給元・材料"),
-    },
-    spentSp: 0,
-  });
-  const asked = decide.mock.calls.flatMap(([, , , questions]) =>
-    Object.keys(questions),
-  );
-  expect(asked).toEqual(expect.arrayContaining(["feasible", "missing"]));
-  expect(asked).not.toContain("overclaim");
-  // 現在地の状態は文だけを渡す。IDや時刻を混ぜない。
-  const work = decide.mock.calls.find((c) => c[3].feasible)?.[2] as {
-    供給元: unknown[];
+  const work = () => {
+    const call = decide.mock.calls.find((c) => c[3].impossible)!;
+    const asked = decide.mock.calls.flatMap((c) => Object.keys(c[3]));
+    for (const key of ["feasible", "missing", "excess", "overclaim"])
+      expect(asked).not.toContain(key);
+    return call[2];
   };
-  expect(work.供給元).toEqual(["軒先に麻の束が干してある"]);
+  for (const [means, scores] of [
+    [f.place, { impossible: 0.8 }],
+    [flax, { short: 0.8 }],
+  ] as const) {
+    decide.mockClear().mockResolvedValue({ ...craftScores, ...scores });
+    expect(
+      await access.botCommand(user, f.world, await choose(means)),
+    ).toMatchObject({
+      outcome: {
+        reason: "JUDGMENT_UNAVAILABLE",
+        message: expect.stringContaining("合わない点があります"),
+      },
+      spentSp: 0,
+    });
+    expect(work()).toMatchObject({ 作る個数: 2 });
+    // 現地の状態は文だけを渡す。IDや時刻を混ぜない。
+    if (means === f.place)
+      expect(work()).toMatchObject({ 供給元: ["軒先に麻の束が干してある"] });
+  }
   expect(diceRuntime.rollDice).not.toHaveBeenCalled();
   expect(await access.botPlay.dailySp(f.world, actor)).toEqual(sp);
   expect(await f.store.context(f.graph).node(thread)).toMatchObject({
     count: 4,
   });
-  // 供給量を確かめられれば、個数の設問なしで抽選に進む。
-  decide.mockClear().mockResolvedValue(craftScores);
-  await access.botCommand(user, f.world, await choose());
+  // 決めきれないときは、裏付けを求めずに抽選へ進める。
+  decide
+    .mockClear()
+    .mockResolvedValue({ ...craftScores, impossible: 0.5, short: 0.5 });
   expect(
-    decide.mock.calls.flatMap(([, , , questions]) => Object.keys(questions)),
-  ).not.toContain("overclaim");
-  expect(diceRuntime.rollDice).toHaveBeenCalled();
+    await access.botCommand(user, f.world, await choose(flax)),
+  ).toMatchObject({ outcome: { success: true } });
+  work();
+  expect(diceRuntime.rollDice).toHaveBeenCalledTimes(1);
+  expect(await f.store.context(f.graph).node(thread)).toMatchObject({
+    count: 6,
+  });
+});
+
+test("選択式で系列品を増やすとき、払い手と対価を確かめられなければ何も変えず、成立した分は一度だけ反映する", async () => {
+  const { f, actor, item } = await needFixture();
+  const user = f.people[0]!.id;
+  const coin = await item("銅貨", 100);
+  const ring = await item("銀の指輪", 2);
+  const admin = await auth.person();
+  const commitId = randomUUID();
+  const node = (await f.store.context(f.graph).node(coin)) as Extract<
+    WorldNode,
+    { kind: "existence" }
+  >;
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    {
+      commitId,
+      at: 0,
+      changes: {
+        nodes: [],
+        edges: [],
+        endEdges: [],
+        revisions: [
+          { ...node, seriesId: randomUUID(), unitsPerSlot: "unlimited" },
+        ],
+      },
+      management: {
+        editorId: admin.id,
+        reason: "通貨の系列",
+        requestHash: "c".repeat(64),
+      },
+    },
+  );
+  const counts = async () => {
+    const { items } = await readBelongings(f.store.context(f.graph), actor);
+    return [coin, ring].map((id) => items.find((i) => i.id === id)?.count);
+  };
+  const choose = () =>
+    chosen(f, 0, {
+      requestId: randomUUID(),
+      template: "increase-count",
+      picks: { item: coin, means: ring, quantity: "3" },
+      evidence: [],
+    });
+  const sp = await access.botPlay.dailySp(f.world, actor);
+  // 支払いの根拠がない場合も、確かめきれない場合も、抽選しない。
+  for (const [overclaim, reason] of [
+    [1, "ITEM_POLICY_REJECTED"],
+    [0.5, "JUDGMENT_UNAVAILABLE"],
+  ] as const) {
+    const decide = mockCraft({ overclaim });
+    expect(
+      await access.botCommand(user, f.world, await choose()),
+    ).toMatchObject({ outcome: { success: false, reason }, spentSp: 0 });
+    expect(
+      decide.mock.calls.find(([, , , q]) => q.overclaim)?.[3].overclaim,
+    ).toMatchObject({
+      instructions: expect.stringContaining("系列品の払い手と対価"),
+    });
+  }
+  // 通貨などの系列品は、手段を確かめきれないときも進めない。
+  mockCraft({ feasible: 0.5 });
+  expect(await access.botCommand(user, f.world, await choose())).toMatchObject({
+    outcome: { success: false, reason: "JUDGMENT_UNAVAILABLE" },
+    spentSp: 0,
+  });
+  expect(diceRuntime.rollDice).not.toHaveBeenCalled();
+  expect(await counts()).toEqual([100, 2]);
+  expect(await access.botPlay.dailySp(f.world, actor)).toEqual(sp);
+  mockCraft();
+  const command = await choose();
+  expect(await access.botCommand(user, f.world, command)).toMatchObject({
+    outcome: { success: true },
+  });
+  await access.botCommand(user, f.world, command);
+  expect(await counts()).toEqual([103, 1]);
+  expect(diceRuntime.rollDice).toHaveBeenCalledTimes(1);
 });
 
 test("選択式の技能発展は、名前か使用条件が通らなければ直す欄を返し、成立したときだけ元技能を一度入れ替える", async () => {
