@@ -98,6 +98,26 @@ test.each(routes)(
   },
 );
 
+test("出現個体への対抗を自分で書くときは、状態を残すか倒すかを選ぶまで申請を組み立てない", () => {
+  const ask = (picks = {}) =>
+    choose("oppose", { ...design, target: guest.id, ...picks });
+  const { command, preview } = ask();
+  expect(command).toBeUndefined();
+  expect(preview.summary).toContain("成功したときの結果");
+  const text = expect.stringContaining(property);
+  for (const [effect, result] of [
+    ["defeat", { states: [], fatal: true }],
+    ["state", { states: [expect.objectContaining({ text, minutes: 10 })] }],
+  ] as const)
+    expect(ask({ effect }).command).toMatchObject({
+      action: {
+        type: "oppose",
+        text,
+        effects: [{ targetId: guest.id, ...result }],
+      },
+    });
+});
+
 test("記録の語をつないだ名称と性質を品・技能・人物・場所に使い、改名は名前だけを変える", () => {
   const basis = expect.stringContaining(property);
   expect(choose("craft", craft).command).toMatchObject({
