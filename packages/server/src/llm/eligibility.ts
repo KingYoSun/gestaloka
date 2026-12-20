@@ -67,21 +67,6 @@ function relevant(scope: Selection, key: string, chosen: Fact[]) {
         f.subjectId === item &&
         (f.kind === "itemState" || f.kind === "observation"),
     );
-  if (key === "materialConflict" || key === "productConflict") {
-    const used = new Set(
-      Object.entries(picks)
-        .filter(([k]) => /^(item|means|material\d*|lawMaterial)$/.test(k))
-        .map(([, id]) => id),
-    );
-    return chosen.filter(
-      (f) =>
-        (used.has(f.subjectId) &&
-          (f.kind === "itemState" || f.kind === "observation")) ||
-        (template === "craft" &&
-          f.subjectId === placeId &&
-          (f.kind === "placeState" || f.kind === "observation")),
-    );
-  }
   if (
     key === "feasible" &&
     (template === "craft" || template === "increase-count")
@@ -114,15 +99,7 @@ function relevant(scope: Selection, key: string, chosen: Fact[]) {
           ["placeState", "itemState", "observation"].includes(f.kind)),
     );
   }
-  if (
-    ![
-      "forbidden",
-      "appearanceConflict",
-      "stateConflict",
-      "exploreConflict",
-    ].includes(key)
-  )
-    return [];
+  if (key !== "forbidden" && key !== "appearanceConflict") return [];
   const targets = new Set([scope.actor, placeId, ...Object.values(picks)]);
   return chosen.filter(
     (f) =>
@@ -218,6 +195,7 @@ async function prove(
       yes(result.supports) &&
       Object.keys(review.questions).every(
         (key) =>
+          key === "lasts" ||
           (amounts && Object.values(doseKeys).includes(key)) ||
           satisfied(key, result),
       ) &&
@@ -231,13 +209,11 @@ async function prove(
 }
 
 const against = (key: string) =>
-  key.endsWith("Conflict") ||
-  key === "forbidden" ||
-  key === "missing" ||
-  key === "extra";
+  key.endsWith("Conflict") || key === "forbidden" || key === "missing";
 
-// その場の供給は、使えない理由がはっきりしたときだけ断る。曖昧なら使える。
-const barred = (key: string) => ["absent", "limited", "short"].includes(key);
+// その場の供給と使用後に残る品は、申請と違う理由がはっきりしたときだけ断る。
+const barred = (key: string) =>
+  ["absent", "limited", "short", "extra"].includes(key);
 
 function satisfied(key: string, scores: Scores) {
   return barred(key)
@@ -289,7 +265,7 @@ function learning(scope: Selection, state: Row): Review | undefined {
     );
   // 新規習得に失う技能はない。世界の禁止については元の照合を使える。
   if (!ids.length) return;
-  // 周辺の記録と本人の状態は載せない。必須条件の裏付けは、本人が選んだ記録で確かめる。
+  // 周辺の記録と本人の状態は載せない。
   return {
     state: {
       rules: state.rules,
@@ -307,11 +283,6 @@ function learning(scope: Selection, state: Row): Review | undefined {
         "rules の前提と技能基準に照らし、今回の練習又は習得後の技能の使用が禁止事項に抵触するか。制限・代価の迂回、他人の権利侵害、実績の捏造、技能を組み合わせた万能化を含めて調べる。",
         "習得や使用自体の明示禁止、又は必須条件を満たしていないと確認できる場合。記録が足りないだけなら違反とは断定しない",
         "禁止や条件違反はない。経験の少なさ、関連の薄さ、成功の難しさは別項目",
-      ),
-      missing: question(
-        "この技能の習得には規則に明記された必須条件があるのに、習得者本人が満たしている裏付けが欠けているか。任意の加点や成功率の要素を除く。",
-        "必須の許可、資格、支払いや道具を記録で確認できない",
-        "適用される必須条件は全て確認できる。必須条件なしもこちら",
       ),
     },
   };
@@ -418,10 +389,21 @@ function consumption(scope: Selection, state: Row) {
       "不足、上限超過、根拠がない",
     );
   }
-  // Jevが裏付けた最大量まで。端数処理で同じ数値になる選択肢も同じ判定にする。
+  // 端数処理で同じ数値になる選択肢も同じ判定にする。
   const enough = place
     ? []
     : portions.filter((p) => p.n >= n).map((p) => doseKeys[p.id]!);
+  // 断る理由。場所の供給と残る品は、違うとはっきりしたときだけここへ来る。
+  const reasons = {
+    absent:
+      "その場で使える供給が見当たりません。別の供給か場所を選んでください",
+    limited:
+      "選んだ供給は、対価・所有・利用制限のあるものか、使うと減る在庫です。別の供給か、個数のある品を選んでください",
+    short: `選んだ回復量（＋${n}）に足りる供給ではありません。少ない量を選んでください`,
+    extra: use.leaves
+      ? `使った後に「${use.leaves}」は残りません。残る品を選び直してください`
+      : "使った後に残る品が記録にあります。残る品を選んでください",
+  };
   const supply = target ? `「${target}」` : "choice が指す供給";
   const review: Review = {
     state: {
@@ -466,18 +448,26 @@ function consumption(scope: Selection, state: Row) {
           ),
           extra: use.leaves
             ? question(
-                `消費後に「${use.leaves}」を得ようとしている。この残品を得る根拠が欠けているか。元の品の量と回復効果はここでは問わない。`,
-                "残品の記載がない、残らない、又は違う品を残す",
-                "その残品が残ると確認できる",
+                `この品1個を使った後に「${use.leaves}」が残るという申請。この品の名前・性質・記録と食い違うか。元の品の量と回復効果はここでは問わない。`,
+                "食い違う。残らないと書かれている、入れ物や残りがあるとは考えられない品、又は無関係の品",
+                "食い違わない。入れ物に入った品の空き容器や、数や大きさのある品の残りなど、残っておかしくない",
               )
             : question(
-                "この申請では使用後に何も残さない。item に、使用後も残ると明記された品や容器があるか。",
-                "残るものが明記されているのに、それを消してしまう",
-                "残る品が明記されていない、又は残らない",
+                "この申請では、この品を使った後に何も残さない。item に、この品を食べたり飲んだりした後も手元に残ると書かれた品や容器があるか。この品を作ったときに材料から残った容器や、別に取っておく個数は含めない。",
+                "使った後に残ると書かれた品や容器があるのに、それを消してしまう",
+                "書かれていない。作ったときに残った物だけが書かれている場合もこちら",
               ),
+          // 続く効果の有無は消費の成否を決めない。
+          ...((state.item as Row).description !== undefined && {
+            lasts: question(
+              "item.description に、この品を使った本人の体・気分・力に、使った後もしばらく続く変化が書かれているか。空腹や渇きなどの欲求が満たされることは含めない。",
+              "書かれている。温まる、集中しやすくなる、力や加護を得る、眠くなるなど、使った本人への作用",
+              "書かれていない。欲求の回復、味・見た目・作り方・取引だけ、又は作り手の技能や品そのものの性質だけ",
+            ),
+          }),
         },
   };
-  return { review, enough };
+  return { review, enough, n, portions, label, reasons };
 }
 
 // 申請を成立させる証拠と、ダイスの成功範囲を広げる補足は別に判定する。
@@ -538,17 +528,15 @@ export function eligibility(
           insufficient(
             "提案した工程で使い切る品が、すべて材料欄にあるか確認できません。消費する品は補足や道具に入れず、材料と個数を選んでください",
           );
+        // 取り分けるだけなら、得られることも確かめてある。増量は、明らかに成り立たないときだけ断る。
         answers.feasible =
-          !workCheck.questions.missing || no(decision.missing)
-            ? no(decision.supplyLimit)
-              ? 1 // 取り分けるだけなら、得られることも確かめてある。
-              : decision.feasible!
-            : 0;
+          no(decision.supplyLimit) || workCheck.questions.impossible
+            ? +!(yes(decision.impossible) || yes(decision.short))
+            : decision.feasible!;
         if (supplyLimit) answers.supplyLimit = decision.supplyLimit!;
         if (
           !yes(answers.feasible) &&
-          !no(decision.feasible) &&
-          !yes(decision.missing) &&
+          unknown(decision.feasible) &&
           (await prove(
             scope,
             ask,
@@ -568,26 +556,32 @@ export function eligibility(
               f.kind === "itemState" ||
               (f.kind === "observation" && f.observerId === scope.actor)),
         );
-        const { enough } = consumptionTest;
+        const { enough, n, portions, label, reasons } = consumptionTest;
         const place = !!(state.item as Row).place;
-        const missing = [
-          ["absent", "その場で使える供給"],
-          ["limited", "対価・所有・利用制限や減る在庫に当たらないこと"],
-          ["short", "選んだ回復量に足りる供給"],
-          ["extra", "使用後に残る容器・追加効果の妥当性"],
-          ["strict", "本人の主張と独立した裏付け"],
-        ]
-          .filter(([k]) => k! in test.questions && !satisfied(k!, decision))
-          .map(([, label]) => label);
-        if (!place && !enough.some((key) => yes(decision[key])))
-          missing.push("選んだ回復量に足りる一回分の分量");
-        if (missing.length) {
-          const reason = missing.join("、");
-          if (
-            yes(decision.extra) ||
-            yes(decision.limited) ||
-            no(decision.strict) ||
-            !(await prove(
+        const refused = Object.entries(reasons)
+          .filter(([k]) => k in test.questions && !satisfied(k, decision))
+          .map(([, reason]) => reason);
+        if ("strict" in test.questions && !satisfied("strict", decision))
+          refused.push(
+            no(decision.strict)
+              ? "本人の主張のほかに裏付けがありません"
+              : "本人の主張と独立した裏付けを、記録から読み取れません",
+          );
+        // 明確に否定された量の手前まで。大きい量に足りるなら、小さい量にも足りる。
+        // 選んだ量に届かなければ、この量で成立させる（ADR-214）。
+        const scores = portions.map((p) => decision[doseKeys[p.id]!]);
+        const most = portions.findLast(
+          (p, i) =>
+            p.n <= n &&
+            (scores.slice(i).some(yes) || !scores.slice(0, i + 1).some(no)),
+        );
+        scope.restored = n;
+        if (refused.length || (!place && most?.n !== n)) {
+          const proven =
+            !yes(decision.extra) &&
+            !yes(decision.limited) &&
+            !no(decision.strict) &&
+            (await prove(
               scope,
               ask,
               test,
@@ -596,18 +590,20 @@ export function eligibility(
                 ? "ここにある供給物の用途・量・利用条件"
                 : "この品の一回分の分量・効力・使用後の残品",
               enough,
-            ))
-          )
-            insufficient(
-              reason +
-                "を確認できません。対象の記録と選択した分量・残品を確認してください",
-            );
+            ));
+          if (!proven) {
+            if (!place && !most)
+              refused.push(`この品では「${label}」を満たせません`);
+            if (refused.length) insufficient(refused.join("。"));
+            scope.restored = most!.n;
+          }
         }
+        scope.lasts = yes(decision.lasts);
         return { valid: 1, ...(qs.strict && { strict: 1 }) };
       }
       if (end && test) {
         const current = end;
-        // 自分の意思だけでやめられる状態は、成否を争わない。解除条件を証明して終えるときは抽選に進む。
+        // 自分の意思だけでやめられる状態は、成否を争わない。それ以外は抽選に進む。
         scope.waived =
           yes(decision.waive) &&
           !current.some(
@@ -619,7 +615,9 @@ export function eligibility(
               r.commandRestrictions?.length ||
               r.turns !== undefined,
           );
-        if (!scope.waived) {
+        // 自分の意思ではやめられないとはっきり分かるときだけ、解除条件の証明を求める。
+        const bound = no(decision.waive);
+        if (bound) {
           const proof = chosen.filter(
             (f) =>
               ((f.kind === "experience" && f.holderId === scope.actor) ||
@@ -650,11 +648,11 @@ export function eligibility(
             ))
           )
             insufficient(
-              "選んだ状態が任意に終了できるか、解除条件を満たしたか確認できません。状態が付いた後の本人の実演や観測を選んでください",
+              "選んだ状態は自分の意思だけではやめられず、解除条件を満たしたことも確認できません。状態が付いた後の本人の実演や観測を選んでください",
             );
         }
         // 終了希望と解除文を転記しただけでは工夫にならない。
-        answers.stateConflict = 0;
+        if (scope.waived || bound) answers.stateConflict = 0;
         answers.preparation = 0;
       }
       if (learn) {
@@ -662,29 +660,9 @@ export function eligibility(
         answers.materialConflict = 0;
         if (!Number.isFinite(answers.forbidden))
           insufficient("技能の使用条件と世界の禁止事項を照合できません");
-        if (test && !yes(answers.forbidden)) {
-          answers.forbidden = decision.forbidden!;
-          if (
-            !yes(answers.forbidden) &&
-            (!no(decision.missing) || unknown(answers.forbidden))
-          ) {
-            if (
-              !(await prove(
-                scope,
-                ask,
-                test,
-                relevant(scope, "forbidden", chosen),
-                "今回の技能を習得するための資格・前提条件",
-              ))
-            )
-              insufficient(
-                !no(decision.missing)
-                  ? "この技能に必要な資格・道具・代価の記録を確認できません。本人が条件を満たす記録を選んでください"
-                  : "習得後も技能の制限や代価を守れるか確認できません。題材と元技能の使用条件を確認してください",
-              );
-            answers.forbidden = 0;
-          }
-        }
+        // はっきり禁止に当たるときだけ断る。元技能を失う習得では、周辺の記録を除いた専用の照合の答えも使う。
+        if (!yes(answers.forbidden))
+          answers.forbidden = test && yes(decision.forbidden) ? 1 : 0;
       }
       if (!chosen.length) return answers;
       // 明示された制約、人数・権限、法則の条件、再申請の同一性を補足で変更しない。
@@ -699,9 +677,7 @@ export function eligibility(
             ask,
             check,
             candidates,
-            learn && key === "forbidden"
-              ? "今回の技能を習得するための資格・前提条件"
-              : "今回の行為がこの照合条件を満たすこと",
+            "今回の行為がこの照合条件を満たすこと",
           )
         )
           answers[key] = against(key) ? 0 : 1;

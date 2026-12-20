@@ -74,7 +74,7 @@ test("本人の状態と相手の抵抗は分割しても全件を照合し、�
   decide.mockResolvedValue({ blocked: 1 });
   await expect(ask()).rejects.toMatchObject({ code: "ACTION_RESTRICTED" });
   decide.mockResolvedValue({ blocked: 0.5 });
-  expect(await ask()).toBeUndefined();
+  expect(await ask()).toMatchObject({ blocked: 0.5 });
 });
 
 const decision = decisionSettings({ LLM_DECISION_MODEL: "fixture" });
@@ -177,7 +177,7 @@ test("資料が収まるときは質問だけを分割し、元の添字と全�
   expect(scores?.blocked169).toBe(1);
 });
 
-test("単独の長い制約も所有者と行為を残して照合し、禁止・未決・回答の矛盾を見逃さない", async () => {
+test("単独の長い制約も所有者と行為を残して照合し、明確な禁止だけを止め、断片の答えは最大値で合わせる", async () => {
   const text = "冒頭" + '🪵"\\\n'.repeat(3600) + "末尾";
   const state = {
     attempt: "綱を結ぶ",
@@ -186,7 +186,7 @@ test("単独の長い制約も所有者と行為を残して照合し、禁止�
       states: [{ relationId: "r", node: { id: "n", text } }],
     },
   };
-  let last = { blocked: 0, unclear: 0, adverse: 0 };
+  let last = { blocked: 0, adverse: 0 };
   const decide = vi.fn(async (_id, _role, part, questions) => {
     const wire = decisionRequest("fixture", part, questions);
     expect(sizeOf(wire)).toBeLessThanOrEqual(packetLimit);
@@ -198,9 +198,7 @@ test("単独の長い制約も所有者と行為を残して照合し、禁止�
     expect(row.state.relationId).toBe("r");
     const section = row.state.node.text;
     expect(section.isWellFormed()).toBe(true);
-    return section.includes("末尾")
-      ? last
-      : { blocked: 0, unclear: 0, adverse: 0 };
+    return section.includes("末尾") ? last : { blocked: 0, adverse: 0 };
   });
   const ask = () =>
     selection.run({ actor: "a", picks: {}, evidence: [] }, () =>
@@ -216,14 +214,10 @@ test("単独の長い制約も所有者と行為を残して照合し、禁止�
   expect(sections.length).toBeGreaterThan(1);
   expect(sections[0]).toContain("冒頭");
   expect(sections.at(-1)).toContain("末尾");
-  last = { blocked: 1, unclear: 0, adverse: 0 };
+  last = { blocked: 1, adverse: 0 };
   await expect(ask()).rejects.toMatchObject({ code: "ACTION_RESTRICTED" });
-  last = { blocked: 1, unclear: 1, adverse: 0 };
-  await expect(ask()).rejects.toMatchObject({ code: "JUDGMENT_UNAVAILABLE" });
-  last = { blocked: 0, unclear: 0.5, adverse: 0 };
-  await expect(ask()).rejects.toMatchObject({ code: "JUDGMENT_UNAVAILABLE" });
-  last = { blocked: 0, unclear: 0, adverse: 1 };
-  await expect(ask()).rejects.toMatchObject({ code: "JUDGMENT_UNAVAILABLE" });
+  last = { blocked: 0.5, adverse: 1 };
+  await expect(ask()).resolves.toEqual({ valid: 1, blocked: 0.5, adverse: 1 });
 });
 
 test("状態のない主照会と補足も分割し、見積りと送信で申請の計量を変えない", async () => {
@@ -244,7 +238,7 @@ test("状態のない主照会と補足も分割し、見積りと送信で申�
     expect(withinDecisionLimit(decisionRequest("fixture", part, qs))).toBe(
       true,
     );
-    return { valid: 1, s0Support: 1, unclear: 0 };
+    return { valid: 1, s0Support: 1 };
   });
   const check = () =>
     askFixed({ decision, decide }, "check", state, { valid: confirm }, [
@@ -338,9 +332,7 @@ test("元技能を失う習得の照合には、周辺の記録と本人の状�
     instructions: "照合",
     criteria: { true: "不一致", false: "一致" },
   };
-  const decide = vi
-    .fn()
-    .mockResolvedValue({ skillConflict: 0, forbidden: 0, missing: 0 });
+  const decide = vi.fn().mockResolvedValue({ skillConflict: 0, forbidden: 0 });
   await selection.run(
     {
       actor: "a",
@@ -354,7 +346,9 @@ test("元技能を失う習得の照合には、周辺の記録と本人の状�
         forbidden: q,
       }),
   );
-  const [, , state] = decide.mock.calls.find(([, , , qs]) => qs.missing)!;
+  const [, , state] = decide.mock.calls.find(
+    ([, , , qs]) => !qs.skillConflict,
+  )!;
   expect(Object.keys(state).sort()).toEqual([
     "attempt",
     "instruction",

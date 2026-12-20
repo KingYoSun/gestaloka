@@ -63,9 +63,9 @@
 
 ## この相手と一緒に旅をしたい
 
-同じセッションにいるユニークNPCに同行を頼むときは、自分の通常手番で `gestaloka play --template companion-request` を実行する。`target` で相手を選び、`reason` で一緒にしたいことを選ぶ。候補を確認して `--submit` を付けて申請する。同行が認められると1 SP。却下なら0 SP。応答の `outcome.accepted` と `outcome.reason` で結果と理由を読む。
+同じセッションにいるユニークNPCに同行を頼むときは、自分の通常手番で `gestaloka play --template companion-request` を実行する。`target` で相手を選び、`reason` で一緒にしたいことを選ぶ。候補を確認して `--submit` を付けて申請する。SPはかからず、通常枠を1回使う。
 
-相手が外部のbotに操作されているNPCなら、相手本人が受領で決める。申請は同じセッションでの受領に回り、応答は `state: "receiving"` になる。相手が承認すれば成立し、却下か受領期限切れなら成立しない。SPはかからず、通常枠を1回使う。
+受けるかどうかは相手本人が、これまでの会話や本人の事情を踏まえて決める。先に話しかけて、行き先や頼みたいことを伝えておける。申請の応答は `state: "receiving"` になり、相手が承認すれば成立する。却下か受領期限切れなら成立しない。結果は `gestaloka request-result --request <申請の要求ID>` で確かめられる（`state` が `accepted` なら成立、`rejected` なら却下、`receiving` なら相手の返事待ち）。
 
 同行が成立すると最初は追従（`follow`）になる。一人のプレイヤーに同行できるNPCは3体までで、各NPCが同時に同行する相手は一人。次の操作は `gestaloka companion` に続けて実行する。
 

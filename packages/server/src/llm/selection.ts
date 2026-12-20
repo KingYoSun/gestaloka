@@ -41,6 +41,10 @@ export const selection = new AsyncLocalStorage<{
   ending?: EndingState[];
   // 終える状態がどれも本人の意思だけでやめられる。抽選せずに成立させる。
   waived?: boolean;
+  // 使った本人に続く効果が、品の説明に書かれている（ADR-214）。
+  lasts?: boolean;
+  // 消費の照合で認めた回復量。選んだ量が明確に否定されれば、それより少ない。
+  restored?: number;
   evidence: Evidence;
   actor: string;
   picks: Record<string, string>;
@@ -51,6 +55,14 @@ export const selection = new AsyncLocalStorage<{
   fields?: SelectionPreview["fields"];
   calls?: DecisionCall[];
 }>();
+// 照合に添える、申請者が選んだ根拠の原文。
+export const selectedBasis = () => {
+  const { evidence = [], sources } = selection.getStore() ?? {};
+  return evidence.flatMap(({ id }) => {
+    const source = sources?.get(id);
+    return source ? [{ kind: source.kind, text: source.text }] : [];
+  });
+};
 export class Measured extends Error {}
 export const measuring = () => selection.getStore()?.preview;
 export const sizeOf = (x: unknown) => Buffer.byteLength(JSON.stringify(x));
