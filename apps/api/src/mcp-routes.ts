@@ -71,6 +71,7 @@ export async function mcpRoutes(
   const auth = operations.mcp,
     resource = new URL(auth.resource),
     issuer = auth.options.issuer ?? process.env.ORY_HYDRA_PUBLIC_URL;
+  const connectionScopes = [MCP_CONNECT, "offline_access"];
   if (issuer)
     app.get(
       "/.well-known/oauth-protected-resource/mcp",
@@ -79,7 +80,7 @@ export async function mcpRoutes(
         resource: auth.resource,
         authorization_servers: [issuer],
         bearer_methods_supported: ["header"],
-        scopes_supported: [MCP_CONNECT],
+        scopes_supported: connectionScopes,
       }),
     );
   app.all("/mcp", { schema: { hide: true } }, async (request, reply) => {
@@ -225,7 +226,7 @@ export async function mcpRoutes(
       if (error.status === 401)
         reply.header(
           "WWW-Authenticate",
-          `Bearer resource_metadata="${resource.origin}/.well-known/oauth-protected-resource/mcp", scope="${MCP_CONNECT}"`,
+          `Bearer resource_metadata="${resource.origin}/.well-known/oauth-protected-resource/mcp", scope="${connectionScopes.join(" ")}"`,
         );
       return reply
         .code(error.status)
