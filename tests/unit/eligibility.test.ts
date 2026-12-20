@@ -94,20 +94,20 @@ test("製作の成立条件は加点と分け、現地の裏付けで購入の�
     proofs: [],
   });
   // ほかの品の増量は、明らかに成り立たないときだけ断る。未決なら裏付けを求めずに進める。
-  for (const [impossible, feasible] of [
-    [0.1, 1],
-    [0.5, 1],
-    [0.8, 0],
+  for (const [impossible, short, feasible] of [
+    [0.5, 0.5, 1],
+    [0.8, 0, 0],
+    [0, 0.8, 0],
   ] as const) {
     const decide = vi
       .fn()
       .mockResolvedValueOnce({ forbidden: 0 })
-      .mockResolvedValueOnce({ impossible });
+      .mockResolvedValueOnce({ impossible, short });
     expect(
       await selection.run(scope, () =>
         askFixed({ decision, decide }, "r", {}, { forbidden: check }, [], {
           state: {},
-          questions: { impossible: check },
+          questions: { impossible: check, short: check },
         }),
       ),
     ).toMatchObject({ feasible });

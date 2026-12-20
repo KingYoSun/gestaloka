@@ -136,6 +136,7 @@ const sure = {
 const craftScores = {
   feasible: 1,
   impossible: 0,
+  short: 0,
   missing: 0,
   registered: 0,
   appearanceConflict: 0,
@@ -54620,8 +54621,11 @@ test("選択式の増量は、手段や量が明らかに成り立たないと�
       expect(asked).not.toContain(key);
     return call[2];
   };
-  for (const means of [f.place, flax]) {
-    decide.mockClear().mockResolvedValue({ ...craftScores, impossible: 0.8 });
+  for (const [means, scores] of [
+    [f.place, { impossible: 0.8 }],
+    [flax, { short: 0.8 }],
+  ] as const) {
+    decide.mockClear().mockResolvedValue({ ...craftScores, ...scores });
     expect(
       await access.botCommand(user, f.world, await choose(means)),
     ).toMatchObject({
@@ -54642,7 +54646,9 @@ test("選択式の増量は、手段や量が明らかに成り立たないと�
     count: 4,
   });
   // 決めきれないときは、裏付けを求めずに抽選へ進める。
-  decide.mockClear().mockResolvedValue({ ...craftScores, impossible: 0.5 });
+  decide
+    .mockClear()
+    .mockResolvedValue({ ...craftScores, impossible: 0.5, short: 0.5 });
   expect(
     await access.botCommand(user, f.world, await choose(flax)),
   ).toMatchObject({ outcome: { success: true } });
