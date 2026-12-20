@@ -657,14 +657,15 @@ export function eligibility(
         answers.materialConflict = 0;
         if (!Number.isFinite(answers.forbidden))
           insufficient("技能の使用条件と世界の禁止事項を照合できません");
-        // はっきり禁止に当たるときだけ断る。元技能を失う習得では、周辺の記録を除いた専用の照合の答えも使う。
-        if (!yes(answers.forbidden))
-          answers.forbidden = test && yes(decision.forbidden) ? 1 : 0;
+        // はっきり禁止に当たるときだけ断る。元技能を失う習得では、周辺の記録を除いた専用の照合の答えを使う。
+        if (test && !yes(answers.forbidden))
+          answers.forbidden = decision.forbidden!;
       }
       if (!chosen.length) return answers;
       // 明示された制約、人数・権限、法則の条件、再申請の同一性を補足で変更しない。
       for (const [key, original] of Object.entries(qs)) {
-        if (!unknown(answers[key])) continue;
+        // 習得の禁止は、曖昧なら抽選で決める。記録で確かめ直しても結果は変わらない。
+        if (!unknown(answers[key]) || (learn && key === "forbidden")) continue;
         const candidates = relevant(scope, key, chosen);
         if (!candidates.length) continue;
         const check = { state, questions: { [key]: original } };

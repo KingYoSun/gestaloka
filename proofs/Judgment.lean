@@ -131,6 +131,7 @@ structure Source where
 structure Craft where
   actor : String
   increase : Bool
+  learnOnly : Bool
   skill : Bool
   practice : Bool
   fromPlace : Bool
@@ -202,6 +203,7 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
         k.startsWith "consume" || k.startsWith "pickup") && uncertain a k then
       -- 数値のある曖昧な回答だけ、追加の効果・優遇を外して本体を判定する。材料と元技能の指定は、食い違いが分かるときだけ断る。
       if (score a k).isSome && (k == "risk" || k == "materialConflict" || k == "skillConflict" || (k == "overclaim" && !c.increase) ||
+          (k == "forbidden" && c.learnOnly) ||
           (k == "productConflict" && c.optionalProduct)) then continue
       let key := if k.startsWith "consume" || k.startsWith "pickup" then "materialConflict" else k
       return { issue := some "unknown", review := (score a k).map fun _ => key }
@@ -235,7 +237,7 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
   return { r with
     settings := [limit]
     apply := c.fromPlace && checkSupply && !pos "supplyLimit" && !pos "risk" &&
-      !["overclaim", "materialConflict"].any (fun k => questions.contains k && uncertain a k) && !used.any (·.payment)
+      !["overclaim", "materialConflict", "forbidden"].any (fun k => questions.contains k && uncertain a k) && !used.any (·.payment)
     omitProduct := c.optionalProduct && questions.contains "productConflict" && uncertain a "productConflict"
     verdicts := verdicts a questions
     fumbleMinutes := duration a

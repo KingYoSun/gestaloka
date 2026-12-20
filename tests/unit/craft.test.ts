@@ -9,6 +9,10 @@ import {
   type Evidence,
 } from "../../packages/server/src/llm/selection.js";
 import { decisionRequest } from "../../packages/server/src/llm/decision-request.js";
+import {
+  skillPractice,
+  skillReplacement,
+} from "../../packages/server/src/runtime/choice-actions.js";
 import { shortId } from "../../packages/server/src/runtime/judgment-materials.js";
 
 const item = { id: "ore", label: "青い鉱石", count: 1 };
@@ -626,10 +630,9 @@ test("申告した品・技能だけなら範囲の曖昧さだけで抽選を�
     expect(await judge({ materialConflict: 0.2, risk: 0.2 })).toMatchObject({
       successThrough: 10,
     });
-    for (const k of ["forbidden", "personEffect"])
-      expect(await judge({ [k]: 0.21 })).toMatchObject({
-        reason: "JUDGMENT_UNAVAILABLE",
-      });
+    expect(await judge({ personEffect: 0.21 })).toMatchObject({
+      reason: "JUDGMENT_UNAVAILABLE",
+    });
     for (const materialConflict of [0.2, 0.79])
       expect(await judge({ materialConflict, risk: 0.79 })).toMatchObject({
         successThrough: 10,
@@ -690,6 +693,43 @@ test("申告した品・技能だけなら範囲の曖昧さだけで抽選を�
         expect(await start(answers)).toMatchObject({ reason });
     }
   }
+});
+test("習得だけの案は、禁止をはっきり認めたときと回答が欠けたときだけ止め、製作を含む案は曖昧でも止める", async () => {
+  const judge = (forbidden: number | undefined, plan = {}) => {
+    const m = model({});
+    m.decide.mockResolvedValue({
+      ...(forbidden !== undefined && { forbidden }),
+      overclaim: 0,
+      personEffect: 0,
+      materialConflict: 0,
+      skillConflict: 0,
+      supplyLimit: 0,
+      risk: 0,
+    });
+    return judgeCraft(m, "lesson", defaultDice, { ...lesson, ...plan });
+  };
+  for (const forbidden of [0.2, 0.21, 0.79])
+    expect(await judge(forbidden)).toMatchObject({ successThrough: 10 });
+  expect(await judge(0.8)).toMatchObject({ reason: "SKILL_POLICY_REJECTED" });
+  expect(await judge(undefined)).toMatchObject({
+    reason: "JUDGMENT_UNAVAILABLE",
+  });
+  // 曖昧なまま、抽選なしの取り分けとして成立させない。
+  const supply = { fromPlace: "place", consume: [] };
+  expect(await judge(0.2, supply)).toMatchObject({ apply: true });
+  const unsure = await judge(0.21, supply);
+  expect(unsure).toMatchObject({ successThrough: 10 });
+  expect(unsure).not.toHaveProperty("apply");
+  const made = {
+    type: "create" as const,
+    label: "石粉",
+    holder: input.actor,
+    basis: "砕いて分けた",
+  };
+  for (const operations of [[made], [learn, made]])
+    expect(await judge(0.21, { operations })).toMatchObject({
+      reason: "JUDGMENT_UNAVAILABLE",
+    });
 });
 test("範囲が曖昧な案は抽選なしでは成立させず、回答が欠ける場合や増量では抽選にも進めない", async () => {
   const missing = model({});
@@ -785,7 +825,7 @@ test("複数の成果と技能、補助の消費時点を一度に問い、製�
 });
 
 test.each(["forbidden", "skillConflict", "aidConflict"])(
-  "技能と補助がある案で %s が不一致なら拒否し、元技能の指定だけは確度が中間でも抽選に進む",
+  "技能と補助がある案で %s が不一致なら拒否し、補助の食い違いだけは確度が中間でも抽選しない",
   async (key) => {
     const judge = (scores: Record<string, number>) =>
       judgeCraft(model(scores), "request", defaultDice, {
@@ -797,9 +837,9 @@ test.each(["forbidden", "skillConflict", "aidConflict"])(
       reason: "SKILL_POLICY_REJECTED",
     });
     expect(await judge({ ...clear, [key]: 0.5 })).toMatchObject(
-      key === "skillConflict"
-        ? { successThrough: 10 }
-        : { reason: "JUDGMENT_UNAVAILABLE" },
+      key === "aidConflict"
+        ? { reason: "JUDGMENT_UNAVAILABLE" }
+        : { successThrough: 10 },
     );
   },
 );
@@ -1125,6 +1165,52 @@ test("自分で書いた性質の照合に選んだ根拠の原文を渡し、�
   };
   expect(await ask(0.79)).toHaveProperty("successThrough");
   expect(await ask(0.8)).toMatchObject({ reason: "ITEM_POLICY_REJECTED" });
+});
+
+test("選択式の習得では、既定の説明に成果の範囲を尋ねず、自分で書いた説明は決まりの書き換えだけを断る", async () => {
+  const text = "空き瓶の扱い方。手順を確かめてから一人で実践できる。";
+  const practice = skillPractice("空き瓶", text) + skillReplacement([]);
+  const ask = async (overclaim: number, proposed: boolean) => {
+    const m = model({ overclaim, skillConflict: 0 });
+    const result = await selection.run(
+      {
+        actor: input.actor,
+        template: "learn",
+        summary: "習得する",
+        picks: { subject: "jar" },
+        evidence: [],
+        ...(proposed && { proposal: { title: "瓶の匠", property: text } }),
+      },
+      () =>
+        judgeCraft(m, "learn", defaultDice, {
+          ...lesson,
+          text: practice,
+          operations: [
+            {
+              type: "learn",
+              person: input.actor,
+              text,
+              basis: practice,
+              consumeSkillIds: [],
+            },
+          ],
+          consume: [],
+        }),
+    );
+    return { result, question: m.decide.mock.calls[0]![3].overclaim };
+  };
+  const standard = await ask(1, false);
+  expect(standard.question).toBeUndefined();
+  expect(standard.result).toHaveProperty("successThrough");
+  const proposed = await ask(0.79, true);
+  expect(proposed.result).toHaveProperty("successThrough");
+  // 題材からの飛躍や直接の作用を、断る理由にしない。
+  expect(proposed.question!.instructions).toContain("練習で目指す目標");
+  expect(proposed.question!.criteria.false).toContain("直接の効果");
+  expect((await ask(0.8, true)).result).toMatchObject({
+    reason: "SKILL_POLICY_REJECTED",
+    message: expect.stringContaining("今回の成果の効力"),
+  });
 });
 
 test("公開法則による許可で、申請外の行為や他者の同意を補わない", async () => {

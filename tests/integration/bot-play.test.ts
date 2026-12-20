@@ -33836,10 +33836,10 @@ test("選択式で二段階の習得を始め、手順の確認と練習を1回�
   const skills = async () =>
     (await readBelongings(f.store.context(f.graph), actor)).skills;
   const sp = await left();
-  // 他者への作用、明らかな範囲の逸脱、段取りの食い違いは、抽選の前に止める。
+  // 他者への作用、明らかな禁止、段取りの食い違いは、抽選の前に止める。既定の説明には範囲を尋ねない（ADR-223）。
   for (const [scores, reason] of [
     [{ personEffect: 0.5 }, "JUDGMENT_UNAVAILABLE"],
-    [{ overclaim: 0.8 }, "SKILL_POLICY_REJECTED"],
+    [{ forbidden: 0.8 }, "SKILL_POLICY_REJECTED"],
     [{ reservationConflict: 1 }, "CONDITION_UNRESOLVED"],
   ] as const) {
     mockCraft(scores);
@@ -33851,8 +33851,8 @@ test("選択式で二段階の習得を始め、手順の確認と練習を1回�
   expect(diceRuntime.rollDice).not.toHaveBeenCalled();
   expect(await pendings()).toBeUndefined();
   expect(await left()).toBe(sp);
-  // 成果の範囲と段取りの食い違いが曖昧なだけなら、抽選に進む。
-  mockCraft({ overclaim: 0.5, reservationConflict: 0.5 });
+  // 禁止と段取りの食い違いが曖昧なだけなら、抽選に進む。
+  mockCraft({ forbidden: 0.5, reservationConflict: 0.5 });
   const start = await plan();
   for (let i = 0; i < 2; i++)
     expect(await access.botCommand(user, f.world, start)).toMatchObject({
@@ -55222,6 +55222,47 @@ test("選択式で系列品を増やすとき、払い手と対価を確かめ�
   expect(diceRuntime.rollDice).toHaveBeenCalledTimes(1);
 });
 
+test.each([
+  ["既定の説明", 1],
+  ["自分で書いた説明", 0.79],
+] as const)(
+  "選択式の習得は、成果の範囲や禁止への抵触をはっきり認めなければ抽選に進む（%s）",
+  async (kind, overclaim) => {
+    const { f, actor, item } = await needFixture();
+    const subject = await item("麻ひも", 1);
+    const decide = mockCraft({
+      blocked: 0,
+      valid: 1,
+      overclaim,
+      forbidden: 0.79,
+    });
+    const property = "結び目で荷を見分け、見た人の目を引きつける。";
+    const proposed = kind === "自分で書いた説明";
+    const cmd = await chosen(f, 0, {
+      requestId: randomUUID(),
+      template: "learn",
+      picks: {
+        subject,
+        plan: "now",
+        ...(proposed && { design: "compose", title: "荷印の結び方", property }),
+      },
+      evidence: [],
+    });
+    expect(
+      await access.botCommand(f.people[0]!.id, f.world, cmd),
+    ).toMatchObject({ outcome: { success: true }, spentSp: 1 });
+    expect(
+      decide.mock.calls.some(([, , , questions]) => questions.overclaim),
+    ).toBe(proposed);
+    const { skills } = await readBelongings(f.store.context(f.graph), actor);
+    expect(skills).toContainEqual(
+      expect.objectContaining({
+        text: proposed ? property : expect.stringContaining("麻ひもの扱い方"),
+      }),
+    );
+  },
+);
+
 test("選択式の技能発展は、名前か使用条件が通らなければ直す欄を返し、成立したときだけ元技能を一度入れ替える", async () => {
   const { f, actor, item } = await needFixture();
   const user = f.people[0]!.id;
@@ -57633,9 +57674,15 @@ test.each([
   ],
   [
     "learn",
-    { forbidden: 1 },
+    { forbidden: 0.8 },
     "SKILL_POLICY_REJECTED",
     ["（property）", "手段と世界の制約の整合性に合わない点"],
+  ],
+  [
+    "learn",
+    { overclaim: 0.8 },
+    "SKILL_POLICY_REJECTED",
+    ["（property）", "世界の決まりの範囲に合わない点", "法則提案"],
   ],
   [
     "state",
