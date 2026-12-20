@@ -194,8 +194,8 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
   for k in questions do
     if (conflicts.contains k || ["risk", "personEffect"].contains k ||
         k.startsWith "consume" || k.startsWith "pickup") && uncertain a k then
-      -- 数値のある曖昧な回答だけ、追加の効果・優遇を外して本体を判定する。元技能の指定は食い違いが分かるときだけ断る。
-      if (score a k).isSome && (k == "risk" || k == "skillConflict" || (k == "overclaim" && c.declaredOnly) ||
+      -- 数値のある曖昧な回答だけ、追加の効果・優遇を外して本体を判定する。材料と元技能の指定は、食い違いが分かるときだけ断る。
+      if (score a k).isSome && (k == "risk" || k == "materialConflict" || k == "skillConflict" || (k == "overclaim" && c.declaredOnly) ||
           (k == "productConflict" && c.optionalProduct)) then continue
       let key := if k.startsWith "consume" || k.startsWith "pickup" then "materialConflict" else k
       return { issue := some "unknown", review := (score a k).map fun _ => key }
@@ -229,7 +229,7 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
   return { r with
     settings := [limit]
     apply := c.fromPlace && checkSupply && !pos "supplyLimit" && !pos "risk" &&
-      !(questions.contains "overclaim" && uncertain a "overclaim") && !used.any (·.payment)
+      !["overclaim", "materialConflict"].any (fun k => questions.contains k && uncertain a k) && !used.any (·.payment)
     omitProduct := c.optionalProduct && questions.contains "productConflict" && uncertain a "productConflict"
     verdicts := verdicts a questions
     fumbleMinutes := duration a

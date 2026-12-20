@@ -2043,7 +2043,6 @@ export function stateDuration(
 export function playQuote(
   input: z.infer<typeof PlayerPlayCommand>,
   draw?: { sp: number; versionId?: string },
-  companion?: "receipt",
 ): PlayQuote {
   switch (input.command) {
     case "demand":
@@ -2075,10 +2074,6 @@ export function playQuote(
     }
     case "blueprint-start":
       return { expectedSp: 1, chargeWhen: "review-saved" };
-    case "companion-request":
-      if (companion !== "receipt")
-        return { expectedSp: 1, chargeWhen: "review-saved" };
-      break;
     case "explore":
       return { expectedSp: 1, chargeWhen: "new-roll" };
     case "say":
