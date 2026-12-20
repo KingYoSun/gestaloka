@@ -455,17 +455,13 @@ test.each([true, false])(
 );
 
 test.each(["forbidden", "materialConflict"])(
-  "失敗時の状態を提案していない案で、%s の肯定と判定不能を区別し、材料だけは判定不能で断らない",
+  "失敗時の状態を提案していない案で、%s は肯定だけを断り、曖昧な回答では断らない",
   async (key) => {
     const judge = (score: number) =>
       judgeCraft(model({ [key]: score }), "request", defaultDice, input);
     expect(await judge(0.2)).toMatchObject({ successThrough: 10 });
     for (const score of [0.21, 0.79])
-      expect(await judge(score)).toMatchObject(
-        key === "forbidden"
-          ? { reason: "JUDGMENT_UNAVAILABLE" }
-          : { successThrough: 10 },
-      );
+      expect(await judge(score)).toMatchObject({ successThrough: 10 });
     expect(await judge(0.8)).toMatchObject({ reason: "ITEM_POLICY_REJECTED" });
   },
 );
@@ -694,7 +690,7 @@ test("申告した品・技能だけなら範囲の曖昧さだけで抽選を�
     }
   }
 });
-test("習得だけの案は、禁止をはっきり認めたときと回答が欠けたときだけ止め、製作を含む案は曖昧でも止める", async () => {
+test("禁止をはっきり認めたときと回答が欠けたときだけ止め、曖昧なら抽選なしの取り分けにしない", async () => {
   const judge = (forbidden: number | undefined, plan = {}) => {
     const m = model({});
     m.decide.mockResolvedValue({
@@ -728,7 +724,7 @@ test("習得だけの案は、禁止をはっきり認めたときと回答が�
   };
   for (const operations of [[made], [learn, made]])
     expect(await judge(0.21, { operations })).toMatchObject({
-      reason: "JUDGMENT_UNAVAILABLE",
+      successThrough: 10,
     });
 });
 test("範囲が曖昧な案は抽選なしでは成立させず、回答が欠ける場合や増量では抽選にも進めない", async () => {
@@ -935,7 +931,7 @@ test("明示した代価は取り分けを尋ねず、数量と成果を照合�
   expect(result).not.toHaveProperty("apply");
   expect(
     await judgeCraft(model({ forbidden: 0.5 }), "purchase", defaultDice, plan),
-  ).toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
+  ).toMatchObject({ successThrough: 10 });
   expect(
     await judgeCraft(model({ overclaim: 0.79 }), "purchase", defaultDice, plan),
   ).toMatchObject({ successThrough: 10 });

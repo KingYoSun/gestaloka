@@ -835,9 +835,6 @@ export async function judgeCraft(
       craft: {
         actor: input.actor,
         increase: !!increase,
-        // 習得だけの案。製作や保管先の登録を含む案は、禁止の曖昧さを抽選に任せない。
-        learnOnly:
-          !!learning.length && learning.length === input.operations?.length,
         skill: skill || bonuses.some((b) => !!b.questions.skill),
         practice:
           !!state.practice.length ||
@@ -1028,10 +1025,6 @@ export async function judgeCraft(
   if (issue === "unknown") {
     const key = decision.review;
     if (!key) return unknown();
-    if (key === "forbidden")
-      return unknown(
-        "この手段が使えるか確認できませんでした。世界の制約と今の状況に照らし、手順と対象を確認してください。",
-      );
     if (key === "personEffect")
       return unknown(
         "本人が得る成果と、他の人物に働きかける行為を分け、相手と変更内容を確認してください。",
