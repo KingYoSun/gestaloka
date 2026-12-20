@@ -830,6 +830,9 @@ export async function judgeCraft(
       }),
   );
   const { issue, reservation, apply: supply, omitProduct } = decision;
+  const pickupHint = groundSources.length
+    ? `その場にある「${label}」を手に取るときは、製作ではなくmoveを使ってください。`
+    : "";
   if (!issue && workCheck && !(answers.feasible! >= 0.8)) {
     const inputs = selection.getStore()?.stagesMaterials ?? declared;
     const [detail, hint, ...slots] = increase
@@ -870,7 +873,8 @@ export async function judgeCraft(
               ];
     return unknown(
       `「${label || action}」は、` +
-        explain(answers.feasible! <= 0.2, detail!, hint!, slots),
+        explain(answers.feasible! <= 0.2, detail!, hint!, slots) +
+        pickupHint,
     );
   }
   if (issue === "personEffect")
@@ -931,13 +935,15 @@ export async function judgeCraft(
         "title",
         "property",
       ],
-      materialConflict: [
-        "使う品と、加工後に残る品の対応",
-        "使う品・個数・残る品を選び直してください。",
-        "material",
-        "quantity",
-        "leaves",
-      ],
+      materialConflict: pickupHint
+        ? ["その場にある同じ名前の品とは別に得る品か", "", "product", "title"]
+        : [
+            "使う品と、加工後に残る品の対応",
+            "使う品・個数・残る品を選び直してください。",
+            "material",
+            "quantity",
+            "leaves",
+          ],
       excess: [
         "一人で一度に持ち帰れる個数か",
         conflicts.excess!,
@@ -965,7 +971,9 @@ export async function judgeCraft(
     const cause = key && causes[key];
     if (!cause) return unknown();
     const [subject, hint, ...slots] = cause;
-    return (found ? refuse : unknown)(explain(found, subject, hint, slots));
+    return (found ? refuse : unknown)(
+      explain(found, subject, hint, slots) + pickupHint,
+    );
   }
   if (issue === "unknown") {
     const key = decision.review;

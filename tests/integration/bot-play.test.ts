@@ -54920,6 +54920,73 @@ test("選択式の採取で一緒に使い切る品を選ぶと、工程の照�
   });
 });
 
+test("同じ名前の品がその場にあっても、加工と技能の製作は拾うのかを尋ねず、採取で止まると拾い方を案内する", async () => {
+  const { f, actor, item } = await needFixture();
+  const user = f.people[0]!.id,
+    material = await item("麻ひも", 9),
+    label = "荷印のひも";
+  const { changes } = await f.apply([
+    { type: "create", label, holder: f.place, basis: "棚にあった" },
+    { type: "learn", person: actor, text: "ひも結び", basis: "練習した" },
+  ]);
+  const placed = changes.nodes.find((n) => n.text === label)!.id;
+  const skill = changes.edges.find((e) => e.role === "skill")!.target;
+  const decide = mockCraft();
+  vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
+  const send = async (
+    picks: Record<string, string>,
+    scores: Record<string, number>,
+  ) => {
+    decide.mockClear().mockResolvedValue({ ...craftScores, ...scores });
+    const cmd = await chosen(f, 0, {
+      requestId: randomUUID(),
+      template: "craft",
+      picks: {
+        product: "compose",
+        title: label,
+        property: "結び目で荷を見分けられる。",
+        plan: "now",
+        ...picks,
+      },
+      evidence: [],
+    });
+    const { outcome } = await access.botCommand(user, f.world, cmd);
+    return {
+      outcome,
+      asked: decide.mock.calls.some(([, , , q]) => "pickup0" in q),
+    };
+  };
+  const process = { method: "process", material, quantity: "1" };
+  for (const picks of [
+    process,
+    { method: "skill", skill },
+    { ...process, plan: "stages" },
+  ])
+    expect(await send(picks, { pickup0: 0.5 })).toMatchObject({
+      outcome: { success: true },
+      asked: false,
+    });
+  for (const [scores, reason] of [
+    [{ pickup0: 0.5 }, "その場にある同じ名前の品とは別に得る品か"],
+    [{ pickup0: 1, feasible: 0 }, "この品がここで得られるか"],
+  ] as const) {
+    const { outcome, asked } = await send({ method: "gather" }, scores);
+    expect(asked).toBe(true);
+    expect(outcome).toMatchObject({
+      success: false,
+      reason: "JUDGMENT_UNAVAILABLE",
+      message: expect.stringContaining(reason),
+    });
+    expect((outcome as { message: string }).message).toContain(
+      `その場にある「${label}」を手に取るときは、製作ではなくmoveを使ってください。`,
+    );
+  }
+  // その場の品は、どの製作でも減らない。
+  expect((await f.store.context(f.graph).holding(placed))?.source).toBe(
+    f.place,
+  );
+});
+
 test("製作の失敗後は任意の根拠を替えても再抽選せず、材料が変われば新しく判定する", async () => {
   const { f, actor, item } = await needFixture();
   const user = f.people[0]!.id,

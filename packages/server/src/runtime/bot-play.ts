@@ -15308,11 +15308,11 @@ export class BotPlay {
                 );
             }
             const groundSources = [];
-            // 選んだ手持ちの材料から作る品は、その場の同名の現物を拾うものではない。
+            // 加工と技能で作る品は、その場の同名の現物を拾うものではない。供給元や代価があるときだけ尋ねる。
+            const scope = selection.getStore();
             const worked =
-              selection.getStore()?.template === "craft" &&
-              !!materials?.length &&
-              materials.every((m) => !m.purpose);
+              scope?.template === "craft" &&
+              !(scope.stagesMaterials ?? materials)?.some((m) => m.purpose);
             for (const [label, count] of worked ? [] : outputs) {
               for (const place of await currentPlaces()) {
                 const candidates = [];

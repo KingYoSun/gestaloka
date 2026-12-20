@@ -166,7 +166,7 @@ gestaloka play --template craft --edit-evidence @12ab34cd --source-version <版>
 
 ## 場所の描写にある物を使う
 
-`search --kind surroundings` で現地の品や発見物を、`search --kind subject --target <場所ID>` で説明を確認します。飲食は `consume`、その場で取る品は `craft` の採取の候補を見ます。場所の記述にある品を特定するときは、`craft` の `product=place-item` を選び、`description` で説明、`object` で品を指定します。特定だけでは持ち物に加わりません。現地から取り上げるには `move` を使います。
+`search --kind surroundings` で現地の品や発見物を、`search --kind subject --target <場所ID>` で説明を確認します。飲食は `consume`、その場で汲む品や摘む品は `craft` の採取の候補を見ます。落ちている品や置かれた品を手に取るときは `move` を使います。場所の記述にある品を特定するときは、`craft` の `product=place-item` を選び、`description` で説明、`object` で品を指定します。特定だけでは持ち物に加わりません。現地から取り上げるには `move` を使います。
 
 ### 現在の状態を終了する
 
