@@ -338,9 +338,7 @@ test("元技能を失う習得の照合には、周辺の記録と本人の状�
     instructions: "照合",
     criteria: { true: "不一致", false: "一致" },
   };
-  const decide = vi
-    .fn()
-    .mockResolvedValue({ skillConflict: 0, forbidden: 0, missing: 0 });
+  const decide = vi.fn().mockResolvedValue({ skillConflict: 0, forbidden: 0 });
   await selection.run(
     {
       actor: "a",
@@ -354,7 +352,9 @@ test("元技能を失う習得の照合には、周辺の記録と本人の状�
         forbidden: q,
       }),
   );
-  const [, , state] = decide.mock.calls.find(([, , , qs]) => qs.missing)!;
+  const [, , state] = decide.mock.calls.find(
+    ([, , , qs]) => !qs.skillConflict,
+  )!;
   expect(Object.keys(state).sort()).toEqual([
     "attempt",
     "instruction",

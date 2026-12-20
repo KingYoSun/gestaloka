@@ -491,7 +491,7 @@ test("提供品の照合に別の品の記録を使えず、選んだ現物の�
   });
 });
 
-test("技能の消費は本人の正本と照合し、資格不足を技能の消費や無関係な根拠で補えない", async () => {
+test("技能の消費は本人の正本と照合し、専用の照合の答えが未決や禁止なら通さない", async () => {
   const scope = {
     ...player,
     template: "learn",
@@ -523,7 +523,6 @@ test("技能の消費は本人の正本と照合し、資格不足を技能の�
   };
   const decide = vi.fn().mockResolvedValueOnce(base).mockResolvedValueOnce({
     forbidden: 0.12,
-    missing: 0.1,
     scale: 0,
     risk: 1,
     preparation: 0,
@@ -551,11 +550,12 @@ test("技能の消費は本人の正本と照合し、資格不足を技能の�
   expect(decide.mock.calls[1]![2]).toMatchObject({
     skills: [{ id: "old", after: "成功時に失う" }],
   });
-  decide
-    .mockResolvedValueOnce(base)
-    .mockResolvedValueOnce({ forbidden: 0.12, missing: 0.9 });
-  await expect(ask(state)).rejects.toMatchObject({
-    code: "JUDGMENT_UNAVAILABLE",
-    message: expect.stringContaining("資格"),
-  });
+  // 必須条件の不足も禁止と同じ設問で答える。未決と禁止は製作の照合が差し戻す。
+  expect(Object.keys(decide.mock.calls[1]![3])).toEqual(["forbidden"]);
+  for (const forbidden of [0.5, 0.9]) {
+    decide
+      .mockResolvedValueOnce({ ...base, forbidden: 0 })
+      .mockResolvedValueOnce({ forbidden });
+    await expect(ask(state)).resolves.toMatchObject({ forbidden });
+  }
 });
