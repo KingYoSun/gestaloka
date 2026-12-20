@@ -19,7 +19,7 @@ flowchart LR
     loop["ワーカーの1秒ごとの巡回（前の巡回の完了を待たない）"] --> tick["tickNpcs"]
     tick -->|出現個体を処理中でなければ| instantTurn["出現個体の手番"]
     design["プレイヤーの appear で design=compose を選択"] --> draft["話題を選び、title で呼び名、property で人物像を提案。必要なら held で携行品を選ぶ"]
-    draft --> proposal["選択した話題への発言と登場案を say に渡す。提案文から初期品を作らない"] --> review
+    draft --> proposal["選択した話題を手掛かりに相手を探して呼びかける文と登場案を say に渡す。提案文から初期品を作らない"] --> review
     speech["通常の say・call_out で呼び名、人物像、携行品と個数を申請"] --> review["申請者の厳格審査の有無を確認"]
     review --> origin{"Jevで人物像・携行品と記録を照合。同じ場所に見える登録済みの人物と同じ相手かも尋ねる"}
     origin -->|不一致・照合できない| free["抽選せず0 SPで戻す"]
