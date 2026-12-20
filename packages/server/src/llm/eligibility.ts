@@ -535,17 +535,13 @@ export function eligibility(
           insufficient(
             "提案した工程で使い切る品が、すべて材料欄にあるか確認できません。消費する品は補足や道具に入れず、材料と個数を選んでください",
           );
-        answers.feasible =
-          !workCheck.questions.missing || no(decision.missing)
-            ? no(decision.supplyLimit)
-              ? 1 // 取り分けるだけなら、得られることも確かめてある。
-              : decision.feasible!
-            : 0;
+        answers.feasible = no(decision.supplyLimit)
+          ? 1 // 取り分けるだけなら、得られることも確かめてある。
+          : decision.feasible!;
         if (supplyLimit) answers.supplyLimit = decision.supplyLimit!;
         if (
           !yes(answers.feasible) &&
           !no(decision.feasible) &&
-          !yes(decision.missing) &&
           (await prove(
             scope,
             ask,

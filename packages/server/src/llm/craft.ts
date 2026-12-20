@@ -263,6 +263,9 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     ? undefined
     : input.fromPlace;
   const sources = declared.filter((m) => m.purpose === "source");
+  const added = increase ? increase.count - increase.before : 0;
+  // 選択式の増量のうち、現在地で探して加える個数。
+  const found = selectedCraft && sources.length ? added : 0;
   const learning = operations
     .filter((op) => op.type === "learn")
     .map(({ person, text, basis, consumeSkillIds }) => ({
@@ -350,15 +353,13 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
         ),
       }),
     ...(supply && !selectedCraft && { supplyLimit }),
-    ...(supply &&
-      !increase &&
-      products.some((p) => (p.count ?? 1) > 1) && {
-        excess: q(
-          "今回得る個数（resultsのcount）は、一人が一度に持ち帰るには多すぎるか。袋や籠は使えるものとする。空の容器を消費して中身を入れる品なら、consumeの容器のcountとも比べる。",
-          "数百個など、袋や籠を使っても一人では運べない重さやかさになる。容器に入れる品の個数が、消費する容器のcountより多い。または、現在地の記録にある残りの数より多い",
-          "袋や籠に入れれば一人で運べる。果物や石、枝なら数十個、樽や丸太なら一つまで。容器に入れる品の個数が、消費する容器のcount以下",
-        ),
-      }),
+    ...((found > 1 || (supply && products.some((p) => (p.count ?? 1) > 1))) && {
+      excess: q(
+        `今回得る個数（${found ? found + "個" : "resultsのcount"}）は、一人が一度に持ち帰るには多すぎるか。袋や籠は使えるものとする。空の容器を消費して中身を入れる品なら、consumeの容器のcountとも比べる。`,
+        "数百個など、袋や籠を使っても一人では運べない重さやかさになる。容器に入れる品の個数が、消費する容器のcountより多い。または、現在地の記録にある残りの数より多い",
+        "袋や籠に入れれば一人で運べる。果物や石、枝なら数十個、樽や丸太なら一つまで。容器に入れる品の個数が、消費する容器のcount以下",
+      ),
+    }),
     ...(input.revisions?.length && {
       revisionConflict: q(
         "対象の場所の説明をrevisionsに改めると、成功した行為による変化以外の記録も変わるか。関係IDごとに元の状態と照合する。",
@@ -437,7 +438,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       (m) => m.purpose !== "source" && m.purpose !== "payment",
     );
     // 現在地から得る個数は excess で確かめる。ここに混ぜると、取り分けの答えがぶれる。
-    const count = supply ? 1 : (products[0]?.count ?? 1);
+    const count = supply || found ? 1 : added || (products[0]?.count ?? 1);
     const task = {
       作りたい品: increase?.label ?? label,
       ...(count > 1 && { 作る個数: count }),
@@ -445,7 +446,6 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       消費する材料: parts.map((m) => m.label + "×" + (m.count ?? 1)).join("、"),
       使う道具: scope.evidence.find((e) => e.id === picks.tool)?.label,
       習得済みの技能: means?.kind === "skill" ? means.text : undefined,
-      ...(increase && { 追加数: increase.count - increase.before }),
       // 供給元は場所の状態の文だけを渡す。IDや時刻が混じると、Jevが品と場所の対応を決めきれない。
       ...((gather || !parts.length) && {
         現在地: site?.node.text,
@@ -508,13 +508,6 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
               "使うと明記した消耗品は全て消費欄の中にある。又は追加の物品の指定なし",
             ),
           }),
-        ...(increase && {
-          missing: q(
-            "今回の供給元・消費する材料・技能で得られる量を追加数が超えているか。手持ちの見本は原料には使えない。",
-            "追加分に対し供給が不足する",
-            "指定した数だけ追加できる",
-          ),
-        }),
       },
     };
     // 必要な材料がそろうかは feasible で確かめる。ここで消費の抜けまで尋ねると、残品のない製作もJevが決めきれない。

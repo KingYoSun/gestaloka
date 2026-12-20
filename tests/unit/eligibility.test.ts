@@ -82,10 +82,15 @@ test("製作の成立条件は加点と分け、現地の裏付けで購入の�
     result: { feasible: 0.1 },
     proofs: [],
   });
+  // 増量も製作と同じ扱いで、現地の裏付けは未決だけを補う。
   scope.template = "increase-count";
   scope.picks = { means: "p" };
-  expect(await ask(1, 1)).toMatchObject({
-    result: { feasible: 0 },
+  expect(await ask(0.5)).toMatchObject({
+    result: { feasible: 1 },
+    proofs: ["売り場の品書き"],
+  });
+  expect(await ask(0.1)).toMatchObject({
+    result: { feasible: 0.1 },
     proofs: [],
   });
   scope.template = "craft";
