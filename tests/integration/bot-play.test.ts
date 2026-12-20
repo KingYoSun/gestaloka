@@ -56006,6 +56006,15 @@ test("根拠に選んだ状態は使い切る条件どおりに終わり、当�
     });
     const sent = await access.botCommand(user, f.world, cmd);
     expect(sent.state).toBe("accepted");
+    // 状態と同じ名前の品や技能が行動文に並ばないよう、製作では工程だけを照会に渡す。
+    const asked = decide.mock.calls
+      .filter(([, , , qs]) => Object.keys(qs).some((k) => /^aid\d+$/.test(k)))
+      .at(-1)![2] as { attempt: unknown };
+    if (request === craft)
+      expect(asked.attempt).toMatchObject({
+        作りたい品: "飾り紐",
+        習得済みの技能: undefined,
+      });
     const edge = await f.store.context(f.graph).edge(state);
     expect(edge!.period.until !== undefined).toBe(ends);
     if (ends)
