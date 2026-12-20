@@ -23761,6 +23761,139 @@ test("対抗の変更先や根拠を照合できないときは、手番・抽�
   });
 });
 
+test("対抗の相手が既にいないときと状態のIDを指したときは別の案内で止め、自分で書いた方法で倒した対抗は再送しても抽選とSPを重ねない", async () => {
+  const f = await fixture(2),
+    [actor, peer] = f.actors as [string, string],
+    user = f.people[0]!.id,
+    source = randomUUID();
+  await f.send(1, { command: "contact", targetId: actor });
+  await giveTurn(f, 0);
+  mockCraft();
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "鳥が降りてきた",
+    instantNpcs: ["鳥"],
+  });
+  const bird = derivedId(`${source}:manual:0`);
+  const changes: Change = {
+    nodes: [],
+    edges: [],
+    revisions: [],
+    endEdges: [],
+  };
+  mark(changes, peer, "足を踏み出している。");
+  const state = changes.nodes[0]!.id,
+    commitId = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    { commitId, at: 0, changes },
+  );
+  const decide = mockCraft().mockClear();
+  const dice = vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
+  const base = { command: "apply", expectedSp: 1, dependencies: [] } as const;
+  const apply = (targetId: string, replacesStateId?: string) =>
+    f.send(0, {
+      ...base,
+      action: {
+        type: "oppose",
+        targetId,
+        text: "道を譲らせる",
+        description: "道の脇に立つ",
+        effects: [{ targetId, states: [{ text: "道の脇に立っている" }] }],
+        ...(replacesStateId && { replacesStateId }),
+      },
+    });
+  const pick = (target: string) =>
+    access.botChoices(user, f.world, {
+      template: "oppose",
+      requestId: randomUUID(),
+      picks: { target, effect: "push" },
+      evidence: [],
+    });
+  const sp = async () => (await f.status(0)).dailySp.remaining,
+    before = await sp();
+  const gone = "今この場にいません",
+    record = "状態や出来事などの記録";
+  for (const [id, message] of [
+    [randomUUID(), gone],
+    [state, record],
+  ] as const) {
+    const reason = { message: expect.stringContaining(message) };
+    await expect(pick(id)).rejects.toMatchObject({
+      code: "CHOICE_CHANGED",
+      ...reason,
+    });
+    await expect(apply(id)).rejects.toMatchObject({
+      code: "OPPONENT_NOT_PRESENT",
+      ...reason,
+    });
+  }
+  // 相手はいるが、置き換える状態や奪う物が記録と合わないときも、それぞれの理由を返す。
+  expect(await apply(peer, randomUUID())).toMatchObject({
+    spentSp: 0,
+    outcome: {
+      success: false,
+      reason: expect.stringContaining("置き換える状態"),
+    },
+  });
+  await giveTurn(f, 0);
+  expect(
+    await f.send(0, {
+      ...base,
+      action: {
+        type: "seize",
+        text: "荷を奪う",
+        operation: {
+          type: "move",
+          item: randomUUID(),
+          from: peer,
+          to: actor,
+          basis: "奪う",
+        },
+      },
+    }),
+  ).toMatchObject({
+    spentSp: 0,
+    outcome: {
+      success: false,
+      reason: expect.stringContaining("それを持つ相手"),
+    },
+  });
+  await giveTurn(f, 0);
+  expect(decide).not.toHaveBeenCalled();
+  expect(dice).not.toHaveBeenCalled();
+  expect(await sp()).toBe(before);
+
+  const defeat = await chosen(f, 0, {
+    template: "oppose",
+    requestId: randomUUID(),
+    picks: {
+      target: bird,
+      design: "compose",
+      property: "足元の石を拾って投げ、鳥を倒す",
+      effect: "defeat",
+    },
+    evidence: [],
+  });
+  const won = await access.botCommand(user, f.world, defeat);
+  expect(won).toMatchObject({ spentSp: 1, outcome: { success: true } });
+  expect(await access.botCommand(user, f.world, defeat)).toMatchObject({
+    outcome: won.outcome,
+  });
+  expect(dice).toHaveBeenCalledTimes(1);
+  expect(await sp()).toBe(before - 1);
+  // 倒れて場を離れた個体は、もういない相手として案内する。
+  await giveTurn(f, 0);
+  await expect(pick(bird)).rejects.toMatchObject({
+    code: "CHOICE_CHANGED",
+    message: expect.stringContaining(gone),
+  });
+  expect(dice).toHaveBeenCalledTimes(1);
+  expect(await sp()).toBe(before - 1);
+});
+
 // ADR-171: 1回の対抗で複数の相手と、同じ相手への複数回を一度に判定する。
 test("1回の対抗で複数の相手と同じ相手への複数回を一度に判定し、名指しした順に手番を回す", async () => {
   const f = await fixture(),

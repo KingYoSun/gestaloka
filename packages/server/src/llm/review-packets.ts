@@ -10,11 +10,13 @@ export type Review = {
   fragment?: object;
 };
 
-export function unresolved(): never {
+export function unresolved(
+  reason = "照合した資料から判断に必要な条件を確定できませんでした。",
+): never {
   throw new AccessError(
     409,
     "JUDGMENT_UNAVAILABLE",
-    "照合した資料から判断に必要な条件を確定できませんでした。抽選せず、SPも消費していません。",
+    reason + "抽選せず、SPも消費していません。",
   );
 }
 

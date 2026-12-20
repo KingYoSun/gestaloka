@@ -74,6 +74,11 @@ test("本人の状態と相手の抵抗は分割しても全件を照合し、�
   decide.mockResolvedValue({ blocked: 1 });
   await expect(ask()).rejects.toMatchObject({ code: "ACTION_RESTRICTED" });
   decide.mockResolvedValue({ blocked: 0.5 });
+  await expect(ask()).rejects.toMatchObject({
+    code: "JUDGMENT_UNAVAILABLE",
+    message: expect.stringContaining("禁じているかを確かめきれません"),
+  });
+  decide.mockResolvedValue({});
   expect(await ask()).toBeUndefined();
 });
 

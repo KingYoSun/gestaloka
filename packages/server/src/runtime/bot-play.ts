@@ -1849,6 +1849,13 @@ function repeatUnavailable(error: unknown) {
   );
 }
 
+// 対抗の相手にできない理由。状態などのIDを指した申請と、相手がその場にいない申請を分ける。
+const opponentMissing = (node: { kind: string } | undefined) =>
+  (node && node.kind !== "existence"
+    ? "指定したIDは状態や出来事などの記録で、対抗の相手ではありません。相手の人物か個体のIDを選んでください。"
+    : "指定した相手は今この場にいません。離れたか倒れた可能性があります。候補を取り直して、本人以外の今いる相手を選んでください。") +
+  "抽選なし・0 SPです。";
+
 async function reviewProposal(
   model: Parameters<typeof askFixed>[0],
   requestId: string,
@@ -6652,12 +6659,6 @@ export class BotPlay {
     const changes = empty(),
       event = derivedId(request + ":action");
     const cause = npc && { id: actorId, sourceEventId: npc.sourceEventId };
-    const unreachable = {
-      success: false,
-      reason: npc
-        ? "出現場所と対象の作用関係を構築できません"
-        : "対象と申請者の作用関係を構築できません",
-    };
     let outcome: Partial<CreationRoll> & { success: boolean; reason?: string } =
       { success: true };
     const effect = action.effect;
@@ -6761,15 +6762,20 @@ export class BotPlay {
               ),
             ),
           );
-      if (
-        others.some(
-          ({ id }) =>
-            !nearby?.has(id) ||
-            (replacesStateId && !previous) ||
-            existing.get(id)?.kind !== "existence",
-        )
-      )
-        outcome = unreachable;
+      const missing = others.find(
+        ({ id }) =>
+          !nearby?.has(id) ||
+          (replacesStateId && !previous) ||
+          existing.get(id)?.kind !== "existence",
+      );
+      if (missing)
+        outcome = {
+          success: false,
+          reason:
+            nearby?.has(missing.id) && replacesStateId && !previous
+              ? "置き換える状態が、相手の今の記録に見つかりません。相手の状態を確かめて選び直してください。抽選なし・0 SPです。"
+              : opponentMissing(existing.get(missing.id)),
+        };
       else {
         const persons = new Set(
           others.length
@@ -21303,7 +21309,8 @@ export class BotPlay {
     if (impossible || (input.command === "oppose" && !parties.size)) {
       const outcome = {
         success: false,
-        reason: "対象と申請者の作用関係を構築できません",
+        reason:
+          "対象の物か、それを持つ相手が、現在の記録と合いません。周囲と相手の持ち物を確かめて選び直してください。抽選なし・0 SPです。",
       };
       if (measuring()) throw new Measured();
       await this.pool.query("UPDATE bot_request SET outcome=$2 WHERE id=$1", [
@@ -23748,8 +23755,8 @@ export class BotPlay {
           ? explain(
               false,
               "相手ごとの作用・持続時間と許される範囲の対応",
-              "今回の対抗で変わることを、相手ごとに示してください。",
-              ["target", "means", "aid", "property"],
+              "方法と、成功したときに相手へ起きる変化を、短く書き直してください。",
+              ["target", "means", "aid", "effect", "property"],
             )
           : unavailableReview) + "抽選なし・0 SPです。",
       );
@@ -23759,7 +23766,11 @@ export class BotPlay {
         "OPPOSITION_PREVIOUS_BODY_REQUIRED",
         "指定した相手は死亡後に復帰しています。以前の遺体に作用するには、そこに残っている遺体を対象にしてください。",
       );
-    if (yes("oppositionConflict")) invalid();
+    if (yes("oppositionConflict"))
+      reject(
+        "OPPOSITION_REJECTED",
+        "記録に、手段が相手に効かないか、成功したときの変化が行為に対して大きすぎることを示す点があります。手段か、相手に起こす変化を替えてください。抽選なし・0 SPです。",
+      );
     const summons = drops.flatMap(({ id, label }, i) =>
       yes("drop" + i) ? [{ id, name: label }] : [],
     );
@@ -24771,16 +24782,19 @@ export class BotPlay {
       };
     if (action.type === "oppose") {
       const session = await this.current(worldId, actor);
-      if (
-        stateTargets(action).some(
-          (target) =>
-            target === actor ||
-            !session?.data.members.some((member) => member.actorId === target),
-        )
-      )
+      const missing = stateTargets(action).find(
+        (target) =>
+          target === actor ||
+          !session?.data.members.some((member) => member.actorId === target),
+      );
+      if (missing)
         reject(
           "OPPONENT_NOT_PRESENT",
-          "同じセッションにいる相手を指定してください",
+          opponentMissing(
+            await this.store
+              .context((await this.world(worldId)).id)
+              .node(missing),
+          ),
         );
       return {
         ...common,
@@ -25587,6 +25601,12 @@ export class BotPlay {
         ).values(),
       ].map(({ id, text }) => ({ id, label: text })),
     };
+    const opponent = template === "oppose" && input.picks.target;
+    if (opponent && !people.some(({ id }) => id === opponent))
+      reject(
+        "CHOICE_CHANGED",
+        opponentMissing((await ctx.nodes([opponent])).get(opponent)),
+      );
     const result = choices(input, facts, experiences, records);
     const page = display(
       result.preview.evidence,

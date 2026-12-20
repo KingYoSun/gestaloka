@@ -755,7 +755,11 @@ async function askReviews(
           "ACTION_RESTRICTED",
           "現在の状態に今回の行動を禁止する条件があります。状態と解除条件を確認してください。抽選せず、SPも消費していません。",
         );
-      if (!(answers.blocked! <= 0.2)) return;
+      if (answers.blocked! > 0.2)
+        unresolved(
+          "現在の状態が今回の行動を禁じているかを確かめきれませんでした。状態と解除条件を確認し、手順を変えてください。",
+        );
+      if (!Number.isFinite(answers.blocked)) return;
     }
     // 同じ条件の断片を、別々の有利な証拠として最大値で採用しない。
     if (fragment) {
