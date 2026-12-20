@@ -1085,7 +1085,7 @@ test("技能習得の法則では選んだ現物と技能だけを照合し、�
 
 test("自分で書いた性質の照合に選んだ根拠の原文を渡し、直接の効果は抽選へ、決まりの書き換えは抽選前に分ける", async () => {
   const ask = async (overclaim: number) => {
-    const m = model({ overclaim, feasible: 1, missing: 0 });
+    const m = model({ overclaim, feasible: 1 });
     const result = await selection.run(
       {
         actor: input.actor,

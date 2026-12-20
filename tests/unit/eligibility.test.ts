@@ -20,106 +20,53 @@ import {
 const decision = decisionSettings({ LLM_DECISION_MODEL: "fixture" });
 const check = q("照合", "該当", "該当せず");
 
-test("製作の成立条件は加点と分け、現地の裏付けで購入の未決だけを補う", async () => {
+test("製作の成立条件は選んだ記録で補わず、0 SPの確認と増量の否定だけを読み替える", async () => {
   const scope: Selection = {
     actor: "a",
     template: "craft",
     placeId: "p",
     picks: { method: "buy" },
     evidence: [],
-    selected: ["skill", "other", "here"],
+    selected: ["here"],
     sources: new Map([
-      ["skill", { kind: "skill", subjectId: "skill", at: 1, text: "交渉" }],
-      [
-        "other",
-        { kind: "placeState", subjectId: "else", at: 1, text: "別の店" },
-      ],
       [
         "here",
         { kind: "placeState", subjectId: "p", at: 1, text: "売り場の品書き" },
       ],
     ]),
   };
-  const ask = async (
-    feasible: number,
-    missing?: number,
-    supplyLimit?: number,
-  ) => {
-    const decide = vi
-      .fn()
-      .mockResolvedValueOnce({ forbidden: 0 })
-      .mockResolvedValueOnce({ feasible, missing, supplyLimit })
-      .mockResolvedValue({ feasible: 1, missing: 0, supports: 1 });
-    const result = await selection.run(scope, () =>
-      askFixed({ decision, decide }, "r", {}, { forbidden: check }, [], {
-        state: {},
-        questions: {
-          feasible: check,
-          ...(missing !== undefined && { missing: check }),
-          ...(supplyLimit !== undefined && { supplyLimit: check }),
-        },
-      }),
-    );
-    return {
-      result,
-      proofs: decide.mock.calls.slice(2).map((c) => c[2].proof.text),
-    };
-  };
-  expect(await ask(0.5)).toMatchObject({
-    result: { feasible: 1 },
-    proofs: ["売り場の品書き"],
-  });
-  // 制限は抽選の有無だけを決め、当たっても採取の証明を妨げない。
-  expect(await ask(0.5, undefined, 1)).toMatchObject({
-    result: { feasible: 1, supplyLimit: 1 },
-    proofs: ["売り場の品書き"],
-  });
-  expect(await ask(0.5, undefined, 0)).toMatchObject({
-    result: { feasible: 1, supplyLimit: 0 },
-    proofs: [],
-  });
-  expect(await ask(0.1)).toMatchObject({
-    result: { feasible: 0.1 },
-    proofs: [],
-  });
-  // 系列品の増量は製作と同じ扱いで、現地の裏付けは未決だけを補う。
-  scope.template = "increase-count";
-  scope.picks = { means: "p" };
-  expect(await ask(0.5)).toMatchObject({
-    result: { feasible: 1 },
-    proofs: ["売り場の品書き"],
-  });
-  expect(await ask(0.1)).toMatchObject({
-    result: { feasible: 0.1 },
-    proofs: [],
-  });
-  // ほかの品の増量は、明らかに成り立たないときだけ断る。未決なら裏付けを求めずに進める。
-  for (const [impossible, short, feasible] of [
-    [0.5, 0.5, 1],
-    [0.8, 0, 0],
-    [0, 0.8, 0],
+  for (const [scores, expected] of [
+    [{ feasible: 0.5 }, { feasible: 0.5 }],
+    [
+      { feasible: 0.5, supplyLimit: 1 },
+      { feasible: 0.5, supplyLimit: 1 },
+    ],
+    [
+      { feasible: 0.5, supplyLimit: 0 },
+      { feasible: 1, supplyLimit: 0 },
+    ],
+    [{ feasible: 0.1 }, { feasible: 0.1 }],
+    // 系列のない品の増量は、明らかに成り立たないときだけ断る。
+    [{ impossible: 0.5, short: 0.5 }, { feasible: 1 }],
+    [{ impossible: 0.8, short: 0 }, { feasible: 0 }],
+    [{ impossible: 0, short: 0.8 }, { feasible: 0 }],
   ] as const) {
     const decide = vi
       .fn()
       .mockResolvedValueOnce({ forbidden: 0 })
-      .mockResolvedValueOnce({ impossible, short });
+      .mockResolvedValueOnce(scores);
     expect(
       await selection.run(scope, () =>
         askFixed({ decision, decide }, "r", {}, { forbidden: check }, [], {
           state: {},
-          questions: { impossible: check, short: check },
+          questions: Object.fromEntries(
+            Object.keys(scores).map((key) => [key, check]),
+          ),
         }),
       ),
-    ).toMatchObject({ feasible });
+    ).toMatchObject(expected);
     expect(decide).toHaveBeenCalledTimes(2);
   }
-  scope.template = "craft";
-  scope.picks = { product: "compose", method: "process" };
-  scope.proposal = { title: "綴じ帳", property: "糸を使い、紙を綴じる。" };
-  await expect(ask(1, 0.5)).rejects.toMatchObject({
-    code: "JUDGMENT_UNAVAILABLE",
-    message: expect.stringContaining("材料欄"),
-  });
 });
 
 test("選んだ量が明確に否定されれば、その手前の量で成立させる。どの量も否定されれば＋1も通さない", async () => {

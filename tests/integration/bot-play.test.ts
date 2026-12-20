@@ -55372,9 +55372,9 @@ test("選択式の採取は、取り分けるだけならSP残量0でも0 SPで�
   const { f, item } = await needFixture();
   const user = f.people[0]!.id,
     water = await item("湧き水", 1),
-    bottle = await item("空の小瓶", 3);
+    bottle = await item("空の小瓶", 4);
   await isolated.databases.postgres.query(
-    "UPDATE world_construction SET daily_sp_limit=1 WHERE id=$1",
+    "UPDATE world_construction SET daily_sp_limit=2 WHERE id=$1",
     [f.world],
   );
   const dice = vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
@@ -55400,19 +55400,24 @@ test("選択式の採取は、取り分けるだけならSP残量0でも0 SPで�
     });
     return { sent, decide };
   };
-  // 制限に当たれば、0 SPだけの希望は断り、採取は抽選する。
-  expect((await take("supply", { supplyLimit: 1 })).sent).toMatchObject({
-    spentSp: 0,
-    outcome: {
-      success: false,
-      message: expect.stringContaining("method=gather"),
-    },
-  });
-  expect((await take("gather", { supplyLimit: 1 })).sent).toMatchObject({
-    spentSp: 1,
-    outcome: { success: true, roll: 3 },
-    dailySp: { remaining: 0 },
-  });
+  // 制限に当たるか、制限も得られるかも決めきれないときは、0 SPだけの希望は断り、採取は抽選する。
+  for (const [scores, remaining] of [
+    [{ supplyLimit: 1 }, 1],
+    [{ supplyLimit: 0.5, feasible: 0.5 }, 0],
+  ] as const) {
+    expect((await take("supply", scores)).sent).toMatchObject({
+      spentSp: 0,
+      outcome: {
+        success: false,
+        message: expect.stringContaining("method=gather"),
+      },
+    });
+    expect((await take("gather", scores)).sent).toMatchObject({
+      spentSp: 1,
+      outcome: { success: true, roll: 3 },
+      dailySp: { remaining },
+    });
+  }
   // ここで得られない品は、技能や材料ではなく、品と場所の選び直しを案内する。
   for (const method of ["gather", "supply"])
     expect(
@@ -55436,7 +55441,7 @@ test("選択式の採取は、取り分けるだけならSP残量0でも0 SPで�
     const asked = decide.mock.calls.filter((c) => "supplyLimit" in c[3]);
     expect(asked.map((c) => "feasible" in c[3])).toEqual([true]);
   }
-  expect(dice).toHaveBeenCalledTimes(1);
+  expect(dice).toHaveBeenCalledTimes(2);
   expect(await f.store.context(f.graph).holding(bottle)).toBeUndefined();
   // 個数も選べる。一人で持ち帰れない個数は、抽選せずに断る。
   const many = await item("木の実", 1);
@@ -57118,7 +57123,7 @@ test("掲示板の未納品を初めて製作し、製作と納品を再送し�
   decide.mockImplementation(async (_id, _role, _state, questions) => ({
     ...craftScores,
     blocked: 0,
-    ...(questions.feasible && { feasible: 0.5 }),
+    ...(questions.feasible && { feasible: 0.2 }),
   }));
   await expect(
     access.botCommand(user, f.world, await make()),
@@ -57144,7 +57149,8 @@ test("掲示板の未納品を初めて製作し、製作と納品を再送し�
     evidence: { id: skill },
   });
   expect(JSON.stringify(bonus)).not.toContain("習得済みの技能");
-  decide.mockResolvedValue({ ...craftScores, blocked: 0 });
+  // 材料から作れるか決めきれないだけなら、断らずに抽選する。
+  decide.mockResolvedValue({ ...craftScores, blocked: 0, feasible: 0.5 });
   const command = await make();
   for (let i = 0; i < 2; i++)
     await expect(
@@ -57438,9 +57444,9 @@ test("選択式の新規提案は組み合わせた名前と性質をBOOKに残�
 test.each([
   [
     "craft",
-    { feasible: 0.5 },
+    { feasible: 0.2 },
     "JUDGMENT_UNAVAILABLE",
-    ["（material）", "選んだ材料がこの品の本体になるかを確かめきれません"],
+    ["（material）", "選んだ材料がこの品の本体になるかに合わない点があります"],
   ],
   [
     "craft",

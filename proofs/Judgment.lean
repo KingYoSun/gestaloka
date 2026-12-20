@@ -230,7 +230,7 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
   return { r with
     settings := [limit]
     apply := c.fromPlace && checkSupply && !pos "supplyLimit" && !pos "risk" &&
-      !["overclaim", "materialConflict"].any (fun k => questions.contains k && uncertain a k) && !used.any (·.payment)
+      !["overclaim", "materialConflict", "feasible"].any (fun k => questions.contains k && uncertain a k) && !used.any (·.payment)
     omitProduct := c.optionalProduct && questions.contains "productConflict" && uncertain a "productConflict"
     verdicts := verdicts a questions
     fumbleMinutes := duration a

@@ -66,38 +66,6 @@ function relevant(scope: Selection, key: string, chosen: Fact[]) {
         f.subjectId === item &&
         (f.kind === "itemState" || f.kind === "observation"),
     );
-  if (
-    key === "feasible" &&
-    (template === "craft" || template === "increase-count")
-  ) {
-    if (
-      picks.method === "buy" ||
-      picks.method === "gather" ||
-      picks.method === "supply" ||
-      (picks.means === placeId && placeId)
-    )
-      return chosen.filter(
-        (f) =>
-          f.subjectId === placeId &&
-          (f.kind === "placeState" || f.kind === "observation"),
-      );
-    const used = new Set([
-      scope.actor,
-      placeId,
-      ...Object.entries(picks)
-        .filter(([k]) =>
-          /^(item|skill|means|tool|material\d*|lawMaterial)$/.test(k),
-        )
-        .map(([, id]) => id),
-    ]);
-    return chosen.filter(
-      (f) =>
-        f.kind === "experience" ||
-        f.kind === "skill" ||
-        (used.has(f.subjectId) &&
-          ["placeState", "itemState", "observation"].includes(f.kind)),
-    );
-  }
   if (!["forbidden", "appearanceConflict", "stateConflict"].includes(key))
     return [];
   const targets = new Set([scope.actor, placeId, ...Object.values(picks)]);
@@ -511,35 +479,13 @@ export function eligibility(
       )
         insufficient("必要な照合項目の回答を取得できませんでした", AccessError);
       if (workCheck) {
-        // 取り分けは抽選の有無だけを決める。得られることの証明には要らない。
-        const { supplyLimit, ...required } = workCheck.questions;
-        if (
-          scope.proposal &&
-          scope.template === "craft" &&
-          workCheck.questions.missing &&
-          !no(decision.missing)
-        )
-          insufficient(
-            "提案した工程で使い切る品が、すべて材料欄にあるか確認できません。消費する品は補足や道具に入れず、材料と個数を選んでください",
-          );
+        const { supplyLimit, impossible } = workCheck.questions;
         // 取り分けるだけなら、得られることも確かめてある。増量は、明らかに成り立たないときだけ断る。
         answers.feasible =
-          no(decision.supplyLimit) || workCheck.questions.impossible
+          no(decision.supplyLimit) || impossible
             ? +!(yes(decision.impossible) || yes(decision.short))
             : decision.feasible!;
         if (supplyLimit) answers.supplyLimit = decision.supplyLimit!;
-        if (
-          !yes(answers.feasible) &&
-          unknown(decision.feasible) &&
-          (await prove(
-            scope,
-            ask,
-            { ...workCheck, questions: required },
-            relevant(scope, "feasible", chosen),
-            "選んだ材料・技能または供給元からこの品を得られる具体的な根拠",
-          ))
-        )
-          answers.feasible = 1;
       }
       if (consumptionTest && test) {
         const sources = chosen.filter(
