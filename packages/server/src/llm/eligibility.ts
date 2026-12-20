@@ -66,21 +66,6 @@ function relevant(scope: Selection, key: string, chosen: Fact[]) {
         f.subjectId === item &&
         (f.kind === "itemState" || f.kind === "observation"),
     );
-  if (key === "materialConflict" || key === "productConflict") {
-    const used = new Set(
-      Object.entries(picks)
-        .filter(([k]) => /^(item|means|material\d*|lawMaterial)$/.test(k))
-        .map(([, id]) => id),
-    );
-    return chosen.filter(
-      (f) =>
-        (used.has(f.subjectId) &&
-          (f.kind === "itemState" || f.kind === "observation")) ||
-        (template === "craft" &&
-          f.subjectId === placeId &&
-          (f.kind === "placeState" || f.kind === "observation")),
-    );
-  }
   if (
     key === "feasible" &&
     (template === "craft" || template === "increase-count")
@@ -113,14 +98,7 @@ function relevant(scope: Selection, key: string, chosen: Fact[]) {
           ["placeState", "itemState", "observation"].includes(f.kind)),
     );
   }
-  if (
-    ![
-      "forbidden",
-      "appearanceConflict",
-      "stateConflict",
-      "exploreConflict",
-    ].includes(key)
-  )
+  if (!["forbidden", "appearanceConflict", "stateConflict"].includes(key))
     return [];
   const targets = new Set([scope.actor, placeId, ...Object.values(picks)]);
   return chosen.filter(
