@@ -5045,6 +5045,19 @@ test("設計図の着工だけがJevとSPを使い、建築・開店・不在時
       .map((a) => a.target);
   };
   expect(await builders()).toEqual([f.actors[0]]);
+  const founder = (await f.store.context(f.graph).node(f.actors[0]!))!.text;
+  expect(
+    (
+      await f.send(0, {
+        command: "observe",
+        dependencies: [],
+        targetId: shopId,
+        text: "建物を見る",
+      })
+    ).observation,
+  ).toMatchObject({
+    text: expect.stringContaining(`この場所を建てた人物: ${founder}`),
+  });
   const builtEvent = derivedId(`blueprint:${questId}:build:experience`);
   expect(await item(builtEvent)).toMatchObject({
     text: `設計図で場所「${building.label}」を建てた。`,
@@ -29316,6 +29329,19 @@ test("新しい場所は接続元を指定して申請し、ダイスの成否�
           node: expect.objectContaining({ id: part }),
         }),
       ]),
+    });
+    // 観察しても、見つけた人を呼び名で読める（ADR-152）。
+    expect(
+      (
+        await f.send(0, {
+          command: "observe",
+          dependencies: [],
+          targetId: part,
+          text: "井戸を見る",
+        })
+      ).observation,
+    ).toMatchObject({
+      text: expect.stringContaining(`この場所を最初に見つけた人物: ${finder}`),
     });
   } finally {
     await cli.close();

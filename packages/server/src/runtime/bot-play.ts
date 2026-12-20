@@ -13407,9 +13407,10 @@ export class BotPlay {
         if (selfState(state.relation) && !listed.has(state)) chosen.push(state);
     }
     return {
-      states: chosen.map(({ node, relation }) => ({
+      states: chosen.map(({ node, relation, about }) => ({
         id: node!.id,
         text: node!.text,
+        about,
         relation,
         relationId: relation.id,
         ...(relation.commandRestrictions?.length
@@ -13446,8 +13447,16 @@ export class BotPlay {
     ]);
     const amount = (label: string, count?: number) =>
       `「${label}」${count === undefined ? "" : `×${count}`}`;
+    // 見つけた人・建てた人の記述は本文に名前が無いので、読む時点の呼び名を添える（ADR-152）。
+    const founders = (state: (typeof states.states)[number]) =>
+      state.about
+        .filter((a) => a.text === "discoverer" || a.text === "builder")
+        .map((a) => a.target);
+    const names = await context.nodes(states.states.flatMap(founders));
     const written = [
-      ...states.states.map((s) => s.text),
+      ...states.states.map((s) =>
+        [s.text, ...founders(s).map((id) => names.get(id)!.text)].join(": "),
+      ),
       ...(described?.inherited ?? []),
     ];
     // 経緯は、本人の品か、その場に置かれた品のときだけ読める（ADR-178）。
