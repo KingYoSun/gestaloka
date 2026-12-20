@@ -42453,6 +42453,79 @@ test("1421 一人で用件のない担当NPCにメモが届くと、対応を決
   });
 });
 
+test.each([
+  { name: "go_to", operation: "go_to", args: { place: "離れた場所" } },
+  {
+    name: "場所の記録を指さないlocate",
+    operation: "world_command",
+    args: {
+      endOnSuccess: true,
+      action: {
+        command: "apply",
+        action: {
+          type: "direct",
+          text: "離れた場所へ向かう",
+          operations: [{ type: "locate", text: "離れた場所", aboutIds: [] }],
+        },
+      },
+    },
+  },
+])(
+  "メモで移動を頼まれた一人の担当NPCは、名前で選んだ場所の記録へ移る（$name）",
+  async ({ operation, args }) => {
+    const f = await serverNpcScene();
+    const play = access.botPlay;
+    await f.send(0, { command: "finish" });
+    await finishServerNpc(f);
+    await f.move(0, f.far);
+    await f.send(0, { command: "start" });
+    await f.send(0, {
+      command: "memo",
+      text: "離れた場所に来てください",
+      participants: [f.npc],
+      dependencies: [],
+    });
+    await play.tickNpcs(f.world);
+    for (const op of (args as { action?: { action: { operations: object[] } } })
+      .action?.action.operations ?? [])
+      Object.assign(op, { subjectId: f.npc });
+    const work = {
+      task: { action: "progress", note: "頼まれた場所へ向かう" },
+    };
+    const choose = (choice: object, state: string) =>
+      f.calls.mockImplementationOnce(async (id) =>
+        answer(id, {
+          ...choice,
+          work: { task: { ...work.task, state } },
+        }),
+      );
+    // 記録にない名前の場所には移らず、理由を渡して選び直させる。
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    choose({ operation: "go_to", args: { place: "どこにもない庭" } }, "ready");
+    await play.tickNpcs(f.world);
+    logged.mockRestore();
+    expect(await directPlaces(f.store.context(f.graph), f.npc)).toEqual([
+      f.place,
+    ]);
+    const [refused] = await play.npcWork.recent(
+      { world_id: f.world, actor_id: f.npc },
+      1,
+    );
+    expect(refused!.outcome).toMatchObject({
+      code: "NPC_PLACE_UNKNOWN",
+      succeeded: false,
+    });
+    choose({ operation, args }, "completed");
+    await play.tickNpcs(f.world);
+    expect(await directPlaces(f.store.context(f.graph), f.npc)).toEqual([
+      f.far,
+    ]);
+    expect(await answeringTasks(f.world, f.npc)).toMatchObject([
+      { state: "completed" },
+    ]);
+  },
+);
+
 test("1421 担当NPCの段取りから届いたメモにも一度だけ対応の用件を作り、尋ねた本人は届いた返事に一度だけ対応する", async () => {
   const f = await serverNpcScene(false, 4);
   const play = access.botPlay;
@@ -43761,21 +43834,28 @@ test("ADR-212 運営は段取りのない用件に段取りを付けて動かし
   expect(await read(instructed.taskId)).toMatchObject({ plan: { next: 1 } });
 
   // 注文でない用件も、完了の条件の品を相手が受け取ると完了する。
-  await f.apply([
-    { type: "create", holder: f.npc, label: "謝礼の菓子", basis: "手持ち" },
-  ]);
+  // 品が複数の束に分かれていても、合わせて数が足りれば渡せる。
+  await f.apply(
+    [2, 3].map((count) => ({
+      type: "create",
+      holder: f.npc,
+      label: "謝礼の菓子",
+      count,
+      basis: `${count}個の包み`,
+    })),
+  );
   const owed = await put({
     action: "instruct",
     purpose: "約束の菓子を渡す",
     completion: "相手が菓子を受け取る",
     counterpartId: f.peer,
-    proof: { kind: "item", toId: f.peer, label: "謝礼の菓子" },
+    proof: { kind: "item", toId: f.peer, label: "謝礼の菓子", count: 4 },
     plan: [
       {
         do: "give",
         to: (await f.store.context(f.graph).node(f.peer))!.text,
         label: "謝礼の菓子",
-        count: 1,
+        count: 4,
         text: "約束の菓子です。",
       },
     ],
@@ -50332,6 +50412,8 @@ test("担当NPCだけの場で回復も要求もなければ、判断を求め�
     },
     { players: access.players },
   );
+  // 行き先は、だれかが滞在したことのある場所。
+  for (const place of [f.far, f.place]) await f.move(0, place);
   const far = (await f.store.context(f.graph).node(f.far))!.text;
   await db.query(
     "INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,plan) VALUES($1,$2,$3,'work','ready','炉へ鉱石を運ぶ','炉に着く',$4)",

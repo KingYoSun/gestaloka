@@ -1030,10 +1030,10 @@ ${orderStatus(row)}`,
           };
         },
       );
-    // 本人を知っている場所へ向かわせる。
+    // 本人を知っている場所へ向かわせる。IDがなければ、サーバーが名前から場所の記録に結ぶ。
     const goTo = (
       actorId: string,
-      placeId: string,
+      placeId: string | undefined,
       name: string,
       text: string,
     ) => {
@@ -1045,7 +1045,7 @@ ${orderStatus(row)}`,
             type: "locate",
             subjectId: actorId,
             text: name,
-            aboutIds: [placeId],
+            aboutIds: placeId ? [placeId] : [],
           },
         ],
       };
@@ -1059,6 +1059,24 @@ ${orderStatus(row)}`,
         endOnSuccess: true,
       };
     };
+    if (orders)
+      add(
+        "go_to",
+        "名前を知っている場所へ移る。来てほしい、行ってほしいと頼まれて応じるときも使う。nearby.routesに載っていない場所でも、場所の記録があれば移れる。まだ記録のない場所への道を見つけるときだけ、world_commandのexploreを使う。移ると手番が終わる。",
+        z.object({
+          place: message.describe("場所の名前。記録やメモにある呼び方で書く。"),
+          text: message
+            .describe("同席者がいれば、立ち去る前にかける言葉。")
+            .nullish(),
+        }),
+        ({ place, text }) =>
+          goTo(
+            orders.actor,
+            undefined,
+            place,
+            `${text ? `「${text}」と声をかけ、` : ""}${place}へ向かう`,
+          ),
+      );
     if (home)
       add(
         "return_home",
