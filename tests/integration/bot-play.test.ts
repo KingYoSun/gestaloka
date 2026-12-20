@@ -47584,11 +47584,6 @@ test("探索は接続元からつながる既知の場所を判定に渡し、�
     spentSp: 0,
     outcome: { reason: "EXPLORE_POLICY_REJECTED" },
   });
-  decide.mockResolvedValueOnce({ ...craftScores, same0: 0.5 });
-  expect(await f.send(0, { ...shed(), geography })).toMatchObject({
-    spentSp: 0,
-    outcome: { reason: "JUDGMENT_UNAVAILABLE" },
-  });
   const request = {
     ...shed(),
     geography: {
@@ -47781,14 +47776,14 @@ test("隣接地・状態・持ち物が多くても、選択式と担当NPCの�
   };
   scores = { exploreConflict: 1 };
   expect(await choose("静かな庭")).toMatchObject(refusal);
-  // 同じ場所だと分かれば、ほかの条件が未決でもその場所を返す。
-  scores = { exploreConflict: 0.5, same0: 1 };
+  scores = { exploreConflict: 0.5, same0: 0.8 };
   await expect(choose("静かな裏庭")).rejects.toMatchObject({
     code: "EXPLORE_SAME_PLACE",
   });
   expect(await sp()).toEqual(before);
   expect(diceRuntime.rollDice).not.toHaveBeenCalled();
-  scores = {};
+  // どちらの条件も明確に否定できなければ、抽選に進む。
+  scores = { exploreConflict: 0.79, same0: 0.79 };
   const request = await chosen(f, 0, {
     requestId: randomUUID(),
     template: "explore",

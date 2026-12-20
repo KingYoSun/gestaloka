@@ -16494,38 +16494,22 @@ export class BotPlay {
             [{ key: "explore", actorId: actor }],
             questions,
           );
-          const same = neighbors.filter(
-            (_, n) => decision?.verdicts["same" + n],
-          );
-          // 同じ場所が一つに決まれば、ほかの条件が未決でもその場所を案内する。
-          if (
-            !decision ||
-            same.length > 1 ||
-            (!same.length &&
-              Object.keys(questions).some(
-                (key) => key !== "certain" && decision.verdicts[key] == null,
-              ))
-          ) {
+          if (!decision) {
             refusals.set(proposal.index, {
               success: false,
               reason: "JUDGMENT_UNAVAILABLE",
-              message: decision
-                ? explain(
-                    false,
-                    decision.verdicts.exploreConflict == null
-                      ? "道筋と到着点が、世界の記録や探索の基準に合うか"
-                      : "探索先が既知の場所と別の場所か",
-                    "既知の場所との違いが分かるように、分かれ道から到着点までを記してください。",
-                    ["title", "property", "to"],
-                  )
-                : unavailableReview,
+              message: unavailableReview,
             });
             continue;
           }
-          if (same[0])
+          // 成立を明確に否定できるときだけ断り、未決なら抽選に進める。
+          const same = neighbors.filter(
+            (_, n) => decision.verdicts["same" + n],
+          );
+          if (same.length)
             reject(
               "EXPLORE_SAME_PLACE",
-              `「${same[0].label}」と同じ場所です（ID: ${same[0].id}）。その場所へ移動するか、別の場所を申請してください`,
+              `${same.map((n) => `「${n.label}」（ID: ${n.id}）`).join("、")}と同じ場所です。その場所へ移動するか、別の場所を申請してください`,
             );
           if (!plan || decision.verdicts.exploreConflict) {
             refuse(
