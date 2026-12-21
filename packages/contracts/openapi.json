@@ -56007,6 +56007,62 @@
                                             "do": {
                                               "type": "string",
                                               "enum": [
+                                                "offer"
+                                              ]
+                                            },
+                                            "label": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 40
+                                            },
+                                            "count": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "exclusiveMinimum": true,
+                                              "maximum": 999
+                                            },
+                                            "price": {
+                                              "type": "object",
+                                              "properties": {
+                                                "label": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 40
+                                                },
+                                                "count": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "exclusiveMinimum": true,
+                                                  "maximum": 999
+                                                }
+                                              },
+                                              "required": [
+                                                "label",
+                                                "count"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "text": {
+                                              "type": "string",
+                                              "minLength": 1
+                                            }
+                                          },
+                                          "required": [
+                                            "do",
+                                            "label",
+                                            "count",
+                                            "price",
+                                            "text"
+                                          ],
+                                          "additionalProperties": false,
+                                          "description": "今いる場所の、自分が登録した保管先にある品を、代価と引き換えに掲示する。labelとcountは1回に渡す品と個数、priceは1回に受け取る代価の呼称と個数、textは掲示の文。掲示は自分が離れた後も残り、在庫がある間、その場に来た人が会話なしで引き換えられる。受け取った代価は同じ保管先に入る。保管先に置いた通貨を品にして、priceに欲しい品の呼称を書けば、買い取りになる。"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "do": {
+                                              "type": "string",
+                                              "enum": [
                                                 "tell"
                                               ]
                                             },
@@ -56425,6 +56481,62 @@
                                           ],
                                           "additionalProperties": false,
                                           "description": "手持ちか保管先の品を相手に差し出す。toは相手の名前、textは添える言葉。priceは引き換えに受け取る代価で、自分の手持ちにある系列の品の呼称で書く。相手が受け取ると移る。"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "do": {
+                                              "type": "string",
+                                              "enum": [
+                                                "offer"
+                                              ]
+                                            },
+                                            "label": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 40
+                                            },
+                                            "count": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "exclusiveMinimum": true,
+                                              "maximum": 999
+                                            },
+                                            "price": {
+                                              "type": "object",
+                                              "properties": {
+                                                "label": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 40
+                                                },
+                                                "count": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "exclusiveMinimum": true,
+                                                  "maximum": 999
+                                                }
+                                              },
+                                              "required": [
+                                                "label",
+                                                "count"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "text": {
+                                              "type": "string",
+                                              "minLength": 1
+                                            }
+                                          },
+                                          "required": [
+                                            "do",
+                                            "label",
+                                            "count",
+                                            "price",
+                                            "text"
+                                          ],
+                                          "additionalProperties": false,
+                                          "description": "今いる場所の、自分が登録した保管先にある品を、代価と引き換えに掲示する。labelとcountは1回に渡す品と個数、priceは1回に受け取る代価の呼称と個数、textは掲示の文。掲示は自分が離れた後も残り、在庫がある間、その場に来た人が会話なしで引き換えられる。受け取った代価は同じ保管先に入る。保管先に置いた通貨を品にして、priceに欲しい品の呼称を書けば、買い取りになる。"
                                         },
                                         {
                                           "type": "object",

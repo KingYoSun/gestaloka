@@ -76,6 +76,16 @@ export const NpcPlanStep = z.discriminatedUnion("do", [
       "手持ちか保管先の品を相手に差し出す。toは相手の名前、textは添える言葉。priceは引き換えに受け取る代価で、自分の手持ちにある系列の品の呼称で書く。相手が受け取ると移る。",
     ),
   z
+    .strictObject({
+      do: z.literal("offer"),
+      ...named,
+      price: z.strictObject(named),
+      text,
+    })
+    .describe(
+      "今いる場所の、自分が登録した保管先にある品を、代価と引き換えに掲示する。labelとcountは1回に渡す品と個数、priceは1回に受け取る代価の呼称と個数、textは掲示の文。掲示は自分が離れた後も残り、在庫がある間、その場に来た人が会話なしで引き換えられる。受け取った代価は同じ保管先に入る。保管先に置いた通貨を品にして、priceに欲しい品の呼称を書けば、買い取りになる。",
+    ),
+  z
     .strictObject({ do: z.literal("tell"), to: text, text })
     .describe("相手にメモで伝える。toは相手の名前、textは伝える文。"),
   z

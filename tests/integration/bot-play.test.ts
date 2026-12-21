@@ -44242,7 +44242,61 @@ test("ADR-212 運営は段取りのない用件に段取りを付けて動かし
     state: "completed",
     wait: null,
   });
+
+  // 登録した保管先の品は、段取りで掲示でき、来た人が会話なしで引き換えられる。
+  const ctx = () => f.store.context(f.graph);
+  const [shop] = await directPlaces(ctx(), f.npc);
+  await registerStorage(f, f.npc, shop!);
+  const created = await f.apply([
+    { type: "create", holder: shop!, label: "銅貨", count: 20, basis: "原資" },
+    {
+      type: "create",
+      holder: f.peer,
+      label: "干し果物",
+      count: 2,
+      basis: "手持ち",
+    },
+  ]);
+  const coins = created.changes.nodes.find((n) => n.text === "銅貨")!.id;
+  const fruit = created.changes.nodes.find((n) => n.text === "干し果物")!.id;
+  const posted = await put({
+    action: "instruct",
+    purpose: "食べ物を買い取る",
+    completion: "買い取りを掲示する",
+    plan: [
+      {
+        do: "offer",
+        label: "銅貨",
+        count: 5,
+        price: { label: "干し果物", count: 1 },
+        text: "干し果物1個を銅貨5枚で買い取ります",
+      },
+    ],
+  });
+  await tick();
+  expect(await read(posted.taskId)).toMatchObject({ plan: { next: 1 } });
   expect(f.calls).not.toHaveBeenCalled();
+  await f.send(0, { command: "start" });
+  const { exchangeOffers } = (await f.send(0, {
+    command: "search",
+    query: { kind: "surroundings" },
+  })) as { exchangeOffers: { id: string; paymentLabel: string }[] };
+  const offer = exchangeOffers.find((o) => o.paymentLabel === "干し果物")!;
+  await f.send(0, {
+    command: "exchange",
+    offerId: offer.id,
+    paymentItemId: fruit,
+  });
+  expect(await ctx().node(coins)).toMatchObject({ count: 15 });
+  expect(
+    (
+      await Promise.all(
+        (await ctx().relations(shop!, "has", "out", Date.now())).map((e) =>
+          ctx().node(e.target),
+        ),
+      )
+    ).map((n) => n?.text),
+  ).toContain("干し果物");
 });
 
 test.each([

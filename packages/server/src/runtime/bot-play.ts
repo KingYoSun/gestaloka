@@ -6118,6 +6118,45 @@ export class BotPlay {
           },
         ));
       }
+      if (step.do === "offer") {
+        // 掲示できるのは、今いる場所か、そこに設置した保管先の在庫（ADR-069）。
+        const [here] = await directPlaces(context, actor_id);
+        let held: (typeof stock)[number] | undefined;
+        for (const entry of stock)
+          if (
+            entry.item.label === step.label &&
+            (entry.item.count ?? 1) >= step.count &&
+            (entry.from === here ||
+              (entry.from !== actor_id &&
+                (await directPlaces(context, entry.from))[0] === here))
+          ) {
+            held = entry;
+            break;
+          }
+        if (!held)
+          return await blocked(
+            `今いる場所の保管先に「${step.label}」が${step.count}個ありません。`,
+          );
+        // 手元か保管先に同じ呼称の系列の品があれば、その系列で受ける。なければ呼称で受ける（ADR-191）。
+        const series = stock.find(
+          ({ item }) => item.seriesId && item.label === step.price.label,
+        )?.item.seriesId;
+        return void (await send(
+          {
+            command: "offer",
+            storageId: held.from,
+            itemId: held.item.id,
+            count: step.count,
+            ...(series && { paymentSeriesId: series }),
+            paymentLabel: step.price.label,
+            paymentCount: step.price.count,
+            text: step.text,
+          },
+          "ready",
+          `「${step.label}」を掲示した`,
+          planStep,
+        ));
+      }
       if (step.do === "go") {
         return void (await send(
           apply({
