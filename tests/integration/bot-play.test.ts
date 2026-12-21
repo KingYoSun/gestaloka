@@ -9418,15 +9418,31 @@ test.each(["出現場所あり", "旧記録", "所在不明"])(
     const f = await fixture(1),
       source = randomUUID();
     const npc = derivedId(source + ":manual:0");
-    if (record === "所在不明")
-      await f.apply([
+    if (record === "所在不明") {
+      // 旧版が残した、場所の記録に結ばれていない所在。
+      const context = f.store.context(f.graph);
+      const { active } = await context.locations(f.actors[0]!);
+      const [direct] = await context.relations(
+        active[0]!.target,
+        "status",
+        "out",
+        0,
+      );
+      await f.store.commit(
+        await f.store.claim(f.graph, randomUUID()),
+        context,
         {
-          type: "locate",
-          subjectId: f.actors[0],
-          text: "一帯",
-          aboutIds: [f.place, f.far],
+          commitId: randomUUID(),
+          at: 0,
+          changes: {
+            nodes: [],
+            revisions: [],
+            edges: [],
+            endEdges: [direct!.id],
+          },
         },
-      ]);
+      );
+    }
     mockCraft();
     await f.send(0, {
       command: "say",
@@ -13349,7 +13365,11 @@ test("同じ地域の異なる直接滞在先では接触できず、直接の�
       locations: [{ directPlaceId: f.place }],
     });
   }
-  await move(1, [area, f.place]);
+  // 滞在先が1つに決まらない所在は作らず、元の場所に残す（#1669）。
+  for (const ids of [[area, f.place], []])
+    await expect(move(1, ids)).rejects.toMatchObject({
+      code: "UPDATE_REJECTED",
+    });
   await expect(
     f.send(0, { command: "contact", targetId: f.actors[1] }),
   ).rejects.toMatchObject({ code: "CONTACT_MISMATCH" });

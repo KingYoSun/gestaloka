@@ -413,10 +413,15 @@ export async function planBelongings(
         const direct =
           op.directPlaceId ??
           (new Set(op.aboutIds).size === 1 ? op.aboutIds[0] : undefined);
+        // 滞在先の決まらない所在では、道・探索・接触・ホームが使えない（ADR-041）。
+        if (!direct)
+          throw new BelongingRejected(
+            `「${op.text}」がどの場所か決まっていません。記録にある場所のIDを1つ指定してください`,
+          );
         // 直接の滞在先は、aboutIdsに書かれていなくても所在の参照に含める。
-        const ids = [...new Set([...op.aboutIds, ...(direct ? [direct] : [])])];
-        // 所在の本文は、直接の滞在先が決まればその呼び名にする。移動の申請の文は使わない。
-        const text = (direct && (await context.node(direct))?.text) || op.text;
+        const ids = [...new Set([...op.aboutIds, direct])];
+        // 所在の本文は、直接の滞在先の呼び名にする。移動の申請の文は使わない。
+        const text = (await context.node(direct))?.text ?? op.text;
         const { latest, last, active } = await context.locations(op.subjectId);
         at = Math.max(at, last);
         if (
