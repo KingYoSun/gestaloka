@@ -27477,7 +27477,7 @@ describe("中断した技能発展のSP精算", () => {
     expect(await t.balance()).toBe(before - 1);
     expect((await t.skills()).map((s) => s.id)).toEqual([t.original]);
   });
-  describe("要求IDからの技能発展の照会", () => {
+  describe("要求IDからの照会", () => {
     test("判定中の予約と手番終了後の結果を本人だけが読み取れる", async () => {
       const t = await pendingDevelopment(2);
       const app = await createApp(
@@ -27566,12 +27566,14 @@ describe("中断した技能発展のSP精算", () => {
           sp: { spent: 1, reserved: 0 },
         });
         expect((await read(0)).json()).toEqual(finish.json());
-        const unsupported = await read(
-          0,
-          path.replace(t.request.requestId, finishId),
-        );
-        expect(unsupported.statusCode).toBe(404);
-        expect(unsupported.json()).toEqual(unknown.json());
+        // 抽選もSPもない要求も、確定していれば照会できる（#1533）。
+        expect(
+          (await read(0, path.replace(t.request.requestId, finishId))).json(),
+        ).toEqual({
+          requestId: finishId,
+          state: "confirmed",
+          sp: { spent: 0, reserved: 0 },
+        });
         expect(resubmit).not.toHaveBeenCalled();
         resubmit.mockRestore();
         expect(await t.row()).toEqual(saved);
@@ -27580,6 +27582,46 @@ describe("中断した技能発展のSP精算", () => {
       } finally {
         release();
         await Promise.allSettled([submit]);
+        await app.close();
+      }
+    });
+
+    test("技能を消費しない習得も、確定後に成否・出目・消費SPを読み取れる（#1533）", async () => {
+      const t = await pendingDevelopment();
+      const app = await createApp(
+        access,
+        auth.identity,
+        undefined,
+        auth.operations,
+      );
+      const plan = t.request.action.plans[0]!;
+      const request = {
+        ...t.request,
+        action: {
+          type: "generate",
+          plans: [
+            { ...plan, operation: { ...plan.operation, consumeSkillIds: [] } },
+          ],
+        },
+      };
+      try {
+        const sent = await t.f.send(0, request);
+        expect(sent).toMatchObject({ spentSp: 1, outcome: { success: true } });
+        const found = await app.inject({
+          url: `/api/worlds/${t.f.world}/session/requests/${request.requestId}`,
+          headers: { cookie: t.f.people[0]!.cookie },
+        });
+        expect(found.statusCode).toBe(200);
+        expect(found.json()).toMatchObject({
+          state: "confirmed",
+          outcome: {
+            success: true,
+            roll: (sent as { outcome: { roll: number } }).outcome.roll,
+            setting: { successThrough: 10 },
+          },
+          sp: { spent: 1, reserved: 0 },
+        });
+      } finally {
         await app.close();
       }
     });
@@ -54551,12 +54593,16 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
     const [me, other] = f.people;
     const read = (user = me!.id, actor = holder) =>
       access.playRequestResult(user, f.world, request.requestId, actor);
+    // 判定中の製作も、技能発展と同じく判定中として読める（#1533）。
+    let judging: unknown;
     decide.mockImplementationOnce(async () => {
-      expect(await read()).toBeUndefined();
+      judging = await read();
       return safeCraft;
     });
     dice.mockReturnValueOnce(14).mockReturnValueOnce(13);
-    expect(await send()).toMatchObject({
+    const sent = await send();
+    expect(judging).toMatchObject({ state: "pending", phase: "judging" });
+    expect(sent).toMatchObject({
       spentSp: 1,
       outcome: { success: false, roll: 14 },
     });
