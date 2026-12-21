@@ -666,14 +666,17 @@ export function choiceAction(
       (source
         ? `「${item.label}」で、そこにある${source.label}。`
         : `「${item.label}」を一つ使う。`);
-    if (!held?.use && f.needs.length) {
-      const need = pick("need", "満たす欲求", f.needs);
+    // 効果が決まった品でも、残る品がなければ使うたびに選べる。照合に通す欲求と量は品の効果から補う（ADR-229）。
+    const fixed =
+      held?.use &&
+      !held.use.leaves &&
+      f.needs.find((n) => n.id === held.use!.satisfies[0]);
+    if ((!held?.use || fixed) && f.needs.length) {
+      const need = fixed || pick("need", "満たす欲求", f.needs);
       if (!need) return;
-      const amount = pick(
-        "restore",
-        "量に見合う回復の目安",
-        recoveryPortions(need.turns),
-      );
+      const amount = fixed
+        ? recoveryPortions(need.turns)[0]
+        : pick("restore", "量に見合う回復の目安", recoveryPortions(need.turns));
       if (!amount) return;
       const rest = !atPlace
         ? pick(
@@ -683,13 +686,14 @@ export function choiceAction(
             true,
           )
         : undefined;
-      use = {
-        satisfies: [need.id],
-        restore: { [need.id]: amount.n },
-        ...(rest && { leaves: rest.label }),
-      };
+      if (!fixed || rest)
+        use = {
+          satisfies: [need.id],
+          restore: { [need.id]: amount.n },
+          ...(rest && { leaves: rest.label }),
+        };
       text +=
-        `${amount.portion}を目安に「${need.label}」を満たす。` +
+        (fixed ? "" : `${amount.portion}を目安に「${need.label}」を満たす。`) +
         (rest ? `「${rest.label}」は残す。` : "");
     }
     return apply({

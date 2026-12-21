@@ -7914,8 +7914,7 @@ export class BotPlay {
       const node = used && nodes.get(used.id);
       const use =
         node?.kind === "existence" && needs.length
-          ? (node.use ??
-            (await this.#itemUse(
+          ? await this.#itemUse(
               session.world_id,
               context,
               actor,
@@ -7923,7 +7922,7 @@ export class BotPlay {
               node,
               needs,
               used!.use,
-            )))
+            )
           : undefined;
       // 個体の消費は自分に作用させるためのものなので、作用しない品は減らさない。
       if (
@@ -17583,18 +17582,21 @@ export class BotPlay {
   }
   // 未確定の品と、申請ごとに量が変わる現在地の供給だけを照合する。
   // 選択式の申請でも、担当NPCや出現個体の行動でも、同じ資料と量ごとの設問を使う（ADR-214）。
+  // 品に残した効果は照合せずに使う。残る品のない効果に残る品を添えたときだけ照合し、量は品の効果のままにする（ADR-229）。
   async #itemUse(
     world: string,
     context: WorldContext,
     actor: string,
     id: string,
-    node: { id: string; text: string },
+    node: { id: string; text: string; use?: ItemUse | undefined },
     needs: readonly Need[],
     use: ItemUse | undefined,
     // 現在地の供給を使うときの申請文。
     supply?: string,
     made?: string,
   ): Promise<ItemUse> {
+    const fixed = supply === undefined ? node.use : undefined;
+    if (fixed && (fixed.leaves || !use?.leaves)) return fixed;
     if (selection.getStore()?.template !== "consume")
       return selection.run(
         {
@@ -17637,6 +17639,7 @@ export class BotPlay {
       q("この品を使う効果案は成立するか", "成立する", "成立しない"),
     );
     const { restored, lasts } = selection.getStore()!;
+    if (fixed) return { ...fixed, leaves: use!.leaves! };
     return {
       ...use!,
       restore: { [use!.satisfies[0]!]: restored! },
@@ -21056,8 +21059,7 @@ export class BotPlay {
           const use =
             !needs.length || item?.kind !== "existence"
               ? undefined
-              : ((supply === undefined ? item.use : undefined) ??
-                (await this.#itemUse(
+              : await this.#itemUse(
                   world,
                   context,
                   actor,
@@ -21070,7 +21072,7 @@ export class BotPlay {
                   needs,
                   op.use,
                   supply,
-                )));
+                );
           if (!use || !itemActs(use, needs))
             reject(
               "ITEM_NO_EFFECT",

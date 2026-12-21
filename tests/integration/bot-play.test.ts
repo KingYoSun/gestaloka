@@ -32521,7 +32521,8 @@ test.each(["確定", "失敗"])(
           spentSp: 0,
           outcome: { success: false, reason: "JUDGMENT_UNAVAILABLE" },
         });
-      expect(decide).toHaveBeenCalledTimes(1);
+      // 成立した製作では、作った品の効果の照会が欲求の数だけ増える（ADR-229）。
+      expect(decide).toHaveBeenCalledTimes(decision === "確定" ? 2 : 1);
       expect(f.calls).not.toHaveBeenCalled();
       await Promise.all(running);
       const after = await run("search", "--kind", "self");
@@ -51780,7 +51781,9 @@ test("詰め替えで使う瓶と、飲んだ後の瓶を区別し、残る品�
     });
     const held = (await self()).belongings.items;
     expect(held.map((i) => i.id)).toEqual([full]);
-    expect(held[0]!.use).toEqual(omitted ? undefined : use);
+    // 効果を省いた品は、成立時に量だけが決まる。残る品は使うときに選ぶ（ADR-229）。
+    const decided = { satisfies: use.satisfies, restore: use.restore };
+    expect(held[0]!.use).toEqual(omitted ? decided : use);
     const drink = randomUUID();
     const proposal = omitted ? use : undefined;
     const result = await consume(full, drink, proposal);
@@ -51791,7 +51794,7 @@ test("詰め替えで使う瓶と、飲んだ後の瓶を区別し、残る品�
     expect((await self()).belongings.items).toMatchObject([
       { id: full, label: "空の瓶", count: 1 },
     ]);
-    expect(decide).toHaveBeenCalledTimes(omitted ? 2 : 1);
+    expect(decide).toHaveBeenCalledTimes(omitted ? 3 : 1);
     expect(f.calls).not.toHaveBeenCalled();
     bottle = full;
   }
@@ -55004,7 +55007,7 @@ test("説明に続く効果が書かれた品を使うと、本人に説明の�
 
 test("成立した製作の品は、初回の消費と同じ照合で効果が決まって残り、受け取った人が使っても同じ量が戻る（ADR-229）", async () => {
   const { f, actor, needId, item, self, endTurn } = await needFixture(
-    { turns: 100 },
+    { turns: 20 },
     2,
   );
   const [user, buyer] = f.people.map((p) => p.id) as [string, string];
@@ -55049,10 +55052,10 @@ test("成立した製作の品は、初回の消費と同じ照合で効果が�
     });
     return access.botCommand(who ? buyer : user, f.world, cmd);
   };
-  for (let i = 0; i < 30; i++) await endTurn();
+  for (let i = 0; i < 6; i++) await endTurn();
 
   // 満量を選んだ初回の消費と同じ量が、1個あたりの効果として品に残る。
-  const use = { satisfies: [needId], restore: { [needId]: 25 } };
+  const use = { satisfies: [needId], restore: { [needId]: 5 } };
   const bread = await craft("丸パン", {});
   expect(bread.made).toMatchObject({ label: "丸パン", count: 2, use });
   expect(bread.asked).toHaveLength(1);
@@ -55062,7 +55065,7 @@ test("成立した製作の品は、初回の消費と同じ照合で効果が�
       description: expect.stringContaining("小麦粉を練って焼いた。"),
     },
     need: "空腹",
-    maximum: 100,
+    maximum: 20,
   });
   expect(Object.keys(bread.asked[0]![3]).sort()).toEqual(
     ["extra", "large", "lasts", "max", "serving", "sip", "tiny"].sort(),
@@ -55086,7 +55089,7 @@ test("成立した製作の品は、初回の消費と同じ照合で効果が�
       expect.objectContaining({
         actorId: actor,
         change: "satisfied",
-        text: expect.stringContaining("+25、残り95/100"),
+        text: expect.stringContaining("（+5、"),
       }),
     ]),
   });
@@ -55104,13 +55107,13 @@ test("成立した製作の品は、初回の消費と同じ照合で効果が�
   const bought =
     changes.nodes.find((n) => n.text === "丸パン")?.id ?? bread.made.itemId;
   expect(await ctx().node(bought)).toMatchObject({ use });
-  for (let i = 0; i < 30; i++) await f.send(1, { command: "end-turn" });
+  for (let i = 0; i < 6; i++) await f.send(1, { command: "end-turn" });
   await expect(eat(1, bought)).resolves.toMatchObject({
     stateChanges: expect.arrayContaining([
       expect.objectContaining({
         actorId: peer,
         change: "satisfied",
-        text: expect.stringContaining("+25、残り95/100"),
+        text: expect.stringContaining("（+5、"),
       }),
     ]),
   });
@@ -55121,6 +55124,31 @@ test("成立した製作の品は、初回の消費と同じ照合で効果が�
   expect(tea.made.use).toMatchObject({
     ...use,
     buff: { text: expect.stringContaining("香草の焼き菓子"), turns: 10 },
+  });
+  // 残る品は使うときに選べる。残る品だけを照合し、戻る量は品の効果のままにする。
+  for (let i = 0; i < 6; i++) await endTurn();
+  decide.mockClear().mockResolvedValue({ ...mealScores, serving: 0 });
+  await expect(
+    eat(0, tea.made.itemId, { leaves: "part" }),
+  ).resolves.toMatchObject({
+    items: expect.arrayContaining([
+      expect.objectContaining({ leaves: "「香草の焼き菓子」の残り" }),
+    ]),
+    stateChanges: expect.arrayContaining([
+      expect.objectContaining({
+        actorId: actor,
+        change: "satisfied",
+        text: expect.stringContaining("（+5、"),
+      }),
+    ]),
+  });
+  expect(decide).toHaveBeenCalledTimes(1);
+  expect(decide.mock.calls[0]![3].extra!.instructions).toContain(
+    "「香草の焼き菓子」の残り",
+  );
+  expect(await ctx().node(tea.made.itemId)).toMatchObject({
+    count: 1,
+    use: tea.made.use,
   });
 
   // ひと口に届かない品、残る品を決められない品、回答を得られなかった品は、未定のまま成立する。
