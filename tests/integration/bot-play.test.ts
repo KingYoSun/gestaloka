@@ -56178,7 +56178,7 @@ test.each([
   },
 );
 
-test("選択式の技能発展は、名前か使用条件が通らなければ直す欄を返し、成立したときだけ元技能を一度入れ替える", async () => {
+test("選択式の技能発展は、名前か使用条件が通らなければ直す欄を返し、成立したときだけ選んだ元技能を一度入れ替える", async () => {
   const { f, actor, item } = await needFixture();
   const user = f.people[0]!.id;
   const tool = await item("麻縄", 1);
@@ -56202,10 +56202,10 @@ test("選択式の技能発展は、名前か使用条件が通らなければ�
     qs.valid
       ? { valid }
       : qs.skillConflict
-        ? { ...craftScores, skillConflict: 0.5, materialConflict: 0.5 }
+        ? { ...craftScores, skillConflict: 1, materialConflict: 0.5 }
         : { ...craftScores, forbidden },
   );
-  const develop = () =>
+  const develop = (picks: Record<string, string> = { consumeSkill: old }) =>
     chosen(f, 0, {
       requestId: randomUUID(),
       template: "learn",
@@ -56214,8 +56214,8 @@ test("選択式の技能発展は、名前か使用条件が通らなければ�
         title: "ほどける結び",
         property: "縄を固く結び、片手で引いてほどける",
         subject: tool,
-        consumeSkill: old,
         plan: "now",
+        ...picks,
       },
       evidence: [],
     });
@@ -56240,15 +56240,34 @@ test("選択式の技能発展は、名前か使用条件が通らなければ�
   expect(await now()).toEqual(before);
   // 禁止に当たるか決めきれない案は抽選に進む。
   forbidden = 0.79;
+  const kept = "今までの技能は残っています。";
   const cmd = await develop();
   const result = await access.botCommand(user, f.world, cmd);
-  expect(result).toMatchObject({ spentSp: 1, outcome: { success: true } });
+  expect(result).toMatchObject({
+    spentSp: 1,
+    outcome: { success: true },
+    action: { message: expect.not.stringContaining(kept) },
+  });
   const after = { ...before, skills: ["ほどける結び"], sp: before.sp - 1 };
   expect(await now()).toEqual(after);
   await expect(access.botCommand(user, f.world, cmd)).resolves.toMatchObject({
     commitId: cmd.requestId,
   });
   expect(await now()).toEqual(after);
+  // 本文に失うと書いても、選んでいない元技能は残り、そのことを応答で伝える（#1671）。
+  const unselected = await develop({
+    title: "二重の結び",
+    property: "縄を二重に結べる。ほどける結びを失い、新しい技能に置き換える",
+  });
+  await expect(
+    access.botCommand(user, f.world, unselected),
+  ).resolves.toMatchObject({
+    outcome: { success: true },
+    action: { message: expect.stringContaining(kept) },
+  });
+  expect((await now()).skills.toSorted()).toEqual(
+    ["ほどける結び", "二重の結び"].toSorted(),
+  );
 });
 
 test("見積もりは照合の時点を添え、手番・SP・技能枠で止まると分かるときはその理由と、行動で進める予約の要件の候補も返す", async () => {
@@ -56270,7 +56289,8 @@ test("見積もりは照合の時点を添え、手番・SP・技能枠で止ま
       })
     ).notes;
   const review = expect.stringContaining("照合は送信後");
-  expect(await notes(0)).toEqual([review]);
+  const kept = expect.stringContaining("今までの技能は残ります");
+  expect(await notes(0)).toEqual([review, kept]);
   // 候補は判断モデルを呼ばずに示し、長い予約の本文は切り詰める。
   const text =
     "石畳の継ぎ目を毎朝たどり、人通りの多い道筋を足の裏で覚えるまで歩き込む稽古を重ねる";
@@ -56300,12 +56320,13 @@ test("見積もりは照合の時点を添え、手番・SP・技能枠で止ま
     expect.stringContaining("一致しなくても行動は成立し、SPを使います"),
     `予約「${text.slice(0, 40)}…」の要件「道筋の歩き込み」（0/3回）`,
   ];
-  expect(await notes(0)).toEqual([review, ...candidates]);
+  expect(await notes(0)).toEqual([review, kept, ...candidates]);
   expect(decide).toHaveBeenCalledTimes(decided);
   await f.send(1, { command: "contact", targetId: f.actors[0]! });
   expect(await notes(1)).toEqual([
     review,
     expect.stringContaining("本人の通常手番ではありません"),
+    kept,
   ]);
   await f.store.configureInventory(f.graph, false, { skillSlots: 1 });
   await f.apply([
