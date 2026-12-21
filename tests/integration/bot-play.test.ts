@@ -151,7 +151,8 @@ const craftScores = {
   consume0: 0,
   consume1: 0,
   pickup0: 0,
-  exploreConflict: 0,
+  routeConflict: 0,
+  claimConflict: 0,
   ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => ["same" + i, 0])),
   revisionConflict: 0,
   supplyLimit: 1,
@@ -26503,7 +26504,7 @@ test("探索と複数案の生成は日次SPを共有し、生成と素材消費
     code: "EXPLORE_SOURCE_REQUIRED",
   });
   expect((await f.status(0)).dailySp).toMatchObject({ remaining: 100 });
-  mockCraft({ certain: 1 });
+  mockCraft();
   expect(await f.send(0, explore)).toMatchObject({
     spentSp: 1,
     dailySp: { remaining: 99 },
@@ -29544,7 +29545,7 @@ test("新しい場所は接続元を指定して申請し、ダイスの成否�
         },
       },
     );
-    const decide = mockCraft({ certain: 1 });
+    const decide = mockCraft();
     const geography = {
       route: "「広場」から、元の場所まで引き返せる道を確かめながら奥へ進む。",
       description: "「広場の奥」から来た道を振り返ると「広場」が見える。",
@@ -29561,7 +29562,7 @@ test("新しい場所は接続元を指定して申請し、ダイスの成否�
       state: "accepted",
       outcome: {
         success: true,
-        setting: { count: 3, sides: 6, successThrough: 18 },
+        setting: { count: 3, sides: 6, successThrough: 10 },
       },
     });
     expect(f.calls).not.toHaveBeenCalled();
@@ -29580,7 +29581,7 @@ test("新しい場所は接続元を指定して申請し、ダイスの成否�
     expect(first).toMatchObject({
       geography,
       criteria: expect.stringContaining(
-        "接続元から見た妥当性で目標値を決める。確実に成立する場所には出目の最大値も使える。",
+        "接続元から見た妥当性で目標値を決める。",
       ),
     });
     // 道と到着点には選んだ経路のそれぞれの文が残る。
@@ -31256,7 +31257,7 @@ test("人物への対抗行動で死亡と判定されると、対象はセッ�
   clock.mockReturnValue(new Date(until));
   expect((await self()).material).not.toMatchObject(penaltyState);
   const remaining = (await f.status(1)).dailySp.remaining;
-  decide.mockResolvedValueOnce({ ...craftScores, certain: 1 });
+  decide.mockResolvedValueOnce(craftScores);
   const resumed = await f.send(1, explore);
   expect(resumed).toMatchObject({
     spentSp: 1,
@@ -47009,7 +47010,7 @@ test("物品と探索の差し戻しは0 SP、一括申請でも抽選した案�
       (i) => i.label,
     ),
   ).toEqual(["木の小箱"]);
-  decide.mockResolvedValueOnce({ ...craftScores, exploreConflict: 1 });
+  decide.mockResolvedValueOnce({ ...craftScores, claimConflict: 1 });
   const request = {
     command: "explore",
     geography: { route: "丘を登る", description: "道を通るたびに富を得る" },
@@ -48723,16 +48724,29 @@ test("隣接地・状態・持ち物が多くても、選択式と担当NPCの�
       ),
     },
   };
-  scores = { exploreConflict: 1 };
-  expect(await choose("静かな庭")).toMatchObject(refusal);
-  scores = { exploreConflict: 0.5, same0: 0.8 };
+  // 当たった理由だけを本人に返す。
+  for (const [conflict, reason, other] of [
+    [{ routeConflict: 0.8 }, "特別な手段", "所有権"],
+    [{ claimConflict: 0.8 }, "所有権", "特別な手段"],
+  ] as const) {
+    scores = conflict;
+    const refused = await choose("静かな庭");
+    expect(refused).toMatchObject(refusal);
+    expect(refused.outcome).toMatchObject({
+      message: expect.stringContaining(reason),
+    });
+    expect(refused.outcome).not.toMatchObject({
+      message: expect.stringContaining(other),
+    });
+  }
+  scores = { routeConflict: 0.5, claimConflict: 0.5, same0: 0.8 };
   await expect(choose("静かな裏庭")).rejects.toMatchObject({
     code: "EXPLORE_SAME_PLACE",
   });
   expect(await sp()).toEqual(before);
   expect(diceRuntime.rollDice).not.toHaveBeenCalled();
   // どちらの条件も明確に否定できなければ、抽選に進む。
-  scores = { exploreConflict: 0.79, same0: 0.79 };
+  scores = { routeConflict: 0.79, claimConflict: 0.79, same0: 0.79 };
   const request = await chosen(f, 0, {
     requestId: randomUUID(),
     template: "explore",

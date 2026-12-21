@@ -959,7 +959,6 @@ type Decision = {
   fumbleMinutes: number;
   methodSupported: boolean;
   verdicts: Record<string, boolean | null>;
-  certainThrough: number | null;
 };
 
 function reservation({ issue, advance }: Decision) {
@@ -1283,7 +1282,6 @@ export async function judgeChecks(
   return {
     settings,
     verdicts: decision.verdicts,
-    certainThrough: decision.certainThrough,
     fumbleThrough: decision.fumbleThrough,
     fumbleMinutes: decision.fumbleMinutes,
     reservation: decision.reservation,

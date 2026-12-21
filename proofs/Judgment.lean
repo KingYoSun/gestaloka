@@ -155,7 +155,6 @@ structure Result where
   fumbleMinutes : Nat := 30
   methodSupported : Bool := false
   verdicts : Json := Json.mkObj []
-  certainThrough : Option Nat := none
   deriving ToJson
 
 -- 危険の有無と程度は別の照合。両端のどちらか一方だけを確認できたときに限り中度から変える。
@@ -261,7 +260,6 @@ def evaluate (j : Json) : Except String Json := do
     settings := checks.mapIdx (check p policy answers prepared)
     verdicts := verdicts answers questions
     fumbleMinutes := duration answers
-    fumbleThrough := if questions.contains "risk" && yes answers "risk" then some p.count else none
-    certainThrough := if questions.contains "certain" && yes answers "certain" then some (p.count*p.sides) else none }
+    fumbleThrough := if questions.contains "risk" && yes answers "risk" then some p.count else none }
 
 end Judgment
