@@ -625,7 +625,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       if (
         bonus.questions.skill ||
         bonus.questions.practice ||
-        bonus.state.evidence.kind === "state"
+        Object.keys(bonus.questions).some((k) => /^aid\d+$/.test(k))
       )
         bonus.state.attempt = attempt;
       if (bonus.questions.skill)

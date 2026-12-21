@@ -56791,8 +56791,8 @@ test("同じ名前の品がその場にあっても、加工と技能の製作�
   );
 });
 
-test("根拠に選んだ状態は使い切る条件どおりに終わり、当てはまらない状態と抽選しない申請では残る", async () => {
-  const { f, actor } = await needFixture({}, 2);
+test("根拠に選んだ本人と手持ちの品の状態は使い切る条件どおりに終わり、当てはまらない状態と抽選しない申請では残る", async () => {
+  const { f, actor, item } = await needFixture({}, 2);
   const user = f.people[0]!.id,
     peer = f.actors[1]!;
   const skill = (
@@ -56817,13 +56817,19 @@ test("根拠に選んだ状態は使い切る条件どおりに終わり、当�
     template: "oppose",
     picks: { target: peer, effect: "push" },
   };
-  for (const [request, scores, roll, ends] of [
-    [craft, { aid: 1, used: 1 }, 18, true],
-    [oppose, { aid: 1, used: 1 }, 18, true],
-    [oppose, { aid: 1, success: 1 }, 18, false],
-    [oppose, { aid: 1, success: 1 }, 3, true],
-    [craft, { used: 1 }, 3, false],
-    [craft, { aid: 1, used: 1, supplyLimit: 0 }, 3, false],
+  // 手持ちの品に付いた状態も、本人の状態と同じ照会で使い切る。
+  const charm = await item("護符", 1);
+  for (const [request, scores, roll, ends, owner] of [
+    [craft, { aid: 1, used: 1 }, 18, true, actor],
+    [oppose, { aid: 1, used: 1 }, 18, true, actor],
+    [oppose, { aid: 1, success: 1 }, 18, false, actor],
+    [oppose, { aid: 1, success: 1 }, 3, true, actor],
+    [craft, { used: 1 }, 3, false, actor],
+    [craft, { aid: 1, used: 1, supplyLimit: 0 }, 3, false, actor],
+    [craft, { aid: 1, used: 1 }, 18, true, charm],
+    [oppose, { aid: 1, success: 1 }, 18, false, charm],
+    [oppose, { aid: 1, success: 1 }, 3, true, charm],
+    [craft, { used: 1 }, 3, false, charm],
   ] as const) {
     const changes: Change = {
       nodes: [],
@@ -56832,7 +56838,7 @@ test("根拠に選んだ状態は使い切る条件どおりに終わり、当�
       endEdges: [],
     };
     // 同じ文面の状態は候補が1件にまとまる。
-    mark(changes, actor, `使うと消える光。${randomUUID()}`);
+    mark(changes, owner, `使うと消える光。${randomUUID()}`);
     const state = changes.edges[0]!.id,
       commitId = randomUUID();
     await f.store.commit(
@@ -57177,7 +57183,10 @@ test("補足候補を検索して品の状態へ進み、整理情報を共有�
   const core = calls.find((c) => c[3].forbidden)!;
   expect(JSON.stringify(core[2])).toContain("替え刃");
   expect(core[3]).not.toHaveProperty("property");
-  const support = calls.filter((c) => c[3].property);
+  // 品に付いた状態は、使い切りと組み合わせる状態の設問で尋ねる（ADR-232）。
+  const support = calls.filter((c) =>
+    Object.keys(c[3]).some((k) => k === "property" || /^aid\d+$/.test(k)),
+  );
   expect(support).toHaveLength(2);
   expect(
     support
@@ -57454,7 +57463,11 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
 test("選択式の手当て・終了で同席者・品・現在地の状態を選べ、相手の状態は承認の後に変わる", async () => {
   const { f, actor, peer, user, changes, commit, add, ctx } =
     await selfStateFixture();
-  const wound = add(peer, actor, "腕に切り傷があり、血がにじんでいる。");
+  const wounds = Array.from(
+    { length: 3 },
+    () => add(peer, actor, "腕に切り傷があり、血がにじんでいる。").id,
+  );
+  const bruise = add(peer, actor, "すねに青あざがある。").id;
   const secret = add(peer, peer, "人に言えない約束を抱えている。");
   Object.assign(
     changes.nodes.find((n) => n.id === secret.target)!,
@@ -57485,27 +57498,34 @@ test("選択式の手当て・終了で同席者・品・現在地の状態を�
         evidence: [skill],
       }),
     );
-  // 候補に出すのは、申請者が読める状態だけ。
+  // 候補に出すのは、申請者が読める状態だけ。同じ文の状態は1件にまとまる。
   const { fields } = await access.botChoices(user, f.world, {
     requestId: randomUUID(),
     template: "treat",
     picks: { target: peer },
     evidence: [],
   });
-  expect(
-    fields.find((x) => x.slot === "state")!.options.map((o) => o.id),
-  ).toEqual([wound.id]);
+  const options = fields.find((x) => x.slot === "state")!.options;
+  expect(options).toHaveLength(2);
+  const wound = options.find((o) => o.id !== bruise)!.id;
+  expect(wounds).toContain(wound);
   const ended = async (id: string) =>
     (await ctx().edge(id))!.period.until !== undefined;
-  const offer = await send("treat", { target: peer, state: wound.id });
+  const offer = await send("treat", { target: peer, state: wound });
   expect(offer).toMatchObject({ state: "receiving", spentSp: 1 });
-  expect(await ended(wound.id)).toBe(false);
+  expect(await ended(wound)).toBe(false);
   await f.send(1, {
     command: "receive",
     applicationId: offer.applicationId,
     accept: true,
   });
-  expect(await ended(wound.id)).toBe(true);
+  // 重なった同じ文の傷は1回の手当てで一緒に終わり、文の違う傷は残る。
+  expect(await Promise.all([...wounds, bruise].map(ended))).toEqual([
+    true,
+    true,
+    true,
+    false,
+  ]);
   for (const [template, target, state] of [
     ["end", f.place, dust.id],
     ["replace", bowl, crack.id],
@@ -57532,7 +57552,7 @@ test("選択式の手当て・終了で同席者・品・現在地の状態を�
   expect(left).toHaveLength(1);
 });
 
-test("自己付与は予約込みで12件・新規200字まで。超過後も同じ本文の旧状態を個別に置換・終了できる", async () => {
+test("自己付与は予約込みで12件・新規200字まで。超過後も旧状態を個別に終了でき、手当ては同じ本文の旧状態をまとめて終える", async () => {
   const { f, actor, peer, user, ctx, commit, changes, add } =
     await selfStateFixture();
   const long = "長い記録".repeat(60);
@@ -57600,7 +57620,7 @@ test("自己付与は予約込みで12件・新規200字まで。超過後も同
   await expect(preview("treat", { state: wound })).resolves.toMatchObject({
     ready: true,
   });
-  for (const template of ["treat", "end"]) {
+  for (const template of ["end", "treat"]) {
     const state = existing.shift()!;
     const cmd = await chosen(f, 0, {
       requestId: randomUUID(),
@@ -57608,14 +57628,25 @@ test("自己付与は予約込みで12件・新規200字まで。超過後も同
       picks: { state },
       evidence: [],
     });
-    await expect(access.botCommand(user, f.world, cmd)).resolves.toMatchObject({
-      outcome: { success: true },
-    });
+    const sent = await access.botCommand(user, f.world, cmd);
+    expect(sent).toMatchObject({ outcome: { success: true } });
     const { changes: applied } = (await f.store.receipt(
       f.graph,
       cmd.requestId,
     ))!;
-    expect(applied.endEdges).toContain(state);
+    // existingのほかに、同じ本文の状態を2件足してある。
+    const ended = template === "end" ? 1 : existing.length + 3;
+    expect(applied.endEdges).toHaveLength(ended);
+    expect(applied.endEdges).toEqual(
+      expect.arrayContaining(
+        template === "end" ? [state] : [state, ...existing],
+      ),
+    );
+    expect(
+      (sent.stateChanges as { change: string }[]).filter(
+        (c) => c.change === "ended",
+      ),
+    ).toHaveLength(ended);
     const current = applied.edges.filter(
       (e) => e.stateOrigin?.actorId === actor,
     );
@@ -57625,7 +57656,8 @@ test("自己付与は予約込みで12件・新規200字まで。超過後も同
         200,
       );
   }
-  expect((await ctx().edge(existing[0]!))!.period.until).toBeUndefined();
+  // 文の違う傷は残る。
+  expect((await ctx().edge(wound))!.period.until).toBeUndefined();
 });
 
 test("自分で書いた状態では、選んだ技能の記録と本文の期限の読み方を照合に渡し、終了の照合には渡さない", async () => {
