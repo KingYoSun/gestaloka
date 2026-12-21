@@ -27702,7 +27702,7 @@ describe("中断した技能発展のSP精算", () => {
         expect(
           found.json().outcome.proposals.every((p: object) => !("text" in p)),
         ).toBe(true);
-        expect(t.decide).toHaveBeenCalledTimes(2);
+        expect(craftFacts(t.decide)).toHaveLength(2);
         expect(t.f.calls).not.toHaveBeenCalled();
       } finally {
         await app.close();
@@ -32694,8 +32694,10 @@ test.each(["確定", "失敗"])(
           spentSp: 0,
           outcome: { success: false, reason: "JUDGMENT_UNAVAILABLE" },
         });
-      // 成立した製作では、作った品の効果の照会が欲求の数だけ増える（ADR-229）。
-      expect(decide).toHaveBeenCalledTimes(decision === "確定" ? 2 : 1);
+      // 製作の照会は、再送を挟んでも1回だけ。
+      expect(craftFacts(decide)).toHaveLength(1);
+      // 続いて、取り分けられるかの照会と、作った品の効果の照会が欲求の数だけある（ADR-229）。
+      expect(decide).toHaveBeenCalledTimes(decision === "確定" ? 3 : 1);
       expect(f.calls).not.toHaveBeenCalled();
       await Promise.all(running);
       const after = await run("search", "--kind", "self");
