@@ -26455,7 +26455,10 @@ export class BotPlay {
     }
     if (input.template === "learn" && !input.picks.consumeSkill) {
       const full = await context.skillCapacityError(actor);
-      if (full) notes.push(full.message);
+      notes.push(
+        full?.message ??
+          "失う元技能を選んでいないので、成功しても今までの技能は残ります。置き換えるときは「発展・統合で失う元技能」で選んでください。",
+      );
     }
     // 予約の行動の要件は、送信後の判定で照合する。見積もりでは候補だけを示す（#advanceCandidates と同じ件数）。
     const clip = (text: string) =>
@@ -29974,6 +29977,7 @@ export class BotPlay {
       ).get(input.requestId);
       const parts = individualOutcomes(outcome?.proposals ?? []);
       const refusalMessages = unrolledReasons(outcome);
+      const chosen = selection.getStore();
       const skillResults = parts
         .filter((p) => p.person && p.reason !== "SKILL_POLICY_REJECTED")
         .map((p) => {
@@ -30000,6 +30004,11 @@ export class BotPlay {
               owner,
               refusalMessages.length > 0,
             ),
+          // 本文に元技能を失うと書いても、選んでいなければ残る（ADR-037）。
+          outcome?.success &&
+            chosen?.template === "learn" &&
+            !chosen.picks.consumeSkill &&
+            "今までの技能は残っています。",
           commissionNote,
           consumption,
           ...(outcome?.proposals ? parts : [outcome]).map(
