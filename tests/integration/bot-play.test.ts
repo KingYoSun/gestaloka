@@ -56772,8 +56772,8 @@ test("同じ名前の品がその場にあっても、加工と技能の製作�
   );
 });
 
-test("根拠に選んだ状態は使い切る条件どおりに終わり、当てはまらない状態と抽選しない申請では残る", async () => {
-  const { f, actor } = await needFixture({}, 2);
+test("根拠に選んだ本人と手持ちの品の状態は使い切る条件どおりに終わり、当てはまらない状態と抽選しない申請では残る", async () => {
+  const { f, actor, item } = await needFixture({}, 2);
   const user = f.people[0]!.id,
     peer = f.actors[1]!;
   const skill = (
@@ -56798,13 +56798,19 @@ test("根拠に選んだ状態は使い切る条件どおりに終わり、当�
     template: "oppose",
     picks: { target: peer, effect: "push" },
   };
-  for (const [request, scores, roll, ends] of [
-    [craft, { aid: 1, used: 1 }, 18, true],
-    [oppose, { aid: 1, used: 1 }, 18, true],
-    [oppose, { aid: 1, success: 1 }, 18, false],
-    [oppose, { aid: 1, success: 1 }, 3, true],
-    [craft, { used: 1 }, 3, false],
-    [craft, { aid: 1, used: 1, supplyLimit: 0 }, 3, false],
+  // 手持ちの品に付いた状態も、本人の状態と同じ照会で使い切る。
+  const charm = await item("護符", 1);
+  for (const [request, scores, roll, ends, owner] of [
+    [craft, { aid: 1, used: 1 }, 18, true, actor],
+    [oppose, { aid: 1, used: 1 }, 18, true, actor],
+    [oppose, { aid: 1, success: 1 }, 18, false, actor],
+    [oppose, { aid: 1, success: 1 }, 3, true, actor],
+    [craft, { used: 1 }, 3, false, actor],
+    [craft, { aid: 1, used: 1, supplyLimit: 0 }, 3, false, actor],
+    [craft, { aid: 1, used: 1 }, 18, true, charm],
+    [oppose, { aid: 1, success: 1 }, 18, false, charm],
+    [oppose, { aid: 1, success: 1 }, 3, true, charm],
+    [craft, { used: 1 }, 3, false, charm],
   ] as const) {
     const changes: Change = {
       nodes: [],
@@ -56813,7 +56819,7 @@ test("根拠に選んだ状態は使い切る条件どおりに終わり、当�
       endEdges: [],
     };
     // 同じ文面の状態は候補が1件にまとまる。
-    mark(changes, actor, `使うと消える光。${randomUUID()}`);
+    mark(changes, owner, `使うと消える光。${randomUUID()}`);
     const state = changes.edges[0]!.id,
       commitId = randomUUID();
     await f.store.commit(
@@ -57158,7 +57164,10 @@ test("補足候補を検索して品の状態へ進み、整理情報を共有�
   const core = calls.find((c) => c[3].forbidden)!;
   expect(JSON.stringify(core[2])).toContain("替え刃");
   expect(core[3]).not.toHaveProperty("property");
-  const support = calls.filter((c) => c[3].property);
+  // 品に付いた状態は、使い切りと組み合わせる状態の設問で尋ねる（ADR-232）。
+  const support = calls.filter((c) =>
+    Object.keys(c[3]).some((k) => k === "property" || /^aid\d+$/.test(k)),
+  );
   expect(support).toHaveLength(2);
   expect(
     support

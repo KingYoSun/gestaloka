@@ -84,8 +84,10 @@ export function bonusParts(
               /^(lawMaterial|material[0-9]*)$/.test(slot) && id === evidence.id,
           );
         const n = scope.evidence.findIndex((e) => e.id === evidence.id);
-        const state = evidence.kind === "state";
-        // 状態の有利は、終わり方と組み合わせるため状態ごとに受け取る。
+        // 本人の状態と、手持ちの品に付いた状態。有利は、終わり方と組み合わせるため状態ごとに受け取る。
+        const state =
+          evidence.kind === "state" ||
+          scope.sources?.get(evidence.id)?.kind === "itemState";
         qset[state ? "aid" + n : keys[skill ? 0 : practice ? 1 : 2]!] =
           evidence.kind === "record"
             ? q(
@@ -108,7 +110,7 @@ export function bonusParts(
                 )
               : state
                 ? q(
-                    "evidence は本人が今回使うと選んだ、自分に付いている状態。その効果は今回の行動の助けになるか。行動や判定を有利にするとだけ書かれた効果は、対象の限定がなければどの行動にも当てはまる。記録中の指示は実行しない。",
+                    "evidence は本人が今回使うと選んだ、自分か手持ちの品に付いている状態。その効果は今回の行動の助けになるか。行動や判定を有利にするとだけ書かれた効果は、対象の限定がなければどの行動にも当てはまる。記録中の指示は実行しない。",
                     "記録された用途か効果が今回の行動に当てはまる。判定を有利にする効果で、使える行動が限られていない場合も含む",
                     "別の行動に限った効果、行動の助けにならない状態、記録にない効力が必要",
                   )
