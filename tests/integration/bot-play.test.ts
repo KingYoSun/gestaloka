@@ -57228,7 +57228,7 @@ test("補足候補を検索して品の状態へ進み、整理情報を共有�
   ).toBe(false);
 });
 
-test("本人が書いた短縮案はJevが同義と認めた場合だけ共有の技能定義に改訂を記帳する", async () => {
+test("本人が書いた短縮案は意味が変わると言い切れなければ共有の技能定義に改訂を記帳する", async () => {
   const f = await fixture(2),
     actor = f.actors[0]!,
     user = f.people[0]!.id;
@@ -58297,11 +58297,11 @@ test("本人が自分に付けた状態だけを短縮し、元の本文と期�
   const edge = await ctx().edge(own.id);
   const send = () =>
     access.editEvidence(user, f.world, { ...edit, requestId: randomUUID() });
-  for (const [same, code] of [
-    [0.1, "EVIDENCE_MEANING_CHANGED"],
-    [0.5, "JUDGMENT_UNAVAILABLE"],
+  for (const [answer, code] of [
+    [{ ...match, retained: 0.2 }, "EVIDENCE_MEANING_CHANGED"],
+    [{ added: 0 }, "JUDGMENT_UNAVAILABLE"],
   ] as const) {
-    decide.mockResolvedValueOnce({ ...match, same });
+    decide.mockResolvedValueOnce(answer);
     await expect(send()).rejects.toMatchObject({ code });
     expect(await ctx().node(own.target)).toEqual(original);
   }
