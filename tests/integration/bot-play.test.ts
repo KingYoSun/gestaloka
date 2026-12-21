@@ -10095,9 +10095,10 @@ test("受容したNPCを根拠のある所持品と技能ごと一度だけ昇�
     },
   });
   expect(opposed.outcome).toMatchObject({ roll: expect.any(Number) });
-  const { materials } = oppose.mock.calls.at(-1)![2] as {
-    materials: { node: { id: string } }[];
-  };
+  // 相手の技能は、続く別の照会で1件ずつ尋ねる（ADR-235）。
+  const [{ materials }] = oppose.mock.calls
+    .slice(-2)
+    .map(([, , state]) => state) as [{ materials: { node: { id: string } }[] }];
   expect(materials.find((m) => m.node.id === npc)).toMatchObject({
     belongings: { items: [item], skills: [skill] },
   });
@@ -14901,7 +14902,8 @@ test("型付きの対人対抗は関係IDで状態を置き換え、期限と出
   });
   await send();
   expect((await f.status(attacker)).dailySp.remaining).toBe(99);
-  expect(decide).toHaveBeenCalledTimes(1);
+  // 資料全体の照会と、相手の技能の照会が1回ずつ。再送では尋ねない。
+  expect(decide).toHaveBeenCalledTimes(2);
   expect(f.calls).not.toHaveBeenCalled();
   inspect();
 });
@@ -54331,6 +54333,62 @@ test("受ける側の品の説明にある一度きりの効果は、使うと�
   expect(
     (await f.store.context(f.graph).edge(left!.id))?.period.until,
   ).toBeDefined();
+});
+
+test("対抗を受けた本人にだけ、効いた自分の技能の名前を返す（ADR-235）", async () => {
+  const f = await conditionalFixture();
+  const target = f.actors[1]!;
+  const learned: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
+  const lost = randomUUID();
+  for (const [at, name] of ["鐘の拭き方", "忘れた構え", "受け流し"].entries()) {
+    const id = randomUUID();
+    learned.nodes.push({ id, kind: "script", name, text: name + "の心得" });
+    learned.edges.push({
+      id: name === "忘れた構え" ? lost : randomUUID(),
+      source: target,
+      target: id,
+      kind: "has",
+      role: "skill",
+      period: { from: at },
+    });
+  }
+  for (const changes of [
+    learned,
+    { nodes: [], revisions: [], edges: [], endEdges: [lost] },
+  ]) {
+    const commitId = randomUUID();
+    await f.store.commit(
+      await f.store.claim(f.graph, commitId),
+      f.store.context(f.graph),
+      { commitId, at: 3, changes },
+    );
+  }
+  await giveTurn(f, 0);
+  const decide = mockCraft({ resist0: 1 });
+  const text = "相手の肩を突き飛ばす";
+  const result = await f.send(0, {
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 1,
+    dependencies: [],
+    action: { type: "oppose", targetId: target, text, description: text },
+  });
+  // 今も習得している技能だけを、新しい順に尋ねる。
+  expect(
+    decide.mock.calls.map(
+      ([, , state]) => (state as { skills?: object }).skills,
+    ),
+  ).toContainEqual({
+    0: { name: "受け流し", text: "受け流しの心得" },
+    1: { name: "鐘の拭き方", text: "鐘の拭き方の心得" },
+  });
+  expect(JSON.stringify(result.thresholdReasons)).toContain(
+    "相手側の技能や実演-2",
+  );
+  expect(JSON.stringify(result)).not.toContain("受け流し");
+  expect(JSON.stringify((await f.status(1)).entries)).toContain(
+    "受けた対抗行動の判定で、あなたの技能（受け流し）が有利に働きました。",
+  );
 });
 
 test("対抗が外れても、受ける側が使った一回限りの補助を同じ確定で終える", async () => {

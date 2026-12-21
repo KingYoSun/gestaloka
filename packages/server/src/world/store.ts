@@ -73,6 +73,7 @@ import {
   isRespawnHome,
   actionExperience,
   respawnHome,
+  skillHeading,
   itemDefinitionId,
   summaryId,
   summaryText,
@@ -1735,6 +1736,29 @@ export class WorldContext {
         );
       },
     );
+  }
+  // 習得している技能を、索引で新しい順に1人64件まで読む。判定の参照なので、確定の前提にはしない。
+  async heldSkills(holders: readonly string[]) {
+    const { records } = await this.driver.executeQuery(
+      `UNWIND $owners AS owner CALL (owner) {
+         MATCH ()-[r:has]->(n) USING RANGE INDEX r:has(judgmentOwner,validFrom,id)
+         WHERE r.judgmentOwner=owner AND r.validFrom<=$at AND r.id IS NOT NULL
+           AND (r.validTo IS NULL OR $at<r.validTo)
+         RETURN n.data AS data
+         ORDER BY r.judgmentOwner DESC,r.validFrom DESC,r.id DESC LIMIT 64
+       } RETURN data`,
+      {
+        at: Date.now(),
+        owners: holders.map((id) => holdingOwner(this.worldId, id, true)),
+      },
+    );
+    return records.map((row) => {
+      const { name, text } = JSON.parse(row.get("data")) as {
+        name?: string;
+        text: string;
+      };
+      return { name: name || (skillHeading(text)?.[1] ?? text), text };
+    });
   }
   async hasSkillText(
     holder: string,
