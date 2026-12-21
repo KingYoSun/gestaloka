@@ -18318,6 +18318,16 @@ export interface paths {
                                     text: string;
                                 } | {
                                     /** @enum {string} */
+                                    do: "offer";
+                                    label: string;
+                                    count: number;
+                                    price: {
+                                        label: string;
+                                        count: number;
+                                    };
+                                    text: string;
+                                } | {
+                                    /** @enum {string} */
                                     do: "tell";
                                     to: string;
                                     text: string;
@@ -18405,6 +18415,16 @@ export interface paths {
                                     label: string;
                                     count: number;
                                     price?: {
+                                        label: string;
+                                        count: number;
+                                    };
+                                    text: string;
+                                } | {
+                                    /** @enum {string} */
+                                    do: "offer";
+                                    label: string;
+                                    count: number;
+                                    price: {
                                         label: string;
                                         count: number;
                                     };
