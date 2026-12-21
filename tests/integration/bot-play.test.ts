@@ -55693,9 +55693,9 @@ test("選択式の技能発展は、名前か使用条件が通らなければ�
   expect(await now()).toEqual(after);
 });
 
-test("見積もりは照合の時点を添え、手番・SP・技能枠で止まると分かるときはその理由も返す", async () => {
+test("見積もりは照合の時点を添え、手番・SP・技能枠で止まると分かるときはその理由と、行動で進める予約の要件の候補も返す", async () => {
   const f = await fixture(2);
-  mockCraft();
+  const decide = mockCraft();
   const notes = async (person: number) =>
     (
       await access.botChoices(f.people[person]!.id, f.world, {
@@ -55713,6 +55713,37 @@ test("見積もりは照合の時点を添え、手番・SP・技能枠で止ま
     ).notes;
   const review = expect.stringContaining("照合は送信後");
   expect(await notes(0)).toEqual([review]);
+  // 候補は判断モデルを呼ばずに示し、長い予約の本文は切り詰める。
+  const text =
+    "石畳の継ぎ目を毎朝たどり、人通りの多い道筋を足の裏で覚えるまで歩き込む稽古を重ねる";
+  await f.send(0, {
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "generate",
+      requirements: [{ label: "道筋の歩き込み", count: 3, by: "action" }],
+      plans: [
+        {
+          text,
+          operation: {
+            type: "learn",
+            person: f.actors[0],
+            text: "足の裏で道筋を覚えている",
+            basis: "歩き込み",
+          },
+        },
+      ],
+    },
+  });
+  const decided = decide.mock.calls.length;
+  const candidates = [
+    expect.stringContaining("一致しなくても行動は成立し、SPを使います"),
+    `予約「${text.slice(0, 40)}…」の要件「道筋の歩き込み」（0/3回）`,
+  ];
+  expect(await notes(0)).toEqual([review, ...candidates]);
+  expect(decide).toHaveBeenCalledTimes(decided);
   await f.send(1, { command: "contact", targetId: f.actors[0]! });
   expect(await notes(1)).toEqual([
     review,
@@ -55732,6 +55763,7 @@ test("見積もりは照合の時点を添え、手番・SP・技能枠で止ま
     review,
     expect.stringContaining("利用可能残量は0"),
     expect.stringContaining("技能の空き枠が足りません"),
+    ...candidates,
   ]);
 });
 
