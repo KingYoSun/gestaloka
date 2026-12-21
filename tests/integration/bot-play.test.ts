@@ -42384,23 +42384,19 @@ test.each([false, true])(
                 args: {
                   endOnSuccess: false,
                   action: {
-                    command: "apply",
-                    action: {
-                      type: "generate",
-                      plans: [
-                        {
-                          text: "店先でもう一度小刀を仕上げる。",
-                          materials: [],
-                          operation: {
-                            type: "create",
-                            label: "小刀",
-                            holder: f.npc,
-                            basis: "注文の小刀",
-                          },
+                    command: "generate",
+                    plans: [
+                      {
+                        text: "店先でもう一度小刀を仕上げる。",
+                        materials: [],
+                        operation: {
+                          type: "create",
+                          label: "小刀",
+                          holder: f.npc,
+                          basis: "注文の小刀",
                         },
-                      ],
-                    },
-                    dependencies: [],
+                      },
+                    ],
                   },
                 },
               }),
