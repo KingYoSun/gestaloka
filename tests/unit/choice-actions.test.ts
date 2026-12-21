@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import {
   ExtensionLaw,
   PlayerPlayCommand,
+  PlayerReportInput,
   applicationSp,
   lawEffects,
   playQuote,
@@ -1314,6 +1315,40 @@ test("法則の枠は、使える場所で今いる場所を除いた候補か�
   expect(() =>
     selected("law", { law: law.id }, { ...extra, places: [option("野原")] }),
   ).toThrow("使える、変化を起こす法則はありません");
+});
+
+test("SPと抽選なしの指定は、運営者が定義する変化の法則だけに書け、申請の見積もりは0になる", () => {
+  const free = { ...gate, free: true };
+  expect(ExtensionLaw.safeParse(free).success).toBe(true);
+  for (const change of [
+    { requireSkill: true },
+    { requireMaterial: true },
+    { scope: "state", effects: undefined, places: undefined, slots: undefined },
+  ])
+    expect(
+      ExtensionLaw.safeParse({ ...free, ...change }).error?.issues,
+    ).toBeDefined();
+  const report = { requestId: randomUUID(), text: "門を提案する" };
+  expect(PlayerReportInput.safeParse({ ...report, law: gate }).success).toBe(
+    true,
+  );
+  expect(
+    PlayerReportInput.safeParse({ ...report, law: free }).error?.issues[0],
+  ).toMatchObject({ path: ["law", "free"] });
+  const law = { ...option(gate.name), revision: randomUUID(), law: free };
+  const command = selected(
+    "law",
+    { law: law.id },
+    { laws: [law], named: [place, next] },
+  );
+  expect(command).toMatchObject({
+    expectedSp: 0,
+    action: { type: "law", free: true },
+  });
+  expect(playQuote(PlayerPlayCommand.parse(command))).toEqual({
+    expectedSp: 0,
+    chargeWhen: "never",
+  });
 });
 
 test("使った本人に残す本文は、製作の経緯を外し、性質と技能の説明を残す", () => {

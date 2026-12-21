@@ -473,6 +473,12 @@ export const ExtensionLaw = z
     minMinutes: count
       .optional()
       .describe("申請に必要な最小所要時間（実時間の分）"),
+    free: z
+      .boolean()
+      .optional()
+      .describe(
+        "changeの法則を、SPを使わず抽選もせずに使えるようにする。条件の照合もしない。運営者が定義全体を渡すときだけ指定でき、requireSkill・requireMaterialとは併用できない（ADR-227）",
+      ),
     places: z
       .array(id)
       .nonempty()
@@ -498,10 +504,12 @@ export const ExtensionLaw = z
       fail("effectsは、scopeがchangeの法則にだけ必要です");
     if (!effects)
       return void (
-        (slots.length || places) &&
-        fail("placesとslotsは、effectsと一緒に指定してください")
+        (slots.length || places || law.free) &&
+        fail("places・slots・freeは、effectsと一緒に指定してください")
       );
     if (minMinutes) fail("changeの法則に所要時間は指定できません");
+    if (law.free && (law.requireSkill || law.requireMaterial))
+      fail("freeの法則に技能・材料の条件は指定できません", ["free"]);
     if (effects.length > maxOutput)
       fail("maxOutputには変化の数以上を指定してください", ["maxOutput"]);
     if (new Set(slots.map((s) => s.name)).size !== slots.length)
@@ -975,6 +983,10 @@ export const WorldApplication = z.xor([
       type: z.literal("law"),
       text,
       picks: z.record(z.string(), id).describe("法則の枠の名前と、選んだID"),
+      free: z
+        .literal(true)
+        .optional()
+        .describe("法則がfreeのときに付ける。SPを使わず抽選もしない"),
     })
     .describe("変化を持つ法則を使う。lawテンプレートで法則と枠の相手を選ぶ"),
   z.strictObject({
@@ -1048,7 +1060,8 @@ export function applicationSp(action: WorldApplication): number {
     action.type === "clarify" ||
     action.type === "interpret" ||
     action.type === "record-observation" ||
-    action.type === "revise-memo"
+    action.type === "revise-memo" ||
+    (action.type === "law" && action.free)
   )
     return 0;
   if (action.type === "generate")
@@ -2423,7 +2436,10 @@ export const WaitingEvent = WaitingContextStatus.extend({
 export const PlayerReportInput = z.strictObject({
   ...request,
   text,
-  law: ExtensionLaw.optional(),
+  law: ExtensionLaw.refine((law) => !law.free, {
+    path: ["free"],
+    message: "freeは運営者だけが指定できます。提案からは外してください",
+  }).optional(),
 });
 export const PlayerReportStatus = z.object({
   date: z.string(),
