@@ -17659,9 +17659,9 @@ export class BotPlay {
     // まだ確定していない品の、取得の経緯。
     made?: string,
   ) {
-    const basis = place
-      ? undefined
-      : (made ?? (await context.holding(node.id))?.text);
+    const held =
+      place || made !== undefined ? undefined : await context.holding(node.id);
+    const basis = made ?? held?.text;
     return {
       item: {
         ...(await this.#itemMaterial(context, actor, node, basis, true)),
@@ -17670,6 +17670,8 @@ export class BotPlay {
       ...(place && {
         premise: (await this.construction.get(world)).initial_prompt,
       }),
+      // 手に持たない品は、使っても減らない設備かどうかも確かめる。
+      placed: !place && held?.source !== actor,
     };
   }
   // 未確定の品と、申請ごとに量が変わる現在地の供給だけを照合する。
@@ -17686,7 +17688,7 @@ export class BotPlay {
     // 現在地の供給を使うときの申請文。
     supply?: string,
     made?: string,
-  ): Promise<ItemUse> {
+  ): Promise<ItemUse & { stays?: boolean }> {
     const fixed = supply === undefined ? node.use : undefined;
     if (fixed && (fixed.leaves || !use?.leaves)) return fixed;
     if (selection.getStore()?.template !== "consume")
@@ -17730,11 +17732,12 @@ export class BotPlay {
       // 実際の設問は、欲求と量に応じて eligibility が組み立てる。
       q("この品を使う効果案は成立するか", "成立する", "成立しない"),
     );
-    const { restored, lasts } = selection.getStore()!;
+    const { restored, lasts, stays } = selection.getStore()!;
     if (fixed) return { ...fixed, leaves: use!.leaves! };
     return {
       ...use!,
       restore: { [use!.satisfies[0]!]: restored! },
+      ...(stays && { stays }),
       // 続く効果は説明の文のまま残す。長さは一律にし、別に尋ねない。
       ...(lasts && {
         buff: {
@@ -17745,7 +17748,7 @@ export class BotPlay {
     };
   }
   // 成立した製作で新しく作った品の効果を、初回の消費と同じ資料と設問で決めて品に残す（ADR-229）。
-  // 欲求ごとに満量を選んだ消費と同じ量になる。ひと口に届く欲求がなければ、未定のまま初回の消費に任せる。
+  // 欲求ごとに満量を選んだ消費と同じ量になる。使っても減らない品と、ひと口に届く欲求がない品は、未定のまま初回の消費に任せる。
   async #madeUses(
     world: string,
     context: WorldContext,
@@ -17796,7 +17799,7 @@ export class BotPlay {
             recoveryPortions(needs[i]!.turns).find((p) => p.id === "10")!.n,
       );
       const buff = uses.find((use) => use!.buff)?.buff;
-      if (uses.length)
+      if (uses.length && !uses.some((use) => use!.stays))
         node.use = {
           satisfies: uses.flatMap((use) => use!.satisfies),
           restore: Object.assign({}, ...uses.map((use) => use!.restore)),
@@ -21219,6 +21222,8 @@ export class BotPlay {
               "ITEM_NO_EFFECT",
               `${item.text}には消費できる中身が残っていないので、何も変えませんでした。要らなければ discard: true を付けて捨ててください`,
             );
+          // 使っても減らない設備は、場所の供給と同じく記録に残す。
+          if (use.stays) supplied.add(op);
           uses.set(op, use);
         }
         const plan = await planBelongings(

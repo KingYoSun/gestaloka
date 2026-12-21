@@ -55558,8 +55558,9 @@ test("成立した製作の品は、初回の消費と同じ照合で効果が�
     use: tea.made.use,
   });
 
-  // ひと口に届かない品、残る品を決められない品、回答を得られなかった品は、未定のまま成立する。
+  // 使っても減らない品、ひと口に届かない品、残る品を決められない品、回答を得られなかった品は、未定のまま成立する。
   for (const [title, meal] of [
+    ["湧き水の石鉢", { tiny: 0 }],
     ["木べら", { sip: 0, serving: 0 }],
     ["壺入りの練り粉", { extra: 1 }],
     ["堅焼き", undefined],
@@ -55580,6 +55581,45 @@ test("成立した製作の品は、初回の消費と同じ照合で効果が�
     });
     expect(decide).toHaveBeenCalledTimes(1);
     expect(await ctx().node(made.itemId)).not.toHaveProperty("use");
+  }
+});
+
+test("置かれた設備は、使っても減らないとはっきりすれば残り、選んだ量が戻る。減る品と手持ちの品は1個減る（ADR-125）", async () => {
+  const { f, actor, needId, item, endTurn } = await needFixture({ turns: 20 });
+  for (let i = 0; i < 8; i++) await endTurn();
+  const decide = mockCraft();
+  const ctx = () => f.store.context(f.graph);
+  for (const [label, holder, tiny, stays] of [
+    ["石の水飲み場", f.place, 0.2, true],
+    ["置かれた水差し", f.place, 0.21, false],
+    ["手持ちの水差し", actor, 0, false],
+  ] as const) {
+    const id = await item(label, 1, undefined, holder);
+    for (let n = 0; n < (stays ? 2 : 1); n++) {
+      decide.mockResolvedValueOnce({ ...mealScores, tiny, serving: 0 });
+      const cmd = await chosen(f, 0, {
+        requestId: randomUUID(),
+        template: "consume",
+        picks: { item: id, need: needId, restore: "25" },
+        evidence: [],
+      });
+      // 残る設備は選んだ量のまま、ほかの品は認められた量まで戻る。
+      await expect(
+        access.botCommand(f.people[0]!.id, f.world, cmd),
+      ).resolves.toMatchObject({
+        stateChanges: expect.arrayContaining([
+          expect.objectContaining({
+            actorId: actor,
+            change: "satisfied",
+            text: expect.stringContaining(
+              stays ? "（+5、" : "戻せるのは＋2まで",
+            ),
+          }),
+        ]),
+      });
+      for (let i = 0; i < 5; i++) await endTurn();
+    }
+    expect((await ctx().holding(id))?.source).toBe(stays ? holder : undefined);
   }
 });
 
