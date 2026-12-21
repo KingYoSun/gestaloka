@@ -869,6 +869,7 @@ export async function judgeCraft(
             g.candidates.some((m) => (m.count ?? 1) >= g.count),
           ),
       }),
+    bonuses,
   );
   const { issue, reservation, apply: supply, omitProduct } = decision;
   const pickupHint = groundSources.length

@@ -40,6 +40,7 @@ type Questions = Record<string, DecisionQuestion>;
 type Part = {
   state: { attempt: unknown; evidence: Selected[number] };
   questions: Questions;
+  scores?: Record<string, number>;
 };
 
 // 本人が選んだ記録を一件ずつ評価する。相手、目撃者、不利、消費や禁止は必須照合に残す。
@@ -632,25 +633,26 @@ export async function askFixed(
   for (const bonus of bonuses) {
     // 一括終了の期限・解除条件は世界側で照合する。加点の照会だけがあふれる
     // ときは、選んだ状態の本文を順に残し、生成文に繰り返した付記を省く。
-    if (
+    const part =
       player?.picks.state2 &&
       Array.isArray(player.declaration) &&
       !withinDecisionLimit(
         decisionRequest(name ?? "", bonus.state, bonus.questions),
       )
-    ) {
-      const attempt = {
-        action: "指定した状態をすべて終了する",
-        states: player.declaration,
-      };
-      parts.push(
-        ...bounded(name ?? "", {
-          state: { ...bonus.state, attempt },
-          questions: bonus.questions,
-        }),
-      );
-    } else if (player) parts.push(...bounded(name ?? "", bonus));
-    else parts.push(bonus);
+        ? {
+            state: {
+              ...bonus.state,
+              attempt: {
+                action: "指定した状態をすべて終了する",
+                states: player.declaration,
+              },
+            },
+            questions: bonus.questions,
+          }
+        : bonus;
+    const scores = (bonus.scores = {});
+    for (const piece of bounded(name ?? "", part))
+      parts.push({ ...piece, scores });
   }
   try {
     return await runSelected(
@@ -738,7 +740,7 @@ async function askReviews(
   const auxiliary = role !== "world-dice-fields";
   if (!name) return;
   const collected: Record<string, number> = {};
-  for (const { state, questions, fragment } of parts) {
+  for (const { state, questions, fragment, scores } of parts) {
     const wire = decisionState(state, questions);
     const key: unknown[] = [name, state, questions];
     if (wire !== state) key.push(wire);
@@ -769,6 +771,7 @@ async function askReviews(
     for (const [field, score] of Object.entries(answers)) {
       if (!Object.hasOwn(questions, field)) continue;
       collected[field] = Math.max(collected[field] ?? 0, score);
+      if (scores) scores[field] = Math.max(scores[field] ?? 0, score);
     }
   }
   return collected;
@@ -956,7 +959,15 @@ function reservation({ issue, advance }: Decision) {
   };
 }
 
+// 理由に添える記録の呼び名。1行に3件、1件20字まで（ADR-230）。
+export const recordNames = (labels: readonly string[]) =>
+  labels
+    .slice(0, 3)
+    .map((label) => (label.length > 20 ? label.slice(0, 20) + "…" : label))
+    .join("・") + (labels.length > 3 ? `ほか${labels.length - 3}件` : "");
+
 // 同じ判定から上限と、本人に示す補正の内訳を受け取る。
+// 本人が選んだ記録への回答があれば、補正の行にその呼び名を添える。
 export async function evaluate(
   pool: Dice,
   questions: Record<string, DecisionQuestion>,
@@ -972,6 +983,7 @@ export async function evaluate(
       }
     | { craft: object },
   evidence?: { skill: boolean; material: boolean },
+  bonuses: readonly Part[] = [],
 ) {
   const policy = pool[worldPolicy];
   const extension = policy?.extension;
@@ -1014,20 +1026,47 @@ export async function evaluate(
       hint + "抽選せずSPは消費していません。",
     );
   }
-  const settings = result.settings.map(({ successThrough, factors }) => ({
-    count: pool.count,
-    sides: pool.sides,
-    successThrough,
-    thresholdBasis:
-      factors
-        .map(
-          ([key, n]) =>
-            (key === "extension" ? extension!.name : reasons[key]) +
-            (n > 0 ? "+" : "") +
-            n,
-        )
-        .join("、") || "基本の難易度",
-  }));
+  const names = (rows: readonly Part[]) =>
+    recordNames(rows.map(({ state }) => state.evidence.label));
+  const actor = selection.getStore()?.actor;
+  const settings = result.settings.map(({ successThrough, factors }, i) => {
+    const craft = "craft" in input;
+    const asked =
+      craft || input.checks[i]?.actor === actor
+        ? bonuses.filter((b) => b.scores)
+        : [];
+    const counted = new Set<Part>();
+    const lines = factors.map(([key, n]) => {
+      if (key === "extension") return extension!.name + (n > 0 ? "+" : "") + n;
+      const question = craft
+        ? key
+        : `s${i}${key[0]!.toUpperCase()}${key.slice(1)}`;
+      // 選んだ状態の有利は、道具や状況（製作では材料の性質）に数える。
+      const aid = key === "support" || key === "property";
+      const rows = asked.filter(({ scores }) =>
+        Object.entries(scores!).some(
+          ([k, score]) =>
+            score >= 0.8 && (k === question || (aid && k.startsWith("aid"))),
+        ),
+      );
+      for (const row of rows) counted.add(row);
+      return (
+        reasons[key] +
+        (rows.length ? `（${names(rows)}）` : "") +
+        (n > 0 ? "+" : "") +
+        n
+      );
+    });
+    const missed = asked.filter((b) => !counted.has(b));
+    return {
+      count: pool.count,
+      sides: pool.sides,
+      successThrough,
+      thresholdBasis:
+        (lines.join("、") || "基本の難易度") +
+        (missed.length ? `。補正に数えなかった記録：${names(missed)}` : ""),
+    };
+  });
   return { ...result, reservation: reservation(result), settings };
 }
 
@@ -1206,6 +1245,7 @@ export async function judgeChecks(
       })),
     },
     evidence,
+    bonuses,
   );
   const settings = Object.fromEntries(
     checks.map((c, i) => [

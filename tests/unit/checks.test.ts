@@ -789,22 +789,77 @@ test("選んだ状態は有利に数えて終わり方が分かるときだけ�
   for (const when of ["used", "success"]) {
     const result = await ask({ aid1: 0.8, [when + "1"]: 0.8 });
     expect(result?.settings.oppose).toMatchObject({
-      thresholdBasis: "道具や状況+1",
+      thresholdBasis:
+        "道具や状況（使うと消える光）+1。補正に数えなかった記録：足場",
       ops: [{ op: "end", id: "glow", when }],
     });
     expect(result?.settings.witness).not.toHaveProperty("ops");
   }
   // 別の根拠で有利になっても、当てはまらない状態は終えない。
-  for (const scores of [
-    { aid1: 1, used1: 0.79, success1: 0.79 },
-    { s0Support: 1, aid1: 0.79, used1: 1 },
-  ]) {
+  for (const [scores, thresholdBasis] of [
+    [
+      { aid1: 1, used1: 0.79, success1: 0.79 },
+      "道具や状況（使うと消える光）+1。補正に数えなかった記録：足場",
+    ],
+    [
+      { s0Support: 1, aid1: 0.79, used1: 1 },
+      "道具や状況（足場）+1。補正に数えなかった記録：使うと消える光",
+    ],
+  ] as const) {
     const kept = await ask(scores);
-    expect(kept?.settings.oppose).toMatchObject({
-      thresholdBasis: "道具や状況+1",
-    });
+    expect(kept?.settings.oppose).toMatchObject({ thresholdBasis });
     expect(kept?.settings.oppose).not.toHaveProperty("ops");
   }
+});
+test("補正の行には効いた記録の呼び名を添え、数えなかった記録を1行で示し、件数と長さを抑える（ADR-230）", async () => {
+  const long = "あ".repeat(21);
+  const evidence: Evidence = [
+    { kind: "skill", id: "s", label: "解体の心得" },
+    { kind: "experience", id: "e", label: "獣をさばいた" },
+    { kind: "record", id: "m", label: "古い地図" },
+    ...["鉤", "手袋", "砥石"].map((label, n) => ({
+      kind: "item" as const,
+      id: "i" + n,
+      label,
+    })),
+    { kind: "item", id: "l", label: long },
+    { kind: "state", id: "g", label: "追い風" },
+  ];
+  const decide = vi.fn(async (_id: string, _role: string, state: unknown) => {
+    const id = (state as { evidence?: { id: string } }).evidence?.id;
+    return id === undefined
+      ? // 相手側と目撃者の補正は、記録を特定できないので名前を付けない。
+        { s0OpposingSkill: 1, s1Skill: 1 }
+      : {
+          s0Skill: +(id === "s"),
+          s0Practice: 1,
+          s0Support: +(id !== "m"),
+          aid7: 1,
+          s1Skill: 1,
+        };
+  });
+  const result = await selection.run({ actor: "a", picks: {}, evidence }, () =>
+    judgeChecks({ decision, decide }, "request", defaultDice, {}, [
+      { key: "oppose", actorId: "a", opponents: ["b"] },
+      { key: "witness", actorId: "b", opponents: ["a"] },
+    ]),
+  );
+  // 設問と呼び出しは、選んだ記録1件につき1回のまま。
+  expect(decide).toHaveBeenCalledTimes(1 + evidence.length);
+  expect(result?.settings.oppose?.thresholdBasis).toBe(
+    `使える技能（解体の心得）+2、道具や状況（鉤・手袋・砥石ほか2件）+1、相手側の技能や実演-2。補正に数えなかった記録：獣をさばいた・古い地図`,
+  );
+  expect(result?.settings.witness?.thresholdBasis).toBe("使える技能+2");
+  const clipped = await selection.run(
+    { actor: "a", picks: {}, evidence: evidence.slice(6, 7) },
+    () =>
+      judgeChecks({ decision, decide }, "request", defaultDice, {}, [
+        { key: "act", actorId: "a" },
+      ]),
+  );
+  expect(clipped?.settings.act?.thresholdBasis).toBe(
+    `道具や状況（${"あ".repeat(20)}…）+1`,
+  );
 });
 test("根拠を追加しても必須照合と選択済みの照合は変わらず、各質問の回答だけを採用する", async () => {
   const skill = { kind: "skill" as const, id: "a", label: "技術" },

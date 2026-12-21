@@ -46457,7 +46457,10 @@ test("対抗を受けた側は自分の判定内訳を読める", async () => {
     )?.result;
   expect(defense?.diceReasons).toEqual([
     "受けた対抗行動の判定で、あなたの道具や状況が有利に働きました。",
-    "受けた対抗行動の判定で、あなたの不利な状態が不利に働きました。",
+    // 効いた本人の状態の文を添える。同じ時刻に付いた2件の並びは決まらない（ADR-230）。
+    expect.stringMatching(
+      /^受けた対抗行動の判定で、あなたの不利な状態（(片手に荷物を抱えている|袖の裏に秘密の印がある)）が不利に働きました。$/,
+    ),
   ]);
   expect(defense?.thresholdReasons).toBeUndefined();
   const shared = JSON.stringify((await f.status(2)).entries);
