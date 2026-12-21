@@ -1370,6 +1370,12 @@ export const PlayCommand = z.discriminatedUnion("command", [
       pickup: PickupKinds.optional().describe(
         "登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる。空にすると預けられない",
       ),
+      consume: z
+        .boolean()
+        .optional()
+        .describe(
+          "trueなら、登録者以外も、この場所にいる間、ここに置かれた品を自分のために使える。持ち出しはできない。場所だけ",
+        ),
       allow: z
         .array(id)
         .max(32)

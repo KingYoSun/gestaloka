@@ -1770,6 +1770,9 @@ async function run() {
                           ...(values["fee-keep"] && { keep: true }),
                         },
                 }),
+                ...(values.consume !== undefined && {
+                  consume: values.consume === "on",
+                }),
                 ...Object.fromEntries(
                   (["allow", "ban", "pickup"] as const).flatMap((key) =>
                     values[key] === undefined

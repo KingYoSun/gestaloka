@@ -251,6 +251,7 @@ import {
   configureBase,
   feeMoves,
   feeNotices,
+  usableStock,
   type BaseFee,
 } from "./base-policy.js";
 import { isNonCombatPlace, type CombatPolicy } from "../world/noncombat.js";
@@ -6137,9 +6138,10 @@ export class BotPlay {
         ));
       }
       // 同じ呼称でも効果の違う品があるので、規則で選んだ品はその現物を使う。
-      const used = items.find((item) =>
-        "id" in step ? item.id === step.id : item.label === step.label,
-      );
+      const used =
+        "id" in step
+          ? (step.id as string)
+          : items.find((item) => item.label === step.label)?.id;
       if (!used)
         return await blocked(`使う品の「${step.label}」がありません。`);
       await send(
@@ -6149,8 +6151,8 @@ export class BotPlay {
           operations: [
             {
               type: "consume",
-              id: used.id,
-              ...(used.count !== undefined && { count: 1 }),
+              id: used,
+              count: 1,
               onSelf: true,
             },
           ],
@@ -6179,7 +6181,8 @@ export class BotPlay {
       await blocked(refusalReason(error, actor_id));
     }
   }
-  // 回復の用件の次の手順。欲求は効果の記録がある手持ちの品で満たし、なければ満たした記録のある場所へ移る。
+  // 回復の用件の次の手順。欲求は効果の記録がある手持ちの品か今いる場所に置かれた品で満たす。
+  // なければ、満たした記録のある場所のうち合う品が置かれた所へ、それもなければ記録のある場所へ移る。
   // 欲求がなく手が満杯なら用件に結び付かない品を今いる場所の保管先へ預け、ホームを離れていればホームへ戻る。
   async #recoveryStep(
     npc: NpcClaim,
@@ -6213,14 +6216,33 @@ export class BotPlay {
       await needStatus(this.pool, context, world_id, actor_id)
     ).filter((need) => need.active);
     if (active.length) {
+      const fits = (use?: ItemUse) =>
+        use?.satisfies.some((id) => active.some((n) => n.id === id));
       for (const item of items) {
         const node = await context.node(item.id);
-        if (
-          node?.kind === "existence" &&
-          node.use?.satisfies.some((id) => active.some((n) => n.id === id))
-        )
+        if (node?.kind === "existence" && fits(node.use))
           return { do: "use", id: item.id, label: item.label };
       }
+      // 手持ちになければ、今いる場所に置かれた品を使う。候補はプレイヤーの消費と同じ（ADR-165）。
+      const placed = async (place: string, remote = false) =>
+        (
+          await this.#localConsumables(
+            this.pool,
+            world_id,
+            context,
+            actor_id,
+            place,
+            undefined,
+            remote,
+          )
+        ).find((item) => fits(item.use) && item.count > (item.reserved ?? 0));
+      const [here] = await directPlaces(context, actor_id);
+      const stock = here && (await placed(here));
+      if (stock) return { do: "use", id: stock.id, label: stock.label };
+      // 行き先の候補に合う品が置かれていれば、そこへ向かう。
+      const [found] = await needPlaces(this.pool, context, world_id, actor_id);
+      for (const place of found?.places ?? [])
+        if (await placed(place.id, true)) return go(place.id, place.name);
       // 二人以上が満たした場所に着いた後は、別の場所へ移り続けない。
       const arrived = (
         await this.pool.query(
@@ -6233,10 +6255,7 @@ export class BotPlay {
           ],
         )
       ).rowCount;
-      const [found] = arrived
-        ? []
-        : await needPlaces(this.pool, context, world_id, actor_id);
-      const place = found?.places[0];
+      const place = arrived ? undefined : found?.places[0];
       return place && go(place.id, place.name);
     }
     if (home) return go(home.id, home.text);
@@ -17760,8 +17779,14 @@ export class BotPlay {
     actor: string,
     place: string,
     selected?: string,
+    // 回復の行き先を選ぶときは、まだ着いていない場所の品も読む。
+    remote = false,
   ): Promise<ChoiceFacts["items"]> {
-    if (!(await this.#supplyPlaces(context, actor)).includes(place)) return [];
+    if (
+      !(await usableStock(context, place, actor)) ||
+      (!remote && !(await directPlaces(context, actor)).includes(place))
+    )
+      return [];
     const ground = await groundItems(context, place);
     const ids = selected
       ? [selected]
@@ -20858,21 +20883,25 @@ export class BotPlay {
             input.command === "update" &&
             !incoming.some((e) => !e.role && e.source === actor)
           ) {
-            const [location] = await this.#supplyPlaces(context, actor);
-            if (
-              !location ||
-              op.count !== 1 ||
-              !(
-                await this.#localConsumables(
-                  db,
-                  world,
-                  context,
-                  actor,
-                  location,
-                  id,
-                )
-              ).length
-            )
+            let location: string | undefined;
+            if (op.count === 1)
+              for (const place of await directPlaces(context, actor))
+                if (
+                  (
+                    await this.#localConsumables(
+                      db,
+                      world,
+                      context,
+                      actor,
+                      place,
+                      id,
+                    )
+                  ).length
+                ) {
+                  location = place;
+                  break;
+                }
+            if (!location)
               reject(
                 "CHOICE_CHANGED",
                 "その現物は今いる場所で使えません。所持・売り出し・取り置きを確認してください。",
