@@ -160,7 +160,6 @@ import {
   ReceiptResult,
   playActionMessage,
   planOperations,
-  hasCraftProposal,
   stateTargets,
   stateNote,
   durationText,
@@ -1120,7 +1119,6 @@ const planFormat = 2;
 type Decided = {
   format?: number;
   plan?: StoredPlan;
-  lookupOnCommit?: true;
   blueprint?: BlueprintJudgement;
   fit?: MaterialFit;
   promotion?: Awaited<ReturnType<BotPlay["preparePromotion"]>>;
@@ -2860,7 +2858,7 @@ export class BotPlay {
       CREATE TABLE IF NOT EXISTS bot_request (
       id uuid PRIMARY KEY,actor_id uuid NOT NULL,world_id uuid NOT NULL,hash text NOT NULL,result jsonb,outcome jsonb);
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS prepared_turn text;
-      ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS status_dependencies jsonb, ADD COLUMN IF NOT EXISTS creation_pending jsonb, ADD COLUMN IF NOT EXISTS skill_request boolean;
+      ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS status_dependencies jsonb, ADD COLUMN IF NOT EXISTS creation_pending jsonb;
       CREATE INDEX IF NOT EXISTS bot_request_pending_creation_turn ON bot_request(world_id,actor_id,prepared_turn) WHERE creation_pending IS NOT NULL;
       CREATE TABLE IF NOT EXISTS player_friend (
         id uuid PRIMARY KEY,world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
@@ -14781,16 +14779,10 @@ export class BotPlay {
     }
   }
 
-  // 技能申請の照会フラグを共用する。製作は通常終了でも手番後の回収でも、結果の保存と同時に照会を許可する。
-  async #saveResult(
-    db: Db,
-    id: string,
-    result: Record<string, unknown>,
-    lookup: boolean,
-  ) {
+  async #saveResult(db: Db, id: string, result: Record<string, unknown>) {
     await db.query(
-      "UPDATE bot_request SET result=$2,creation_pending=NULL,skill_request=skill_request OR $3 WHERE id=$1",
-      [id, result, lookup],
+      "UPDATE bot_request SET result=$2,creation_pending=NULL WHERE id=$1",
+      [id, result],
     );
     await db.query("DELETE FROM bot_plan WHERE id=$1", [id]);
   }
@@ -14860,12 +14852,7 @@ export class BotPlay {
           : "申請した手番が終了したため、未確定の申請を取り消しました",
       },
     };
-    await this.#saveResult(
-      db,
-      row.id,
-      result,
-      !!receipt && !!row.stored?.plan?.lookupOnCommit,
-    );
+    await this.#saveResult(db, row.id, result);
     return result;
   }
 
@@ -14973,11 +14960,6 @@ export class BotPlay {
     } = {},
   ) {
     npcJudgmentTiming.getStore()?.("buildChangePlan");
-    if (recoverable && !measuring())
-      await this.pool.query(
-        "UPDATE bot_request SET skill_request=true WHERE id=$1 AND skill_request=false",
-        [requestId],
-      );
     const exploreFrom = exploration?.input.fromId;
     const explore = !!exploration;
     // 決まった呼び名から選んだ相手は、誰とも決まっていない。
@@ -26716,7 +26698,7 @@ export class BotPlay {
          FROM bot_request r JOIN world_construction c ON c.id=r.world_id
          LEFT JOIN bot_adjudication a ON a.world_id=r.world_id AND a.actor_id=r.actor_id
            AND a.request_id=r.id AND a.expires_at>clock_timestamp()
-         WHERE r.id=$1 AND r.world_id=$2 AND r.actor_id=$3 AND r.user_id=$4 AND r.skill_request`,
+         WHERE r.id=$1 AND r.world_id=$2 AND r.actor_id=$3 AND r.user_id=$4`,
         [request, world, actor, user],
       );
       return rows[0];
@@ -26867,20 +26849,15 @@ export class BotPlay {
         ...input,
         advances: [await this.#advance(actor, input, submitted.advances)],
       };
-    // 本人の技能だけを扱う生成案は受付時に判別できる。混在案は受領の有無を計画で確かめる。
     const plans =
       submitted.command === "apply" &&
       submitted.action.type === "generate" &&
       "plans" in submitted.action
         ? submitted.action.plans
         : [];
-    const planOps = plans.flatMap(planOperations);
-    const skillRequest = skillDevelopment(actor, planOps)
-      ? planOps.every((op) => op.type === "learn" && op.person === actor)
-      : null;
     await this.pool.query(
-      "INSERT INTO bot_request(id,actor_id,world_id,hash,user_id,command,skill_request) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
-      [input.requestId, actor, world, hash, user, input.command, skillRequest],
+      "INSERT INTO bot_request(id,actor_id,world_id,hash,user_id,command) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
+      [input.requestId, actor, world, hash, user, input.command],
     );
     npcJudgmentTiming.getStore()?.("registerRequest");
     const saved = (
@@ -27200,8 +27177,6 @@ export class BotPlay {
       npcJudgmentTiming.getStore()?.("bindRequestToTurn");
     }
     // Semantic work precedes all session locks; its graph dependencies are validated at commit.
-    const lookupOnCommit =
-      input.command === "update" && hasCraftProposal(input);
     const voice = input.command === "say" && input.mode !== "nonverbal";
     const speechContext =
       voice && input.instantNpcs?.length ? this.store.context(w.id) : undefined;
@@ -27352,7 +27327,6 @@ export class BotPlay {
         .catch(rejected);
       const { context, ...planned } = preparedPlan ?? ({} as Plan);
       const saved: Decided = {
-        ...(lookupOnCommit && { lookupOnCommit }),
         ...(preparedPlan
           ? {
               plan: {
@@ -27681,7 +27655,7 @@ export class BotPlay {
           action.message += "。ほかの人物には届いていません";
         }
         worldLockPhase("persist-response");
-        await this.#saveResult(db, input.requestId, result, lookupOnCommit);
+        await this.#saveResult(db, input.requestId, result);
         if (choice?.orchestration)
           await this.npcWork.complete(
             db,

@@ -300,7 +300,7 @@ const commands = {
   ],
   "request-result": [
     "--request <要求ID>",
-    "本人の同席中の受領結果、技能発展の成否とSP消費、製作テンプレートと同じ型付き変化案を使った製作の確定結果と消費SPを照会する。製作は確定後のみ。手番後も使える。",
+    "本人が送った要求の結果を、要求の種類を問わず照会する。stateは、確定済みがconfirmed、判定中や確定待ちがpending、取り消されたものがcancelled、結果が保存されていないものがunresolved。抽選した申請はoutcomeに成否と出目、sp.spentに消費SPが出る。相手の返事を待つ申請は受領結果を返す。手番後も使える。",
     "request-result --request @12ab34cd",
   ],
   recover: [
