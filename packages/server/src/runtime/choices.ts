@@ -11,6 +11,7 @@ import { canonical } from "../llm/prompt.js";
 import { materialLimit, packetLimit } from "../llm/selection.js";
 import {
   choiceAction,
+  easedState,
   type ChoiceFacts,
   type ChoiceOption,
   type PickChoice,
@@ -106,11 +107,16 @@ export function choices(
       ...(law ? [{ label: law.name, detail: law.outcome }] : []),
     ];
     const records = [...sources, ...facts.skills];
-    const text = (slot: string, label: string, values: string[]) => {
+    const text = (
+      slot: string,
+      label: string,
+      values: string[],
+      optional = false,
+    ) => {
       const options = [
         ...new Set(values.map((s) => s.trim()).filter(Boolean)),
       ].map((label) => ({ id: label, label }));
-      fields.push({ slot, label, optional: false, input: "text", options });
+      fields.push({ slot, label, optional, input: "text", options });
       return picks[slot]?.trim() ?? "";
     };
     let title = "";
@@ -149,6 +155,12 @@ export function choices(
         (join ? "の" : "") +
         text("title", prefix ? "名称の後半" : "新しい名称", terms);
     }
+    // 状態の変化では、試みる方法と残る状態を別の欄で受け取る。
+    const changing = ["state", "treat", "replace"].includes(template);
+    const other = !!picks.target && picks.target !== facts.actor;
+    const ended = (other ? facts.targetStates : facts.states)?.find(
+      (s) => s.id === picks.state,
+    );
     const property =
       template === "rename"
         ? ""
@@ -165,10 +177,20 @@ export function choices(
               "law",
             ].includes(template)
               ? "試みる方法（対象・数量・効果は変更しない）"
-              : "提案する性質・効果や行動の内容",
-            records.map((r) => r.detail ?? r.label),
+              : changing
+                ? "成功後に残る状態（どう試みるかは method に書く）"
+                : "提案する性質・効果や行動の内容",
+            [
+              ...(ended
+                ? [easedState(template === "treat", ended.label, other)]
+                : []),
+              ...records.map((r) => r.detail ?? r.label),
+            ],
           );
-    proposal = { title, property };
+    const method = changing
+      ? text("method", "試みる方法（状態としては残らない）", [], true)
+      : "";
+    proposal = { title, property, ...(method && { method }) };
   }
   const generated = input.direct ?? choiceAction(facts, pick, proposal);
   if (law?.requireSkill)
@@ -270,7 +292,9 @@ export function choices(
     fields
       .flatMap((f) =>
         f.input
-          ? [f.label + "「" + picks[f.slot] + "」"]
+          ? picks[f.slot]
+            ? [f.label + "「" + picks[f.slot] + "」"]
+            : []
           : f.options
               .filter((x) => input.picks[f.slot] === x.id)
               .map((x) => f.label + "「" + x.label + "」"),
