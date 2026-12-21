@@ -779,6 +779,104 @@ test("同じ資料で行為・相手・目撃者の補正を区別し、相手�
   );
 });
 
+test.each([false, true])(
+  "相手の技能は別の照会で1件ずつ尋ね、何件当てはまっても1回だけ数えて名前を返す（選択式: %s）",
+  async (selected) => {
+    const skills = ["受け流し", "薬草の見分け", "身かわし"].map((name) => ({
+      name,
+      text: name + "ができる",
+    }));
+    const decide = vi.fn(async (_id: string, _role: string, state: object) =>
+      "skills" in state
+        ? { resist0: 0.8, resist1: 0.79, resist2: 1 }
+        : { s0Skill: 0 },
+    );
+    const ask = (opposingSkills?: typeof skills) => {
+      const run = () =>
+        judgeChecks(
+          { decision, decide },
+          "request",
+          defaultDice,
+          { action: "爪を振るう", changes: { state: "傷" }, materials: ["他"] },
+          [
+            {
+              key: "opposition",
+              actorId: "a",
+              opponents: ["b"],
+              ...(opposingSkills && { opposingSkills }),
+            },
+          ],
+        );
+      return selected
+        ? selection.run({ actor: "a", picks: {}, evidence: [] }, run)
+        : run();
+    };
+    const result = await ask(skills);
+    expect(result).toMatchObject({
+      resisted: { opposition: ["受け流し", "身かわし"] },
+      settings: {
+        opposition: {
+          successThrough: 8,
+          thresholdBasis: "相手側の技能や実演-2",
+        },
+      },
+    });
+    expect(decide).toHaveBeenCalledTimes(2);
+    const [main, resist] = decide.mock.calls as unknown as [
+      string,
+      string,
+      object,
+      object,
+    ][];
+    expect(JSON.stringify(main!.slice(2))).not.toMatch(
+      /受け流し|OpposingSkill/,
+    );
+    // 行為者の側の記録は渡さず、技能ごとに1問ずつ尋ねる。
+    expect(resist![2]).toEqual({
+      attempt: "爪を振るう",
+      changes: { state: "傷" },
+      skills: { 0: skills[0], 1: skills[1], 2: skills[2] },
+    });
+    expect(Object.keys(resist![3])).toEqual(["resist0", "resist1", "resist2"]);
+    // 技能のない相手には尋ねない。
+    decide.mockClear();
+    expect(await ask([])).toMatchObject({
+      resisted: { opposition: [] },
+      settings: { opposition: { successThrough: 10 } },
+    });
+    expect(decide).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(decide.mock.calls[0])).not.toContain("OpposingSkill");
+  },
+);
+
+test("相手の技能が1回の照会に収まらないときは分け、全件を1回ずつ尋ねる", async () => {
+  const opposingSkills = Array.from({ length: 50 }, (_, n) => ({
+    name: "技" + n,
+    text: "身を守る構えの説明。".repeat(30) + n,
+  }));
+  const asked: string[] = [];
+  const decide = vi.fn(
+    async (_id: string, _role: string, state: object, questions: object) => {
+      if (!("skills" in state)) return {};
+      expect(Object.keys(state.skills as object)).toEqual(
+        Object.keys(questions).map((key) => key.slice("resist".length)),
+      );
+      asked.push(...Object.keys(questions));
+      return { resist49: 1 };
+    },
+  );
+  const result = await judgeChecks(
+    { decision, decide },
+    "request",
+    defaultDice,
+    { action: "爪を振るう" },
+    [{ key: "opposition", actorId: "a", opponents: ["b"], opposingSkills }],
+  );
+  expect(decide.mock.calls.length).toBeGreaterThan(2);
+  expect(asked).toEqual(opposingSkills.map((_, n) => "resist" + n));
+  expect(result?.resisted.opposition).toEqual(["技49"]);
+});
+
 test.each([
   [0, 4],
   [1, 6],

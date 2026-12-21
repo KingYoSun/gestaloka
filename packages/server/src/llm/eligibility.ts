@@ -324,6 +324,12 @@ function consumption(scope: Selection, state: Row) {
       : undefined;
   const recovery = `「${label}」の回復。過去の実績は不要。`;
   function assess({ id, n, portion }: (typeof portions)[number]) {
+    if (id === "1" && state.placed)
+      return question(
+        `「${label}」を満たすためにこの品を使うと、その実物は無くなるか、中身が減るか。水や食べ物が新しく得られ続ける設備や地形、実のなる木は、使っても減らない。人がためた中身を使う容器は減る。`,
+        "使った分だけ減るか、無くなる。飲食物、中身の入った容器、非食品の素材",
+        "使っても減らない設備・地形・木、実体や量がない、又は回復しないとの明記",
+      );
     if (id === "1")
       return question(
         `このゲームで「${label}」の残りを1だけ戻す。空腹や渇きなら、品が非食品でも何かを実際に消費して失うこと自体にごく小さな回復価値がある。今回の品1個にその量があるか。`,
@@ -524,7 +530,9 @@ export function eligibility(
             (scores.slice(i).some(yes) || !scores.slice(0, i + 1).some(no)),
         );
         scope.restored = n;
-        if (refused.length || (!place && most?.n !== n)) {
+        // 置かれた設備は、使っても減らず、欲求に役立つなら、場所の供給と同じ扱いにする（ADR-125）。
+        scope.stays = !!state.placed && no(decision.tiny) && !no(decision.sip);
+        if (refused.length || (!place && !scope.stays && most?.n !== n)) {
           const proven =
             !yes(decision.extra) &&
             !yes(decision.limited) &&

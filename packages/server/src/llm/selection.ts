@@ -45,6 +45,8 @@ export const selection = new AsyncLocalStorage<{
   lasts?: boolean;
   // 消費の照合で認めた回復量。選んだ量が明確に否定されれば、それより少ない。
   restored?: number;
+  // 置かれた対象が、使っても減らない供給か。
+  stays?: boolean;
   evidence: Evidence;
   actor: string;
   picks: Record<string, string>;

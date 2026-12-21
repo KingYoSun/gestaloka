@@ -73,6 +73,7 @@ import {
   isRespawnHome,
   actionExperience,
   respawnHome,
+  skillHeading,
   itemDefinitionId,
   summaryId,
   summaryText,
@@ -745,17 +746,18 @@ export class WorldContext {
     });
   }
 
-  async mergeCandidate(holder: string, key: string, exclude: string[]) {
+  // 呼称が同じ束が場所に積み上がっても、1回に照合する件数を一定にする（ADR-236）。
+  async mergeCandidates(holder: string, key: string, exclude: string[]) {
     await this.prepareInventory();
     return this.#read(relationKey(holder, "has", "out"), async (tx) => {
       const { records } = await tx.run(
         `MATCH (n:WorldNode {worldId:$worldId,inventoryStackKey:$key})
          WHERE NOT n.id IN $exclude
          AND NOT EXISTS { MATCH (:InventoryBundle {worldId:$worldId,id:n.inventoryBundleId,storageId:$holder}) }
-         RETURN n.id AS id ORDER BY n.id LIMIT 1`,
+         RETURN n.id AS id ORDER BY n.id LIMIT 50`,
         { worldId: this.worldId, key, exclude, holder },
       );
-      return records[0]?.get("id") as string | undefined;
+      return records.map((row) => row.get("id") as string);
     });
   }
 
@@ -1458,7 +1460,7 @@ export class WorldContext {
     });
   }
 
-  // 同じ人が最初に得た同じ呼称の物のうち、場所に置かれている物とその場所（ADR-219）。新しく置いた順。
+  // 同じ呼称の物と、その置き場所（ADR-219）。同じ人が最初に得て場所に置かれている物を先に、新しく置いた順で返す。
   async counterparts(id: string, label: string, limit: number) {
     // 呼称の一致はTEXT索引で引き、置いた人の持ち物や履歴を走査しない。
     const first = (item: string, owner: string) =>
@@ -1469,11 +1471,11 @@ export class WorldContext {
        MATCH (n:WorldNode) USING TEXT INDEX n:WorldNode(data)
        WHERE n.data CONTAINS $label AND n.worldId=$world AND n.kind='existence' AND n.id<>$id
        MATCH (p:WorldNode)-[r:has]->(n) WHERE r.role IS NULL AND r.validTo IS NULL
-         AND (p.fixedPlace OR EXISTS {
-           MATCH ()-[a:status {role:'about'}]->(p) WHERE a.data CONTAINS '"text":"direct-place"' })
        ${first("n", "other")}
-       WITH n,p,r WHERE other=owner
-       RETURN n.id AS id,p.id AS placeId ORDER BY r.validFrom DESC,n.id LIMIT $limit`,
+       WITH n,p,r,other=owner AS sameOwner,coalesce(p.fixedPlace,false) OR EXISTS {
+         MATCH ()-[a:status {role:'about'}]->(p) WHERE a.data CONTAINS '"text":"direct-place"' } AS placed
+       RETURN n.id AS id,p.id AS placeId,sameOwner,placed
+       ORDER BY sameOwner AND placed DESC,r.validFrom DESC,n.id LIMIT $limit`,
       {
         world: this.worldId,
         id,
@@ -1485,6 +1487,8 @@ export class WorldContext {
     return result.records.map((r) => ({
       id: r.get("id") as string,
       placeId: r.get("placeId") as string,
+      sameOwner: r.get("sameOwner") as boolean,
+      placed: r.get("placed") as boolean,
     }));
   }
 
@@ -1732,6 +1736,29 @@ export class WorldContext {
         );
       },
     );
+  }
+  // 習得している技能を、索引で新しい順に1人64件まで読む。判定の参照なので、確定の前提にはしない。
+  async heldSkills(holders: readonly string[]) {
+    const { records } = await this.driver.executeQuery(
+      `UNWIND $owners AS owner CALL (owner) {
+         MATCH ()-[r:has]->(n) USING RANGE INDEX r:has(judgmentOwner,validFrom,id)
+         WHERE r.judgmentOwner=owner AND r.validFrom<=$at AND r.id IS NOT NULL
+           AND (r.validTo IS NULL OR $at<r.validTo)
+         RETURN n.data AS data
+         ORDER BY r.judgmentOwner DESC,r.validFrom DESC,r.id DESC LIMIT 64
+       } RETURN data`,
+      {
+        at: Date.now(),
+        owners: holders.map((id) => holdingOwner(this.worldId, id, true)),
+      },
+    );
+    return records.map((row) => {
+      const { name, text } = JSON.parse(row.get("data")) as {
+        name?: string;
+        text: string;
+      };
+      return { name: name || (skillHeading(text)?.[1] ?? text), text };
+    });
   }
   async hasSkillText(
     holder: string,
