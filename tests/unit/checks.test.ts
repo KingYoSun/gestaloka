@@ -140,6 +140,66 @@ test("名前だけを借りる品の由来を別枠に回し、同じ品を材�
   });
 });
 
+test("判定の枠が多いときは質問を枠ごとに分け、照会の回数を記録の件数に比例させない", () => {
+  const fields = [
+    "Skill",
+    "Practice",
+    "Support",
+    "Adverse",
+    "OpposingSkill",
+    "OpposingSupport",
+    "OpposingAdverse0",
+    "OpposingAdverse1",
+    "OpposingAdverse2",
+  ];
+  const checks = Array.from({ length: 8 }, (_, i) => ({
+    key: "departure:witness-" + i,
+    actorId: "witness-" + i,
+    opponents: ["a"],
+  }));
+  const questions = Object.fromEntries(
+    checks.flatMap((_, i) =>
+      fields.map((name) => [
+        "s" + i + name,
+        q(
+          `checks[${i}]の側で、${"確定した資料が手順を具体的に助けるか。".repeat(8)}`,
+          "確定した資料が裏付ける",
+          "不明か該当しない",
+        ),
+      ]),
+    ),
+  );
+  const states = Array.from({ length: 160 }, (_, i) => ({
+    relationId: "state-" + i,
+    node: { id: "note-" + i, text: "広場で用事を一つ済ませた。" },
+  }));
+  const state = {
+    action: "こっそり広場を離れる",
+    checks,
+    materials: [{ node: { id: "a", text: "旅人" }, states }],
+  };
+  selection.run({ actor: "a", picks: {}, evidence: [] }, () => {
+    const parts = serverReviews("fixture", state, questions).slice(1);
+    for (const part of parts)
+      expect(
+        withinDecisionLimit(
+          decisionRequest("fixture", part.state, part.questions),
+        ),
+      ).toBe(true);
+    // 記録1件ごとに照会すると320回を超える。
+    expect(parts.length).toBeLessThan(40);
+    for (const key of Object.keys(questions))
+      expect(
+        parts
+          .filter((part) => part.questions[key])
+          .flatMap(
+            (part) => (part.state as { records: { state: object }[] }).records,
+          )
+          .map((record) => record.state),
+      ).toEqual(states);
+  });
+});
+
 test("資料が収まるときは質問だけを分割し、元の添字と全回答を保つ", async () => {
   const state = {
     states: Array.from({ length: 170 }, (_, i) => ({
