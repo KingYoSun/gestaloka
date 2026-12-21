@@ -724,6 +724,21 @@ test("材料ごとの個数と残品を在庫から分け、取り分け限定�
       ],
     },
   });
+  // 作る品は残る品に選べない。同じ品が二重にできるのを防ぐ。
+  expect(
+    selected(
+      "craft",
+      {
+        method: "process",
+        material: material.id,
+        leaves: product.id,
+        product: product.id,
+      },
+      extra,
+    ),
+  ).toMatchObject({
+    action: { plans: [{ materials: [{ id: material.id, leaves: null }] }] },
+  });
   // 端材からは、さらに端材を残せない。空き容器は選べる。
   for (const [label, leaves, rest] of [
     ["木の板", "part", "木の板の端材"],

@@ -1445,6 +1445,7 @@ export function choiceAction(
       ? pick("skill", "使う技能", skills, method.id !== "skill")
       : undefined;
   if (method.id === "skill" && !skill) return;
+  const title = proposal?.title ?? (sample ? skill!.label : goal.label);
   // 採取・取り分けでは、容器や餌など一緒に使い切る品を1種類だけ任意で選ぶ。
   const limit = buy || gather ? 1 : 5;
   const candidates = available.filter(
@@ -1472,13 +1473,14 @@ export function choiceAction(
             `使う${count}個から残る品（未使用の${material.count - count}個は別）`,
             // 加工で残る品は「残り」と呼ぶと未使用の在庫と区別できず、Jevが残品の成否を決めきれない。
             // 端材からさらに端材を残すと、1つの材料から際限なく作れるので選ばせない。
+            // 作る品を残る品にも選ぶと、同じ品が二重にできる。
             residue(
               material.label,
               stock,
               material.label.endsWith("の端材")
                 ? ""
                 : `${material.label}の端材`,
-            ),
+            ).filter((i) => i.label !== title),
             true,
           )?.label ??
           null),
@@ -1486,14 +1488,11 @@ export function choiceAction(
   if (!parts) return;
   const source = parts[0]?.label;
   const name =
-    proposal?.title ??
-    (goal.id === "part"
-      ? `${source}の小片`
-      : goal.id === "bundle"
-        ? `束ねた${source}`
-        : sample
-          ? skill!.label
-          : goal.label);
+    proposal || !byMaterial
+      ? title
+      : goal.id === "part"
+        ? `${source}の小片`
+        : `束ねた${source}`;
   // 「〜の召喚石」は、その呼称の個体を呼び出せる品として作る。
   const creature = name.endsWith(stoneLabel(""))
     ? name.slice(0, -stoneLabel("").length)
