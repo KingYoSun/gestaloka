@@ -588,9 +588,14 @@ export async function askFixed(
   const name = model.decision?.model;
 
   const player = selection.getStore();
-  const plan = player?.template
-    ? eligibility(player, { state, questions }, workCheck)
-    : undefined;
+  const plan =
+    player?.template || workCheck
+      ? eligibility(
+          player ?? { actor: "", picks: {}, evidence: [] },
+          { state, questions },
+          workCheck,
+        )
+      : undefined;
   // 変化を持つ法則に添えた案は試みる方法なので、成果として読む別の照会に分けない。
   const law =
     player?.proposal &&
@@ -949,7 +954,6 @@ type Decision = {
   issue: string | null;
   review: string | null;
   advance: number | null;
-  consume: number[];
   pickup: number[];
   ambiguous: number | null;
   gathered: boolean;

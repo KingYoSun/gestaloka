@@ -482,8 +482,10 @@ export function eligibility(
       if (
         test &&
         Object.keys(test.questions).some((k) => !Number.isFinite(decision[k]))
-      )
+      ) {
+        if (workCheck) return;
         insufficient("必要な照合項目の回答を取得できませんでした", AccessError);
+      }
       if (workCheck) {
         const { supplyLimit, impossible } = workCheck.questions;
         // 取り分けるだけなら、得られることも確かめてある。増量は、明らかに成り立たないときだけ断る。
@@ -603,7 +605,6 @@ export function eligibility(
       }
       if (learn) {
         answers.skillConflict = 0;
-        answers.materialConflict = 0;
         if (!Number.isFinite(answers.forbidden))
           insufficient("技能の使用条件と世界の禁止事項を照合できません");
         // はっきり禁止に当たるときだけ断る。元技能を失う習得では、周辺の記録を除いた専用の照合の答えを使う。

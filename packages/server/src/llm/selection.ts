@@ -159,24 +159,25 @@ export function explain(
   subject: string,
   hint: string,
   slots: readonly string[],
+  summary = selection.getStore()?.summary,
 ) {
   const scope = selection.getStore();
-  if (!scope?.summary) return hint;
-  const names = (scope.fields ?? [])
+  if (!summary) return hint;
+  const names = (scope?.fields ?? [])
     .filter(
       ({ slot, input }) =>
-        (input || scope.picks[slot]) &&
+        (input || scope?.picks[slot]) &&
         slots.includes(slot.replace(/\d+$/, "")),
     )
     .map(({ slot, label }) => `「${label}」（${slot}）`);
   return (
-    scope.summary +
+    summary +
     "。" +
     (names.length ? "確かめた欄は" + names.join("、") + "です。" : "") +
     subject +
     (found ? "に合わない点があります。" : "を確かめきれませんでした。") +
     // 本文を書く欄のない申請では、申請者の記入漏れと断定しない。
-    (scope.proposal || found
+    (!scope || scope.proposal || found
       ? hint
       : "選択の誤りは特定できていません。同じ選択の再送は不要です。")
   );

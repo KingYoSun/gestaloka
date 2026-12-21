@@ -27,11 +27,11 @@ export function decisionState(
     state &&
     typeof state === "object" &&
     "stateTarget" in state;
-  if (!questions.materialConflict && !stateChange && !selection.getStore())
-    return state;
+  // 製作・習得の照合資料。どの設問を尋ねるかによらず、同じ形に縮める。
+  const craft = !!state && typeof state === "object" && "rules" in state;
+  if (!craft && !stateChange && !selection.getStore()) return state;
   if (state && typeof state === "object") {
-    const source =
-      questions.materialConflict && "rules" in state ? state.rules : state;
+    const source = "rules" in state ? state.rules : state;
     if (source && typeof source === "object") {
       let rules = source;
       for (const key of ["premise", "criteria", "skillCriteria"] as const) {

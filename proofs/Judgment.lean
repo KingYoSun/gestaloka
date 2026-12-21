@@ -136,7 +136,6 @@ structure Craft where
   fromPlace : Bool
   optionalProduct : Bool := false
   consume : Array Material
-  candidates : Array Material
   ground : Array Source
   deriving FromJson
 
@@ -145,7 +144,6 @@ structure Result where
   issue : Option String := none
   review : Option String := none
   advance : Option Nat := none
-  consume : Array Nat := #[]
   pickup : Array Nat := #[]
   ambiguous : Option Nat := none
   gathered : Bool := false
@@ -198,21 +196,17 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
     if questions.contains k && pos k then return { issue := some k }
   for k in questions do
     if (conflicts.contains k || k == "risk" ||
-        k.startsWith "consume" || k.startsWith "pickup") && uncertain a k then
+        k.startsWith "pickup") && uncertain a k then
       -- 数値のある曖昧な回答だけ、追加の効果・優遇を外して本体を判定する。他の人物への作用・禁止・材料・元技能の指定は、当たると分かるときだけ断る。
       if (score a k).isSome && (["risk", "personEffect", "forbidden", "materialConflict", "skillConflict"].contains k || (k == "overclaim" && !c.increase) ||
           (k == "productConflict" && c.optionalProduct)) then continue
-      let key := if k.startsWith "consume" || k.startsWith "pickup" then "materialConflict" else k
+      let key := if k.startsWith "pickup" then "materialConflict" else k
       return { issue := some "unknown", review := (score a k).map fun _ => key }
   if questions.contains "strict" && !pos "strict" then
     return { issue := some (if uncertain a "strict" then "strictUnknown" else "strict") }
   let mut r := reservation a questions
   if r.issue.isSome then return r
   let mut used := c.consume
-  for m in c.candidates, i in [:c.candidates.size] do
-    if pos s!"consume{i}" then
-      r := { r with consume := r.consume.push i }
-      used := used.push m
   for g in c.ground, i in [:c.ground.size] do
     if pos s!"pickup{i}" then
       r := { r with gathered := true }

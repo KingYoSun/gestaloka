@@ -520,7 +520,6 @@ test("技能の消費は本人の正本と照合し、はっきり禁止に当�
   };
   const questions = {
     forbidden: check,
-    materialConflict: check,
     skillConflict: check,
     scale: check,
     risk: check,
@@ -528,7 +527,6 @@ test("技能の消費は本人の正本と照合し、はっきり禁止に当�
   };
   const base = {
     forbidden: 0.4,
-    materialConflict: 0.5,
     skillConflict: 0.6,
     scale: 0.9,
     risk: 0.1,
@@ -557,7 +555,6 @@ test("技能の消費は本人の正本と照合し、はっきり禁止に当�
   await expect(ask(state)).resolves.toMatchObject({
     ...base,
     forbidden: 0.12,
-    materialConflict: 0,
     skillConflict: 0,
   });
   expect(decide.mock.calls[1]![2]).toMatchObject({
