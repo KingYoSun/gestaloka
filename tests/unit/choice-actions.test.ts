@@ -166,9 +166,22 @@ test("手持ちと現地の現物を1個ずつ使い、効果が未定のとき�
     expect(() => choose(picks, { needs: [need] })).toThrow(/restore/);
   }
   const known = choose({ item: fixed.id });
-  expect(known.preview.fields.map((f) => f.slot)).toEqual(["item"]);
+  // 効果が決まった品は欲求と量を選ばない。残る品がなければ、残る品だけを選べる（ADR-229）。
+  expect(known.preview.fields.map((f) => f.slot)).toEqual(["item", "leaves"]);
   expect(known.command).toHaveProperty("action.operations", [
     consume(fixed.id),
+  ]);
+  expect(
+    choose({ item: fixed.id, leaves: "container" }).command,
+  ).toHaveProperty("action.operations", [
+    {
+      ...consume(fixed.id),
+      use: {
+        satisfies: [need.id],
+        restore: { [need.id]: 1 },
+        leaves: "「果汁」の空き容器",
+      },
+    },
   ]);
   expect(() => choose({ item: fixed.id, restore: "1" })).toThrow(/restore/);
   expect(() => choose({ item: reserved.id })).toThrow(/item/);

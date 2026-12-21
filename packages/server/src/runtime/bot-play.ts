@@ -2,6 +2,7 @@ import { choices, chosenCommand, digest } from "./choices.js";
 import { researchChoices, saveNote, type BookFacts } from "./evidence.js";
 import {
   lastingEffect,
+  recoveryPortions,
   selfStateTextLimit,
   stageMaterials,
   type ChoiceFacts,
@@ -83,6 +84,7 @@ import { craftFits, judgeCraft, type CraftFact } from "../llm/craft.js";
 import {
   askBounded,
   askFixed,
+  recordNames,
   unavailableReview,
   failureEffect,
   failureProposal,
@@ -7915,8 +7917,7 @@ export class BotPlay {
       const node = used && nodes.get(used.id);
       const use =
         node?.kind === "existence" && needs.length
-          ? (node.use ??
-            (await this.#itemUse(
+          ? await this.#itemUse(
               session.world_id,
               context,
               actor,
@@ -7924,7 +7925,7 @@ export class BotPlay {
               node,
               needs,
               used!.use,
-            )))
+            )
           : undefined;
       // 個体の消費は自分に作用させるためのものなので、作用しない品は減らさない。
       if (
@@ -16701,7 +16702,7 @@ export class BotPlay {
           // 行動文を資料の先頭に置く。長い記録の後ろにあると、Jevは妥当な変化でも矛盾の有無を決めきれない。
           const { text: actionText, ...material } = selectedMaterial;
           // 選んだ根拠が照合に無いと、技能による変化が裏付けのない変化に見える。
-          const basis = choice?.ending ? [] : selectedBasis();
+          const basis = choice?.ending ? [] : selectedBasis(true);
           // 居場所は所在の記録だけが決める。状態の文が別の場所を述べると、後の判定がそれを事実として読む。
           const location = endStateTargets
             ? []
@@ -16801,7 +16802,7 @@ export class BotPlay {
                 true,
                 "行為の対象と変化する状態の対応",
                 "対象ごとに実際に残る状態、期限・解除条件、終える状態と材料を確かめてください。必ず成功する、相手が既に従ったなど、結果を先に決める内容は外してください。別の場所へ移るには移動か探索を使います。観察済みの内容の記録には record-observation を、新しい世界の仕組みには法則提案を使います。",
-                ["target", "effect", "state", "property"],
+                ["target", "effect", "state", "property", "method", "material"],
               ),
             });
             continue;
@@ -16814,12 +16815,21 @@ export class BotPlay {
             applied.set(proposal.index, { success: true, ops });
             continue;
           }
+          const used = await context.nodes((declared ?? []).map((m) => m.id));
           answers = [
             {
               ...withOps(decision.settings.state!, ops),
               ...progress,
               performed,
-              requiredMaterials: declared ?? [],
+              // 使い切った品に決まっている残品は、消費の申請と同じく手元に残す。
+              requiredMaterials: (declared ?? []).map((m) => {
+                const item = used.get(m.id);
+                return {
+                  ...m,
+                  ...(item?.kind === "existence" &&
+                    item.use?.leaves && { leaves: item.use.leaves }),
+                };
+              }),
             },
           ];
         } else if (direct[proposal.index]) {
@@ -17566,8 +17576,12 @@ export class BotPlay {
     actor: string,
     node: { id: string; text: string },
     place: boolean,
+    // まだ確定していない品の、取得の経緯。
+    made?: string,
   ) {
-    const basis = place ? undefined : (await context.holding(node.id))?.text;
+    const basis = place
+      ? undefined
+      : (made ?? (await context.holding(node.id))?.text);
     return {
       item: {
         ...(await this.#itemMaterial(context, actor, node, basis, true)),
@@ -17580,17 +17594,21 @@ export class BotPlay {
   }
   // 未確定の品と、申請ごとに量が変わる現在地の供給だけを照合する。
   // 選択式の申請でも、担当NPCや出現個体の行動でも、同じ資料と量ごとの設問を使う（ADR-214）。
+  // 品に残した効果は照合せずに使う。残る品のない効果に残る品を添えたときだけ照合し、量は品の効果のままにする（ADR-229）。
   async #itemUse(
     world: string,
     context: WorldContext,
     actor: string,
     id: string,
-    node: { id: string; text: string },
+    node: { id: string; text: string; use?: ItemUse | undefined },
     needs: readonly Need[],
     use: ItemUse | undefined,
     // 現在地の供給を使うときの申請文。
     supply?: string,
+    made?: string,
   ): Promise<ItemUse> {
+    const fixed = supply === undefined ? node.use : undefined;
+    if (fixed && (fixed.leaves || !use?.leaves)) return fixed;
     if (selection.getStore()?.template !== "consume")
       return selection.run(
         {
@@ -17600,7 +17618,17 @@ export class BotPlay {
           evidence: [],
         },
         () =>
-          this.#itemUse(world, context, actor, id, node, needs, use, supply),
+          this.#itemUse(
+            world,
+            context,
+            actor,
+            id,
+            node,
+            needs,
+            use,
+            supply,
+            made,
+          ),
       );
     const used = await this.#usedItem(
       world,
@@ -17608,6 +17636,7 @@ export class BotPlay {
       actor,
       node,
       supply !== undefined,
+      made,
     );
     await reviewProposal(
       this.construction.agent.model,
@@ -17622,6 +17651,7 @@ export class BotPlay {
       q("この品を使う効果案は成立するか", "成立する", "成立しない"),
     );
     const { restored, lasts } = selection.getStore()!;
+    if (fixed) return { ...fixed, leaves: use!.leaves! };
     return {
       ...use!,
       restore: { [use!.satisfies[0]!]: restored! },
@@ -17633,6 +17663,66 @@ export class BotPlay {
         },
       }),
     };
+  }
+  // 成立した製作で新しく作った品の効果を、初回の消費と同じ資料と設問で決めて品に残す（ADR-229）。
+  // 欲求ごとに満量を選んだ消費と同じ量になる。ひと口に届く欲求がなければ、未定のまま初回の消費に任せる。
+  async #madeUses(
+    world: string,
+    context: WorldContext,
+    actor: string,
+    changes: Change,
+  ) {
+    const holdings = new Map(
+      changes.edges.flatMap((e) =>
+        e.kind === "has" && !e.role ? [[e.target, e.text] as const] : [],
+      ),
+    );
+    const made = changes.nodes.flatMap((n) =>
+      n.kind === "existence" &&
+      !n.use &&
+      !n.summons &&
+      !n.seriesId &&
+      holdings.has(n.id)
+        ? [n]
+        : [],
+    );
+    // 見積りでは照会しない。
+    const needs =
+      made.length && !measuring() ? await worldNeeds(this.pool, world) : [];
+    for (const node of needs.length ? made : []) {
+      const uses = (
+        await Promise.all(
+          needs.map((need) =>
+            this.#itemUse(
+              world,
+              context,
+              actor,
+              derivedId(`use:${node.id}`),
+              node,
+              needs,
+              { satisfies: [need.id], restore: { [need.id]: need.turns } },
+              undefined,
+              holdings.get(node.id) ?? "",
+            ).catch((e: unknown) => {
+              // 断られた欲求と、回答を得られなかった欲求は載せない。製作は成立させる。
+              if (!(e instanceof AccessError)) throw e;
+            }),
+          ),
+        )
+      ).filter(
+        (use, i) =>
+          use &&
+          use.restore![needs[i]!.id]! >=
+            recoveryPortions(needs[i]!.turns).find((p) => p.id === "10")!.n,
+      );
+      const buff = uses.find((use) => use!.buff)?.buff;
+      if (uses.length)
+        node.use = {
+          satisfies: uses.flatMap((use) => use!.satisfies),
+          restore: Object.assign({}, ...uses.map((use) => use!.restore)),
+          ...(buff && { buff }),
+        };
+    }
   }
   async #itemsForSale(db: Db, world: string, place: string, ids: string[]) {
     const { rows } = await db.query<{ id: string }>(
@@ -18948,6 +19038,7 @@ export class BotPlay {
             ...(node.count ? { count: node.count } : {}),
             holding: { fromId: null, toId: holding.source },
             created: true,
+            ...(node.use && { use: node.use }),
           });
         continue;
       }
@@ -20980,8 +21071,7 @@ export class BotPlay {
           const use =
             !needs.length || item?.kind !== "existence"
               ? undefined
-              : ((supply === undefined ? item.use : undefined) ??
-                (await this.#itemUse(
+              : await this.#itemUse(
                   world,
                   context,
                   actor,
@@ -20994,7 +21084,7 @@ export class BotPlay {
                   needs,
                   op.use,
                   supply,
-                )));
+                );
           if (!use || !itemActs(use, needs))
             reject(
               "ITEM_NO_EFFECT",
@@ -22065,6 +22155,7 @@ export class BotPlay {
           ...(advancing?.thing && { skip: (op) => !op.mark }),
         },
       );
+      await this.#madeUses(world, context, actor, changes);
       // 時間をかける申請の物品は届く時刻に成立させる。ここでは消費だけを確定する。
       if (arriving) {
         const ids = arriving.map((node) => node.id);
@@ -23781,6 +23872,7 @@ export class BotPlay {
         "生きた個体か召喚石",
         "素材・死骸などその他の物",
       );
+    const opposing = await this.#opposingStates(context, opponents);
     const decision = await judgeChecks(
       this.construction.agent.model,
       requestId,
@@ -23820,7 +23912,7 @@ export class BotPlay {
           opponents,
           strikes: strikes.length,
           adjustment,
-          ...(await this.#opposingStates(context, opponents)),
+          ...opposing,
         },
         ...observers.map((id) => ({
           key: id,
@@ -23918,8 +24010,16 @@ export class BotPlay {
         factors.push({ recipient, label: "技能や実演", impact: "hindered" });
       if (yes("s0OpposingSupport"))
         factors.push({ recipient, label: "道具や状況", impact: "hindered" });
-      if ([0, 1, 2].some((n) => yes("s0OpposingAdverse" + n)))
-        factors.push({ recipient, label: "不利な状態", impact: "helped" });
+      // 本人に付いている状態なので、効いたものの文を本人にだけ添える（ADR-230）。
+      const states = (opposing.opposingStates ?? []).filter((_, n) =>
+        yes("s0OpposingAdverse" + n),
+      );
+      if (states.length)
+        factors.push({
+          recipient,
+          label: `不利な状態（${recordNames(states)}）`,
+          impact: "helped",
+        });
     }
     if (spRequest) await this.#reserveOpposition(spRequest);
     const saved = await this.#roll(
@@ -25985,11 +26085,13 @@ export class BotPlay {
       picks: proposal
         ? Object.fromEntries(
             Object.entries(input.picks).filter(
-              ([slot]) => slot !== "title" && slot !== "property",
+              ([slot]) =>
+                !preview.fields.some((f) => f.input && f.slot === slot),
             ),
           )
         : input.picks,
     };
+    let advances: Advance[] | undefined;
     try {
       // 直接操作はJevに照会する場合だけmeasurePacketで計量する。
       // 確定済みの受領や判定不要の抽選では送信する資料がない。
@@ -26103,6 +26205,7 @@ export class BotPlay {
               command.command === "apply" || command.command === "observe"
                 ? await this.#application(world, actor, command)
                 : command;
+            if ("advances" in action) advances = action.advances;
             await this.#plan(world, actor, user, action);
           },
         ),
@@ -26152,6 +26255,7 @@ export class BotPlay {
         input,
         command,
         preview.expectedSp,
+        advances,
       );
     } else
       preview.summary =
@@ -26180,6 +26284,7 @@ export class BotPlay {
     input: PlaySelection,
     command: { command: string; contributionId?: string | undefined },
     sp = 0,
+    advances: Advance[] = [],
   ) {
     const notes = [
       "見積もりは選択と容量だけを確かめています。記録との照合は送信後に行い、合わなければ抽選の前に差し戻します。差し戻しではSPを消費しません。",
@@ -26207,6 +26312,19 @@ export class BotPlay {
       const full = await context.skillCapacityError(actor);
       if (full) notes.push(full.message);
     }
+    // 予約の行動の要件は、送信後の判定で照合する。見積もりでは候補だけを示す（#advanceCandidates と同じ件数）。
+    const clip = (text: string) =>
+      text.length > 40 ? text.slice(0, 40) + "…" : text;
+    if (advances.length)
+      notes.push(
+        "この行動が成功すると、次の予約の要件と一致するかを送信後に判定します。一致しなくても行動は成立し、SPを使います。",
+        ...new Set(
+          advances.map(
+            (a) =>
+              `予約「${clip(a.reservation)}」の要件「${clip(a.label)}」（${a.provided}/${a.count}回）`,
+          ),
+        ),
+      );
     return notes;
   }
 

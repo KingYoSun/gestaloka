@@ -66,14 +66,19 @@ test("製作では選んだ技能・経験・材料だけを加点に使い、�
   expect(questions).toHaveProperty("materialConflict");
   for (const key of ["skill", "property", "practice"])
     expect(questions).not.toHaveProperty(key);
+  // 補正の行に、効いた記録の呼び名が付く（ADR-230）。
   expect(await ask([{ kind: "item", ...item }])).toMatchObject({
     successThrough: 10,
+    thresholdBasis: expect.stringContaining(`材料の性質（${item.label}）+1`),
   });
   for (const kind of ["skill", "experience"] as const) {
     const skill = kind === "skill";
     const id = skill ? "stone" : "event";
     expect(await ask([{ id, kind, label: "石を砕く" }])).toMatchObject({
       successThrough: 11,
+      thresholdBasis: expect.stringContaining(
+        `${skill ? "使える技能" : "同じ工程の実演"}（石を砕く）+2`,
+      ),
     });
     const key = skill ? "skill" : "practice";
     const [, , state, extra] = m.decide.mock.calls.at(-1)!;

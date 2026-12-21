@@ -43,7 +43,19 @@ export const skillReplacement = (names: string[]) =>
     ? `${names.map((name) => "「" + name + "」").join("、")}を失い、新しい技能に置き換える。`
     : "今の技能は残す。";
 export type ChoiceOption = { id: string; label: string; detail?: string };
-export type Proposal = { title: string; property: string };
+export type Proposal = { title: string; property: string; method?: string };
+// 手当てと置き換えで、残る状態を書かないときの文。長い旧状態は終了対象の関係から照合し、繰り返さない。
+export const easedState = (treat: boolean, state: string, other: boolean) => {
+  const rest = `普段の${other ? "様子" : "動き"}に戻りつつある。`;
+  const linked = treat
+    ? `「${state}」の影響が和らぎ、軽い違和感だけが残っている。`
+    : `「${state}」の影響は軽くなり、${rest}`;
+  return [...linked].length <= selfStateTextLimit
+    ? linked
+    : treat
+      ? "手当てした箇所には、軽い違和感だけが残っている。"
+      : `状態の影響は軽くなり、${rest}`;
+};
 export type PickChoice = <T extends ChoiceOption>(
   slot: string,
   label: string,
@@ -180,9 +192,9 @@ export function choiceAction(
     nearby,
   } = f;
   const here = places[0];
-  const methodText = proposal
-    ? `「${proposal.property}」という方法を試す。`
-    : "";
+  const tried = (method?: string) =>
+    method ? `「${method}」という方法を試す。` : "";
+  const methodText = tried(proposal?.property);
   const free = (i: ChoiceFacts["items"][number]) => i.count - (i.reserved ?? 0);
   const available = items.filter((i) => free(i) > 0);
   const others = people.filter((p) => p.id !== actor);
@@ -284,6 +296,79 @@ export function choiceAction(
       chosen.push(next);
     }
     return chosen;
+  };
+  // 同じ呼称・系列の束は1種類。使用可能数と残品は束ごとに選ぶ。
+  const ingredients = (
+    label: string,
+    candidates: ChoiceFacts["items"],
+    limit: number,
+    needed: boolean,
+    leftover: (
+      item: ChoiceFacts["items"][number],
+      count: number,
+      suffix: string,
+    ) => string | null,
+  ) => {
+    const parts: {
+      id: string;
+      label: string;
+      count: number;
+      leaves: string | null;
+    }[] = [];
+    const kind = (item: ChoiceFacts["items"][number]) =>
+      JSON.stringify([item.label, item.seriesId]);
+    const kinds = new Set<string>();
+    while (candidates.length) {
+      const suffix = parts.length ? String(parts.length + 1) : "";
+      const material = pick(
+        "material" + suffix,
+        `${label}（${limit}種類まで）`,
+        candidates,
+        !!suffix || !needed,
+      );
+      if (!material) {
+        if (suffix || !needed) break;
+        return;
+      }
+      const count = quantity(
+        free(material),
+        "quantity" + suffix,
+        `「${material.label}」を使う個数（使用可能 ${free(material)} / 在庫 ${material.count}）`,
+      );
+      if (!count) return;
+      const leaves = leftover(material, count, suffix);
+      parts.push({ id: material.id, label: material.label, count, leaves });
+      kinds.add(kind(material));
+      candidates = candidates.filter(
+        (i) =>
+          i.id !== material.id && (kinds.size < limit || kinds.has(kind(i))),
+      );
+    }
+    return parts;
+  };
+  // 状態の変化に使い切る品。成功したときだけ減る。
+  const consumed = (targetId: string) => {
+    const parts = ingredients(
+      "使い切る品（選ばなければ、本文に書いても減らない）",
+      available.filter((i) => i.id !== targetId),
+      5,
+      false,
+      (item) => item.use?.leaves ?? null,
+    );
+    return (
+      parts && {
+        text: parts
+          .map(
+            (m) =>
+              `「${m.label}」を${m.count}個使い切る。` +
+              (m.leaves ? `「${m.leaves}」は手元に残す。` : ""),
+          )
+          .join(""),
+        action: parts.length
+          ? { materials: parts.map(({ id, count }) => ({ id, count })) }
+          : {},
+      }
+    );
   };
   // 本文の時間は読み取らない。選んだ長さだけが期限になり、照合する文にも書く。
   const lasting = () => {
@@ -667,14 +752,17 @@ export function choiceAction(
       (source
         ? `「${item.label}」で、そこにある${source.label}。`
         : `「${item.label}」を一つ使う。`);
-    if (!held?.use && f.needs.length) {
-      const need = pick("need", "満たす欲求", f.needs);
+    // 効果が決まった品でも、残る品がなければ使うたびに選べる。照合に通す欲求と量は品の効果から補う（ADR-229）。
+    const fixed =
+      held?.use &&
+      !held.use.leaves &&
+      f.needs.find((n) => n.id === held.use!.satisfies[0]);
+    if ((!held?.use || fixed) && f.needs.length) {
+      const need = fixed || pick("need", "満たす欲求", f.needs);
       if (!need) return;
-      const amount = pick(
-        "restore",
-        "量に見合う回復の目安",
-        recoveryPortions(need.turns),
-      );
+      const amount = fixed
+        ? recoveryPortions(need.turns)[0]
+        : pick("restore", "量に見合う回復の目安", recoveryPortions(need.turns));
       if (!amount) return;
       const rest = !atPlace
         ? pick(
@@ -684,13 +772,14 @@ export function choiceAction(
             true,
           )
         : undefined;
-      use = {
-        satisfies: [need.id],
-        restore: { [need.id]: amount.n },
-        ...(rest && { leaves: rest.label }),
-      };
+      if (!fixed || rest)
+        use = {
+          satisfies: [need.id],
+          restore: { [need.id]: amount.n },
+          ...(rest && { leaves: rest.label }),
+        };
       text +=
-        `${amount.portion}を目安に「${need.label}」を満たす。` +
+        (fixed ? "" : `${amount.portion}を目安に「${need.label}」を満たす。`) +
         (rest ? `「${rest.label}」は残す。` : "");
     }
     return apply({
@@ -986,30 +1075,26 @@ export function choiceAction(
       });
     }
     const treat = template === "treat";
-    const linked = treat
-      ? `「${state.label}」の影響が和らぎ、軽い違和感だけが残っている。`
-      : `「${state.label}」の影響は軽くなり、普段の${target ? "様子" : "動き"}に戻りつつある。`;
-    // 長い旧状態は終了対象の関係から照合し、新しい本文に繰り返さない。
     const description =
-      proposal?.property ??
-      ([...linked].length <= selfStateTextLimit
-        ? linked
-        : treat
-          ? "手当てした箇所には、軽い違和感だけが残っている。"
-          : `状態の影響は軽くなり、普段の${target ? "様子" : "動き"}に戻りつつある。`);
+      proposal?.property ?? easedState(treat, state.label, !!target);
     const method = target
-      ? `「${target.label}」${treat ? "を手当てする" : "に働きかける"}`
-      : treat
-        ? "負担のかかる箇所を動かさずに支えて手当てする"
-        : "動作を止めて無理のない姿勢に戻す";
+      ? `「${target.label}」${treat ? "を手当てする" : "に働きかける"}。`
+      : proposal?.method
+        ? ""
+        : treat
+          ? "負担のかかる箇所を動かさずに支えて手当てする。"
+          : "動作を止めて無理のない姿勢に戻す。";
     const duration = lasting();
     if (!duration) return;
+    const used = consumed(targetId);
+    if (!used) return;
     return apply({
       type: "state",
       targetId,
       ...(treat && { stateId: state.id }),
-      text: `${method}。成功したら指定した状態を終え、次の状態だけに置き換える。${duration.text}${description}`,
+      text: `${method}${tried(proposal?.method)}${used.text}成功したら指定した状態を終え、次の状態だけに置き換える。${duration.text}${description}`,
       description,
+      ...used.action,
       ...(duration.minutes && { minutes: duration.minutes }),
       effects: [{ targetId, states: [{ text: description }], endStateIds }],
     });
@@ -1151,7 +1236,7 @@ export function choiceAction(
       return apply({
         type: "oppose",
         targetId: target.id,
-        text: `「${target.label}」に働きかけ、「${effect.label}」という状態を目指す。`,
+        text: `${tried(proposal?.method)}「${target.label}」に働きかけ、「${effect.label}」という状態を目指す。`,
         description: effect.label,
         effects: [{ targetId: target.id, states: [{ text: effect.label }] }],
       });
@@ -1165,6 +1250,12 @@ export function choiceAction(
     // 段取りの成果には期限を付けられない。
     const duration = "growth" in timing ? { text: "" } : lasting();
     if (!duration) return;
+    // 段取りと予約では、使う品を要件か成立時の行動で選ぶ。
+    const used =
+      "growth" in timing || timing.waitMinutes || "when" in timing
+        ? { text: "", action: {} }
+        : consumed(target.id);
+    if (!used) return;
     const text =
       effect.id === "arrange"
         ? `「${target.label}」を使いやすいよう整理する。`
@@ -1178,8 +1269,9 @@ export function choiceAction(
     return apply({
       type: "state",
       targetId: target.id,
-      text: text + duration.text,
+      text: tried(proposal?.method) + used.text + text + duration.text,
       description: effect.label,
+      ...used.action,
       ...timing,
       ...(duration.minutes && { minutes: duration.minutes }),
     });
@@ -1353,19 +1445,9 @@ export function choiceAction(
       ? pick("skill", "使う技能", skills, method.id !== "skill")
       : undefined;
   if (method.id === "skill" && !skill) return;
-  const parts: {
-    id: string;
-    label: string;
-    count: number;
-    leaves: string | null;
-  }[] = [];
-  // 同じ呼称・系列の束は1種類。使用可能数と残品は束ごとに選ぶ。
-  const kind = (item: ChoiceFacts["items"][number]) =>
-    JSON.stringify([item.label, item.seriesId]);
   // 採取・取り分けでは、容器や餌など一緒に使い切る品を1種類だけ任意で選ぶ。
   const limit = buy || gather ? 1 : 5;
-  const kinds = new Set<string>();
-  let candidates = available.filter(
+  const candidates = available.filter(
     (i) => byMaterial || i.label !== goal.label,
   );
   const needsParts =
@@ -1376,25 +1458,12 @@ export function choiceAction(
       "CHOICE_CONFLICT",
       "目的の品とは別の材料や代価を用意してください。",
     );
-  while (candidates.length) {
-    const suffix = parts.length ? String(parts.length + 1) : "";
-    const material = pick(
-      "material" + suffix,
-      `${buy ? "支払う品" : gather ? "一緒に使い切る品" : "加工する材料"}（${limit}種類まで）`,
-      candidates,
-      !!suffix || !needsParts,
-    );
-    if (!material) {
-      if (suffix || !needsParts) break;
-      return;
-    }
-    const count = quantity(
-      free(material),
-      "quantity" + suffix,
-      `「${material.label}」を使う個数（使用可能 ${free(material)} / 在庫 ${material.count}）`,
-    );
-    if (!count) return;
-    const leaves =
+  const parts = ingredients(
+    buy ? "支払う品" : gather ? "一緒に使い切る品" : "加工する材料",
+    candidates,
+    limit,
+    needsParts,
+    (material, count, suffix) =>
       buy || gather
         ? null
         : (material.use?.leaves ??
@@ -1412,13 +1481,9 @@ export function choiceAction(
             ),
             true,
           )?.label ??
-          null);
-    parts.push({ id: material.id, label: material.label, count, leaves });
-    kinds.add(kind(material));
-    candidates = candidates.filter(
-      (i) => i.id !== material.id && (kinds.size < limit || kinds.has(kind(i))),
-    );
-  }
+          null),
+  );
+  if (!parts) return;
   const source = parts[0]?.label;
   const name =
     proposal?.title ??

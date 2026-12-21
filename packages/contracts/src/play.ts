@@ -176,6 +176,9 @@ export const ItemOutcome = z.object({
   count: count.optional(),
   holding: z.object({ fromId: id.nullable(), toId: id }).optional(),
   created: z.literal(true).optional().describe("この申請で新しく作った物品"),
+  use: ItemUse.optional().describe(
+    "新しく作った物品を消費したときの効果。作成の成立時に決まったときだけ載る",
+  ),
   consumed: z
     .literal(true)
     .optional()

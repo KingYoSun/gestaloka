@@ -94,9 +94,61 @@ test.each(routes)(
     );
     expect(
       result.preview.fields.filter((f) => f.input).map((f) => f.slot),
-    ).toEqual(["property"]);
+    ).toEqual(
+      ["state", "treat", "replace"].includes(template)
+        ? ["property", "method"]
+        : ["property"],
+    );
   },
 );
+
+test("状態の変化では、試みる方法と残る状態を分け、選んだ品だけを使い切る", () => {
+  const method = "布で押さえて休む";
+  const spent = { material: food.id, quantity: "2" };
+  for (const [template, picks, before] of [
+    ["state", { target: actor, plan: "now" }, "状態を目指す"],
+    ["treat", { state: state.id }, "成功したら指定した状態を終え"],
+    ["replace", { state: state.id }, "成功したら指定した状態を終え"],
+  ] as const) {
+    const ask = (extra = {}) =>
+      choose(template, { ...design, ...picks, method, ...extra }).command;
+    expect(ask()).toMatchObject({
+      action: {
+        text: expect.stringMatching(
+          `^「${method}」という方法を試す。.*${before}`,
+        ),
+        description: property,
+      },
+    });
+    expect(ask()).not.toHaveProperty("action.materials");
+    expect(
+      choose(template, { ...design, ...picks }).preview.summary,
+    ).not.toContain("試みる方法");
+    // 方法は状態として残らない。
+    expect(JSON.stringify(ask()).split(method)).toHaveLength(2);
+    expect(ask(spent)).toMatchObject({
+      action: {
+        text: expect.stringContaining("「パン」を2個使い切る。"),
+        materials: [{ id: food.id, count: 2 }],
+      },
+    });
+  }
+  // 状態を付ける品そのものは、使い切る品の候補に出さない。
+  const { fields } = choose("state", {
+    ...design,
+    target: cloth.id,
+    plan: "now",
+  }).preview;
+  expect(
+    fields.find((f) => f.slot === "material")!.options.map((o) => o.id),
+  ).toEqual([food.id]);
+  // 残る状態の候補には、選んだ状態に合わせた既定の文を出す。
+  expect(
+    choose("treat", { design: "compose", state: state.id }).preview.fields.find(
+      (f) => f.slot === "property",
+    )!.options[0]!.label,
+  ).toContain(state.label);
+});
 
 test("対抗を自分で書くときは、状態を残すか傷を与えるかを選ぶまで申請を組み立てない", () => {
   const ask = (picks = {}) =>
