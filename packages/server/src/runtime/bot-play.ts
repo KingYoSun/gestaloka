@@ -15449,7 +15449,7 @@ export class BotPlay {
               ),
           )
         : [];
-      // 取り分ける場所の説明は、検索と選別で落とさない。資料なので、確定の前提にはしない。
+      // 取り分ける場所の説明は、行き来の記述を除き、検索と選別で落とさない。資料なので、確定の前提にはしない。
       const supplyStates =
         supply && supplied.some(Boolean)
           ? (
@@ -15457,6 +15457,7 @@ export class BotPlay {
                 this.store.context(context.worldId),
                 supply,
                 actor,
+                true,
               )
             ).map(({ id }) => id)
           : [];
@@ -16092,7 +16093,10 @@ export class BotPlay {
                     ...(pointed?.states ?? []),
                     ...(p.aids ?? []).map(({ id }) => id),
                     ...(p.revisions ?? []).map(({ id }) => id),
-                    ...(supplied[i] ? supplyStates : []),
+                    ...(supplied[i] &&
+                    !p.materials?.some((m) => m.purpose === "payment")
+                      ? supplyStates
+                      : []),
                     ...judgmentReferences(p.changes),
                     ...(p.materials ?? []).map(({ id }) => id),
                     ...(p.statusReview?.scripts ?? []),
