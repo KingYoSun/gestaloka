@@ -164,6 +164,52 @@ test("選んだ量が明確に否定されれば、その手前の量で成立�
   }
 });
 
+test("置かれた品だけに、使うと減るかを今ある設問で尋ねる。減らないとはっきりし、欲求に役立つなら、選んだ量を認める", async () => {
+  const decide = vi.fn();
+  const ask = async (placed: boolean, tiny: number, sip: number) => {
+    const scope: Selection = {
+      actor: "a",
+      template: "consume",
+      picks: {},
+      evidence: [],
+    };
+    decide.mockResolvedValueOnce({
+      tiny,
+      sip,
+      serving: 0,
+      large: 0,
+      max: 0,
+      extra: 0,
+    });
+    await selection.run(scope, () =>
+      askFixed(
+        { decision, decide },
+        "r",
+        {
+          item: { label: "対象" },
+          placed,
+          needs: [{ id: "h", label: "渇き", turns: 100 }],
+          use: { satisfies: ["h"], restore: { h: 25 } },
+        },
+        { valid: check },
+      ),
+    );
+    return [scope.stays, scope.restored];
+  };
+  expect(await ask(true, 0.2, 0.21)).toEqual([true, 25]);
+  const placed = decide.mock.calls[0]!;
+  expect(await ask(true, 0.21, 1)).toEqual([false, 10]);
+  expect(await ask(false, 0, 1)).toEqual([false, 10]);
+  const held = decide.mock.calls.at(-1)!;
+  expect(placed[2]).toEqual(held[2]);
+  expect(Object.keys(placed[3])).toEqual(Object.keys(held[3]));
+  expect(placed[3].tiny).not.toEqual(held[3].tiny);
+  // 欲求に役立たない設備は断る。
+  await expect(ask(true, 0, 0.2)).rejects.toMatchObject({
+    code: "JUDGMENT_UNAVAILABLE",
+  });
+});
+
 test("消費は効果案だけから欲求と量を読み、不備のある案は照会せずに差し戻す", async () => {
   const decide = vi.fn().mockResolvedValue({
     tiny: 1,
