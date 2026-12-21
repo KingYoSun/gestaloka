@@ -11568,13 +11568,22 @@ export class BotPlay {
     if (!evidence) reject(judgmentMaterialLimit, judgmentMaterialMessage);
     // 目撃者は行為者を発見する側。捜索のキーには捜索される側のIDが入る。
     const victim = (action.operation as { from?: string } | undefined)?.from;
-    const trials = checks.map(({ key, actorId }) => {
-      if (key.startsWith("seek:"))
-        return { key, actorId: action.actor, opponents: [actorId] };
-      if (key === "action")
-        return { key, actorId, opponents: victim ? [victim] : [] };
-      return { key, actorId, opponents: [action.actor] };
-    });
+    const trials = await Promise.all(
+      checks.map(async ({ key, actorId }) => {
+        const [id, opponents] = key.startsWith("seek:")
+          ? [action.actor, [actorId]]
+          : [
+              actorId,
+              key !== "action" ? [action.actor] : victim ? [victim] : [],
+            ];
+        return {
+          key,
+          actorId: id,
+          opponents,
+          ...(await this.#opposingStates(context, opponents)),
+        };
+      }),
+    );
     const extras: Record<string, ReturnType<typeof q>> = {};
     for (const [i, id] of aids.entries()) {
       extras[`used${i}`] = q(
@@ -19395,7 +19404,14 @@ export class BotPlay {
         materials: stripJudgmentPreview(materials.rows),
         environment,
       },
-      [{ key: "demand", actorId: actor, opponents: [targetId] }],
+      [
+        {
+          key: "demand",
+          actorId: actor,
+          opponents: [targetId],
+          ...(await this.#opposingStates(context, [targetId])),
+        },
+      ],
       {
         demandConflict: q(
           "要求文とtermsを照合する。相手の発言は双方に届いた会話と申し出だけを根拠にする。売買は交渉中の品・条件と代価の総数、仕事は引き受ける条件だけを評価する。その場の一手は非戦闘の振る舞いに限り、別の登録場所への移動、所持や状態の変更、第三者の行動を含めない。",
@@ -23572,12 +23588,14 @@ export class BotPlay {
     const context = this.store.context((await this.world(world)).id);
     const environment = await this.#judgmentEnvironment(context, actor);
     // 出現時の設定にある補正。複数の相手では最も小さい値を使う（ADR-224）。
-    const adjustment = Math.min(
-      opponents.length ? Infinity : 0,
-      ...(
-        await Promise.all(opponents.map((id) => instantProfile(context, id)))
-      ).map((profile) => profile?.opposedAdjustment ?? 0),
-    );
+    const strengths = (
+      await Promise.all(opponents.map((id) => instantProfile(context, id)))
+    ).map((profile) => profile?.opposedAdjustment ?? 0);
+    const strength = Math.min(opponents.length ? Infinity : 0, ...strengths);
+    // 傷を与える試みにはそのまま、状態を付けるだけの試みには半分を掛ける（ADR-226）。
+    const adjustment = proposal.effects?.some((e) => e.damage)
+      ? strength
+      : Math.trunc(strength / 2) || 0;
     const scope: OpScope = {
       states: stateEnds,
       aids: [
@@ -23625,7 +23643,8 @@ export class BotPlay {
       );
     const ops: GmOp[] = [],
       fatal: string[] = [],
-      reductions: z.infer<typeof InstantReduction>[] = [];
+      reductions: z.infer<typeof InstantReduction>[] = [],
+      wounded: string[] = [];
     const effects = proposal.effects ?? [];
     const targets = new Set(effects.map((e) => e.targetId));
     if (
@@ -23683,29 +23702,24 @@ export class BotPlay {
           ...(placeId && { about: [placeId] }),
         });
       }
-      if (e.fatal) {
-        if (!mortal.includes(target)) invalid();
-        fatal.push(target);
+      if (e.damage) {
+        if (e.separate) invalid();
+        wounded.push(target);
       }
-      if (e.separate || e.reduction) {
+      if (e.separate) {
         const group = groups.find((g) => g.id === target);
         if (
-          !group ||
-          (e.separate &&
-            (!group.allowSeparation || e.reduction || e.stays === undefined)) ||
-          (e.separate ?? e.reduction!) > group.count
+          !group?.allowSeparation ||
+          e.stays === undefined ||
+          e.separate > group.count
         )
           invalid();
-        reductions.push(
-          e.separate
-            ? {
-                kind: "separation",
-                targetId: target,
-                count: e.separate,
-                stays: e.stays!,
-              }
-            : { kind: "death", targetId: target, count: e.reduction! },
-        );
+        reductions.push({
+          kind: "separation",
+          targetId: target,
+          count: e.separate,
+          stays: e.stays!,
+        });
       }
     }
     for (const { id, when, text } of proposal.aids ?? []) {
@@ -23765,7 +23779,7 @@ export class BotPlay {
       pool,
       {
         instruction:
-          "proposal.effects の各要素は成功時に targetId の相手へ起きる変化。states は相手に残る状態、minutes は続く分数、release は解ける条件、reduction は倒れる個体数、fatal は死亡。groups.count は今いる個体数。",
+          "proposal.effects の各要素は成功時に targetId の相手へ起きる変化。states は相手に残る状態、minutes は続く分数、release は解ける条件、damage は states の傷を与える試み。groups.count は今いる個体数。",
         actor,
         action,
         changes,
@@ -23798,6 +23812,7 @@ export class BotPlay {
           opponents,
           strikes: strikes.length,
           adjustment,
+          ...(await this.#opposingStates(context, opponents)),
         },
         ...observers.map((id) => ({
           key: id,
@@ -23827,8 +23842,44 @@ export class BotPlay {
     const summons = drops.flatMap(({ id, label }, i) =>
       yes("drop" + i) ? [{ id, name: label }] : [],
     );
+    // 傷が成功したとき、相手に付いている不利な状態の数が手ごわさ以上なら倒れる。
+    // 手ごわさは出現個体なら強さの補正（3まで）、人物は3。複数の相手では状態を数えない（ADR-226）。
+    const adverse =
+      opponents.length === 1
+        ? [0, 1, 2].filter((n) => yes("s0OpposingAdverse" + n)).length
+        : 0;
+    const fallen = wounded.filter(
+      (id) =>
+        (mortal.includes(id) || groups.some((g) => g.id === id)) &&
+        adverse >=
+          (reasonRecipients.includes(id)
+            ? 3
+            : Math.min(3, -(strengths[opponents.indexOf(id)] ?? 0))),
+    );
+    for (const id of fallen)
+      if (mortal.includes(id)) fatal.push(id);
+      else
+        reductions.push({
+          kind: "death",
+          targetId: id,
+          // 同じ一団へ重ねた回数だけ倒れる（ADR-171）。
+          count: Math.min(
+            groups.find((g) => g.id === id)!.count,
+            strikes.filter((s) => s === id).length || 1,
+          ),
+        });
     const setting: SavedDice = {
-      ...withOps(decision.settings.opposition!, [...checked, ...spent]),
+      ...withOps(decision.settings.opposition!, [
+        // 一団から倒れた個体の傷を、残った個体には残さない。
+        ...checked.filter(
+          (op) =>
+            op.op !== "describe" ||
+            op.mark ||
+            !fallen.includes(op.target) ||
+            mortal.includes(op.target),
+        ),
+        ...spent,
+      ]),
       ...(fatal.length && { fatal }),
       ...(reductions.length && {
         instantReduction: reductions.length === 1 ? reductions[0]! : reductions,
@@ -23876,6 +23927,24 @@ export class BotPlay {
       performed: recordAction ? proposal.performed : undefined,
       failed: narrateFailure ? proposal.failed : undefined,
     };
+  }
+  // 相手に今付いている状態を、資料の選別を通さず、新しい順に3件まで読む（ADR-224）。
+  async #opposingStates(context: WorldContext, opponents: readonly string[]) {
+    const opposingStates = (
+      await Promise.all(
+        opponents.map((id) => this.#states(context, id, undefined, false)),
+      )
+    )
+      .flat()
+      .flatMap(({ node, relation }) =>
+        node?.kind === "script" && !node.spawn && !node.type
+          ? [{ text: node.text, since: relation.period.from }]
+          : [],
+      )
+      .sort((a, b) => b.since - a.since)
+      .slice(0, 3)
+      .map(({ text }) => text);
+    return opposingStates.length ? { opposingStates } : {};
   }
   async #roll(
     id: string,

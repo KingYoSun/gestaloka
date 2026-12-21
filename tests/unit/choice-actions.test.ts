@@ -266,9 +266,17 @@ test("支払う品と個数、消える状態、対抗の対象と作用を選�
     action: { endStateIds: facts.states.map((s) => s.id) },
   });
   expect(
-    selected("oppose", { target: group.id, effect: "defeat" }),
+    selected("oppose", { target: group.id, effect: "damage" }),
   ).toMatchObject({
-    action: { effects: [{ targetId: group.id, reduction: 1 }] },
+    action: {
+      effects: [
+        {
+          targetId: group.id,
+          damage: true,
+          states: [{ text: "傷を負っている。", minutes: 10 }],
+        },
+      ],
+    },
   });
   // 足止めや体勢崩しで付く状態は、次の働きかけまで残る長さにする（ADR-224）。
   expect(

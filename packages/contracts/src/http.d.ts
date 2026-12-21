@@ -4587,8 +4587,8 @@ export interface paths {
                                     }[];
                                     /** @description その対象から消える状態の関係ID */
                                     endStateIds?: string[];
-                                    fatal?: boolean;
-                                    reduction?: number;
+                                    /** @description 相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる */
+                                    damage?: boolean;
                                     separate?: number;
                                     stays?: boolean;
                                     /** Format: uuid */
@@ -4680,8 +4680,8 @@ export interface paths {
                                     }[];
                                     /** @description その対象から消える状態の関係ID */
                                     endStateIds?: string[];
-                                    fatal?: boolean;
-                                    reduction?: number;
+                                    /** @description 相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる */
+                                    damage?: boolean;
                                     separate?: number;
                                     stays?: boolean;
                                     /** Format: uuid */
@@ -5228,8 +5228,8 @@ export interface paths {
                                     }[];
                                     /** @description その対象から消える状態の関係ID */
                                     endStateIds?: string[];
-                                    fatal?: boolean;
-                                    reduction?: number;
+                                    /** @description 相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる */
+                                    damage?: boolean;
                                     separate?: number;
                                     stays?: boolean;
                                     /** Format: uuid */
@@ -6355,8 +6355,8 @@ export interface paths {
                                 }[];
                                 /** @description その対象から消える状態の関係ID */
                                 endStateIds?: string[];
-                                fatal?: boolean;
-                                reduction?: number;
+                                /** @description 相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる */
+                                damage?: boolean;
                                 separate?: number;
                                 stays?: boolean;
                                 /** Format: uuid */
@@ -6448,8 +6448,8 @@ export interface paths {
                                 }[];
                                 /** @description その対象から消える状態の関係ID */
                                 endStateIds?: string[];
-                                fatal?: boolean;
-                                reduction?: number;
+                                /** @description 相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる */
+                                damage?: boolean;
                                 separate?: number;
                                 stays?: boolean;
                                 /** Format: uuid */
@@ -6996,8 +6996,8 @@ export interface paths {
                                 }[];
                                 /** @description その対象から消える状態の関係ID */
                                 endStateIds?: string[];
-                                fatal?: boolean;
-                                reduction?: number;
+                                /** @description 相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる */
+                                damage?: boolean;
                                 separate?: number;
                                 stays?: boolean;
                                 /** Format: uuid */
@@ -8835,8 +8835,8 @@ export interface paths {
                                     }[];
                                     /** @description その対象から消える状態の関係ID */
                                     endStateIds?: string[];
-                                    fatal?: boolean;
-                                    reduction?: number;
+                                    /** @description 相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる */
+                                    damage?: boolean;
                                     separate?: number;
                                     stays?: boolean;
                                     /** Format: uuid */
@@ -8928,8 +8928,8 @@ export interface paths {
                                     }[];
                                     /** @description その対象から消える状態の関係ID */
                                     endStateIds?: string[];
-                                    fatal?: boolean;
-                                    reduction?: number;
+                                    /** @description 相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる */
+                                    damage?: boolean;
                                     separate?: number;
                                     stays?: boolean;
                                     /** Format: uuid */
@@ -9476,8 +9476,8 @@ export interface paths {
                                     }[];
                                     /** @description その対象から消える状態の関係ID */
                                     endStateIds?: string[];
-                                    fatal?: boolean;
-                                    reduction?: number;
+                                    /** @description 相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる */
+                                    damage?: boolean;
                                     separate?: number;
                                     stays?: boolean;
                                     /** Format: uuid */
@@ -10827,8 +10827,8 @@ export interface paths {
                                 }[];
                                 /** @description その対象から消える状態の関係ID */
                                 endStateIds?: string[];
-                                fatal?: boolean;
-                                reduction?: number;
+                                /** @description 相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる */
+                                damage?: boolean;
                                 separate?: number;
                                 stays?: boolean;
                                 /** Format: uuid */
@@ -10920,8 +10920,8 @@ export interface paths {
                                 }[];
                                 /** @description その対象から消える状態の関係ID */
                                 endStateIds?: string[];
-                                fatal?: boolean;
-                                reduction?: number;
+                                /** @description 相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる */
+                                damage?: boolean;
                                 separate?: number;
                                 stays?: boolean;
                                 /** Format: uuid */
@@ -11468,8 +11468,8 @@ export interface paths {
                                 }[];
                                 /** @description その対象から消える状態の関係ID */
                                 endStateIds?: string[];
-                                fatal?: boolean;
-                                reduction?: number;
+                                /** @description 相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる */
+                                damage?: boolean;
                                 separate?: number;
                                 stays?: boolean;
                                 /** Format: uuid */
