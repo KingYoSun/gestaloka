@@ -197,8 +197,8 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
   for k in questions do
     if (conflicts.contains k || k == "risk" ||
         k.startsWith "pickup") && uncertain a k then
-      -- 数値のある曖昧な回答だけ、追加の効果・優遇を外して本体を判定する。他の人物への作用・禁止・材料・元技能の指定は、当たると分かるときだけ断る。
-      if (score a k).isSome && (["risk", "personEffect", "forbidden", "materialConflict", "skillConflict"].contains k || (k == "overclaim" && !c.increase) ||
+      -- 数値のある曖昧な回答だけ、追加の効果・優遇を外して本体を判定する。他の人物への作用・禁止・材料・元技能の指定・個数は、当たると分かるときだけ断る。
+      if (score a k).isSome && (["risk", "personEffect", "forbidden", "materialConflict", "skillConflict", "excess"].contains k || (k == "overclaim" && !c.increase) ||
           (k == "productConflict" && c.optionalProduct)) then continue
       let key := if k.startsWith "pickup" then "materialConflict" else k
       return { issue := some "unknown", review := (score a k).map fun _ => key }
@@ -217,7 +217,7 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
         used := used.push { candidate with count := g.count }
         r := { r with pickup := r.pickup.push i }
       else return { issue := some "ambiguous", ambiguous := some i }
-  -- 現在地からの取り分けは、代価・危険・制限に当たると分かるときだけ抽選に回す。
+  -- 現在地からの取り分けは、代価・危険・制限に当たると分かるときと、個数が多すぎるか決めきれないときだけ抽選に回す。
   let checkSupply := questions.contains "supplyLimit"
   if checkSupply && (score a "supplyLimit").isNone then return { issue := some "unknown" }
   let limit := setting p policy c.actor (c.skill && pos "skill") (c.practice && pos "practice") (
@@ -228,7 +228,7 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
   return { r with
     settings := [limit]
     apply := c.fromPlace && checkSupply && !pos "supplyLimit" && !pos "risk" &&
-      !["personEffect", "overclaim", "materialConflict", "forbidden", "feasible"].any (fun k => questions.contains k && uncertain a k) && !used.any (·.payment)
+      !["personEffect", "overclaim", "materialConflict", "forbidden", "feasible", "excess"].any (fun k => questions.contains k && uncertain a k) && !used.any (·.payment)
     omitProduct := c.optionalProduct && questions.contains "productConflict" && uncertain a "productConflict"
     verdicts := verdicts a questions
     fumbleMinutes := duration a

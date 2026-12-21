@@ -894,7 +894,7 @@ test("取り分けでも、場所の改訂が不一致か未照合なら成立�
   expect(await judge(0.5)).toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
 });
 
-test("現在地から2個以上得るときだけ、一人で持ち帰れる個数かを確かめる", async () => {
+test("現在地から2個以上得るときだけ、一人で持ち帰れる個数かを確かめ、決めきれなければ抽選に回す", async () => {
   const judge = async (count: number, excess = 0) => {
     const m = model({ supplyLimit: 0, excess });
     const result = await judgeCraft(m, "request", defaultDice, {
@@ -918,9 +918,11 @@ test("現在地から2個以上得るときだけ、一人で持ち帰れる個�
       message: expect.stringContaining("持ち帰れる数"),
     },
   });
-  expect((await judge(5000, 0.5)).result).toMatchObject({
-    reason: "JUDGMENT_UNAVAILABLE",
-  });
+  // 多すぎるか決めきれないときは、0 SPで渡さず抽選に回す。
+  const unclear = (await judge(5000, 0.5)).result;
+  expect(unclear).toMatchObject({ thresholdBasis: expect.any(String) });
+  expect(unclear).not.toHaveProperty("reason");
+  expect(unclear).not.toMatchObject({ apply: true });
 });
 
 test("取り分けの現物を重ねて消費せず、曖昧な候補と個数の不一致を区別する", async () => {
