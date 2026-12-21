@@ -522,6 +522,31 @@ test("名前の後ろ側だけで当たった手持ちの品は、持ち主ご�
   ).toEqual([[wanted]]);
 });
 
+test("名前が同じ品は5件まで必須にし、記録の本文は名前として必須にしない", async () => {
+  const items = Array.from({ length: 8 }, (_, i) => ({
+    id: "nut" + i,
+    label: "木の実",
+  }));
+  const actor = material("actor", [], { items });
+  const seen = Array.from({ length: 8 }, (_, i) => ({
+    node: {
+      id: "seen" + i,
+      kind: "event",
+      text: `林を観察した。「枯れ葉」×${i}、「実を採った後の籠」`,
+    },
+    experiencedBy: "actor",
+  }));
+  const kept = (n: number) => [
+    { ...actor, belongings: { ...actor.belongings, items: items.slice(0, n) } },
+  ];
+  const text = "「実を採った後の籠」を置いて木の実を採る";
+  const pick = (budget: number) => select([actor, ...seen], text, budget);
+  expect(await pick(bytes(kept(5)))).toEqual([kept(5)]);
+  expect(await pick(bytes(kept(5)) - 1)).toEqual([undefined]);
+  // 枠が空いていれば、6件目からの品と記録も候補に残る。
+  expect(await pick(24 * 1024)).toEqual([[actor, ...seen]]);
+});
+
 test("名指しした技能と結びつく本人の状態を優先し、保管先から取り出した物の元の説明と移動経緯を残す", async () => {
   const item = {
     id: "horn",

@@ -120,7 +120,12 @@ function materialRows(materials: unknown[]) {
         ),
         ids,
         name: normalize(
-          name || title || (kind === "root" ? string(node.text) : ""),
+          name ||
+            title ||
+            // 出来事や状態の記録の本文は名前として照合しない。
+            (kind === "root" && node.kind === "existence"
+              ? string(node.text)
+              : ""),
         ),
         ...(parent ? { parent } : {}),
         ...(basisField ? { basisField } : {}),
@@ -289,8 +294,8 @@ function requiredRows(
       /@[a-f0-9]{8}\b|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\b/gu,
     ),
   );
-  // 名前の後ろ側だけで当たった資料は、持ち主ごとに資料の並び順で上限まで必須にする（ADR-173）。
-  const tails = new Map<string, number>();
+  // 名前が同じ資料と、名前の後ろ側だけで当たった資料は、持ち主ごとに資料の並び順で上限まで必須にする（ADR-173）。
+  const counts = new Map<string, number>();
   const pinned = withParents(
     candidates.filter(({ ids, name, kind, owner }) => {
       if (
@@ -318,9 +323,10 @@ function requiredRows(
       )
         return true;
       const found = namedIn(name, input);
-      if (found !== "tail") return found;
-      tails.set(owner, (tails.get(owner) ?? 0) + 1);
-      return tails.get(owner)! <= judgmentTailNames;
+      if (!found) return false;
+      const key = `${kind === "root" ? "" : owner}\n${found === true ? name : ""}`;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      return counts.get(key)! <= judgmentTailNames;
     }),
   );
   for (const candidate of candidates) {

@@ -52647,30 +52647,39 @@ test("資料枠を超えても、取り分ける場所の説明を判定の資�
   const f = await fixture(1);
   const actor = f.actors[0]!;
   const fixtureText = "壁ぎわに簡単な炊事場が付いている。";
-  const description = randomUUID();
-  await f.store.commit(
-    await f.store.claim(f.graph, randomUUID()),
-    f.store.context(f.graph),
-    {
-      commitId: randomUUID(),
-      at: 0,
-      changes: {
-        nodes: [{ id: description, kind: "script", text: fixtureText }],
-        revisions: [],
-        endEdges: [],
-        edges: [
-          {
+  const describe = async (texts: string[], text?: "route") => {
+    const nodes = texts.map((text) => ({
+      id: randomUUID(),
+      kind: "script" as const,
+      text,
+    }));
+    await f.store.commit(
+      await f.store.claim(f.graph, randomUUID()),
+      f.store.context(f.graph),
+      {
+        commitId: randomUUID(),
+        at: 0,
+        changes: {
+          nodes,
+          revisions: [],
+          endEdges: [],
+          edges: nodes.map(({ id }) => ({
             id: randomUUID(),
-            kind: "status",
-            role: "content",
+            kind: "status" as const,
+            role: "content" as const,
             source: f.place,
-            target: description,
+            target: id,
+            ...(text && { text }),
             period: { from: 0 },
-          },
-        ],
+          })),
+        },
       },
-    },
-  );
+    );
+  };
+  const long = (text: string) =>
+    Array.from({ length: 12 }, (_, i) => `${i}：${text.repeat(60)}`);
+  await describe([fixtureText]);
+  await describe(long("石畳の道を下ると隣の広場へ出る。"), "route");
   // 選別が要る大きさにする。
   await f.apply(
     Array.from({ length: 20 }, (_, i) => ({
@@ -52727,6 +52736,24 @@ test("資料枠を超えても、取り分ける場所の説明を判定の資�
   expect(Buffer.byteLength(JSON.stringify(request))).toBeLessThanOrEqual(
     30 * 1024,
   );
+  // 代価を払う購入は取り分けではないので、場所の記録が枠を超えても判定に進む（#1672）。
+  await describe(long("昼の市には色とりどりの布が並ぶ。"));
+  const coins = await f.apply([
+    { type: "create", holder: actor, label: "銅貨", basis: "持参", count: 2 },
+  ]);
+  expect(
+    await f.send(0, {
+      command: "update",
+      text: "銅貨2個で鉢を買う",
+      operations: [
+        { type: "create", holder: actor, label: "鉢", basis: "買った" },
+      ],
+      materials: [
+        { id: coins.changes.nodes[0]!.id, count: 2, purpose: "payment" },
+      ],
+      dependencies: [],
+    }),
+  ).toMatchObject({ spentSp: 1, outcome: { success: true } });
 });
 
 test("新しく作る物品の効果は申請と同時に照合し、死亡は欲求の状態を終えてカウンタを戻す", async () => {
