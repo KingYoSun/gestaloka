@@ -19589,6 +19589,7 @@ export class BotPlay {
           actorId: actor,
           opponents: [targetId],
           ...(await this.#opposingStates(context, [targetId])),
+          opposingSkills: await context.heldSkills([targetId]),
         },
       ],
       {
@@ -23962,7 +23963,10 @@ export class BotPlay {
         "生きた個体か召喚石",
         "素材・死骸などその他の物",
       );
-    const opposing = await this.#opposingStates(context, opponents);
+    const opposing = {
+      ...(await this.#opposingStates(context, opponents)),
+      opposingSkills: await context.heldSkills(opponents),
+    };
     const decision = await judgeChecks(
       this.construction.agent.model,
       requestId,
@@ -24096,11 +24100,18 @@ export class BotPlay {
     const factors: LearningFactor[] = [];
     if (opponents.length === 1 && reasonRecipients.includes(opponents[0]!)) {
       const recipient = opponents[0]!;
-      if (yes("s0OpposingSkill"))
-        factors.push({ recipient, label: "技能や実演", impact: "hindered" });
+      // 照合した記録が本人のものなので、効いた技能と状態の名前を本人にだけ添える（ADR-230・ADR-235）。
+      // 以前の版が途中まで保存した判定には、技能の名前がない。
+      const { resisted }: { resisted?: Record<string, string[]> } = decision;
+      const skills = resisted?.opposition ?? [];
+      if (skills.length)
+        factors.push({
+          recipient,
+          label: `技能（${recordNames(skills)}）`,
+          impact: "hindered",
+        });
       if (yes("s0OpposingSupport"))
         factors.push({ recipient, label: "道具や状況", impact: "hindered" });
-      // 本人に付いている状態なので、効いたものの文を本人にだけ添える（ADR-230）。
       const states = (opposing.opposingStates ?? []).filter((_, n) =>
         yes("s0OpposingAdverse" + n),
       );

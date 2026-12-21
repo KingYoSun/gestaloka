@@ -78,7 +78,7 @@ flowchart LR
     run --> submit["担当NPCが選んだ操作を BotPlay.submit に渡す"]
     submit -->|改名・訂正・着工など| check["サーバーが申請内容を確かめ、Jevで記録と照合"]
     check -->|照合できない| retry["申請を差し戻し、次の判断に理由を渡す"]
-    player["プレイヤーからNPCへの対抗"] --> defend["相手自身の技能、道具や状況を必須資料で照合"]
+    player["プレイヤーからNPCへの対抗"] --> defend["相手自身の技能は1件ずつ、道具や状況は必須資料で照合"]
     defend --> choiceBonus["申請者の任意の根拠は1件ずつ加点だけを照合"]
     choiceBonus --> judgment
     submit --> selectNpc["NPCの行動では現行状態・過去の経験などを自動選別し、Jevで照合"]
