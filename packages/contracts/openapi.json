@@ -12104,6 +12104,13 @@
                                           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                         },
                                         "description": "法則の枠の名前と、選んだID"
+                                      },
+                                      "free": {
+                                        "description": "法則がfreeのときに付ける。SPを使わず抽選もしない",
+                                        "type": "boolean",
+                                        "enum": [
+                                          true
+                                        ]
                                       }
                                     },
                                     "required": [
@@ -18465,6 +18472,13 @@
                                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                     },
                                     "description": "法則の枠の名前と、選んだID"
+                                  },
+                                  "free": {
+                                    "description": "法則がfreeのときに付ける。SPを使わず抽選もしない",
+                                    "type": "boolean",
+                                    "enum": [
+                                      true
+                                    ]
                                   }
                                 },
                                 "required": [
@@ -26554,6 +26568,13 @@
                                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                     },
                                     "description": "法則の枠の名前と、選んだID"
+                                  },
+                                  "free": {
+                                    "description": "法則がfreeのときに付ける。SPを使わず抽選もしない",
+                                    "type": "boolean",
+                                    "enum": [
+                                      true
+                                    ]
                                   }
                                 },
                                 "required": [
@@ -33508,6 +33529,13 @@
                                   "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                 },
                                 "description": "法則の枠の名前と、選んだID"
+                              },
+                              "free": {
+                                "description": "法則がfreeのときに付ける。SPを使わず抽選もしない",
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
                               }
                             },
                             "required": [
@@ -41591,6 +41619,10 @@
                                     "exclusiveMinimum": true,
                                     "maximum": 9007199254740991
                                   },
+                                  "free": {
+                                    "description": "changeの法則を、SPを使わず抽選もせずに使えるようにする。条件の照合もしない。運営者が定義全体を渡すときだけ指定でき、requireSkill・requireMaterialとは併用できない（ADR-227）",
+                                    "type": "boolean"
+                                  },
                                   "places": {
                                     "description": "changeの法則を使える場所のID。省くとどこでも使える",
                                     "minItems": 1,
@@ -41999,6 +42031,10 @@
                         "exclusiveMinimum": true,
                         "maximum": 9007199254740991
                       },
+                      "free": {
+                        "description": "changeの法則を、SPを使わず抽選もせずに使えるようにする。条件の照合もしない。運営者が定義全体を渡すときだけ指定でき、requireSkill・requireMaterialとは併用できない（ADR-227）",
+                        "type": "boolean"
+                      },
                       "places": {
                         "description": "changeの法則を使える場所のID。省くとどこでも使える",
                         "minItems": 1,
@@ -42245,6 +42281,10 @@
                                     "minimum": 0,
                                     "exclusiveMinimum": true,
                                     "maximum": 9007199254740991
+                                  },
+                                  "free": {
+                                    "description": "changeの法則を、SPを使わず抽選もせずに使えるようにする。条件の照合もしない。運営者が定義全体を渡すときだけ指定でき、requireSkill・requireMaterialとは併用できない（ADR-227）",
+                                    "type": "boolean"
                                   },
                                   "places": {
                                     "description": "changeの法則を使える場所のID。省くとどこでも使える",
@@ -56981,6 +57021,10 @@
                                         "minimum": 0,
                                         "exclusiveMinimum": true,
                                         "maximum": 9007199254740991
+                                      },
+                                      "free": {
+                                        "description": "changeの法則を、SPを使わず抽選もせずに使えるようにする。条件の照合もしない。運営者が定義全体を渡すときだけ指定でき、requireSkill・requireMaterialとは併用できない（ADR-227）",
+                                        "type": "boolean"
                                       },
                                       "places": {
                                         "description": "changeの法則を使える場所のID。省くとどこでも使える",

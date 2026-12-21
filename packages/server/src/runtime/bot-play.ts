@@ -553,6 +553,8 @@ type Input = (
     ReturnType<typeof lawEffects>[number],
     { type: "state" | "end" }
   >[];
+  // 法則の変化を、抽選なしでそのまま確定する（ADR-227）。
+  lawFree?: true;
   // 成立した状態を、プロフィールの項目として記録する。
   profileState?: true;
   // この申請が進める予約の候補と、行動の回数で数える要件（ADR-144、ADR-190）。
@@ -21217,7 +21219,8 @@ export class BotPlay {
           await affect(edge.source);
           changes.endEdges.push(edge.id);
         }
-        if (input.lawStates) needsCreation = true;
+        // 変化は公開した運営者が決めている。使うたびに抽選するかは法則で決まる。
+        if (input.lawStates) needsCreation = !input.lawFree;
         for (const [i, op] of plannedOps.entries()) {
           const use = uses.get(op);
           if (!use) continue;
@@ -21604,7 +21607,12 @@ export class BotPlay {
       const unowned = [...parties].filter(
         (id) => id !== actor && !controlled.has(id),
       );
-      if (!needsCreation && !configuringDraw && unowned.length)
+      if (
+        !needsCreation &&
+        !configuringDraw &&
+        !input.lawFree &&
+        unowned.length
+      )
         reject(
           "AUTHORITY_REQUIRED",
           `${(await Promise.all(unowned.map(named))).join("・")}は本人の操作範囲になく、判断できる人物の記録もありません。本人の居場所は条件ではありません`,
@@ -24933,6 +24941,11 @@ export class BotPlay {
           "LAW_NOT_APPLICABLE",
           "この法則は、今いる場所では使えないか、公開が終わっています",
         );
+      if (!law.free !== !action.free)
+        reject(
+          "SP_QUOTE_CHANGED",
+          `この申請で必要なSPは${law.free ? 0 : 1}です。report --laws で法則を読み、play --template law で選び直してください`,
+        );
       const places: Record<string, string> = {};
       for (const slot of law.slots ?? []) {
         const id = action.picks[slot.name];
@@ -24972,6 +24985,7 @@ export class BotPlay {
         text: action.text,
         operations: effects.filter((e) => !stateful(e)),
         lawStates: effects.filter(stateful),
+        ...(law.free && { lawFree: true as const }),
       };
     }
     if (action.type === "summon")

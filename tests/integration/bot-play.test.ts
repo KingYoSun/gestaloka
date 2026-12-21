@@ -14059,6 +14059,177 @@ test("変化を持つ法則は、道のない場所への移動や相手に残�
   });
 });
 
+test("SPと抽選なしの法則は、照合も抽選もせずに書かれた変化を確定し、枠と受領の検査は残る", async () => {
+  const f = await fixture(2);
+  const [actor, other] = f.actors as [string, string];
+  const gates = [f.place, f.far];
+  const publish = async (
+    law: Pick<ExtensionLaw, "name" | "outcome"> & Partial<ExtensionLaw>,
+  ) => {
+    const id = randomUUID();
+    await auth.operations.execute(
+      f.admin.id,
+      id,
+      {
+        operation: "creationPolicy.put",
+        worldId: f.world,
+        laws: {
+          scopes: ["change"],
+          maxAdjustment: 0,
+          maxOutput: 2,
+          baseAdjustment: 0,
+        },
+        extension: {
+          law: {
+            scope: "change",
+            condition: "門の前に立つ",
+            adjustment: 0,
+            maxOutput: 1,
+            free: true,
+            ...law,
+          },
+        },
+        reason: "SPと抽選なしの法則を公開する",
+      },
+      { players: access.players },
+    );
+    return id;
+  };
+  const to = { name: "to", label: "行き先の門", from: gates };
+  const gate = await publish({
+    name: "対の門",
+    outcome: "本人が、選んだ門のある場所へ移る",
+    places: gates,
+    slots: [to],
+    effects: [
+      {
+        type: "locate",
+        subjectId: "$actor",
+        text: "門を抜けて移る",
+        aboutIds: ["$to"],
+      },
+    ],
+  });
+  const parcel = await publish({
+    name: "対の門で送る",
+    outcome: "選んだ品が、選んだ門のある場所に置かれる",
+    slots: [to, { name: "item", label: "送る品", from: ["items"] }],
+    effects: [
+      {
+        type: "move",
+        item: "$item",
+        from: "$actor",
+        to: "$to",
+        count: 1,
+        basis: "門で送る",
+      },
+    ],
+  });
+  const mark = await publish({
+    name: "門の印",
+    outcome: "相手の手に門の印が残る",
+    slots: [{ name: "who", label: "印を付ける相手", from: ["people"] }],
+    effects: [{ type: "state", targetId: "$who", text: "手に門の印がある。" }],
+  });
+  const judge = mockCraft({ lawCondition: 0, lawOutcome: 0 });
+  const dice = vi.mocked(diceRuntime.rollDice).mockClear();
+  const use = async (law: string, picks: Record<string, string>) => {
+    const input = {
+      template: "law",
+      requestId: randomUUID(),
+      picks: { law, ...picks },
+      evidence: [],
+    };
+    const panel = await access.botChoices(
+      f.people[0]!.id,
+      f.world,
+      input,
+      actor,
+    );
+    expect(panel).toMatchObject({
+      ready: true,
+      expectedSp: 0,
+      chargeWhen: "never",
+    });
+    return {
+      requestId: input.requestId,
+      result: await access.botCommand(
+        f.people[0]!.id,
+        f.world,
+        { ...input, command: "choose", revision: panel.revision! },
+        actor,
+      ),
+    };
+  };
+  const context = () => f.store.context(f.graph);
+  const item = (
+    await f.apply([
+      { type: "create", holder: actor, label: "布袋", basis: "手持ち" },
+    ])
+  ).changes.nodes[0]!.id;
+  expect((await use(parcel, { to: f.far, item })).result).toMatchObject({
+    spentSp: 0,
+  });
+  expect((await context().holding(item))?.source).toBe(f.far);
+  expect((await use(gate, { to: f.far })).result).toMatchObject({ spentSp: 0 });
+  expect(await directPlaces(context(), actor)).toEqual([f.far]);
+  // 品を作る変化と技能を得る変化も、抽選なしで確定する。
+  const token = await publish({
+    name: "門の通行証",
+    outcome: "本人が通行証を得て、門の通り方を覚える",
+    maxOutput: 2,
+    effects: [
+      { type: "create", holder: "$actor", label: "通行証", basis: "門で得る" },
+      {
+        type: "learn",
+        person: "$actor",
+        text: "門の通り方",
+        basis: "門で覚える",
+      },
+    ],
+  });
+  expect((await use(token, {})).result).toMatchObject({ spentSp: 0 });
+  const held = await context().relations(actor, "has", "out", 0);
+  expect(
+    await Promise.all(
+      held.map(async (e) => (await context().node(e.target))?.text),
+    ),
+  ).toEqual(expect.arrayContaining(["通行証", "門の通り方"]));
+  // 一覧にない相手と、見積もりの食い違いは、選択を通さない申請でも止める。
+  const direct = (picks: Record<string, string>, free?: true) =>
+    f.send(0, {
+      command: "apply",
+      lawId: gate,
+      expectedSp: free ? 0 : 1,
+      dependencies: [],
+      action: { type: "law", text: "門を使う", picks, ...(free && { free }) },
+    });
+  await expect(direct({ to: other }, true)).rejects.toMatchObject({
+    code: "LAW_NOT_APPLICABLE",
+  });
+  await expect(direct({ to: f.place })).rejects.toMatchObject({
+    code: "SP_QUOTE_CHANGED",
+  });
+  // 他の人に残る変化は、その人が受領するまで確定しない。
+  await use(gate, { to: f.place });
+  await f.send(1, { command: "contact", targetId: actor });
+  const marked = await use(mark, { who: other });
+  expect(marked.result).toMatchObject({ state: "receiving" });
+  await f.send(1, {
+    command: "receive",
+    applicationId: marked.requestId,
+    accept: true,
+  });
+  const states = await context().relations(other, "status", "out", 0);
+  expect(
+    await Promise.all(
+      states.map(async (e) => (await context().node(e.target))?.text),
+    ),
+  ).toContain("手に門の印がある。");
+  expect(judge).not.toHaveBeenCalled();
+  expect(dice).not.toHaveBeenCalled();
+});
+
 test("対で作って2か所に置いた物は、場所を登録しなくても、法則でその間を行き来できる", async () => {
   const f = await fixture(3);
   const [maker, visitor] = f.actors as [string, string];

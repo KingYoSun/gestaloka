@@ -5,8 +5,89 @@ import {
   prepareNpcTurn,
 } from "../../packages/server/src/runtime/npc-input.js";
 import { stablePrefix } from "../../packages/server/src/llm/prompt.js";
+import { recipientDecisions } from "../../packages/server/src/runtime/npc-recipient.js";
 
 describe("担当NPCの判断入力の短縮", () => {
+  test("移動や注文の交代で過去の約束・持ち物・操作定義まで変わらず、候補は今回の値に戻る", () => {
+    const pack = (place: string, refs: string[], to: string) => {
+      const turn = {
+        actorId: "本人",
+        self: {
+          material: {
+            locations: [place],
+            states: [place],
+            belongings: ["匙"],
+            interpretations: ["預かり物"],
+          },
+        },
+        availableOperations: [
+          ...(refs.length
+            ? [
+                {
+                  name: "accept_order",
+                  description: "受注",
+                  parameters: {
+                    properties: {
+                      orders: {
+                        items: { properties: { requestRef: { enum: refs } } },
+                      },
+                    },
+                  },
+                },
+              ]
+            : []),
+          {
+            name: "tell",
+            description: "伝言",
+            parameters: {
+              properties: {
+                to: { enum: [to] },
+                text: { type: "string" as const },
+              },
+              required: ["to", "text"],
+            },
+          },
+        ],
+        history: [place],
+        origin: ["匙を返す約束"],
+        guidelines: ["貸主を確かめる"],
+        profile: ["職人"],
+      };
+      const expected = recipientDecisions(turn)!;
+      const { message, resolve, recipientSchema } = prepareNpcTurn(
+        { role: "user", content: JSON.stringify(turn), [stablePrefix]: 0 },
+        true,
+      );
+      expect(recipientSchema).toEqual(expected.schema);
+      const input = JSON.parse(message.content);
+      const ops = JSON.parse(
+        JSON.stringify(input.availableOperations),
+        (_, v) =>
+          v?.$options === undefined ? v : input.operationOptions[v.$options],
+      );
+      expect(ops).toEqual(expected.input.availableOperations);
+      const reply = JSON.stringify({
+        decision: { choice: "tell", args: { text: "確認します" } },
+        workJson: null,
+      });
+      expect(JSON.parse(resolve(reply)).args.to).toBe(to);
+      return message.content;
+    };
+    const a = pack("工房", ["1.1"], "甲");
+    const b = pack("広場", ["2.1", "3.1"], "乙");
+    expect(a.split('"locations":')[0]).toBe(b.split('"locations":')[0]);
+    for (const key of [
+      "origin",
+      "profile",
+      "guidelines",
+      "belongings",
+      "interpretations",
+      "availableOperations",
+    ])
+      expect(a.split('"locations":')[0]).toContain('"' + key + '"');
+    expect(b).not.toContain("1.1");
+    expect(pack("広場", [], "乙")).not.toContain("accept_order");
+  });
   test("本人のプロフィールだけを状態から分け、検索結果と参照を保つ", () => {
     const profile = { relation: {}, node: { text: "物静か" } };
     const place = { relation: { text: "location" } };
