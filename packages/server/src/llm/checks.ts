@@ -747,7 +747,7 @@ async function runSelected(
   if (!answers || !plan) return answers;
   const decision = extra.length ? await run(extra) : {};
   if (!decision) return;
-  return plan.resolve(answers, decision, async (citation) => {
+  return plan.resolve({ ...answers }, decision, async (citation) => {
     const batch = review(citation);
     const packets = batch.map((p) =>
       decisionRequest(name, p.state, p.questions),

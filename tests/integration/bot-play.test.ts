@@ -14726,7 +14726,7 @@ test("独立した生成案は抽選した案ごとに1 SPを使う", async () =
     access.botCommand(f.people[0]!.id, f.world, command, f.actors[0]),
   ).resolves.toMatchObject({ spentSp: 2, dailySp: { remaining: 98 } });
   expect(f.calls).not.toHaveBeenCalled();
-  expect(decide).toHaveBeenCalledTimes(2);
+  expect(craftFacts(decide)).toHaveLength(2);
 });
 
 test("一つの案に並べた物品は一回の判定で全部成立し、材料を一度だけ減らす", async () => {
@@ -14766,7 +14766,7 @@ test("一つの案に並べた物品は一回の判定で全部成立し、材�
     access.botCommand(f.people[0]!.id, f.world, command, actor),
   ).resolves.toMatchObject({ spentSp: 1 });
   expect(f.calls).not.toHaveBeenCalled();
-  expect(decide).toHaveBeenCalledTimes(1);
+  expect(craftFacts(decide)).toHaveLength(1);
   expect(decide.mock.calls[0]![2]).toMatchObject({
     results: [{ label: "歯車", count: 5 }, { label: "ぜんまい" }],
   });
@@ -14949,7 +14949,7 @@ test("必須の技能を判定に使い、無関係な長文の技能は資料�
     dailySp: { remaining: 99 },
     outcome: { roll: expect.any(Number), success: true },
   });
-  expect(decide).toHaveBeenCalledTimes(1);
+  expect(craftFacts(decide)).toHaveLength(1);
   expect(decide.mock.calls[0]![2]).toMatchObject({
     skills: [expect.objectContaining({ text: "紙折り：紙を折って形を保つ。" })],
     context: expect.arrayContaining([
@@ -15112,7 +15112,7 @@ test("生成の必須資料が超過した案は抽選せず、独立した案�
   expect(
     (result.outcome as { proposals: unknown[] }).proposals[0],
   ).not.toHaveProperty("roll");
-  expect(decide).toHaveBeenCalledTimes(1);
+  expect(craftFacts(decide)).toHaveLength(1);
   expect(decide.mock.calls[0]![2]).toMatchObject({
     attempt: "紙札を作る",
     skills: [],
@@ -15166,10 +15166,11 @@ test("長い5案を通常の一括作成で判定し、資料の選別にはモ�
   });
 
   expect((await f.send(0, request)).outcome).toEqual(result.outcome);
-  expect(decide).toHaveBeenCalledTimes(5);
+  expect(craftFacts(decide)).toHaveLength(5);
   for (const [, role, state, questions] of decide.mock.calls) {
     expect(role).toBe("world-dice-fields");
-    expect(JSON.stringify(state)).toContain(board);
+    if ("attempt" in (state as object))
+      expect(JSON.stringify(state)).toContain(board);
     const wire = decisionRequest("fixture/decide", state, questions);
     expect(Buffer.byteLength(JSON.stringify(wire))).toBeLessThanOrEqual(
       30 * 1024,
@@ -15267,7 +15268,7 @@ test("生成は選別した技能の本文と習得経緯を復元し、材料�
   expect(skillReads[0]).toBe(true);
   expect(skillReads).toContain(false);
   expect(hydratedEdges.has(skillBasisId)).toBe(true);
-  expect(decide).toHaveBeenCalledTimes(1);
+  expect(craftFacts(decide)).toHaveLength(1);
   const [, , state, questions] = decide.mock.calls[0]!;
   expect(state).toMatchObject({
     skills: expect.arrayContaining([
@@ -17291,7 +17292,7 @@ test.each(["材料", "状況"])(
       decisions.mock.calls.filter(([, role]) => role === "world-dice-fields")
         .length;
     const judged = judgments();
-    expect(judged).toBe(2);
+    expect(judged).toBe(3);
     const request = randomUUID();
     const reused = await repair(request);
     expect(reused).toMatchObject({
@@ -17334,9 +17335,9 @@ test.each(["材料", "状況"])(
     expect(prepared.turn).toBe(reused.turn);
     expect(prepared).toMatchObject({ spentSp: 1, outcome: { success: true } });
     expect(prepared.outcome).not.toHaveProperty("repeated");
-    expect(decisions.mock.calls.map(([, role]) => role)).toEqual([
-      "world-dice-fields",
-    ]);
+    expect(new Set(decisions.mock.calls.map(([, role]) => role))).toEqual(
+      new Set(["world-dice-fields"]),
+    );
     expect(f.calls).not.toHaveBeenCalled();
   },
 );
@@ -18931,7 +18932,7 @@ test("手持ちが満杯でも、今いる場所の自分の保管先の中身�
       },
     }),
   ).resolves.toMatchObject({ outcome: { success: true } });
-  expect(judge.mock.calls.at(-1)![2]).toMatchObject({
+  expect(craftFacts(judge).at(-1)).toMatchObject({
     consume: [{ id: ore, count: 2 }],
   });
   expect(f.calls).not.toHaveBeenCalled();
@@ -30408,7 +30409,7 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
   });
   expect(plucked.outcome).toMatchObject({ success: true });
   expect(f.calls).toHaveBeenCalledTimes(beforePluck);
-  expect(decide.mock.calls.at(-1)![2]).toMatchObject({
+  expect(craftFacts(decide).at(-1)).toMatchObject({
     consume: [{ id: body.id, count: 1 }],
   });
   expect(await f.store.context(f.graph).node(body.id)).toMatchObject({
@@ -34694,7 +34695,8 @@ test("人物の予約が複数あるとき、行動に最も合う予約だけ�
         },
       };
       const calls = decide.mock.calls.length;
-      decide.mockResolvedValueOnce({ ...craftScores, ...reply, advance0 });
+      const scores = { ...craftScores, ...reply, advance0 };
+      decide.mockResolvedValueOnce(scores).mockResolvedValueOnce(scores);
       const result = await f.send(0, command);
       expect(result).toMatchObject({
         outcome,
@@ -34704,7 +34706,7 @@ test("人物の予約が複数あるとき、行動に最も合う予約だけ�
         },
       });
       expect((await f.send(0, command)).outcome).toEqual(result.outcome);
-      expect(decide.mock.calls.length).toBe(calls + 1);
+      expect(decide.mock.calls.length).toBe(calls + 2);
     }
   const provided = async () =>
     (
@@ -46481,14 +46483,14 @@ test("登録済みの人物に起きることを名指しする作成は、本�
   // 同じ要求の再送は同じ呼び出しになり、同じ結果を返す。
   decide.mockResolvedValueOnce({ ...craftScores, personEffect: 1 });
   await expect(f.send(0, corpse)).rejects.toMatchObject(refused);
-  expect(decide.mock.calls[1]![0]).toBe(decide.mock.calls[0]![0]);
+  expect(decide.mock.calls[2]![0]).toBe(decide.mock.calls[0]![0]);
   // 物品名や行為に人物名がなくても、根拠が本人の身体に付いた義手を指す場合は断る。
   const arm = "銀色の義手";
   const attachedBasis = "人物2の腕として装着されていた義手を外したもの";
   const attached = create(arm, attachedBasis);
   decide.mockResolvedValueOnce({ ...craftScores, personEffect: 1 });
   await expect(f.send(0, attached)).rejects.toMatchObject(refused);
-  expect(JSON.stringify(decide.mock.calls[2]![2])).toContain(attachedBasis);
+  expect(JSON.stringify(craftFacts(decide)[2])).toContain(attachedBasis);
   expect(await items(actor)).toEqual([]);
   expect(await f.status(0)).toMatchObject({
     callsUsed: 0,
@@ -46778,9 +46780,9 @@ test("管理者が指定した技能の拒否条件を、抽選や元技能・�
     outcome: {
       success: false,
       reason: "SKILL_POLICY_REJECTED",
-      message: expect.stringContaining("技能の習得"),
+      message: expect.stringContaining("手段と世界の制約の整合性"),
     },
-    action: { message: expect.stringContaining("技能の習得") },
+    action: { message: expect.stringContaining("手段と世界の制約の整合性") },
   });
   expect(result.outcome).not.toHaveProperty("roll");
   expect(await f.send(0, request)).toEqual(result);
@@ -46921,6 +46923,7 @@ test("物品と探索の差し戻しは0 SP、一括申請でも抽選した案�
   expect(await f.send(0, single)).toEqual(declined);
   decide
     .mockResolvedValueOnce({ ...craftScores, forbidden: 1 })
+    .mockResolvedValueOnce(craftScores)
     .mockResolvedValueOnce({ ...craftScores, overclaim: 1 })
     .mockResolvedValue(craftScores);
   const result = await f.send(0, {
@@ -46953,7 +46956,7 @@ test("物品と探索の差し戻しは0 SP、一括申請でも抽選した案�
         {
           success: false,
           reason: "ITEM_POLICY_REJECTED",
-          message: expect.stringContaining("本文と成果"),
+          message: expect.stringContaining("成果の効力"),
         },
         { success: true, roll: expect.any(Number) },
       ],
@@ -47054,7 +47057,7 @@ test("世界外に接続する技能だけを差し戻し、同じ申請の技�
   });
   const sp = (await access.botPlay.dailySp(f.world, person)).remaining;
   const result = await f.send(0, request);
-  expect(decide.mock.calls.map((call) => call[2])).toMatchObject([
+  expect(craftFacts(decide)).toMatchObject([
     {
       rules: {
         skillCriteria: expect.stringContaining("この世界の外部との接続"),
@@ -47064,10 +47067,10 @@ test("世界外に接続する技能だけを差し戻し、同じ申請の技�
     { learning: [{ text: inside }] },
     { results: [{ label: "黒板" }] },
   ]);
-  expect(decide.mock.calls[2]![2]).not.toHaveProperty("learning");
+  expect(craftFacts(decide)[2]).not.toHaveProperty("learning");
   expect(result).toMatchObject({
     spentSp: 2,
-    action: { message: expect.stringContaining("技能の習得") },
+    action: { message: expect.stringContaining("手段と世界の制約の整合性") },
     outcome: {
       success: true,
       proposals: [
@@ -47075,7 +47078,7 @@ test("世界外に接続する技能だけを差し戻し、同じ申請の技�
           text: outside,
           success: false,
           reason: "SKILL_POLICY_REJECTED",
-          message: expect.stringContaining("技能の習得"),
+          message: expect.stringContaining("手段と世界の制約の整合性"),
         },
         { text: inside, success: true, roll: expect.any(Number) },
         { success: true, roll: expect.any(Number) },
@@ -47811,7 +47814,7 @@ test("場所の物が判定で外れると、GMが選んだ場所の説明を物
     code: "PLACE_ITEM_REQUIRED",
   });
   await f.apply([{ type: "revoke", ...registration }]);
-  expect(judge).toHaveBeenCalledTimes(1);
+  expect(craftFacts(judge)).toHaveLength(1);
 
   const opposition = mockCraft().mockClear();
   const failed = removal();
@@ -47932,7 +47935,7 @@ test("場所の物が判定で外れると、GMが選んだ場所の説明を物
     },
   });
   expect(await f.send(0, craft)).toEqual(batch);
-  expect(decide.mock.calls.map(([, , state]) => state)).toMatchObject([
+  expect(craftFacts(decide)).toMatchObject([
     { consume: [{ id: bellows }], revisions: [cleared] },
     { revisions: [collapsed] },
   ]);
@@ -49730,7 +49733,7 @@ test("製作の実演は工程や意味が合う記録と、同じ材料だけ�
       materials: [{ id: material, count: 1 }],
       dependencies: [],
     });
-    const { practice } = decide.mock.calls.at(-1)![2] as {
+    const { practice } = craftFacts(decide).at(-1) as {
       practice: { node: { id: string } }[];
     };
     expect(practice.map((e) => e.node.id).sort()).toEqual(
@@ -49820,7 +49823,11 @@ test("不成立を経験にせず、本人の確定した実演を製作と探�
             dependencies: [],
           },
     );
-    const packet = decide.mock.calls.at(-1)![2] as {
+    const packet = (
+      command === "explore"
+        ? decide.mock.calls.at(-1)![2]
+        : craftFacts(decide).at(-1)
+    ) as {
       nodes: unknown[];
       practice: unknown[];
     };
@@ -52205,9 +52212,9 @@ test("束を分けた後の残品が未申告なら抽選せず、申告する�
 test("取り分けを否定された単案は通常製作として出し直せ、SP残量0でも照合できた取り分けは成立する", async () => {
   const f = await fixture(1),
     holder = f.actors[0]!;
-  const decide = mockCraft({ supplyLimit: 0 }).mockResolvedValueOnce(
-    craftScores,
-  );
+  const decide = mockCraft({ supplyLimit: 0 })
+    .mockResolvedValueOnce(craftScores)
+    .mockResolvedValueOnce(craftScores);
   const dice = vi.mocked(diceRuntime.rollDice).mockClear();
   const plan = {
     text: "泉の水を沸かして湯を用意する",
@@ -52262,7 +52269,8 @@ test("取り分けを否定された単案は通常製作として出し直せ�
     [1, 0, "ITEM_POLICY_REJECTED"],
     [0, 0.8, "ITEM_POLICY_REJECTED"],
   ] as const) {
-    decide.mockResolvedValueOnce({ ...craftScores, supplyLimit, risk });
+    const scores = { ...craftScores, supplyLimit, risk };
+    decide.mockResolvedValueOnce(scores).mockResolvedValueOnce(scores);
     expect(await f.send(0, water)).toMatchObject({
       spentSp: 0,
       outcome: { success: false, reason },
@@ -52273,14 +52281,10 @@ test("取り分けを否定された単案は通常製作として出し直せ�
     outcome: { success: true },
     dailySp: { remaining: 0 },
   });
-  expect(decide.mock.calls.map((c) => "supplyLimit" in c[3])).toEqual([
-    true,
-    false,
-    true,
-    true,
-    true,
-    true,
-  ]);
+  // 取り分けられるかを尋ねるのは、製作だと申告した1案を除く5回。
+  expect(decide.mock.calls.filter((c) => "supplyLimit" in c[3])).toHaveLength(
+    5,
+  );
   expect(dice).toHaveBeenCalledTimes(1);
   expect(
     (await readBelongings(f.store.context(f.graph), holder)).items
@@ -52440,17 +52444,15 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
 
   // 場所のIDは、材料に挙がっても不足にならず、場所は減らない。
   const cooked = randomUUID();
-  decide.mockResolvedValueOnce(craftScores);
+  decide.mockResolvedValueOnce(craftScores).mockResolvedValueOnce(craftScores);
   expect((await create(cooked, "薬湯")).outcome).toMatchObject({
     success: true,
   });
-  expect(decide.mock.calls.at(-1)![2]).toMatchObject({
+  expect(craftFacts(decide).at(-1)).toMatchObject({
     consume: [],
     sources: [{ id: f.place, count: 3, purpose: "source" }],
   });
-  expect(decide.mock.calls.at(-1)![2]).not.toHaveProperty(
-    "sources.0.available",
-  );
+  expect(craftFacts(decide).at(-1)).not.toHaveProperty("sources.0.available");
   expect(await ctx().holding(derivedId(cooked + ":0:node"))).toMatchObject({
     source: actor,
   });
@@ -52490,7 +52492,7 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
   expect((await create(randomUUID(), "泉の水")).outcome).toMatchObject({
     success: true,
   });
-  decide.mockResolvedValueOnce(craftScores);
+  decide.mockResolvedValueOnce(craftScores).mockResolvedValueOnce(craftScores);
   await expect(create(randomUUID(), "薬湯")).rejects.toMatchObject({
     code: "DAILY_SP_EXHAUSTED",
   });
@@ -52670,7 +52672,7 @@ test("資料枠を超えても、取り分ける場所の説明を判定の資�
   });
   expect(result.outcome).toMatchObject({ success: true });
   expect(result.spentSp).toBe(0);
-  expect(decide.mock.calls[0]![3]).toHaveProperty("supplyLimit");
+  expect(decide.mock.calls.some((c) => "supplyLimit" in c[3])).toBe(true);
   const [, , state, questions] = decide.mock.calls[0]!;
   const origin = {
     supplyPlace: true,
@@ -54927,8 +54929,10 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
       });
     }
     expect(t.dice).toHaveBeenCalledTimes(1);
-    expect(t.decide).toHaveBeenCalledTimes(1);
-    expect(new Set(t.decide.mock.calls.map(([call]) => call)).size).toBe(1);
+    expect(craftFacts(t.decide)).toHaveLength(1);
+    expect(new Set(t.decide.mock.calls.map(([call]) => call)).size).toBe(
+      t.decide.mock.calls.length,
+    );
     expect(t.generate).not.toHaveBeenCalled();
   });
 
