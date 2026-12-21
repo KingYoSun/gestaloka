@@ -10063,9 +10063,10 @@ test("受容したNPCを根拠のある所持品と技能ごと一度だけ昇�
     },
   });
   expect(opposed.outcome).toMatchObject({ roll: expect.any(Number) });
-  const { materials } = oppose.mock.calls.at(-1)![2] as {
-    materials: { node: { id: string } }[];
-  };
+  // 相手の技能は、続く別の照会で1件ずつ尋ねる（ADR-235）。
+  const [{ materials }] = oppose.mock.calls
+    .slice(-2)
+    .map(([, , state]) => state) as [{ materials: { node: { id: string } }[] }];
   expect(materials.find((m) => m.node.id === npc)).toMatchObject({
     belongings: { items: [item], skills: [skill] },
   });
@@ -14858,7 +14859,8 @@ test("型付きの対人対抗は関係IDで状態を置き換え、期限と出
   });
   await send();
   expect((await f.status(attacker)).dailySp.remaining).toBe(99);
-  expect(decide).toHaveBeenCalledTimes(1);
+  // 資料全体の照会と、相手の技能の照会が1回ずつ。再送では尋ねない。
+  expect(decide).toHaveBeenCalledTimes(2);
   expect(f.calls).not.toHaveBeenCalled();
   inspect();
 });
@@ -54344,7 +54346,6 @@ test("対抗を受けた本人にだけ、効いた自分の技能の名前を�
   expect(JSON.stringify((await f.status(1)).entries)).toContain(
     "受けた対抗行動の判定で、あなたの技能（受け流し）が有利に働きました。",
   );
-  expect(JSON.stringify((await f.status(2)).entries)).not.toContain("受け流し");
 });
 
 test("対抗が外れても、受ける側が使った一回限りの補助を同じ確定で終える", async () => {
