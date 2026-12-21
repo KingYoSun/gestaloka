@@ -728,8 +728,12 @@ const oppositionProposal = {
   effects: z
     .array(
       changeForTarget.extend({
-        fatal: z.boolean().optional(),
-        reduction: count.optional(),
+        damage: z
+          .boolean()
+          .optional()
+          .describe(
+            "相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる",
+          ),
         separate: count.optional(),
         stays: z.boolean().optional(),
         placeId: id.optional(),

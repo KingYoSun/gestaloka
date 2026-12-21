@@ -11943,14 +11943,9 @@
                                                 "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                               }
                                             },
-                                            "fatal": {
+                                            "damage": {
+                                              "description": "相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる",
                                               "type": "boolean"
-                                            },
-                                            "reduction": {
-                                              "type": "integer",
-                                              "minimum": 0,
-                                              "exclusiveMinimum": true,
-                                              "maximum": 9007199254740991
                                             },
                                             "separate": {
                                               "type": "integer",
@@ -12297,14 +12292,9 @@
                                                 "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                               }
                                             },
-                                            "fatal": {
+                                            "damage": {
+                                              "description": "相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる",
                                               "type": "boolean"
-                                            },
-                                            "reduction": {
-                                              "type": "integer",
-                                              "minimum": 0,
-                                              "exclusiveMinimum": true,
-                                              "maximum": 9007199254740991
                                             },
                                             "separate": {
                                               "type": "integer",
@@ -14273,14 +14263,9 @@
                                             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                           }
                                         },
-                                        "fatal": {
+                                        "damage": {
+                                          "description": "相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる",
                                           "type": "boolean"
-                                        },
-                                        "reduction": {
-                                          "type": "integer",
-                                          "minimum": 0,
-                                          "exclusiveMinimum": true,
-                                          "maximum": 9007199254740991
                                         },
                                         "separate": {
                                           "type": "integer",
@@ -18319,14 +18304,9 @@
                                             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                           }
                                         },
-                                        "fatal": {
+                                        "damage": {
+                                          "description": "相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる",
                                           "type": "boolean"
-                                        },
-                                        "reduction": {
-                                          "type": "integer",
-                                          "minimum": 0,
-                                          "exclusiveMinimum": true,
-                                          "maximum": 9007199254740991
                                         },
                                         "separate": {
                                           "type": "integer",
@@ -18673,14 +18653,9 @@
                                             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                           }
                                         },
-                                        "fatal": {
+                                        "damage": {
+                                          "description": "相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる",
                                           "type": "boolean"
-                                        },
-                                        "reduction": {
-                                          "type": "integer",
-                                          "minimum": 0,
-                                          "exclusiveMinimum": true,
-                                          "maximum": 9007199254740991
                                         },
                                         "separate": {
                                           "type": "integer",
@@ -20649,14 +20624,9 @@
                                         "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                       }
                                     },
-                                    "fatal": {
+                                    "damage": {
+                                      "description": "相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる",
                                       "type": "boolean"
-                                    },
-                                    "reduction": {
-                                      "type": "integer",
-                                      "minimum": 0,
-                                      "exclusiveMinimum": true,
-                                      "maximum": 9007199254740991
                                     },
                                     "separate": {
                                       "type": "integer",
@@ -26423,14 +26393,9 @@
                                             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                           }
                                         },
-                                        "fatal": {
+                                        "damage": {
+                                          "description": "相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる",
                                           "type": "boolean"
-                                        },
-                                        "reduction": {
-                                          "type": "integer",
-                                          "minimum": 0,
-                                          "exclusiveMinimum": true,
-                                          "maximum": 9007199254740991
                                         },
                                         "separate": {
                                           "type": "integer",
@@ -26777,14 +26742,9 @@
                                             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                           }
                                         },
-                                        "fatal": {
+                                        "damage": {
+                                          "description": "相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる",
                                           "type": "boolean"
-                                        },
-                                        "reduction": {
-                                          "type": "integer",
-                                          "minimum": 0,
-                                          "exclusiveMinimum": true,
-                                          "maximum": 9007199254740991
                                         },
                                         "separate": {
                                           "type": "integer",
@@ -28753,14 +28713,9 @@
                                         "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                       }
                                     },
-                                    "fatal": {
+                                    "damage": {
+                                      "description": "相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる",
                                       "type": "boolean"
-                                    },
-                                    "reduction": {
-                                      "type": "integer",
-                                      "minimum": 0,
-                                      "exclusiveMinimum": true,
-                                      "maximum": 9007199254740991
                                     },
                                     "separate": {
                                       "type": "integer",
@@ -33392,14 +33347,9 @@
                                         "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                       }
                                     },
-                                    "fatal": {
+                                    "damage": {
+                                      "description": "相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる",
                                       "type": "boolean"
-                                    },
-                                    "reduction": {
-                                      "type": "integer",
-                                      "minimum": 0,
-                                      "exclusiveMinimum": true,
-                                      "maximum": 9007199254740991
                                     },
                                     "separate": {
                                       "type": "integer",
@@ -33746,14 +33696,9 @@
                                         "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                       }
                                     },
-                                    "fatal": {
+                                    "damage": {
+                                      "description": "相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる",
                                       "type": "boolean"
-                                    },
-                                    "reduction": {
-                                      "type": "integer",
-                                      "minimum": 0,
-                                      "exclusiveMinimum": true,
-                                      "maximum": 9007199254740991
                                     },
                                     "separate": {
                                       "type": "integer",
@@ -35722,14 +35667,9 @@
                                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                   }
                                 },
-                                "fatal": {
+                                "damage": {
+                                  "description": "相手に傷を与える試み。残る傷は states に書く。相手が倒れるかは、相手に付いた不利な状態の数で決まる",
                                   "type": "boolean"
-                                },
-                                "reduction": {
-                                  "type": "integer",
-                                  "minimum": 0,
-                                  "exclusiveMinimum": true,
-                                  "maximum": 9007199254740991
                                 },
                                 "separate": {
                                   "type": "integer",

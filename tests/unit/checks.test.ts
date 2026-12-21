@@ -677,35 +677,24 @@ test("同じ資料で行為・相手・目撃者の補正を区別し、相手�
     { decision, decide },
     "request",
     defaultDice,
-    {
-      materials: [
-        {
-          node: { id: "b" },
-          states: [
-            {
-              node: { kind: "script", text: "硬い殻に覆われている" },
-              since: 1,
-            },
-            { node: { kind: "script", text: "足が止まっている" }, since: 3 },
-            // 所在は状態として数えない。
-            {
-              node: { kind: "script", text: "広場" },
-              since: 4,
-              location: true,
-            },
-          ],
-        },
-        { id: "c", states: ["体勢が崩れている"] },
-        { id: "c", states: [{ text: "目がくらんでいる", since: 2 }] },
-      ],
-    },
+    {},
     [
-      { key: "action", actorId: "a", opponents: ["b", "c"], adjustment: -4 },
+      {
+        key: "action",
+        actorId: "a",
+        opponents: ["b", "c"],
+        adjustment: -4,
+        opposingStates: [
+          "足が止まっている",
+          "目がくらんでいる",
+          "硬い殻に覆われている",
+        ],
+      },
       { key: "witness", actorId: "c", opponents: ["a"] },
     ],
   );
   expect(decide).toHaveBeenCalledTimes(1);
-  // 相手に付いた状態は、新しい順に3件までを1件ずつ尋ねる。
+  // 相手に付いた状態は、渡された3件までを1件ずつ尋ねる。
   const [, , state, questions] = decide.mock.calls[0]!;
   expect(state.checks[0].opposingStates).toEqual([
     "足が止まっている",
