@@ -25871,8 +25871,19 @@ export class BotPlay {
       ["treat", "replace", "end"].includes(template) &&
       input.picks.target !== actor &&
       z.uuid().safeParse(input.picks.target).data;
+    const treatable =
+      template === "treat" && input.picks.state
+        ? (await this.#physicalStates(ctx, stateOwner || actor, false, actor))
+            .states
+        : [];
+    const treated = treatable.find(
+      (s) => s.relationId === input.picks.state,
+    )?.text;
     const facts: ChoiceFacts = {
       ...book,
+      sameStates: treatable
+        .filter((s) => s.text === treated)
+        .map((s) => s.relationId),
       ...(stateOwner && {
         targetStates: (
           await this.#physicalStates(ctx, stateOwner, true, actor)

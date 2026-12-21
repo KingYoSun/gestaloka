@@ -84,6 +84,8 @@ export type ChoiceFacts = {
   states: ChoiceOption[];
   // 手当て・置き換え・終了で本人以外を対象に選んだとき、その対象から本人が読める状態。
   targetStates?: ChoiceOption[];
+  // 手当てで選んだ状態と同じ文の状態。候補では1件にまとめた分も含む全件のID。
+  sameStates?: string[];
   places: (ChoiceOption & {
     states?: ChoiceOption[];
     registerable?: boolean;
@@ -1054,7 +1056,6 @@ export function choiceAction(
     const current = target ? (f.targetStates ?? []) : states;
     const state = pick("state", "対象の状態", current);
     if (!state) return;
-    const endStateIds = [state.id];
     if (template === "end") {
       const selected = many("state", "一緒に終える状態", current, state);
       return apply({
@@ -1075,6 +1076,8 @@ export function choiceAction(
       });
     }
     const treat = template === "treat";
+    // 同じ文の状態は同じ具合なので、1回の手当てで一緒に終える（ADR-216）。
+    const endStateIds = (treat && f.sameStates) || [state.id];
     const description =
       proposal?.property ?? easedState(treat, state.label, !!target);
     const method = target
@@ -1092,7 +1095,7 @@ export function choiceAction(
       type: "state",
       targetId,
       ...(treat && { stateId: state.id }),
-      text: `${method}${tried(proposal?.method)}${used.text}成功したら指定した状態を終え、次の状態だけに置き換える。${duration.text}${description}`,
+      text: `${method}${tried(proposal?.method)}${used.text}成功したら指定した状態${endStateIds.length > 1 ? `と、同じ文の状態${endStateIds.length - 1}件` : ""}を終え、次の状態だけに置き換える。${duration.text}${description}`,
       description,
       ...used.action,
       ...(duration.minutes && { minutes: duration.minutes }),
