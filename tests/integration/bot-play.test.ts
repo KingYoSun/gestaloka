@@ -32521,7 +32521,8 @@ test.each(["確定", "失敗"])(
           spentSp: 0,
           outcome: { success: false, reason: "JUDGMENT_UNAVAILABLE" },
         });
-      expect(decide).toHaveBeenCalledTimes(1);
+      // 成立した製作では、作った品の効果の照会が欲求の数だけ増える（ADR-229）。
+      expect(decide).toHaveBeenCalledTimes(decision === "確定" ? 2 : 1);
       expect(f.calls).not.toHaveBeenCalled();
       await Promise.all(running);
       const after = await run("search", "--kind", "self");
@@ -51780,7 +51781,9 @@ test("詰め替えで使う瓶と、飲んだ後の瓶を区別し、残る品�
     });
     const held = (await self()).belongings.items;
     expect(held.map((i) => i.id)).toEqual([full]);
-    expect(held[0]!.use).toEqual(omitted ? undefined : use);
+    // 効果を省いた品は、成立時に量だけが決まる。残る品は使うときに選ぶ（ADR-229）。
+    const decided = { satisfies: use.satisfies, restore: use.restore };
+    expect(held[0]!.use).toEqual(omitted ? decided : use);
     const drink = randomUUID();
     const proposal = omitted ? use : undefined;
     const result = await consume(full, drink, proposal);
@@ -51791,7 +51794,7 @@ test("詰め替えで使う瓶と、飲んだ後の瓶を区別し、残る品�
     expect((await self()).belongings.items).toMatchObject([
       { id: full, label: "空の瓶", count: 1 },
     ]);
-    expect(decide).toHaveBeenCalledTimes(omitted ? 2 : 1);
+    expect(decide).toHaveBeenCalledTimes(omitted ? 3 : 1);
     expect(f.calls).not.toHaveBeenCalled();
     bottle = full;
   }
@@ -55000,6 +55003,177 @@ test("説明に続く効果が書かれた品を使うと、本人に説明の�
   expect(await buffs()).toHaveLength(1);
   await endTurn();
   expect(await buffs()).toEqual([]);
+});
+
+test("成立した製作の品は、初回の消費と同じ照合で効果が決まって残り、受け取った人が使っても同じ量が戻る（ADR-229）", async () => {
+  const { f, actor, needId, item, self, endTurn } = await needFixture(
+    { turns: 20 },
+    2,
+  );
+  const [user, buyer] = f.people.map((p) => p.id) as [string, string];
+  const peer = f.actors[1]!;
+  const flour = await item("小麦粉", 6);
+  const ctx = () => f.store.context(f.graph);
+  const decide = mockCraft();
+  vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
+  // 効果の照会にだけ、品ごとの確度を返す。
+  const craft = async (title: string, meal?: Record<string, number>) => {
+    decide.mockClear().mockImplementation(async (_, __, ___, questions) => {
+      if (!("sip" in questions)) return craftScores;
+      if (!meal) throw new Error("照会に失敗した");
+      return { ...mealScores, ...meal };
+    });
+    const request = await chosen(f, 0, {
+      requestId: randomUUID(),
+      template: "craft",
+      picks: {
+        product: "compose",
+        title,
+        property: "小麦粉を練って焼いた。",
+        method: "process",
+        material: flour,
+        quantity: "1",
+        count: "2",
+        plan: "now",
+      },
+      evidence: [],
+    });
+    const sent = await access.botCommand(user, f.world, request);
+    expect(sent).toMatchObject({ outcome: { success: true } });
+    const [made] = sent.items as { itemId: string; use?: object }[];
+    return { made: made!, asked: decide.mock.calls.filter((c) => c[3].sip) };
+  };
+  const eat = async (who: number, id: string, picks: object = {}) => {
+    const cmd = await chosen(f, who, {
+      requestId: randomUUID(),
+      template: "consume",
+      picks: { item: id, ...picks },
+      evidence: [],
+    });
+    return access.botCommand(who ? buyer : user, f.world, cmd);
+  };
+  for (let i = 0; i < 6; i++) await endTurn();
+
+  // 満量を選んだ初回の消費と同じ量が、1個あたりの効果として品に残る。
+  const use = { satisfies: [needId], restore: { [needId]: 5 } };
+  const bread = await craft("丸パン", {});
+  expect(bread.made).toMatchObject({ label: "丸パン", count: 2, use });
+  expect(bread.asked).toHaveLength(1);
+  expect(bread.asked[0]![2]).toMatchObject({
+    item: {
+      label: "丸パン",
+      description: expect.stringContaining("小麦粉を練って焼いた。"),
+    },
+    need: "空腹",
+    maximum: 20,
+  });
+  expect(Object.keys(bread.asked[0]![3]).sort()).toEqual(
+    ["extra", "large", "lasts", "max", "serving", "sip", "tiny"].sort(),
+  );
+  expect(await ctx().node(bread.made.itemId)).toMatchObject({ count: 2, use });
+  expect((await self()).belongings.items).toContainEqual(
+    expect.objectContaining({ id: bread.made.itemId, use }),
+  );
+  expect(
+    (
+      await f.send(0, {
+        command: "search",
+        query: { kind: "subject", targetId: bread.made.itemId },
+      })
+    ).material,
+  ).toMatchObject({ node: { use } });
+  // 欲求と量を選ばずに使える。照会はせず、残りの束の効果も変わらない。
+  decide.mockClear();
+  await expect(eat(0, bread.made.itemId)).resolves.toMatchObject({
+    stateChanges: expect.arrayContaining([
+      expect.objectContaining({
+        actorId: actor,
+        change: "satisfied",
+        text: expect.stringContaining("（+5、"),
+      }),
+    ]),
+  });
+  expect(await ctx().node(bread.made.itemId)).toMatchObject({ count: 1, use });
+  // 受け取った人にも同じ効果が見え、同じ量が戻る。
+  const { changes } = await f.apply([
+    {
+      type: "move",
+      item: bread.made.itemId,
+      from: actor,
+      to: peer,
+      basis: "買った",
+    },
+  ]);
+  const bought =
+    changes.nodes.find((n) => n.text === "丸パン")?.id ?? bread.made.itemId;
+  expect(await ctx().node(bought)).toMatchObject({ use });
+  for (let i = 0; i < 6; i++) await f.send(1, { command: "end-turn" });
+  await expect(eat(1, bought)).resolves.toMatchObject({
+    stateChanges: expect.arrayContaining([
+      expect.objectContaining({
+        actorId: peer,
+        change: "satisfied",
+        text: expect.stringContaining("（+5、"),
+      }),
+    ]),
+  });
+  expect(decide).not.toHaveBeenCalled();
+
+  // 使った本人に続く効果が説明にあれば、同じ照会で読んで効果に加える。
+  const tea = await craft("香草の焼き菓子", { lasts: 1 });
+  expect(tea.made.use).toMatchObject({
+    ...use,
+    buff: { text: expect.stringContaining("香草の焼き菓子"), turns: 10 },
+  });
+  // 残る品は使うときに選べる。残る品だけを照合し、戻る量は品の効果のままにする。
+  for (let i = 0; i < 6; i++) await endTurn();
+  decide.mockClear().mockResolvedValue({ ...mealScores, serving: 0 });
+  await expect(
+    eat(0, tea.made.itemId, { leaves: "part" }),
+  ).resolves.toMatchObject({
+    items: expect.arrayContaining([
+      expect.objectContaining({ leaves: "「香草の焼き菓子」の残り" }),
+    ]),
+    stateChanges: expect.arrayContaining([
+      expect.objectContaining({
+        actorId: actor,
+        change: "satisfied",
+        text: expect.stringContaining("（+5、"),
+      }),
+    ]),
+  });
+  expect(decide).toHaveBeenCalledTimes(1);
+  expect(decide.mock.calls[0]![3].extra!.instructions).toContain(
+    "「香草の焼き菓子」の残り",
+  );
+  expect(await ctx().node(tea.made.itemId)).toMatchObject({
+    count: 1,
+    use: tea.made.use,
+  });
+
+  // ひと口に届かない品、残る品を決められない品、回答を得られなかった品は、未定のまま成立する。
+  for (const [title, meal] of [
+    ["木べら", { sip: 0, serving: 0 }],
+    ["壺入りの練り粉", { extra: 1 }],
+    ["堅焼き", undefined],
+  ] as const) {
+    const { made, asked } = await craft(title, meal);
+    expect(asked).toHaveLength(1);
+    expect(made).not.toHaveProperty("use");
+    expect(await ctx().node(made.itemId)).not.toHaveProperty("use");
+    if (title !== "堅焼き") continue;
+    // 未定の品は、これまでどおり初回の消費で欲求と量を選んで照合する。
+    decide.mockClear().mockResolvedValue(mealScores);
+    await expect(
+      eat(0, made.itemId, { need: needId, restore: "10" }),
+    ).resolves.toMatchObject({
+      stateChanges: expect.arrayContaining([
+        expect.objectContaining({ actorId: actor, change: "satisfied" }),
+      ]),
+    });
+    expect(decide).toHaveBeenCalledTimes(1);
+    expect(await ctx().node(made.itemId)).not.toHaveProperty("use");
+  }
 });
 
 test.each(["場所の所持品", "地面の発見物", "手持ち"])(
