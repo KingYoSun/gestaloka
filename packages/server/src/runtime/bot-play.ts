@@ -17876,6 +17876,7 @@ export class BotPlay {
   }
 
   // 本人の手元か今いる場所にある物と対になる物（ADR-219）。本人が使えない保管先の中は出さない。
+  // 1件も無ければ、同じ呼称の物がどの条件に合わなかったかを添える（#1668）。
   async #counterparts(
     context: WorldContext,
     world: string,
@@ -17898,8 +17899,21 @@ export class BotPlay {
           )
         ).length)
     )
-      return [];
-    const found = await context.counterparts(id, item.text, 20);
+      return { pairs: [], unpaired: "" };
+    const same = await context.counterparts(id, item.text, 20);
+    // 選べる物があれば、合わなかった物は読まない。
+    const read = (found: typeof same) =>
+      this.#pairable(context, actor, here, item.text, found);
+    const met = await read(same.filter((x) => x.sameOwner && x.placed));
+    return met.pairs.length ? met : read(same);
+  }
+  async #pairable(
+    context: WorldContext,
+    actor: string,
+    here: string,
+    label: string,
+    found: Awaited<ReturnType<WorldContext["counterparts"]>>,
+  ) {
     const ids = found.map((pair) => pair.id);
     const [nodes, places] = await Promise.all([
       context.nodes(ids),
@@ -17908,20 +17922,34 @@ export class BotPlay {
       context.holdings(ids),
     ]);
     const pairs = [];
-    for (const { id, placeId } of found) {
+    const unmet = new Map<string, number>();
+    for (const { id, placeId, sameOwner, placed } of found) {
+      if (!visibleTo(nodes.get(id), actor, true)) continue;
       const access = await context.storageAccess(placeId, actor);
-      if (
-        placeId !== here &&
-        (!access.registered || access.allowed) &&
-        visibleTo(nodes.get(id), actor, true)
-      )
+      const reasons = [
+        !sameOwner && "最初に得た人（作った品なら作り手）が違う",
+        !placed && "場所に直接置かれていない",
+        placeId === here && "今いる場所に置かれている",
+        access.registered && !access.allowed && "使えない保管先にある",
+      ].filter((x) => x !== false);
+      if (reasons.length) {
+        const reason = reasons.join("・");
+        unmet.set(reason, (unmet.get(reason) ?? 0) + 1);
+      } else
         pairs.push({
           id,
           placeId,
-          label: `${item.text}（${places.get(placeId)!.text}）`,
+          label: `${label}（${places.get(placeId)!.text}）`,
         });
     }
-    return pairs;
+    return {
+      pairs,
+      unpaired:
+        `対になるのは、呼称と最初に得た人が「${label}」と同じで、ほかの場所に置かれている品です。` +
+        (unmet.size
+          ? `同じ呼称の品で合わなかった条件は、${[...unmet].map(([reason, n]) => `${reason}（${n}件）`).join("、")}です。`
+          : "同じ呼称の品は、ほかに見つかりません。"),
+    };
   }
 
   // 本人が今いて、中身を使える場所。その場の飲み食いは、登録者でなくてもできる（ADR-125）。
@@ -24984,7 +25012,7 @@ export class BotPlay {
           id && source
             ? (
                 await this.#counterparts(context, worldId, actor, here, source)
-              ).find((pair) => pair.id === id)
+              ).pairs.find((pair) => pair.id === id)
             : undefined;
         if (
           (pairOf(slot) && !pair) ||
@@ -25859,13 +25887,20 @@ export class BotPlay {
       (template === "law" &&
         laws.items.find(({ lawId }) => lawId === input.picks.law)?.law.slots) ||
       [];
-    const pairs: ChoiceFacts["pairs"] = {};
+    const pairs: NonNullable<ChoiceFacts["pairs"]> = {};
+    const unpaired: NonNullable<ChoiceFacts["unpaired"]> = {};
     for (const source of slots.flatMap((slot) => pairOf(slot) ?? [])) {
       const picked = z.uuid().safeParse(input.picks[source]).data;
-      pairs["$" + source] =
-        first && picked
-          ? await this.#counterparts(ctx, world, actor, first.id, picked)
-          : [];
+      if (!first || !picked) continue;
+      const found = await this.#counterparts(
+        ctx,
+        world,
+        actor,
+        first.id,
+        picked,
+      );
+      pairs["$" + source] = found.pairs;
+      unpaired["$" + source] = found.unpaired;
     }
     const stateOwner =
       ["treat", "replace", "end"].includes(template) &&
@@ -25902,6 +25937,7 @@ export class BotPlay {
       requestId,
       template,
       pairs,
+      unpaired,
       products,
       goals,
       references,

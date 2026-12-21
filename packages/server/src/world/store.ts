@@ -1458,7 +1458,7 @@ export class WorldContext {
     });
   }
 
-  // 同じ人が最初に得た同じ呼称の物のうち、場所に置かれている物とその場所（ADR-219）。新しく置いた順。
+  // 同じ呼称の物と、その置き場所（ADR-219）。同じ人が最初に得て場所に置かれている物を先に、新しく置いた順で返す。
   async counterparts(id: string, label: string, limit: number) {
     // 呼称の一致はTEXT索引で引き、置いた人の持ち物や履歴を走査しない。
     const first = (item: string, owner: string) =>
@@ -1469,11 +1469,11 @@ export class WorldContext {
        MATCH (n:WorldNode) USING TEXT INDEX n:WorldNode(data)
        WHERE n.data CONTAINS $label AND n.worldId=$world AND n.kind='existence' AND n.id<>$id
        MATCH (p:WorldNode)-[r:has]->(n) WHERE r.role IS NULL AND r.validTo IS NULL
-         AND (p.fixedPlace OR EXISTS {
-           MATCH ()-[a:status {role:'about'}]->(p) WHERE a.data CONTAINS '"text":"direct-place"' })
        ${first("n", "other")}
-       WITH n,p,r WHERE other=owner
-       RETURN n.id AS id,p.id AS placeId ORDER BY r.validFrom DESC,n.id LIMIT $limit`,
+       WITH n,p,r,other=owner AS sameOwner,coalesce(p.fixedPlace,false) OR EXISTS {
+         MATCH ()-[a:status {role:'about'}]->(p) WHERE a.data CONTAINS '"text":"direct-place"' } AS placed
+       RETURN n.id AS id,p.id AS placeId,sameOwner,placed
+       ORDER BY sameOwner AND placed DESC,r.validFrom DESC,n.id LIMIT $limit`,
       {
         world: this.worldId,
         id,
@@ -1485,6 +1485,8 @@ export class WorldContext {
     return result.records.map((r) => ({
       id: r.get("id") as string,
       placeId: r.get("placeId") as string,
+      sameOwner: r.get("sameOwner") as boolean,
+      placed: r.get("placed") as boolean,
     }));
   }
 

@@ -1321,6 +1321,52 @@ test("変化を持つ法則は、既存の操作と選んだ枠だけで書け�
   ).toMatchObject({ message: expect.stringContaining("locate") });
 });
 
+test("法則の枠に候補が無いとき、合わなかった条件を返す", () => {
+  const id = randomUUID();
+  const summary = (
+    slots: object[],
+    picks: Record<string, string> = {},
+    extra: Partial<ChoiceFacts> = {},
+  ) =>
+    choices(
+      {
+        requestId: randomUUID(),
+        template: "law",
+        picks: { law: id, ...picks },
+        evidence: [],
+      },
+      {
+        ...facts,
+        ...extra,
+        template: "law",
+        laws: [
+          {
+            id,
+            label: gate.name,
+            revision: randomUUID(),
+            law: ExtensionLaw.parse({
+              ...gate,
+              slots,
+              effects: [{ ...gate.effects[0], aboutIds: ["$gate"] }],
+            }),
+          },
+        ],
+      },
+      [],
+    ).preview.summary;
+  const thing = { name: "gate", label: "仕掛け", from: ["nearby"] };
+  expect(summary([{ ...thing, nameIncludes: "姿見" }])).toContain(
+    "ほかの条件に合う1件は、呼称に「姿見」を含みません。",
+  );
+  expect(
+    summary(
+      [thing, { name: "to", label: "行き先", from: ["$gate"] }],
+      { gate: facts.nearby[0]!.id },
+      { pairs: { $gate: [] }, unpaired: { $gate: "場所が違う。" } },
+    ),
+  ).toBe("「行き先」に使える候補がありません。場所が違う。");
+});
+
 test("対になる物の枠は、前の枠を1つだけ指し、その物のある場所を変化に使える", () => {
   const thing = { name: "gate", label: "仕掛け", from: ["nearby"] };
   const pair = { name: "to", label: "行き先", from: ["$gate"] };

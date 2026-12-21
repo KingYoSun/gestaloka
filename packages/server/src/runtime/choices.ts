@@ -48,7 +48,9 @@ export function choices(
   records: ChoiceOption[] = [],
 ) {
   const fields: SelectionPreview["fields"] = [];
-  const pick: PickChoice = (slot, label, rows, optional = false) => {
+  const unmet = new Map<string, string>();
+  const pick: PickChoice = (slot, label, rows, optional = false, none) => {
+    if (none) unmet.set(slot, none);
     const options = rows.map(({ id, label, detail }) => ({
       id,
       label,
@@ -275,7 +277,7 @@ export function choices(
       ? `「${missing.label}」を --pick ${missing.slot}=内容 で指定してください。候補の文章も使えます。`
       : missing?.options.length
         ? `「${missing.label}」を --pick ${missing.slot}=候補ID で選んでください。`
-        : `「${missing?.label ?? input.template}」に使える候補がありません。使用可能な品、現在地、同席者を確認してください。`;
+        : `「${missing?.label ?? input.template}」に使える候補がありません。${unmet.get(missing?.slot ?? "") ?? "使用可能な品、現在地、同席者を確認してください。"}`;
     return { preview, selected, mandatory: [...mandatory] };
   }
   const parsed = PlayerPlayCommand.safeParse(generated);
