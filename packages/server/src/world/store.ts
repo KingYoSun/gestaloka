@@ -745,17 +745,18 @@ export class WorldContext {
     });
   }
 
-  async mergeCandidate(holder: string, key: string, exclude: string[]) {
+  // 呼称が同じ束が場所に積み上がっても、1回に照合する件数を一定にする（ADR-236）。
+  async mergeCandidates(holder: string, key: string, exclude: string[]) {
     await this.prepareInventory();
     return this.#read(relationKey(holder, "has", "out"), async (tx) => {
       const { records } = await tx.run(
         `MATCH (n:WorldNode {worldId:$worldId,inventoryStackKey:$key})
          WHERE NOT n.id IN $exclude
          AND NOT EXISTS { MATCH (:InventoryBundle {worldId:$worldId,id:n.inventoryBundleId,storageId:$holder}) }
-         RETURN n.id AS id ORDER BY n.id LIMIT 1`,
+         RETURN n.id AS id ORDER BY n.id LIMIT 50`,
         { worldId: this.worldId, key, exclude, holder },
       );
-      return records[0]?.get("id") as string | undefined;
+      return records.map((row) => row.get("id") as string);
     });
   }
 

@@ -99,6 +99,28 @@ async function revisedItems(context: WorldContext, ids: string[]) {
   );
 }
 
+// 持ち主に見える文。改訂した説明、なければ成立時の文を使う。分けた品は分割元の成立時の文を引き継ぐ。
+async function visibleTexts(context: WorldContext, ids: string[]) {
+  const [definitions, first] = await Promise.all([
+    revisedItems(context, ids),
+    context.holdings(ids, true),
+  ]);
+  const origins = await context.edges(
+    [...first.values()].flatMap((e) => e.splitDescription?.originEdge ?? []),
+  );
+  return new Map(
+    ids.map((id) => {
+      const edge = first.get(id),
+        split = edge?.splitDescription;
+      return [
+        id,
+        definitions.get(id) ??
+          (split ? origins.get(split.originEdge ?? "") : edge)?.text,
+      ] as const;
+    }),
+  );
+}
+
 // 分割元とその時点をたどる。ページごとに現在の所持と閲覧範囲を確認する。
 export type DescriptionCursor = { source: string; at: number; after?: string };
 
@@ -333,10 +355,12 @@ export async function planBelongings(
   };
   let stackSize: number | undefined;
   // holderが持つ、itemと呼称と系列が同じ個数つきの物品。あれば、そこへ足して物品を増やさない。
+  // describedを渡したときは、持ち主に見える文も同じ物品に限る（ADR-236）。
   const stackFor = async (
     item: WorldNode,
     holder: string,
     skip: ReadonlySet<string>,
+    described?: { text: string | undefined },
   ) => {
     if (item.kind !== "existence" || !item.count) return;
     const standard = (stackSize ??= (await context.inventoryLimits())
@@ -348,25 +372,37 @@ export async function planBelongings(
       node.kind === "existence" &&
       !skip.has(node.id) &&
       inventoryStackKey(node, standard, holder) === key;
-    const pending = change.nodes.find(
-      (node): node is Extract<WorldNode, { kind: "existence" }> =>
+    for (const node of change.nodes) {
+      const edge = change.edges.find(
+        (edge) =>
+          !edge.role && edge.target === node.id && edge.source === holder,
+      );
+      if (
+        edge &&
         same(node) &&
-        change.edges.some(
-          (edge) =>
-            !edge.role && edge.target === node.id && edge.source === holder,
-        ),
-    );
-    if (pending) return pending;
-    const match = await context.mergeCandidate(holder, key!, [
+        (!described ||
+          described.text ===
+            (partTexts.has(node.id) ? partTexts.get(node.id) : edge.text))
+      )
+        return node;
+    }
+    const matches = await context.mergeCandidates(holder, key!, [
       ...skip,
       ...released,
       ...revised.keys(),
     ]);
+    const texts =
+      described &&
+      (await visibleTexts(context, [...matches, ...revised.keys()]));
+    const alike = (id: string) =>
+      !described || described.text === texts!.get(id);
+    const match = matches.find(alike);
     const found = match && (await current(match));
     if (found) return same(found) ? found : undefined;
     for (const node of revised.values())
       if (
         same(node) &&
+        alike(node.id) &&
         !released.has(node.id) &&
         !(await context.isBundled(node.id, holder)) &&
         (await incoming(node.id)).some(
@@ -389,6 +425,8 @@ export async function planBelongings(
     else await revise(grown);
     return grown.id;
   };
+  // この確定で分ける取り分の、持ち主に見える文。所持の関係の文は受け渡しの経緯なので使えない。
+  const partTexts = new Map<string, string | undefined>();
   // 移す物品の取り分。最後に差分へ変える。
   const parts: {
     key: string;
@@ -694,13 +732,24 @@ export async function planBelongings(
       if (!part.count) end(held);
       continue;
     }
-    // 移った先に、呼称と系列が同じ個数つきの物品があれば、そこへ足して物品を増やさない。
+    // 非公開の支払元の文は受け取り側に残らないので、受け渡しの文で照合する。
+    // 系列品は1つずつ区別しないので、文を問わない。
+    const described =
+      source.kind === "existence" && source.seriesId
+        ? undefined
+        : {
+            text: privatePayment
+              ? part.basis
+              : (await visibleTexts(context, [part.item])).get(part.item),
+          };
+    // 移った先に、呼称・系列・見える文が同じ個数つきの物品があれば、そこへ足して物品を増やさない。
     const stack =
       count && !(await context.isBundled(part.item, held[0]?.source))
         ? await stackFor(
             { ...source, count } as WorldNode,
             part.to,
             new Set([...moving, ...released]),
+            described,
           )
         : undefined;
     if (stack) {
@@ -710,6 +759,7 @@ export async function planBelongings(
     } else if (part.count || privatePayment) {
       // 非公開の支払元と受け取り側の物品は、全数が移るときも別のIDにする。
       const node = derivedId(`${commitId}:${part.key}:part`);
+      if (described) partTexts.set(node, described.text);
       destinations?.set(part.item, node);
       change.nodes.push({
         id: node,
