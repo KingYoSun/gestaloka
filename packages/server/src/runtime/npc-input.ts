@@ -261,6 +261,15 @@ const commonKeys = [
   "sharedReadme",
 ];
 
+// 先に置いたキーの位置は、後から同じ値を展開しても変わらない。
+function first(fields: Fields, keys: string[]): Fields {
+  return Object.fromEntries(
+    [...keys, ...Object.keys(fields)]
+      .filter((k) => Object.hasOwn(fields, k))
+      .map((k) => [k, fields[k]!]),
+  );
+}
+
 // 短縮形はその値だけから決める。出現順の番号や前方への参照を使うと、
 // 一か所の変化で変わっていない項目まで前の判断と違う文字列になり、入力キャッシュが効かない。
 export function npcTurnPrompt(input: object) {
@@ -273,13 +282,41 @@ export function npcTurnPrompt(input: object) {
       ),
     ),
   );
-  const rest = Object.fromEntries(
-    Object.entries(fields).filter(([key]) => !commonKeys.includes(key)),
-  );
+  // 応答文法・宛先・再送用入力はそのままに、送信用のコピーだけを並べる。
+  const self = fields.self as { material?: Fields } | undefined;
+  if (self?.material)
+    self.material = first(self.material, [
+      "node",
+      "interpretations",
+      "belongings",
+    ]);
+  const options: Value[] = [];
+  const rest: Fields = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (commonKeys.includes(key)) continue;
+    if (key === "self" && fields.availableOperations)
+      rest.availableOperations ??= fields.availableOperations;
+    if (key === "availableOperations") {
+      rest.availableOperations = JSON.parse(
+        JSON.stringify(value, (k, v) =>
+          (k === "choices" || k === "enum") && Array.isArray(v)
+            ? { $options: options.push(v) - 1 }
+            : v,
+        ),
+      );
+      if (options.length) rest.operationOptions = options;
+    } else rest[key] = value;
+  }
   const ids = new Map<string, string>();
   const turn = encode({
-    inputEncoding: instructions,
-    ...(tables(rest) as Fields),
+    inputEncoding:
+      instructions +
+      (options.length
+        ? ' 操作の {"$options":n} は operationOptions[n] の候補一覧（0始まり）を表す。'
+        : ""),
+    ...(tables(
+      first(rest, ["actorId", "origin", "profile", "guidelines"]),
+    ) as Fields),
   }).replace(uuid, (id) => {
     const short = shortId(id);
     // 発言などに元からある同じ表記は、返答で書き換えない。
