@@ -1,6 +1,0 @@
-{
-  "bump": "minor",
-  "notes": [
-    "request-result で、本人が送った要求の結果を種類を問わず照会できるようになりました。これまで SKILL_REQUEST_NOT_FOUND になっていた通常の習得（learn）、状態の追加や終了、型付きの項目のない生成なども、確定していれば state: confirmed と消費SP（sp.spent）が返り、抽選した申請は成否と出目（outcome）も返ります。"
-  ]
-}
