@@ -4,7 +4,7 @@ import { expect, test, vi } from "vitest";
 import { checkSummary } from "../../packages/server/src/llm/summary.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
 
-test("要約の追加・脱落・同義を同時に照合し、回答の欠落や曖昧さでは共有記録を変更しない", async () => {
+test("要約の追加・脱落を同時に照合し、意味が変わると言い切れるか回答が欠けたときだけ共有記録を変更しない", async () => {
   const decision = decisionSettings({ LLM_DECISION_MODEL: "fixture" });
   const decide = vi.fn();
   const original = "日光の下でだけ使える。雨天の使用はできない。";
@@ -14,19 +14,14 @@ test("要約の追加・脱落・同義を同時に照合し、回答の欠落�
     code: "EVIDENCE_NOT_SHORTER",
   });
   expect(decide).not.toHaveBeenCalled();
-  const ok = { same: 0.8, retained: 0.8, added: 0.2 };
-  for (const missed of [
-    { same: 0.79 },
-    { retained: 0.79 },
-    { added: 0.21 },
-    { same: undefined },
-  ]) {
+  const ok = { retained: 0.21, added: 0.79 };
+  for (const missed of [{ retained: undefined }, { added: undefined }]) {
     decide.mockResolvedValueOnce({ ...ok, ...missed });
     await expect(review()).rejects.toMatchObject({
       code: "JUDGMENT_UNAVAILABLE",
     });
   }
-  for (const bad of [{ same: 0.2 }, { retained: 0.2 }, { added: 0.8 }]) {
+  for (const bad of [{ retained: 0.2 }, { added: 0.8 }]) {
     decide.mockResolvedValueOnce({ ...ok, ...bad });
     await expect(review()).rejects.toMatchObject({
       code: "EVIDENCE_MEANING_CHANGED",
@@ -36,7 +31,7 @@ test("要約の追加・脱落・同義を同時に照合し、回答の欠落�
   await expect(review()).resolves.toBeUndefined();
   expect(decide.mock.calls.at(-1)?.[2]).toMatchObject({ original });
 
-  // 品の説明に混じった取引の経緯だけは、省いても欠落と見なさない。
+  // 品の説明に混じった、品ができるまでの経緯だけは、省いても欠落と見なさない。
   const asked = () => decide.mock.calls.at(-1)![3];
   expect(asked().retained.instructions).not.toContain("仕入れ");
   decide.mockResolvedValueOnce(ok);
@@ -47,8 +42,7 @@ test("要約の追加・脱落・同義を同時に照合し、回答の欠落�
     "十点まで入る袋。",
     true,
   );
-  for (const key of ["same", "retained"])
-    expect(asked()[key].instructions).toContain("仕入れ");
+  expect(asked().retained.instructions).toMatch(/仕入れ.+作った場所/);
   expect(asked().added.instructions).not.toContain("仕入れ");
 });
 

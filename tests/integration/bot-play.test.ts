@@ -5678,8 +5678,9 @@ test("建築後に中止すると、開店用の取り置きだけが解放さ�
   };
   const failedId = randomUUID();
   const decide = mockCraft({ valid: 1 })
-    .mockResolvedValueOnce({ valid: 0.55 })
-    .mockResolvedValueOnce({ valid: 0 });
+    .mockResolvedValueOnce({})
+    .mockResolvedValueOnce({ valid: 0.2 })
+    .mockResolvedValueOnce({ valid: 0.21 });
   await f.send(0, {
     command: "blueprint-propose",
     requestId: failedId,
@@ -5700,15 +5701,30 @@ test("建築後に中止すると、開店用の取り置きだけが解放さ�
   ).toMatchObject({
     spentSp: 0,
     dailySp: { remaining: 100 },
-    quest: { phase: "rejected", reason: expect.stringContaining("材料") },
+    quest: {
+      phase: "rejected",
+      // 照合した項目と値を返す（ADR-233）。
+      reason: expect.stringMatching(
+        /場所「.+作る物「小さな工房」.+「器×2、支柱×1」.+保管枠80（標準は150）/,
+      ),
+    },
   });
   const questId = randomUUID();
-  await f.send(0, { command: "blueprint-propose", requestId: questId, plan });
+  // 食い違うと言い切れなければ着工できる。標準を超える枠数は、見合うと確かめられなければ標準にする。
+  await f.send(0, {
+    command: "blueprint-propose",
+    requestId: questId,
+    plan: { ...plan, storageLimitSlots: 200 },
+  });
   expect(
     await f.send(0, { command: "blueprint-start", questId }),
   ).toMatchObject({
     spentSp: 1,
     dailySp: { remaining: 99 },
+    quest: {
+      storageLimitSlots: 150,
+      reason: expect.stringMatching(/200.+150枠/),
+    },
   });
   const give = (itemId: string) =>
     f.send(0, {
@@ -13627,15 +13643,15 @@ test("習得で付けた名前は明らかに合わないときだけ断り、�
   ).toEqual([expect.objectContaining({ text, name: "宵灯" })]);
 });
 
-test("改名は0.80で承認し、厳格審査中は独立した裏付けも必要とする", async () => {
+test("改名は合わないと言い切れるときだけ断り、厳格審査中は独立した裏付けも必要とする", async () => {
   const f = await fixture(1),
     actor = f.actors[0]!;
   const { changes } = await f.apply([
     { type: "create", label: "木箱", holder: actor, basis: "手持ち" },
   ]);
   const item = changes.nodes.find((node) => node.kind === "existence")!;
-  const decide = mockCraft({ valid: 0.8, strict: 1 }).mockResolvedValueOnce({
-    valid: 0.79,
+  const decide = mockCraft({ valid: 0.21, strict: 1 }).mockResolvedValueOnce({
+    valid: 0.2,
   });
   const rename = (name: string) =>
     f.send(0, {
@@ -13644,8 +13660,9 @@ test("改名は0.80で承認し、厳格審査中は独立した裏付けも必�
       dependencies: [],
       action: { type: "rename", targetId: item.id, name },
     });
-  await expect(rename("薬箱")).rejects.toMatchObject({
-    code: "JUDGMENT_UNAVAILABLE",
+  await expect(rename("薬箱")).resolves.toMatchObject({
+    spentSp: 0,
+    outcome: { success: false, reason: expect.stringContaining("別の物") },
   });
   expect((await f.status(0)).dailySp.remaining).toBe(100);
   await expect(rename("薬箱")).resolves.toMatchObject({
@@ -13656,6 +13673,8 @@ test("改名は0.80で承認し、厳格審査中は独立した裏付けも必�
     original: { id: item.id },
     name: "薬箱",
   });
+  // 別の物を指す名前の例は、守る確定記録のある改名だけに添える。
+  expect(decide.mock.calls[1]![3].valid!.criteria.false).toContain("別の物");
   expect(decide.mock.calls[1]![3]).not.toHaveProperty("strict");
   await grantReview(f, actor);
   decide.mockResolvedValueOnce({ valid: 1, strict: 0.2 });
@@ -13795,12 +13814,11 @@ test("物品と登録した場所を正式改名しても、所持・登録と�
 });
 
 test.each([
-  { score: 0.7, directly: true },
-  { score: 0.1, directly: false },
-  { score: 0.69, directly: false },
+  { score: 0.21, directly: true },
+  { score: 0.2, directly: false },
   { score: undefined, directly: false },
 ])(
-  "説明の訂正は0.70以上で承認し、曖昧な回答や障害と拒否を分ける（$score）",
+  "説明の訂正は意味が変わると言い切れるときだけ断り、障害と拒否を分ける（$score）",
   async ({ score, directly }) => {
     const f = await fixture(1);
     const actor = f.actors[0]!;
@@ -13829,7 +13847,7 @@ test.each([
       },
     };
     const response = f.send(0, command);
-    if (score === undefined || score === 0.69) {
+    if (score === undefined) {
       await expect(response).rejects.toMatchObject({
         code: "JUDGMENT_UNAVAILABLE",
       });
@@ -13837,15 +13855,16 @@ test.each([
       const result = await response;
       expect(result).toMatchObject({
         spentSp: 0,
-        outcome: { success: directly },
+        outcome: {
+          success: directly,
+          ...(!directly && { reason: expect.stringContaining("効果") }),
+        },
       });
       expect(await f.send(0, command)).toEqual(result);
     }
-    expect(decide.mock.calls[0]![2]).toMatchObject({
-      original: { id: target.id, text: previous },
-      name: text,
-      previousBasis: [basis],
-      basis: command.action.basis,
+    expect(decide.mock.calls[0]![2]).toEqual({
+      original: `${previous}\n${basis}`,
+      summary: `${text}\n${command.action.basis}`,
     });
     expect((await read()).skills[0]).toMatchObject({
       text: directly ? text : previous,
@@ -13885,8 +13904,9 @@ test("発展で消費した元技能を根拠に既存の能力を0 SPで明文�
     }),
   ).resolves.toMatchObject({ spentSp: 0 });
   expect((await read()).skills).toEqual([{ ...current, text }]);
-  expect(decide.mock.calls[0]![2]).toMatchObject({
-    originSkills: [{ id: origin.id, text: origin.text }],
+  expect(decide.mock.calls[0]![2]).toEqual({
+    original: `${current.text}\n${origin.text}`,
+    summary: text,
   });
   expect(f.calls).not.toHaveBeenCalled();
 });
@@ -57292,7 +57312,7 @@ test("補足候補を検索して品の状態へ進み、整理情報を共有�
   ).toBe(false);
 });
 
-test("本人が書いた短縮案はJevが同義と認めた場合だけ共有の技能定義に改訂を記帳する", async () => {
+test("本人が書いた短縮案は意味が変わると言い切れなければ共有の技能定義に改訂を記帳する", async () => {
   const f = await fixture(2),
     actor = f.actors[0]!,
     user = f.people[0]!.id;
@@ -57310,7 +57330,7 @@ test("本人が書いた短縮案はJevが同義と認めた場合だけ共有�
     ])
   ).changes.edges.find((e) => e.role === "skill")!.target;
   const original = await f.store.context(f.graph).node(id);
-  const decide = mockCraft({ same: 0.99, retained: 0.99, added: 0.01 });
+  const decide = mockCraft({ retained: 0.21, added: 0.79 });
   const lookup = () =>
     access.botChoices(user, f.world, {
       template: "learn",
@@ -57332,11 +57352,11 @@ test("本人が書いた短縮案はJevが同義と認めた場合だけ共有�
     access.editEvidence(f.people[1]!.id, f.world, edit),
   ).rejects.toMatchObject({ code: "EVIDENCE_UNAVAILABLE" });
   expect(decide).not.toHaveBeenCalled();
-  decide.mockResolvedValueOnce({ same: 0.7, retained: 0.9, added: 0.1 });
+  decide.mockResolvedValueOnce({ retained: 0.9 });
   await expect(
     access.editEvidence(user, f.world, { ...edit, requestId: randomUUID() }),
   ).rejects.toMatchObject({ code: "JUDGMENT_UNAVAILABLE" });
-  decide.mockResolvedValueOnce({ same: 0.1, retained: 0.2, added: 0.99 });
+  decide.mockResolvedValueOnce({ retained: 0.2, added: 0.99 });
   await expect(
     access.editEvidence(user, f.world, {
       ...edit,
@@ -58332,7 +58352,7 @@ test("本人が自分に付けた状態だけを短縮し、元の本文と期�
     sourceVersion: record.sourceVersion!,
     summary: "門前で動かず見張っている。",
   };
-  const match = { same: 1, retained: 1, added: 0 };
+  const match = { retained: 1, added: 0 };
   const decide = mockCraft(match);
   const other = f.people[1]!.id;
   for (const [subject, row] of [
@@ -58361,11 +58381,11 @@ test("本人が自分に付けた状態だけを短縮し、元の本文と期�
   const edge = await ctx().edge(own.id);
   const send = () =>
     access.editEvidence(user, f.world, { ...edit, requestId: randomUUID() });
-  for (const [same, code] of [
-    [0.1, "EVIDENCE_MEANING_CHANGED"],
-    [0.5, "JUDGMENT_UNAVAILABLE"],
+  for (const [answer, code] of [
+    [{ ...match, retained: 0.2 }, "EVIDENCE_MEANING_CHANGED"],
+    [{ added: 0 }, "JUDGMENT_UNAVAILABLE"],
   ] as const) {
-    decide.mockResolvedValueOnce({ ...match, same });
+    decide.mockResolvedValueOnce(answer);
     await expect(send()).rejects.toMatchObject({ code });
     expect(await ctx().node(own.target)).toEqual(original);
   }
@@ -58434,7 +58454,7 @@ test("手持ちの品の説明だけを改訂し、成立時の文と所持の�
       ops: [{ type: "move", item, from, to, count, basis: "店で受け渡した" }],
     });
   };
-  const decide = mockCraft({ same: 1, retained: 1, added: 0 });
+  const decide = mockCraft({ retained: 1, added: 0 });
   const edit = await offer(user, id, summary);
   await expect(access.editEvidence(buyer, f.world, edit)).rejects.toMatchObject(
     { code: "EVIDENCE_UNAVAILABLE" },
@@ -58514,7 +58534,7 @@ test("手持ちの品の説明だけを改訂し、成立時の文と所持の�
   );
   decide.mockImplementationOnce(async () => {
     await move(b, a, 2);
-    return { same: 1, retained: 1, added: 0 };
+    return { retained: 1, added: 0 };
   });
   await expect(
     access.editEvidence(buyer, f.world, stale),
@@ -58578,7 +58598,7 @@ test("BOOKの閲覧と整理は判定を使わず、共有定義の改訂だけ�
     undefined,
     auth.operations,
   );
-  const decide = mockCraft({ same: 1, retained: 1, added: 0 });
+  const decide = mockCraft({ retained: 1, added: 0 });
   const preview = vi.spyOn(access.botPlay, "preview");
   const start = await access.botPlay.current(f.world, actor),
     sp = await access.botPlay.dailySp(f.world, actor);
@@ -58670,7 +58690,7 @@ test("BOOKの閲覧と整理は判定を使わず、共有定義の改訂だけ�
       (await get({ query: "銀の針" })).items.find((r) => r.id === tool)!;
     const before = await needle();
     expect(before.summarizableText).toBe(original);
-    decide.mockResolvedValueOnce({ same: 0, retained: 0, added: 1 });
+    decide.mockResolvedValueOnce({ retained: 0, added: 1 });
     expect((await edit(before, { summary: "金属も縫える。" }, 409)).code).toBe(
       "EVIDENCE_MEANING_CHANGED",
     );
