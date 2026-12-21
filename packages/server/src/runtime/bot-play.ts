@@ -2052,10 +2052,10 @@ const renameReview = nameReview(
 // 名前の合わない品を、設計図や状態の予約の材料に充てられるか（ADR-156）。
 const materialFit = {
   instructions:
-    "requirementは材料の要件の名前、itemは提供する品の名前。itemをrequirementの材料として使えるか。requirementが「AかB」のように候補を並べるときは、どれか一つに当たれば使える。itemがrequirementと同じ種類の物か、requirementが表す種類に含まれる物ならtrue。形・素材・用途が違う物や、名前から当たると言えない物はfalse。",
+    "requirementは求められている品の名前、itemは差し出す品の名前。itemはrequirementに当たるか。requirementが「AかB」のように候補を並べるときは、どれか一つに当たればtrue。requirementが種類の名前なら、その種類に入る個別の品はすべてtrue。requirementが形・素材・用途・産地を指定しているときは、その指定と違う品はfalse。種類が違う品もfalse。",
   criteria: {
-    true: "itemはrequirementが求める材料に当たる",
-    false: "itemは別の物か、名前から当たると言えない",
+    true: "itemはrequirementそのものか、requirementが表す種類に入る品",
+    false: "itemはrequirementと種類が違う品か、requirementの指定と違う品",
   },
 };
 const recordedFit = {
