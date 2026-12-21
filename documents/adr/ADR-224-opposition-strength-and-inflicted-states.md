@@ -1,6 +1,6 @@
 # ADR-224 対抗の成功上限に、出現個体の強さと、相手に付いた不利な状態の数を出す
 
-状態は採用。2026年12月20日のユーザー判断を記録する。対抗の成功上限を計算で決める形（[ADR-171](ADR-171-multi-target-opposition.md) と `proofs/Judgment.lean`）は変えず、足りなかった2つの補正を足す。
+状態は採用。2026年12月20日のユーザー判断を記録する。対抗の成功上限を計算で決める形（[ADR-171](ADR-171-multi-target-opposition.md) と `proofs/Judgment.lean`）は変えず、足りなかった2つの補正を足す。不利な状態として数える範囲は [ADR-235](ADR-235-ask-each-resisting-skill.md) で改めた。
 
 ## 問題
 

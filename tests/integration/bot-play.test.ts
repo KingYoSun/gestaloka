@@ -5679,8 +5679,9 @@ test("建築後に中止すると、開店用の取り置きだけが解放さ�
   };
   const failedId = randomUUID();
   const decide = mockCraft({ valid: 1 })
-    .mockResolvedValueOnce({ valid: 0.55 })
-    .mockResolvedValueOnce({ valid: 0 });
+    .mockResolvedValueOnce({})
+    .mockResolvedValueOnce({ valid: 0.2 })
+    .mockResolvedValueOnce({ valid: 0.21 });
   await f.send(0, {
     command: "blueprint-propose",
     requestId: failedId,
@@ -5701,15 +5702,30 @@ test("建築後に中止すると、開店用の取り置きだけが解放さ�
   ).toMatchObject({
     spentSp: 0,
     dailySp: { remaining: 100 },
-    quest: { phase: "rejected", reason: expect.stringContaining("材料") },
+    quest: {
+      phase: "rejected",
+      // 照合した項目と値を返す（ADR-233）。
+      reason: expect.stringMatching(
+        /場所「.+作る物「小さな工房」.+「器×2、支柱×1」.+保管枠80（標準は150）/,
+      ),
+    },
   });
   const questId = randomUUID();
-  await f.send(0, { command: "blueprint-propose", requestId: questId, plan });
+  // 食い違うと言い切れなければ着工できる。標準を超える枠数は、見合うと確かめられなければ標準にする。
+  await f.send(0, {
+    command: "blueprint-propose",
+    requestId: questId,
+    plan: { ...plan, storageLimitSlots: 200 },
+  });
   expect(
     await f.send(0, { command: "blueprint-start", questId }),
   ).toMatchObject({
     spentSp: 1,
     dailySp: { remaining: 99 },
+    quest: {
+      storageLimitSlots: 150,
+      reason: expect.stringMatching(/200.+150枠/),
+    },
   });
   const give = (itemId: string) =>
     f.send(0, {
@@ -9419,15 +9435,31 @@ test.each(["出現場所あり", "旧記録", "所在不明"])(
     const f = await fixture(1),
       source = randomUUID();
     const npc = derivedId(source + ":manual:0");
-    if (record === "所在不明")
-      await f.apply([
+    if (record === "所在不明") {
+      // 旧版が残した、場所の記録に結ばれていない所在。
+      const context = f.store.context(f.graph);
+      const { active } = await context.locations(f.actors[0]!);
+      const [direct] = await context.relations(
+        active[0]!.target,
+        "status",
+        "out",
+        0,
+      );
+      await f.store.commit(
+        await f.store.claim(f.graph, randomUUID()),
+        context,
         {
-          type: "locate",
-          subjectId: f.actors[0],
-          text: "一帯",
-          aboutIds: [f.place, f.far],
+          commitId: randomUUID(),
+          at: 0,
+          changes: {
+            nodes: [],
+            revisions: [],
+            edges: [],
+            endEdges: [direct!.id],
+          },
         },
-      ]);
+      );
+    }
     mockCraft();
     await f.send(0, {
       command: "say",
@@ -10064,9 +10096,10 @@ test("受容したNPCを根拠のある所持品と技能ごと一度だけ昇�
     },
   });
   expect(opposed.outcome).toMatchObject({ roll: expect.any(Number) });
-  const { materials } = oppose.mock.calls.at(-1)![2] as {
-    materials: { node: { id: string } }[];
-  };
+  // 相手の技能は、続く別の照会で1件ずつ尋ねる（ADR-235）。
+  const [{ materials }] = oppose.mock.calls
+    .slice(-2)
+    .map(([, , state]) => state) as [{ materials: { node: { id: string } }[] }];
   expect(materials.find((m) => m.node.id === npc)).toMatchObject({
     belongings: { items: [item], skills: [skill] },
   });
@@ -13350,7 +13383,11 @@ test("同じ地域の異なる直接滞在先では接触できず、直接の�
       locations: [{ directPlaceId: f.place }],
     });
   }
-  await move(1, [area, f.place]);
+  // 滞在先が1つに決まらない所在は作らず、元の場所に残す（#1669）。
+  for (const ids of [[area, f.place], []])
+    await expect(move(1, ids)).rejects.toMatchObject({
+      code: "UPDATE_REJECTED",
+    });
   await expect(
     f.send(0, { command: "contact", targetId: f.actors[1] }),
   ).rejects.toMatchObject({ code: "CONTACT_MISMATCH" });
@@ -13608,15 +13645,15 @@ test("習得で付けた名前は明らかに合わないときだけ断り、�
   ).toEqual([expect.objectContaining({ text, name: "宵灯" })]);
 });
 
-test("改名は0.80で承認し、厳格審査中は独立した裏付けも必要とする", async () => {
+test("改名は合わないと言い切れるときだけ断り、厳格審査中は独立した裏付けも必要とする", async () => {
   const f = await fixture(1),
     actor = f.actors[0]!;
   const { changes } = await f.apply([
     { type: "create", label: "木箱", holder: actor, basis: "手持ち" },
   ]);
   const item = changes.nodes.find((node) => node.kind === "existence")!;
-  const decide = mockCraft({ valid: 0.8, strict: 1 }).mockResolvedValueOnce({
-    valid: 0.79,
+  const decide = mockCraft({ valid: 0.21, strict: 1 }).mockResolvedValueOnce({
+    valid: 0.2,
   });
   const rename = (name: string) =>
     f.send(0, {
@@ -13625,8 +13662,9 @@ test("改名は0.80で承認し、厳格審査中は独立した裏付けも必�
       dependencies: [],
       action: { type: "rename", targetId: item.id, name },
     });
-  await expect(rename("薬箱")).rejects.toMatchObject({
-    code: "JUDGMENT_UNAVAILABLE",
+  await expect(rename("薬箱")).resolves.toMatchObject({
+    spentSp: 0,
+    outcome: { success: false, reason: expect.stringContaining("別の物") },
   });
   expect((await f.status(0)).dailySp.remaining).toBe(100);
   await expect(rename("薬箱")).resolves.toMatchObject({
@@ -13637,6 +13675,8 @@ test("改名は0.80で承認し、厳格審査中は独立した裏付けも必�
     original: { id: item.id },
     name: "薬箱",
   });
+  // 別の物を指す名前の例は、守る確定記録のある改名だけに添える。
+  expect(decide.mock.calls[1]![3].valid!.criteria.false).toContain("別の物");
   expect(decide.mock.calls[1]![3]).not.toHaveProperty("strict");
   await grantReview(f, actor);
   decide.mockResolvedValueOnce({ valid: 1, strict: 0.2 });
@@ -13776,12 +13816,11 @@ test("物品と登録した場所を正式改名しても、所持・登録と�
 });
 
 test.each([
-  { score: 0.7, directly: true },
-  { score: 0.1, directly: false },
-  { score: 0.69, directly: false },
+  { score: 0.21, directly: true },
+  { score: 0.2, directly: false },
   { score: undefined, directly: false },
 ])(
-  "説明の訂正は0.70以上で承認し、曖昧な回答や障害と拒否を分ける（$score）",
+  "説明の訂正は意味が変わると言い切れるときだけ断り、障害と拒否を分ける（$score）",
   async ({ score, directly }) => {
     const f = await fixture(1);
     const actor = f.actors[0]!;
@@ -13810,7 +13849,7 @@ test.each([
       },
     };
     const response = f.send(0, command);
-    if (score === undefined || score === 0.69) {
+    if (score === undefined) {
       await expect(response).rejects.toMatchObject({
         code: "JUDGMENT_UNAVAILABLE",
       });
@@ -13818,15 +13857,16 @@ test.each([
       const result = await response;
       expect(result).toMatchObject({
         spentSp: 0,
-        outcome: { success: directly },
+        outcome: {
+          success: directly,
+          ...(!directly && { reason: expect.stringContaining("効果") }),
+        },
       });
       expect(await f.send(0, command)).toEqual(result);
     }
-    expect(decide.mock.calls[0]![2]).toMatchObject({
-      original: { id: target.id, text: previous },
-      name: text,
-      previousBasis: [basis],
-      basis: command.action.basis,
+    expect(decide.mock.calls[0]![2]).toEqual({
+      original: `${previous}\n${basis}`,
+      summary: `${text}\n${command.action.basis}`,
     });
     expect((await read()).skills[0]).toMatchObject({
       text: directly ? text : previous,
@@ -13866,8 +13906,9 @@ test("発展で消費した元技能を根拠に既存の能力を0 SPで明文�
     }),
   ).resolves.toMatchObject({ spentSp: 0 });
   expect((await read()).skills).toEqual([{ ...current, text }]);
-  expect(decide.mock.calls[0]![2]).toMatchObject({
-    originSkills: [{ id: origin.id, text: origin.text }],
+  expect(decide.mock.calls[0]![2]).toEqual({
+    original: `${current.text}\n${origin.text}`,
+    summary: text,
   });
   expect(f.calls).not.toHaveBeenCalled();
 });
@@ -14336,17 +14377,11 @@ test("対で作って2か所に置いた物は、場所を登録しなくても�
     picks: { law, ...picks },
     evidence: [],
   });
-  const fields = async (i: number, picks: Record<string, string> = {}) =>
-    (
-      await access.botChoices(
-        f.people[i]!.id,
-        f.world,
-        input(picks),
-        f.actors[i]!,
-      )
-    ).fields;
+  const preview = (i: number, picks: Record<string, string> = {}) =>
+    access.botChoices(f.people[i]!.id, f.world, input(picks), f.actors[i]!);
   const options = async (i: number, slot: string, picks = {}) =>
-    (await fields(i, picks)).find((field) => field.slot === slot)?.options;
+    (await preview(i, picks)).fields.find((field) => field.slot === slot)
+      ?.options;
   expect(await options(1, "gate")).toEqual([{ id: near, label: "銀の姿見" }]);
   expect(await options(1, "to")).toBeUndefined();
   expect(await options(1, "to", { gate: near })).toEqual([
@@ -14407,6 +14442,15 @@ test("対で作って2か所に置いた物は、場所を登録しなくても�
     { type: "grant", person: maker, storage: f.place, basis: "借りた場所" },
   ]);
   expect(await options(1, "to", { gate: far })).toEqual([]);
+  // 候補が無いときは、同じ呼称の物がどの条件に合わなかったかを返す（#1668）。
+  await build(maker, visitor, "銀の姿見");
+  const { summary } = await preview(1, { gate: far });
+  for (const reason of [
+    "使えない保管先にある（1件）",
+    "最初に得た人（作った品なら作り手）が違う・今いる場所に置かれている（1件）",
+    "場所に直接置かれていない（1件）",
+  ])
+    expect(summary).toContain(reason);
   // 道のつながる場所や自分が登録した保管先へも、法則なら離れたまま送れる。
   const box = await build(maker, maker, "木箱");
   const send = { gate: near, to: far, item: box };
@@ -14859,7 +14903,8 @@ test("型付きの対人対抗は関係IDで状態を置き換え、期限と出
   });
   await send();
   expect((await f.status(attacker)).dailySp.remaining).toBe(99);
-  expect(decide).toHaveBeenCalledTimes(1);
+  // 資料全体の照会と、相手の技能の照会が1回ずつ。再送では尋ねない。
+  expect(decide).toHaveBeenCalledTimes(2);
   expect(f.calls).not.toHaveBeenCalled();
   inspect();
 });
@@ -54304,6 +54349,62 @@ test("受ける側の品の説明にある一度きりの効果は、使うと�
   ).toBeDefined();
 });
 
+test("対抗を受けた本人にだけ、効いた自分の技能の名前を返す（ADR-235）", async () => {
+  const f = await conditionalFixture();
+  const target = f.actors[1]!;
+  const learned: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
+  const lost = randomUUID();
+  for (const [at, name] of ["鐘の拭き方", "忘れた構え", "受け流し"].entries()) {
+    const id = randomUUID();
+    learned.nodes.push({ id, kind: "script", name, text: name + "の心得" });
+    learned.edges.push({
+      id: name === "忘れた構え" ? lost : randomUUID(),
+      source: target,
+      target: id,
+      kind: "has",
+      role: "skill",
+      period: { from: at },
+    });
+  }
+  for (const changes of [
+    learned,
+    { nodes: [], revisions: [], edges: [], endEdges: [lost] },
+  ]) {
+    const commitId = randomUUID();
+    await f.store.commit(
+      await f.store.claim(f.graph, commitId),
+      f.store.context(f.graph),
+      { commitId, at: 3, changes },
+    );
+  }
+  await giveTurn(f, 0);
+  const decide = mockCraft({ resist0: 1 });
+  const text = "相手の肩を突き飛ばす";
+  const result = await f.send(0, {
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 1,
+    dependencies: [],
+    action: { type: "oppose", targetId: target, text, description: text },
+  });
+  // 今も習得している技能だけを、新しい順に尋ねる。
+  expect(
+    decide.mock.calls.map(
+      ([, , state]) => (state as { skills?: object }).skills,
+    ),
+  ).toContainEqual({
+    0: { name: "受け流し", text: "受け流しの心得" },
+    1: { name: "鐘の拭き方", text: "鐘の拭き方の心得" },
+  });
+  expect(JSON.stringify(result.thresholdReasons)).toContain(
+    "相手側の技能や実演-2",
+  );
+  expect(JSON.stringify(result)).not.toContain("受け流し");
+  expect(JSON.stringify((await f.status(1)).entries)).toContain(
+    "受けた対抗行動の判定で、あなたの技能（受け流し）が有利に働きました。",
+  );
+});
+
 test("対抗が外れても、受ける側が使った一回限りの補助を同じ確定で終える", async () => {
   const f = await conditionalFixture();
   const target = f.actors[1]!;
@@ -55549,8 +55650,9 @@ test("成立した製作の品は、初回の消費と同じ照合で効果が�
     use: tea.made.use,
   });
 
-  // ひと口に届かない品、残る品を決められない品、回答を得られなかった品は、未定のまま成立する。
+  // 使っても減らない品、ひと口に届かない品、残る品を決められない品、回答を得られなかった品は、未定のまま成立する。
   for (const [title, meal] of [
+    ["湧き水の石鉢", { tiny: 0 }],
     ["木べら", { sip: 0, serving: 0 }],
     ["壺入りの練り粉", { extra: 1 }],
     ["堅焼き", undefined],
@@ -55571,6 +55673,45 @@ test("成立した製作の品は、初回の消費と同じ照合で効果が�
     });
     expect(decide).toHaveBeenCalledTimes(1);
     expect(await ctx().node(made.itemId)).not.toHaveProperty("use");
+  }
+});
+
+test("置かれた設備は、使っても減らないとはっきりすれば残り、選んだ量が戻る。減る品と手持ちの品は1個減る（ADR-125）", async () => {
+  const { f, actor, needId, item, endTurn } = await needFixture({ turns: 20 });
+  for (let i = 0; i < 8; i++) await endTurn();
+  const decide = mockCraft();
+  const ctx = () => f.store.context(f.graph);
+  for (const [label, holder, tiny, stays] of [
+    ["石の水飲み場", f.place, 0.2, true],
+    ["置かれた水差し", f.place, 0.21, false],
+    ["手持ちの水差し", actor, 0, false],
+  ] as const) {
+    const id = await item(label, 1, undefined, holder);
+    for (let n = 0; n < (stays ? 2 : 1); n++) {
+      decide.mockResolvedValueOnce({ ...mealScores, tiny, serving: 0 });
+      const cmd = await chosen(f, 0, {
+        requestId: randomUUID(),
+        template: "consume",
+        picks: { item: id, need: needId, restore: "25" },
+        evidence: [],
+      });
+      // 残る設備は選んだ量のまま、ほかの品は認められた量まで戻る。
+      await expect(
+        access.botCommand(f.people[0]!.id, f.world, cmd),
+      ).resolves.toMatchObject({
+        stateChanges: expect.arrayContaining([
+          expect.objectContaining({
+            actorId: actor,
+            change: "satisfied",
+            text: expect.stringContaining(
+              stays ? "（+5、" : "戻せるのは＋2まで",
+            ),
+          }),
+        ]),
+      });
+      for (let i = 0; i < 5; i++) await endTurn();
+    }
+    expect((await ctx().holding(id))?.source).toBe(stays ? holder : undefined);
   }
 });
 
@@ -56192,7 +56333,7 @@ test.each([
   },
 );
 
-test("選択式の技能発展は、名前か使用条件が通らなければ直す欄を返し、成立したときだけ元技能を一度入れ替える", async () => {
+test("選択式の技能発展は、名前か使用条件が通らなければ直す欄を返し、成立したときだけ選んだ元技能を一度入れ替える", async () => {
   const { f, actor, item } = await needFixture();
   const user = f.people[0]!.id;
   const tool = await item("麻縄", 1);
@@ -56216,10 +56357,10 @@ test("選択式の技能発展は、名前か使用条件が通らなければ�
     qs.valid
       ? { valid }
       : qs.skillConflict
-        ? { ...craftScores, skillConflict: 0.5, materialConflict: 0.5 }
+        ? { ...craftScores, skillConflict: 1, materialConflict: 0.5 }
         : { ...craftScores, forbidden },
   );
-  const develop = () =>
+  const develop = (picks: Record<string, string> = { consumeSkill: old }) =>
     chosen(f, 0, {
       requestId: randomUUID(),
       template: "learn",
@@ -56228,8 +56369,8 @@ test("選択式の技能発展は、名前か使用条件が通らなければ�
         title: "ほどける結び",
         property: "縄を固く結び、片手で引いてほどける",
         subject: tool,
-        consumeSkill: old,
         plan: "now",
+        ...picks,
       },
       evidence: [],
     });
@@ -56254,15 +56395,34 @@ test("選択式の技能発展は、名前か使用条件が通らなければ�
   expect(await now()).toEqual(before);
   // 禁止に当たるか決めきれない案は抽選に進む。
   forbidden = 0.79;
+  const kept = "今までの技能は残っています。";
   const cmd = await develop();
   const result = await access.botCommand(user, f.world, cmd);
-  expect(result).toMatchObject({ spentSp: 1, outcome: { success: true } });
+  expect(result).toMatchObject({
+    spentSp: 1,
+    outcome: { success: true },
+    action: { message: expect.not.stringContaining(kept) },
+  });
   const after = { ...before, skills: ["ほどける結び"], sp: before.sp - 1 };
   expect(await now()).toEqual(after);
   await expect(access.botCommand(user, f.world, cmd)).resolves.toMatchObject({
     commitId: cmd.requestId,
   });
   expect(await now()).toEqual(after);
+  // 本文に失うと書いても、選んでいない元技能は残り、そのことを応答で伝える（#1671）。
+  const unselected = await develop({
+    title: "二重の結び",
+    property: "縄を二重に結べる。ほどける結びを失い、新しい技能に置き換える",
+  });
+  await expect(
+    access.botCommand(user, f.world, unselected),
+  ).resolves.toMatchObject({
+    outcome: { success: true },
+    action: { message: expect.stringContaining(kept) },
+  });
+  expect((await now()).skills.toSorted()).toEqual(
+    ["ほどける結び", "二重の結び"].toSorted(),
+  );
 });
 
 test("見積もりは照合の時点を添え、手番・SP・技能枠で止まると分かるときはその理由と、行動で進める予約の要件の候補も返す", async () => {
@@ -56284,7 +56444,8 @@ test("見積もりは照合の時点を添え、手番・SP・技能枠で止ま
       })
     ).notes;
   const review = expect.stringContaining("照合は送信後");
-  expect(await notes(0)).toEqual([review]);
+  const kept = expect.stringContaining("今までの技能は残ります");
+  expect(await notes(0)).toEqual([review, kept]);
   // 候補は判断モデルを呼ばずに示し、長い予約の本文は切り詰める。
   const text =
     "石畳の継ぎ目を毎朝たどり、人通りの多い道筋を足の裏で覚えるまで歩き込む稽古を重ねる";
@@ -56314,12 +56475,13 @@ test("見積もりは照合の時点を添え、手番・SP・技能枠で止ま
     expect.stringContaining("一致しなくても行動は成立し、SPを使います"),
     `予約「${text.slice(0, 40)}…」の要件「道筋の歩き込み」（0/3回）`,
   ];
-  expect(await notes(0)).toEqual([review, ...candidates]);
+  expect(await notes(0)).toEqual([review, kept, ...candidates]);
   expect(decide).toHaveBeenCalledTimes(decided);
   await f.send(1, { command: "contact", targetId: f.actors[0]! });
   expect(await notes(1)).toEqual([
     review,
     expect.stringContaining("本人の通常手番ではありません"),
+    kept,
   ]);
   await f.store.configureInventory(f.graph, false, { skillSlots: 1 });
   await f.apply([
@@ -57222,7 +57384,7 @@ test("補足候補を検索して品の状態へ進み、整理情報を共有�
   ).toBe(false);
 });
 
-test("本人が書いた短縮案はJevが同義と認めた場合だけ共有の技能定義に改訂を記帳する", async () => {
+test("本人が書いた短縮案は意味が変わると言い切れなければ共有の技能定義に改訂を記帳する", async () => {
   const f = await fixture(2),
     actor = f.actors[0]!,
     user = f.people[0]!.id;
@@ -57240,7 +57402,7 @@ test("本人が書いた短縮案はJevが同義と認めた場合だけ共有�
     ])
   ).changes.edges.find((e) => e.role === "skill")!.target;
   const original = await f.store.context(f.graph).node(id);
-  const decide = mockCraft({ same: 0.99, retained: 0.99, added: 0.01 });
+  const decide = mockCraft({ retained: 0.21, added: 0.79 });
   const lookup = () =>
     access.botChoices(user, f.world, {
       template: "learn",
@@ -57262,11 +57424,11 @@ test("本人が書いた短縮案はJevが同義と認めた場合だけ共有�
     access.editEvidence(f.people[1]!.id, f.world, edit),
   ).rejects.toMatchObject({ code: "EVIDENCE_UNAVAILABLE" });
   expect(decide).not.toHaveBeenCalled();
-  decide.mockResolvedValueOnce({ same: 0.7, retained: 0.9, added: 0.1 });
+  decide.mockResolvedValueOnce({ retained: 0.9 });
   await expect(
     access.editEvidence(user, f.world, { ...edit, requestId: randomUUID() }),
   ).rejects.toMatchObject({ code: "JUDGMENT_UNAVAILABLE" });
-  decide.mockResolvedValueOnce({ same: 0.1, retained: 0.2, added: 0.99 });
+  decide.mockResolvedValueOnce({ retained: 0.2, added: 0.99 });
   await expect(
     access.editEvidence(user, f.world, {
       ...edit,
@@ -58262,7 +58424,7 @@ test("本人が自分に付けた状態だけを短縮し、元の本文と期�
     sourceVersion: record.sourceVersion!,
     summary: "門前で動かず見張っている。",
   };
-  const match = { same: 1, retained: 1, added: 0 };
+  const match = { retained: 1, added: 0 };
   const decide = mockCraft(match);
   const other = f.people[1]!.id;
   for (const [subject, row] of [
@@ -58291,11 +58453,11 @@ test("本人が自分に付けた状態だけを短縮し、元の本文と期�
   const edge = await ctx().edge(own.id);
   const send = () =>
     access.editEvidence(user, f.world, { ...edit, requestId: randomUUID() });
-  for (const [same, code] of [
-    [0.1, "EVIDENCE_MEANING_CHANGED"],
-    [0.5, "JUDGMENT_UNAVAILABLE"],
+  for (const [answer, code] of [
+    [{ ...match, retained: 0.2 }, "EVIDENCE_MEANING_CHANGED"],
+    [{ added: 0 }, "JUDGMENT_UNAVAILABLE"],
   ] as const) {
-    decide.mockResolvedValueOnce({ ...match, same });
+    decide.mockResolvedValueOnce(answer);
     await expect(send()).rejects.toMatchObject({ code });
     expect(await ctx().node(own.target)).toEqual(original);
   }
@@ -58364,7 +58526,7 @@ test("手持ちの品の説明だけを改訂し、成立時の文と所持の�
       ops: [{ type: "move", item, from, to, count, basis: "店で受け渡した" }],
     });
   };
-  const decide = mockCraft({ same: 1, retained: 1, added: 0 });
+  const decide = mockCraft({ retained: 1, added: 0 });
   const edit = await offer(user, id, summary);
   await expect(access.editEvidence(buyer, f.world, edit)).rejects.toMatchObject(
     { code: "EVIDENCE_UNAVAILABLE" },
@@ -58444,7 +58606,7 @@ test("手持ちの品の説明だけを改訂し、成立時の文と所持の�
   );
   decide.mockImplementationOnce(async () => {
     await move(b, a, 2);
-    return { same: 1, retained: 1, added: 0 };
+    return { retained: 1, added: 0 };
   });
   await expect(
     access.editEvidence(buyer, f.world, stale),
@@ -58508,7 +58670,7 @@ test("BOOKの閲覧と整理は判定を使わず、共有定義の改訂だけ�
     undefined,
     auth.operations,
   );
-  const decide = mockCraft({ same: 1, retained: 1, added: 0 });
+  const decide = mockCraft({ retained: 1, added: 0 });
   const preview = vi.spyOn(access.botPlay, "preview");
   const start = await access.botPlay.current(f.world, actor),
     sp = await access.botPlay.dailySp(f.world, actor);
@@ -58600,7 +58762,7 @@ test("BOOKの閲覧と整理は判定を使わず、共有定義の改訂だけ�
       (await get({ query: "銀の針" })).items.find((r) => r.id === tool)!;
     const before = await needle();
     expect(before.summarizableText).toBe(original);
-    decide.mockResolvedValueOnce({ same: 0, retained: 0, added: 1 });
+    decide.mockResolvedValueOnce({ retained: 0, added: 1 });
     expect((await edit(before, { summary: "金属も縫える。" }, 409)).code).toBe(
       "EVIDENCE_MEANING_CHANGED",
     );

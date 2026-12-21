@@ -22,7 +22,7 @@ import {
   type DecisionCall,
 } from "../llm/selection.js";
 import { Unproven } from "../llm/eligibility.js";
-import { checkSummary } from "../llm/summary.js";
+import { checkSummary, retained } from "../llm/summary.js";
 import type {
   PlaySelection,
   ChooseCommand,
@@ -1862,6 +1862,7 @@ const opponentMissing = (node: { kind: string } | undefined) =>
     : "指定した相手は今この場にいません。離れたか倒れた可能性があります。候補を取り直して、本人以外の今いる相手を選んでください。") +
   "抽選なし・0 SPです。";
 
+// 認めたときは確度を返す。threshold を0.2にすると、合わないと言い切れるときだけ断る（ADR-233）。
 async function reviewProposal(
   model: Parameters<typeof askFixed>[0],
   requestId: string,
@@ -1886,7 +1887,7 @@ async function reviewProposal(
     (answers?.valid ?? 0) >= threshold &&
     (!strict || (answers?.strict ?? 0) >= 0.8)
   )
-    return true;
+    return answers!.valid!;
   reject(
     "JUDGMENT_UNAVAILABLE",
     (answers?.valid === undefined
@@ -2028,25 +2029,26 @@ const undated = (changes: Change) => ({
   })),
 });
 const clarifyReview = {
-  question: q(
-    "originalは現行の確定本文、previousBasisは現在の習得根拠、originSkillsは発展元の技能。nameは新しい本文、basisは指定時のみ新しい根拠。nameとbasisを差し替えても事実、対象、能力、範囲、条件、制約、習得経緯が同じか。追加・削除・弱化・一般化を含めて照合する。継承した能力を元技能から明文化できる。申請者の主張は根拠にしない。",
-    "確定済みの内容を保つ言い換え",
-    "事実・能力・条件・根拠が変わる",
-  ),
-  threshold: 0.7,
+  question: retained,
   approved: "確定済みの内容を保った訂正です。",
-  rejected: "確定した事実、能力や条件、根拠を保った訂正にしてください。",
+  rejected:
+    "新しい本文か根拠で、元の対象・量・効果・期間・制限のどれかが抜けるか変わるか、記録にない事実が加わっています。元の文と見比べて直してください。",
 };
-const renameReview = {
+const nameReview = (denied: string) => ({
   question: q(
     "originalは対象の確定記録、nameは新しい呼び名。比喩や愛称、記録の内容を要約・省略した名前も含め、呼び名を付けるだけで済むか。別の存在との同一化や未確認の出来事、所持、所在、能力、状態の変更を要する場合は認めない。",
     "記録を変えずに呼び名として付けられる。内容の一部だけを表す名前でもよい",
-    "同一性・出来事・所持・所在・能力・状態の変更が必要",
+    "同一性・出来事・所持・所在・能力・状態の変更が必要" + denied,
   ),
-  threshold: 0.8,
   approved: "呼び名として付けられる名前です。",
-  rejected: "対象の同一性や確定した事実を変えずに使える呼び名にしてください。",
-};
+  rejected:
+    "新しい名前が、記録とは別の物や人物、または記録にない能力・状態・出来事を示しています。対象の同一性や確定した事実を変えずに使える呼び名にしてください。",
+});
+// 習得では、名前も説明も本人の案で、守る確定記録がまだない（ADR-150）。
+const learnNameReview = nameReview("");
+const renameReview = nameReview(
+  "。種と木、卵と親、素材と完成品のように別の物を指す名前も含む",
+);
 // 名前の合わない品を、設計図や状態の予約の材料に充てられるか（ADR-156）。
 const materialFit = {
   instructions:
@@ -14150,7 +14152,7 @@ export class BotPlay {
         requestId,
         { ...material, description },
         question,
-      ));
+      )) !== false;
     const review: DrawJudgement = {
       accepted,
       description,
@@ -14570,7 +14572,7 @@ export class BotPlay {
         quest.plan.storageLimitSlots ??
         storageReference)
       : undefined;
-    const accepted = await reviewProposal(
+    const score = await reviewProposal(
       this.construction.agent.model,
       input.requestId,
       {
@@ -14603,13 +14605,34 @@ export class BotPlay {
         "世界・現地と両立し、材料と保管枠の規模が用途に合う",
         "世界・現地と両立しないか、材料や保管枠が明らかに不適切",
       ),
+      0.2,
     );
+    const accepted = score !== false;
+    // 規模に見合うと言い切れない希望は、世界の標準の枠数までにする。
+    const slots =
+      storageLimitSlots &&
+      (accepted && score < 0.8
+        ? Math.min(storageLimitSlots, storageReference!)
+        : storageLimitSlots);
+    const checked = [
+      `場所「${place}」`,
+      `作る物「${quest.plan.building?.label ?? quest.plan.product?.label ?? quest.plan.description}」`,
+      `材料・道具・在庫「${Object.values(quest.requirements)
+        .flat()
+        .map(({ label, count }) => `${label}×${count}`)
+        .join("、")}」`,
+      ...(storageLimitSlots
+        ? [`保管枠${storageLimitSlots}（標準は${storageReference}）`]
+        : []),
+    ].join("、");
     const decision = {
       accepted,
-      reason: accepted
-        ? "現地の条件と設計図が合っています。"
-        : "世界と現地の条件に合わせて、作る物と材料の組み合わせや保管枠を確認してください。",
-      ...(accepted && storageLimitSlots && { storageLimitSlots }),
+      reason: !accepted
+        ? `設計図に、世界や現地の条件と合わない点があります。照合したのは、${checked}です。作る物と材料の組み合わせや保管枠を見直してください。`
+        : slots === storageLimitSlots
+          ? "現地の条件と設計図が合っています。"
+          : `設計図で着工できます。希望の保管枠${storageLimitSlots}は規模に見合うと確かめきれなかったので、標準の${slots}枠にしました。`,
+      ...(accepted && slots && { storageLimitSlots: slots }),
       dependencies: context.dependencies,
     };
     await this.#saveReview(input.requestId, decision, decision.accepted);
@@ -17591,7 +17614,7 @@ export class BotPlay {
   }
   async #review(
     id: string,
-    review: typeof renameReview,
+    review: Pick<typeof renameReview, "question" | "approved" | "rejected">,
     facts: Record<string, unknown>,
   ) {
     const success = await reviewProposal(
@@ -17599,9 +17622,12 @@ export class BotPlay {
       id,
       facts,
       review.question,
-      review.threshold,
+      0.2,
     );
-    return { success, reason: success ? review.approved : review.rejected };
+    return {
+      success: success !== false,
+      reason: success === false ? review.rejected : review.approved,
+    };
   }
   // 物品の呼称と、取得の経緯・本人が読める確定した説明。
   async #itemMaterial(
@@ -17671,9 +17697,9 @@ export class BotPlay {
     // まだ確定していない品の、取得の経緯。
     made?: string,
   ) {
-    const basis = place
-      ? undefined
-      : (made ?? (await context.holding(node.id))?.text);
+    const held =
+      place || made !== undefined ? undefined : await context.holding(node.id);
+    const basis = made ?? held?.text;
     return {
       item: {
         ...(await this.#itemMaterial(context, actor, node, basis, true)),
@@ -17682,6 +17708,8 @@ export class BotPlay {
       ...(place && {
         premise: (await this.construction.get(world)).initial_prompt,
       }),
+      // 手に持たない品は、使っても減らない設備かどうかも確かめる。
+      placed: !place && held?.source !== actor,
     };
   }
   // 未確定の品と、申請ごとに量が変わる現在地の供給だけを照合する。
@@ -17698,7 +17726,7 @@ export class BotPlay {
     // 現在地の供給を使うときの申請文。
     supply?: string,
     made?: string,
-  ): Promise<ItemUse> {
+  ): Promise<ItemUse & { stays?: boolean }> {
     const fixed = supply === undefined ? node.use : undefined;
     if (fixed && (fixed.leaves || !use?.leaves)) return fixed;
     if (selection.getStore()?.template !== "consume")
@@ -17742,11 +17770,12 @@ export class BotPlay {
       // 実際の設問は、欲求と量に応じて eligibility が組み立てる。
       q("この品を使う効果案は成立するか", "成立する", "成立しない"),
     );
-    const { restored, lasts } = selection.getStore()!;
+    const { restored, lasts, stays } = selection.getStore()!;
     if (fixed) return { ...fixed, leaves: use!.leaves! };
     return {
       ...use!,
       restore: { [use!.satisfies[0]!]: restored! },
+      ...(stays && { stays }),
       // 続く効果は説明の文のまま残す。長さは一律にし、別に尋ねない。
       ...(lasts && {
         buff: {
@@ -17757,7 +17786,7 @@ export class BotPlay {
     };
   }
   // 成立した製作で新しく作った品の効果を、初回の消費と同じ資料と設問で決めて品に残す（ADR-229）。
-  // 欲求ごとに満量を選んだ消費と同じ量になる。ひと口に届く欲求がなければ、未定のまま初回の消費に任せる。
+  // 欲求ごとに満量を選んだ消費と同じ量になる。使っても減らない品と、ひと口に届く欲求がない品は、未定のまま初回の消費に任せる。
   async #madeUses(
     world: string,
     context: WorldContext,
@@ -17808,7 +17837,7 @@ export class BotPlay {
             recoveryPortions(needs[i]!.turns).find((p) => p.id === "10")!.n,
       );
       const buff = uses.find((use) => use!.buff)?.buff;
-      if (uses.length)
+      if (uses.length && !uses.some((use) => use!.stays))
         node.use = {
           satisfies: uses.flatMap((use) => use!.satisfies),
           restore: Object.assign({}, ...uses.map((use) => use!.restore)),
@@ -17888,6 +17917,7 @@ export class BotPlay {
   }
 
   // 本人の手元か今いる場所にある物と対になる物（ADR-219）。本人が使えない保管先の中は出さない。
+  // 1件も無ければ、同じ呼称の物がどの条件に合わなかったかを添える（#1668）。
   async #counterparts(
     context: WorldContext,
     world: string,
@@ -17910,8 +17940,21 @@ export class BotPlay {
           )
         ).length)
     )
-      return [];
-    const found = await context.counterparts(id, item.text, 20);
+      return { pairs: [], unpaired: "" };
+    const same = await context.counterparts(id, item.text, 20);
+    // 選べる物があれば、合わなかった物は読まない。
+    const read = (found: typeof same) =>
+      this.#pairable(context, actor, here, item.text, found);
+    const met = await read(same.filter((x) => x.sameOwner && x.placed));
+    return met.pairs.length ? met : read(same);
+  }
+  async #pairable(
+    context: WorldContext,
+    actor: string,
+    here: string,
+    label: string,
+    found: Awaited<ReturnType<WorldContext["counterparts"]>>,
+  ) {
     const ids = found.map((pair) => pair.id);
     const [nodes, places] = await Promise.all([
       context.nodes(ids),
@@ -17920,20 +17963,34 @@ export class BotPlay {
       context.holdings(ids),
     ]);
     const pairs = [];
-    for (const { id, placeId } of found) {
+    const unmet = new Map<string, number>();
+    for (const { id, placeId, sameOwner, placed } of found) {
+      if (!visibleTo(nodes.get(id), actor, true)) continue;
       const access = await context.storageAccess(placeId, actor);
-      if (
-        placeId !== here &&
-        (!access.registered || access.allowed) &&
-        visibleTo(nodes.get(id), actor, true)
-      )
+      const reasons = [
+        !sameOwner && "最初に得た人（作った品なら作り手）が違う",
+        !placed && "場所に直接置かれていない",
+        placeId === here && "今いる場所に置かれている",
+        access.registered && !access.allowed && "使えない保管先にある",
+      ].filter((x) => x !== false);
+      if (reasons.length) {
+        const reason = reasons.join("・");
+        unmet.set(reason, (unmet.get(reason) ?? 0) + 1);
+      } else
         pairs.push({
           id,
           placeId,
-          label: `${item.text}（${places.get(placeId)!.text}）`,
+          label: `${label}（${places.get(placeId)!.text}）`,
         });
     }
-    return pairs;
+    return {
+      pairs,
+      unpaired:
+        `対になるのは、呼称と最初に得た人が「${label}」と同じで、ほかの場所に置かれている品です。` +
+        (unmet.size
+          ? `同じ呼称の品で合わなかった条件は、${[...unmet].map(([reason, n]) => `${reason}（${n}件）`).join("、")}です。`
+          : "同じ呼称の品は、ほかに見つかりません。"),
+    };
   }
 
   // 本人が今いて、中身を使える場所。その場の飲み食いは、登録者でなくてもできる（ADR-125）。
@@ -19601,6 +19658,7 @@ export class BotPlay {
           actorId: actor,
           opponents: [targetId],
           ...(await this.#opposingStates(context, [targetId])),
+          opposingSkills: await context.heldSkills([targetId]),
         },
       ],
       {
@@ -20890,11 +20948,10 @@ export class BotPlay {
           await affect(op.person);
           // 習得で付ける呼び名は、判定の前に確かめる。説明も本人の案なので、明らかに合わない名前だけを断る。
           if (op.name) {
-            const named = await this.#review(
-              input.requestId,
-              { ...renameReview, threshold: 0.2 },
-              { original: { kind: "script", text: op.text }, name: op.name },
-            );
+            const named = await this.#review(input.requestId, learnNameReview, {
+              original: { kind: "script", text: op.text },
+              name: op.name,
+            });
             if (!named.success)
               reject(
                 "SKILL_NAME_REJECTED",
@@ -21203,6 +21260,8 @@ export class BotPlay {
               "ITEM_NO_EFFECT",
               `${item.text}には消費できる中身が残っていないので、何も変えませんでした。要らなければ discard: true を付けて捨ててください`,
             );
+          // 使っても減らない設備は、場所の供給と同じく記録に残す。
+          if (use.stays) supplied.add(op);
           uses.set(op, use);
         }
         const plan = await planBelongings(
@@ -21683,17 +21742,21 @@ export class BotPlay {
           !input.descriptionOnly &&
           !(original?.kind === "script" && !original.name?.trim());
         if (charged) await this.#reserveSp(world, actor, user, input.requestId);
-        outcome = await this.#review(
-          input.requestId,
-          input.descriptionOnly ? clarifyReview : renameReview,
-          {
-            original,
-            name: input.name,
-            previousBasis,
-            basis: input.basis,
-            originSkills,
-          },
-        );
+        outcome = input.descriptionOnly
+          ? await this.#review(input.requestId, clarifyReview, {
+              original: [
+                original!.text,
+                ...(previousBasis ?? []),
+                ...(originSkills ?? []).map((skill) => skill?.text),
+              ]
+                .filter(Boolean)
+                .join("\n"),
+              summary: [input.name, input.basis].filter(Boolean).join("\n"),
+            })
+          : await this.#review(input.requestId, renameReview, {
+              original,
+              name: input.name,
+            });
         await this.#saveReview(
           input.requestId,
           outcome,
@@ -23974,7 +24037,10 @@ export class BotPlay {
         "生きた個体か召喚石",
         "素材・死骸などその他の物",
       );
-    const opposing = await this.#opposingStates(context, opponents);
+    const opposing = {
+      ...(await this.#opposingStates(context, opponents)),
+      opposingSkills: await context.heldSkills(opponents),
+    };
     const decision = await judgeChecks(
       this.construction.agent.model,
       requestId,
@@ -24108,11 +24174,18 @@ export class BotPlay {
     const factors: LearningFactor[] = [];
     if (opponents.length === 1 && reasonRecipients.includes(opponents[0]!)) {
       const recipient = opponents[0]!;
-      if (yes("s0OpposingSkill"))
-        factors.push({ recipient, label: "技能や実演", impact: "hindered" });
+      // 照合した記録が本人のものなので、効いた技能と状態の名前を本人にだけ添える（ADR-230・ADR-235）。
+      // 以前の版が途中まで保存した判定には、技能の名前がない。
+      const { resisted }: { resisted?: Record<string, string[]> } = decision;
+      const skills = resisted?.opposition ?? [];
+      if (skills.length)
+        factors.push({
+          recipient,
+          label: `技能（${recordNames(skills)}）`,
+          impact: "hindered",
+        });
       if (yes("s0OpposingSupport"))
         factors.push({ recipient, label: "道具や状況", impact: "hindered" });
-      // 本人に付いている状態なので、効いたものの文を本人にだけ添える（ADR-230）。
       const states = (opposing.opposingStates ?? []).filter((_, n) =>
         yes("s0OpposingAdverse" + n),
       );
@@ -24996,7 +25069,7 @@ export class BotPlay {
           id && source
             ? (
                 await this.#counterparts(context, worldId, actor, here, source)
-              ).find((pair) => pair.id === id)
+              ).pairs.find((pair) => pair.id === id)
             : undefined;
         if (
           (pairOf(slot) && !pair) ||
@@ -25871,13 +25944,20 @@ export class BotPlay {
       (template === "law" &&
         laws.items.find(({ lawId }) => lawId === input.picks.law)?.law.slots) ||
       [];
-    const pairs: ChoiceFacts["pairs"] = {};
+    const pairs: NonNullable<ChoiceFacts["pairs"]> = {};
+    const unpaired: NonNullable<ChoiceFacts["unpaired"]> = {};
     for (const source of slots.flatMap((slot) => pairOf(slot) ?? [])) {
       const picked = z.uuid().safeParse(input.picks[source]).data;
-      pairs["$" + source] =
-        first && picked
-          ? await this.#counterparts(ctx, world, actor, first.id, picked)
-          : [];
+      if (!first || !picked) continue;
+      const found = await this.#counterparts(
+        ctx,
+        world,
+        actor,
+        first.id,
+        picked,
+      );
+      pairs["$" + source] = found.pairs;
+      unpaired["$" + source] = found.unpaired;
     }
     const stateOwner =
       ["treat", "replace", "end"].includes(template) &&
@@ -25914,6 +25994,7 @@ export class BotPlay {
       requestId,
       template,
       pairs,
+      unpaired,
       products,
       goals,
       references,
@@ -26431,7 +26512,10 @@ export class BotPlay {
     }
     if (input.template === "learn" && !input.picks.consumeSkill) {
       const full = await context.skillCapacityError(actor);
-      if (full) notes.push(full.message);
+      notes.push(
+        full?.message ??
+          "失う元技能を選んでいないので、成功しても今までの技能は残ります。置き換えるときは「発展・統合で失う元技能」で選んでください。",
+      );
     }
     // 予約の行動の要件は、送信後の判定で照合する。見積もりでは候補だけを示す（#advanceCandidates と同じ件数）。
     const clip = (text: string) =>
@@ -29950,6 +30034,7 @@ export class BotPlay {
       ).get(input.requestId);
       const parts = individualOutcomes(outcome?.proposals ?? []);
       const refusalMessages = unrolledReasons(outcome);
+      const chosen = selection.getStore();
       const skillResults = parts
         .filter((p) => p.person && p.reason !== "SKILL_POLICY_REJECTED")
         .map((p) => {
@@ -29976,6 +30061,11 @@ export class BotPlay {
               owner,
               refusalMessages.length > 0,
             ),
+          // 本文に元技能を失うと書いても、選んでいなければ残る（ADR-037）。
+          outcome?.success &&
+            chosen?.template === "learn" &&
+            !chosen.picks.consumeSkill &&
+            "今までの技能は残っています。",
           commissionNote,
           consumption,
           ...(outcome?.proposals ? parts : [outcome]).map(

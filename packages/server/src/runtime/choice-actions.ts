@@ -61,6 +61,8 @@ export type PickChoice = <T extends ChoiceOption>(
   label: string,
   options: T[],
   optional?: boolean,
+  // 候補が1件も無いときに、合わなかった条件として伝える文。
+  none?: string,
 ) => T | undefined;
 export type ChoiceFacts = {
   actor: string;
@@ -109,6 +111,8 @@ export type ChoiceFacts = {
   records?: (ChoiceOption & { id: ObservationRecord })[];
   // 選んだ法則の「$枠の名前」ごとの、対になる物（ADR-219）。
   pairs?: Record<string, ChoiceOption[]>;
+  // 対になる物が無いとき、合わなかった条件の説明。
+  unpaired?: Record<string, string>;
 };
 
 const options = (values: Record<string, string>) =>
@@ -427,14 +431,20 @@ export function choiceAction(
       // 対になる物は、元の物を選んでから並べる。
       const source = pairOf({ from });
       if (source && !slots.some((s) => s.name === source && s.option)) return;
+      const found = unique(
+        from.flatMap(
+          (x) => groups[x] ?? f.named?.filter(({ id }) => id === x) ?? [],
+        ),
+      ).filter((x) => x.id !== here?.id);
       const option = pick(
         name,
         label,
-        unique(
-          from.flatMap(
-            (x) => groups[x] ?? f.named?.filter(({ id }) => id === x) ?? [],
-          ),
-        ).filter((x) => x.id !== here?.id && x.label.includes(nameIncludes)),
+        found.filter((x) => x.label.includes(nameIncludes)),
+        false,
+        ((source && f.unpaired?.["$" + source]) || "") +
+          (nameIncludes && found.length
+            ? `ほかの条件に合う${found.length}件は、呼称に「${nameIncludes}」を含みません。`
+            : ""),
       );
       slots.push({ name, label, ...(option && { option }) });
     }
