@@ -692,7 +692,7 @@ flowchart TD
 
 担当NPCが注文の品や自分の品を手元や保管先に用意するときも、到着を予約するときも、サーバーはJevで申請を照合する。`materials` には品のIDと使う数を指定する。支払いは `purpose: "payment"`、書き込む媒体は `"medium"`、消費せずに残す生産元は `"source"` とする。加工後に材料から残る品は材料の `leaves` に指定する。
 
-完成品の提案は `product` にまとめる。召喚石なら `summons` に呼び出す個体の呼称を指定する。通常の品は消費時の効果を `use` に、身に付けると増える枠数を `carrySlots` に指定できる。完成品を後で消費したときの残品は `use.leaves` に書く。現在地に備わるものを取り分けるだけなら、抽選なしで0 SPになる。成功した案では申告した容器も消費する。[用意の申請](../packages/server/src/runtime/npc-work.ts)・[製作の照合](../packages/server/src/llm/craft.ts)
+完成品の提案は `product` にまとめる。召喚石なら `summons` に呼び出す個体の呼称を指定する。通常の品は消費時の効果を `use` に、身に付けると増える枠数を `carrySlots` に指定できる。完成品を後で消費したときの残品は `use.leaves` に書く。`use` を指定しなかった品は、欲求のある世界では、成立時にサーバーが初回の消費と同じ照合で効果を決めて品に残す。決まらなければ未定のままになる（[ADR-229](adr/ADR-229-item-use-at-craft.md)）。現在地に備わるものを取り分けるだけなら、抽選なしで0 SPになる。成功した案では申告した容器も消費する。[用意の申請](../packages/server/src/runtime/npc-work.ts)・[製作の照合](../packages/server/src/llm/craft.ts)
 
 - `world_command` で物品生成や移転を直接指定した場合も、未用意または用意済みの注文と合えば、専用の操作と同じ記帳をする。ただし同じ手番で判定に失敗した注文に合う物品生成は、作り直しは次の手番で選べると返して選び直させる。[照合](../packages/server/src/runtime/npc-work.ts#L138)
 - 経過を尋ねられたときは、入力の `orders` に並ぶ確定記録の要約を見て、担当NPCが本人の言葉で答える。要約は記録からサーバーが作る。[要約](../packages/server/src/runtime/npc-work.ts#L99)

@@ -1,6 +1,6 @@
 # ADR-214 品を使う行動は、プレイヤーもNPCも同じ候補と成立条件で判定する
 
-状態は実装済み。2026年12月19日、Issue #1556 の受入条件に沿って定める。2026年12月20日のユーザー判断（#1518）で、初回の消費は、成立しないとはっきり分かるときだけ断るように改めた。[ADR-115](ADR-115-needs-and-item-use.md) の「決めた効果を物品に保存する」、[ADR-119](ADR-119-item-restore-and-on-self.md) の効果案の指定、[ADR-151](ADR-151-npc-organizes-full-hands.md) の整理での消費、[ADR-161](ADR-161-npc-refused-operation-not-repeated.md) の出し直しの条件のうち、品を使う行動に関わる部分を改める。
+状態は実装済み。2026年12月19日、Issue #1556 の受入条件に沿って定める。2026年12月20日のユーザー判断（#1518）で、初回の消費は、成立しないとはっきり分かるときだけ断るように改めた。[ADR-115](ADR-115-needs-and-item-use.md) の「決めた効果を物品に保存する」、[ADR-119](ADR-119-item-restore-and-on-self.md) の効果案の指定、[ADR-151](ADR-151-npc-organizes-full-hands.md) の整理での消費、[ADR-161](ADR-161-npc-refused-operation-not-repeated.md) の出し直しの条件のうち、品を使う行動に関わる部分を改める。製作で新しく作った品は、成立時に同じ設問で効果を決めて品に残す（[ADR-229](ADR-229-item-use-at-craft.md)）。
 
 ## 問題
 
