@@ -154,6 +154,40 @@ test("操作制限・所在と明示対象は必須で、収まらない案だ�
   ]);
 });
 
+test("相手の技能と手持ちの品は、取得の経緯や本人の技能より本文を先に残す", async () => {
+  const basis = "長い修練の経緯。".repeat(60);
+  const skills = ["受け流し", "身かわし", "帳簿付け"].map((text, i) => ({
+    id: "s" + i,
+    text,
+    basis,
+  }));
+  const shield = { id: "shield", label: "木の盾", basis };
+  const past = {
+    node: { id: "past", kind: "event", text: "縄張りを荒らされた。" },
+    experiencedBy: "beast",
+  };
+  const beast = material("beast", [{ id: "growl", text: "うなり声" }]);
+  const target = material("target", skills, { items: [shield] });
+  const bare = <T extends object>(row: T) => ({ ...row, basis: null });
+  const wanted = [
+    material("beast", []),
+    material("target", skills.map(bare), { items: [bare(shield)] }),
+    past,
+  ];
+  const choose = (opponents: string[]) =>
+    selectJudgmentMaterials({
+      materials: [beast, target, past],
+      requiredIds: new Set(),
+      budget: bytes(wanted),
+      requests: [
+        { text: "牙をむく", subjects: ["beast", "target"], opponents },
+      ],
+    });
+  expect(await choose(["target"])).toEqual([wanted]);
+  // 相手のいない行為では、当事者の技能を特別に優先しない。
+  expect(await choose([])).not.toEqual([wanted]);
+});
+
 test("自由文の不利な状態を申告しなくても技能や経緯より先に残す。収まらなければほかの候補を試す", async () => {
   const hand = state("hand", "指先が冷えて力が入らない。");
   const note = state("old", "倉庫の帳面の記録。".repeat(900));

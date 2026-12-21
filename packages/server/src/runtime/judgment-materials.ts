@@ -475,9 +475,9 @@ function shortlist(
           data.judgmentTruncated === true ||
           materialNames.has(row.name) ||
           row.ids.some((id) => withState.has(id)));
-      // 相手の手持ちの品は抵抗に関わり得る。語が一致しなくても、枠が余れば残す。
+      // 相手の技能と手持ちの品は抵抗に関わり得る。語が一致しなくても、取得の経緯より本文を先に残す。
       const opposing =
-        row.kind === "item" &&
+        (row.kind === "skill" || row.kind === "item") &&
         row.parent?.kind === "root" &&
         request.opponents?.includes(row.owner);
       const series = shared.some((ref) => record(ref).match === "sameSeries");
@@ -517,7 +517,15 @@ function shortlist(
       return [
         {
           candidate,
-          tier: state ? 3 : note ? 2 : experience ? 1 : 0,
+          tier: state
+            ? 4
+            : note
+              ? 3
+              : experience
+                ? 2
+                : opposing && candidate === row
+                  ? 1
+                  : 0,
           link: direct ? 2 : series ? 1 : 0,
           matches,
           similarity,
