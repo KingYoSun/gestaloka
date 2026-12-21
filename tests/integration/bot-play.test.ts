@@ -44275,6 +44275,25 @@ test("ADR-212 運営は段取りのない用件に段取りを付けて動かし
   });
   await tick();
   expect(await read(posted.taskId)).toMatchObject({ plan: { next: 1 } });
+  // 相手の名前を含む品が上限を超えていても、名前がちょうど一致する人物に伝えられる。
+  const peer = (await ctx().node(f.peer))!.text;
+  await f.apply(
+    Array.from({ length: 65 }, (_, i) => ({
+      type: "create" as const,
+      holder: shop!,
+      label: `${peer}の水${i}`,
+      count: 1,
+      basis: "在庫",
+    })),
+  );
+  const told = await put({
+    action: "instruct",
+    purpose: "買い取りを知らせる",
+    completion: "知らせる",
+    plan: [{ do: "tell", to: peer, text: "買い取りを始めました" }],
+  });
+  await tick();
+  expect(await read(told.taskId)).toMatchObject({ plan: { next: 1 } });
   expect(f.calls).not.toHaveBeenCalled();
   await f.send(0, { command: "start" });
   const { exchangeOffers } = (await f.send(0, {

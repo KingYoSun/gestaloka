@@ -3887,21 +3887,24 @@ export class BotPlay {
   // プレイヤーの人物と担当NPCのうち、呼称が名前と同じ1人。いなければ呼称に名前を含む1人。出現個体は結ばない。
   async #namedPerson(npc: NpcClaim, name: string) {
     const world = await this.world(npc.world_id);
-    const found = (
-      await this.store.context(world.id).namedExistences(name, 64)
-    )?.filter(({ id }) => id !== npc.actor_id);
-    if (!found?.length) return;
-    const { rows } = await this.pool.query<{ actor_id: string }>(
-      `SELECT actor_id FROM world_controlled_actor WHERE world_id=$1 AND actor_id=ANY($3::uuid[])
-       UNION SELECT actor_id FROM bot_npc WHERE world_id=$2 AND actor_id=ANY($3::uuid[])`,
-      [world.id, npc.world_id, found.map(({ id }) => id)],
-    );
-    const people = found.filter(({ id }) =>
-      rows.some((row) => row.actor_id === id),
-    );
-    const exact = people.filter(({ text }) => text === name);
-    const [person] = exact.length ? exact : people;
-    return exact.length === 1 || people.length === 1 ? person!.id : undefined;
+    // 名前を含む品が多い人物も指せるように、呼称の全体が一致する人物を先に探す。
+    for (const whole of [true, false]) {
+      const found = (
+        await this.store.context(world.id).namedExistences(name, 64, whole)
+      )?.filter(({ id }) => id !== npc.actor_id);
+      if (!found?.length) continue;
+      const { rows } = await this.pool.query<{ actor_id: string }>(
+        `SELECT actor_id FROM world_controlled_actor WHERE world_id=$1 AND actor_id=ANY($3::uuid[])
+         UNION SELECT actor_id FROM bot_npc WHERE world_id=$2 AND actor_id=ANY($3::uuid[])`,
+        [world.id, npc.world_id, found.map(({ id }) => id)],
+      );
+      const people = found.filter(({ id }) =>
+        rows.some((row) => row.actor_id === id),
+      );
+      const exact = people.filter(({ text }) => text === name);
+      const [person] = exact.length ? exact : people;
+      if (exact.length === 1 || people.length === 1) return person!.id;
+    }
   }
 
   async #deliverNpc(
