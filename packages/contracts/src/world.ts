@@ -132,6 +132,12 @@ export const BasePolicy = z
     pickup: PickupKinds.optional().describe(
       "登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる",
     ),
+    consume: z
+      .boolean()
+      .optional()
+      .describe(
+        "trueなら、登録者以外も、この場所にいる間、ここに置かれた品を自分のために使える",
+      ),
   })
   .strict();
 export type BasePolicy = z.infer<typeof BasePolicy>;

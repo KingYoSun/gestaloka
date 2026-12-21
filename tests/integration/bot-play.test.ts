@@ -51350,6 +51350,70 @@ test("現在地に置かれた品は、拾わずに本人に作用させて消�
   expect(await ctx().node(away)).toMatchObject({ count: 1 });
 });
 
+test("登録された保管先に置かれた品は、登録者が開くと、その場にいる他の人も自分のために使え、持ち出しと出禁の人物の利用は断る（ADR-231）", async () => {
+  const { f, actor, needId, item } = await needFixture({ turns: 2 }, 2);
+  const guest = f.actors[1]!;
+  const ctx = () => f.store.context(f.graph);
+  const stock = await item(
+    "備えの干しパン",
+    3,
+    { satisfies: [needId], restore: { [needId]: 1 } },
+    f.place,
+  );
+  await registerStorage(f, actor, f.place);
+  const configure = (input: object) =>
+    f.send(0, { command: "base-configure", placeId: f.place, ...input });
+  const eat = async () => {
+    await giveTurn(f, 1);
+    return f.send(1, {
+      command: "apply",
+      expectedSp: 0,
+      dependencies: [],
+      action: {
+        type: "direct",
+        text: "置いてある品を食べる",
+        operations: [{ type: "consume", id: stock, count: 1, onSelf: true }],
+      },
+    });
+  };
+  await expect(eat()).rejects.toMatchObject({ code: "CHOICE_CHANGED" });
+
+  expect(await configure({ consume: true })).toMatchObject({
+    base: { consume: true },
+  });
+  await eat();
+  expect(await ctx().node(stock)).toMatchObject({ count: 2 });
+  expect((await ctx().holding(stock))?.source).toBe(f.place);
+  await giveTurn(f, 1);
+  await expect(
+    f.send(1, {
+      command: "apply",
+      expectedSp: 0,
+      dependencies: [],
+      action: {
+        type: "direct",
+        text: "置いてある品を持っていく",
+        operations: [
+          {
+            type: "move",
+            item: stock,
+            from: f.place,
+            to: guest,
+            count: 1,
+            basis: "持っていく",
+          },
+        ],
+      },
+    }),
+  ).rejects.toMatchObject({ code: "STORAGE_NOT_REGISTERED" });
+  expect(await ctx().node(stock)).toMatchObject({ count: 2 });
+
+  await configure({ ban: [guest] });
+  await expect(eat()).rejects.toMatchObject({ code: "CHOICE_CHANGED" });
+  await configure({ ban: [], consume: false });
+  await expect(eat()).rejects.toMatchObject({ code: "CHOICE_CHANGED" });
+});
+
 test("今いる場所に置かれた品の文面は、その場にいる人が読み、離れた人と保管先の中の品は読めない", async () => {
   // 人物0と1は広場に、人物2は離れた場所にいる。
   const f = await fixture();

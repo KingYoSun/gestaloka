@@ -50,7 +50,7 @@ export async function readPolicy(context: WorldContext, place: string) {
 
 const policyText = (
   name: string,
-  { access, capacity, fee, pickup }: BasePolicy,
+  { access, capacity, fee, pickup, consume }: BasePolicy,
 ) =>
   [
     `「${name}」の拠点の条件。`,
@@ -68,25 +68,40 @@ const policyText = (
     pickup?.length
       ? `登録者以外も、${pickup.map((kind) => (kind === "public" ? "誰でも受け取れる形" : "受取人を決めた形")).join("か")}で品を預けられる。`
       : "",
+    consume
+      ? "登録者以外も、ここにいる間、置かれた品を自分のために使える。"
+      : "",
   ].join("");
 
 // 登録者でない人物が、出禁と招待制の条件を満たすかを確かめる。
-function admit(
-  base: Awaited<ReturnType<typeof readPolicy>>,
-  person: string,
-  name: string,
-  use: string,
-) {
-  if (base?.ban.some((edge) => edge.target === person))
+type Base = Awaited<ReturnType<typeof readPolicy>>;
+const banned = (base: Base, person: string) =>
+  !!base?.ban.some((edge) => edge.target === person);
+const uninvited = (base: Base, person: string) =>
+  base?.policy.access === "invited" &&
+  !base.allow.some((edge) => edge.target === person);
+function admit(base: Base, person: string, name: string, use: string) {
+  if (banned(base, person))
     reject("BASE_BANNED", `「${name}」への${use}を禁じられています`);
-  if (
-    base?.policy.access === "invited" &&
-    !base.allow.some((edge) => edge.target === person)
-  )
+  if (uninvited(base, person))
     reject(
       "BASE_INVITED_ONLY",
       `「${name}」への${use}は、許可された人物だけができます`,
     );
+}
+
+/** 場所に置かれた品を、その場で自分のために使えるか。登録された保管先は、登録者が開いたときだけ他の人も使える（ADR-231）。 */
+export async function usableStock(
+  context: WorldContext,
+  place: string,
+  person: string,
+) {
+  const access = await context.storageAccess(place, person);
+  if (!access.registered || access.allowed) return true;
+  const base = await readPolicy(context, place);
+  return (
+    !!base?.policy.consume && !banned(base, person) && !uninvited(base, person)
+  );
 }
 
 /** 登録者でない人物が手元の品を保管先へ預けるときに、受け取り枠と参加権を確かめる。 */
@@ -230,6 +245,7 @@ async function describe(context: WorldContext, place: string) {
     ...(base?.policy.capacity && { capacity: base.policy.capacity }),
     ...(base?.policy.fee && { fee: base.policy.fee }),
     pickup: base?.policy.pickup ?? [],
+    consume: base?.policy.consume ?? false,
     allow: await people(base?.allow ?? []),
     ban: await people(base?.ban ?? []),
   };
@@ -254,10 +270,13 @@ export async function configureBase(
       );
     // 入場の条件は場所にだけ効く。
     if (
-      (input.capacity || input.fee) &&
+      (input.capacity || input.fee || input.consume) &&
       (await context.installation(input.placeId))
     )
-      reject("BASE_PLACE_ONLY", "人数と入場料は場所にだけ決められます");
+      reject(
+        "BASE_PLACE_ONLY",
+        "人数・入場料・置かれた品の利用は場所にだけ決められます",
+      );
     const current = await readPolicy(context, input.placeId);
     let fee = current?.policy.fee;
     if (input.fee === null) fee = undefined;
@@ -282,11 +301,13 @@ export async function configureBase(
     const capacity =
       input.capacity === undefined ? current?.policy.capacity : input.capacity;
     const pickup = input.pickup ?? current?.policy.pickup;
+    const consume = input.consume ?? current?.policy.consume;
     const policy: BasePolicy = {
       access: input.access ?? current?.policy.access ?? "open",
       ...(capacity && { capacity }),
       ...(fee && { fee }),
       ...(pickup?.length && { pickup: [...new Set(pickup)] }),
+      ...(consume && { consume }),
     };
     const node = {
       id: policyId(input.placeId),

@@ -252,6 +252,7 @@ import {
   configureBase,
   feeMoves,
   feeNotices,
+  usableStock,
   type BaseFee,
 } from "./base-policy.js";
 import { isNonCombatPlace, type CombatPolicy } from "../world/noncombat.js";
@@ -17799,9 +17800,8 @@ export class BotPlay {
     // 回復の行き先を選ぶときは、まだ着いていない場所の品も読む。
     remote = false,
   ): Promise<ChoiceFacts["items"]> {
-    const access = await context.storageAccess(place, actor);
     if (
-      (access.registered && !access.allowed) ||
+      !(await usableStock(context, place, actor)) ||
       (!remote && !(await directPlaces(context, actor)).includes(place))
     )
       return [];
@@ -20901,21 +20901,25 @@ export class BotPlay {
             input.command === "update" &&
             !incoming.some((e) => !e.role && e.source === actor)
           ) {
-            const [location] = await this.#supplyPlaces(context, actor);
-            if (
-              !location ||
-              op.count !== 1 ||
-              !(
-                await this.#localConsumables(
-                  db,
-                  world,
-                  context,
-                  actor,
-                  location,
-                  id,
-                )
-              ).length
-            )
+            let location: string | undefined;
+            if (op.count === 1)
+              for (const place of await directPlaces(context, actor))
+                if (
+                  (
+                    await this.#localConsumables(
+                      db,
+                      world,
+                      context,
+                      actor,
+                      place,
+                      id,
+                    )
+                  ).length
+                ) {
+                  location = place;
+                  break;
+                }
+            if (!location)
               reject(
                 "CHOICE_CHANGED",
                 "その現物は今いる場所で使えません。所持・売り出し・取り置きを確認してください。",

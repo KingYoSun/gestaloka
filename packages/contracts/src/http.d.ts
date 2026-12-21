@@ -5158,6 +5158,8 @@ export interface paths {
                             } | null;
                             /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる。空にすると預けられない */
                             pickup?: ("public" | "addressed")[];
+                            /** @description trueなら、登録者以外も、この場所にいる間、ここに置かれた品を自分のために使える。持ち出しはできない。場所だけ */
+                            consume?: boolean;
                             /** @description 入れて、預けられる人物の一覧。指定すると置き換わる */
                             allow?: string[];
                             /** @description 出入りと預け入れを禁じる人物の一覧。指定すると置き換わる */
@@ -6931,6 +6933,8 @@ export interface paths {
                         } | null;
                         /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる。空にすると預けられない */
                         pickup?: ("public" | "addressed")[];
+                        /** @description trueなら、登録者以外も、この場所にいる間、ここに置かれた品を自分のために使える。持ち出しはできない。場所だけ */
+                        consume?: boolean;
                         /** @description 入れて、預けられる人物の一覧。指定すると置き換わる */
                         allow?: string[];
                         /** @description 出入りと預け入れを禁じる人物の一覧。指定すると置き換わる */
@@ -9416,6 +9420,8 @@ export interface paths {
                             } | null;
                             /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる。空にすると預けられない */
                             pickup?: ("public" | "addressed")[];
+                            /** @description trueなら、登録者以外も、この場所にいる間、ここに置かれた品を自分のために使える。持ち出しはできない。場所だけ */
+                            consume?: boolean;
                             /** @description 入れて、預けられる人物の一覧。指定すると置き換わる */
                             allow?: string[];
                             /** @description 出入りと預け入れを禁じる人物の一覧。指定すると置き換わる */
@@ -11413,6 +11419,8 @@ export interface paths {
                         } | null;
                         /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる。空にすると預けられない */
                         pickup?: ("public" | "addressed")[];
+                        /** @description trueなら、登録者以外も、この場所にいる間、ここに置かれた品を自分のために使える。持ち出しはできない。場所だけ */
+                        consume?: boolean;
                         /** @description 入れて、預けられる人物の一覧。指定すると置き換わる */
                         allow?: string[];
                         /** @description 出入りと預け入れを禁じる人物の一覧。指定すると置き換わる */
@@ -12474,6 +12482,8 @@ export interface paths {
                                                 };
                                                 /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる */
                                                 pickup?: ("public" | "addressed")[];
+                                                /** @description trueなら、登録者以外も、この場所にいる間、ここに置かれた品を自分のために使える */
+                                                consume?: boolean;
                                             };
                                             commission?: {
                                                 /** @description 掲示板で納める品の呼称と個数 */
@@ -12761,6 +12771,8 @@ export interface paths {
                                                 };
                                                 /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる */
                                                 pickup?: ("public" | "addressed")[];
+                                                /** @description trueなら、登録者以外も、この場所にいる間、ここに置かれた品を自分のために使える */
+                                                consume?: boolean;
                                             };
                                             commission?: {
                                                 /** @description 掲示板で納める品の呼称と個数 */
@@ -17016,6 +17028,8 @@ export interface paths {
                                         };
                                         /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる */
                                         pickup?: ("public" | "addressed")[];
+                                        /** @description trueなら、登録者以外も、この場所にいる間、ここに置かれた品を自分のために使える */
+                                        consume?: boolean;
                                     };
                                     commission?: {
                                         /** @description 掲示板で納める品の呼称と個数 */
@@ -17303,6 +17317,8 @@ export interface paths {
                                         };
                                         /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる */
                                         pickup?: ("public" | "addressed")[];
+                                        /** @description trueなら、登録者以外も、この場所にいる間、ここに置かれた品を自分のために使える */
+                                        consume?: boolean;
                                     };
                                     commission?: {
                                         /** @description 掲示板で納める品の呼称と個数 */
