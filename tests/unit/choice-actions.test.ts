@@ -375,6 +375,24 @@ test("手当て・置き換え・終了は選んだ相手の状態を対象に�
   expect(fields[2]!.options).toEqual([wound]);
 });
 
+test("手当ては同じ文の状態だけをまとめて終え、置き換えは選んだ1件だけを終える", () => {
+  const wound = option("噛み跡が痛む。");
+  const sameStates = [randomUUID(), wound.id];
+  const extra = { targetStates: [wound], sameStates };
+  for (const [template, ids, text] of [
+    ["treat", sameStates, "指定した状態と、同じ文の状態1件を終え"],
+    ["replace", [wound.id], "指定した状態を終え"],
+  ] as const)
+    expect(
+      selected(template, { target: npc.id, state: wound.id }, extra),
+    ).toMatchObject({
+      action: {
+        text: expect.stringContaining(text),
+        effects: [{ targetId: npc.id, endStateIds: ids }],
+      },
+    });
+});
+
 test("状態・手当て・置き換えでは続く時間を選べ、選ばなければ期限を付けない", () => {
   const day = { duration: "days", durationCount: "1" };
   for (const [template, picks] of [
