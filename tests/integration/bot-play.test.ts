@@ -57100,6 +57100,99 @@ test("自分で書いた状態では、選んだ技能の記録と本文の期�
   );
 });
 
+test("手当てに使う品は成功したときだけ減り、状態の照合には使用効果を除いた記録を渡す", async () => {
+  const { f, actor, peer, user, changes, commit, add, ctx } =
+    await selfStateFixture();
+  const wound = add(actor, peer, "腕に切り傷がある。");
+  const burn = add(actor, peer, "指に軽い火傷がある。");
+  await commit(changes);
+  const effect = "肌がしっとりしている。";
+  const salve = (
+    await f.apply([
+      {
+        type: "create",
+        label: "軟膏",
+        count: 3,
+        holder: actor,
+        basis: "手作り",
+        use: {
+          satisfies: [],
+          restore: {},
+          buff: { text: effect, turns: 3 },
+          leaves: "空の小瓶",
+        },
+      },
+    ])
+  ).changes.nodes.find((n) => n.text === "軟膏")!.id;
+  const decide = mockCraft();
+  const dice = vi.mocked(diceRuntime.rollDice);
+  const property = "傷口がふさがりかけている。";
+  const method = "傷口に塗って布で巻く";
+  const send = async (rolled: number, state: string, quantity: string) => {
+    dice.mockReturnValue(rolled);
+    const request = await chosen(f, 0, {
+      requestId: randomUUID(),
+      template: "treat",
+      picks: {
+        state,
+        design: "compose",
+        property,
+        method,
+        material: salve,
+        quantity,
+      },
+      evidence: [],
+    });
+    const result = await access.botCommand(user, f.world, request);
+    // 再送しても、もう一度減らない。
+    expect((await access.botCommand(user, f.world, request)).outcome).toEqual(
+      result.outcome,
+    );
+    return result;
+  };
+  const done = await send(3, wound.id, "2");
+  expect(done).toMatchObject({ outcome: { success: true }, spentSp: 1 });
+  expect(await ctx().node(salve)).toMatchObject({ count: 1 });
+  expect((await ctx().edge(wound.id))!.period.until).toBeDefined();
+  // 減った品と残った品を、行動の応答で本人に知らせる。
+  expect(done.action).toMatchObject({
+    message: expect.stringContaining(
+      "「軟膏」を2個使いました。残りは1個です。「空の小瓶」が残りました。",
+    ),
+  });
+  const texts = await ctx().nodes(
+    (await ctx().relations(actor, "status", "out", Date.now())).map(
+      (e) => e.target,
+    ),
+  );
+  const states = [...texts.values()].map((n) => n.text);
+  expect(states).toContain(property);
+  expect(states.some((text) => text.includes(method))).toBe(false);
+  const asked = decide.mock.calls.find(([, , , qs]) => qs.stateConflict)![2];
+  expect(asked).toMatchObject({
+    text: expect.stringContaining(
+      `「${method}」という方法を試す。「軟膏」を2個使い切る。`,
+    ),
+    effects: [{ states: [{ text: property }], endStateIds: [wound.id] }],
+    declaredMaterials: [{ id: salve, count: 2, label: "軟膏" }],
+  });
+  const { basis } = asked as { basis: { text: string }[] };
+  expect(basis).toHaveLength(1);
+  expect(basis[0]!.text).toContain("軟膏");
+  expect(basis[0]!.text).not.toContain(effect);
+  // 加点の照合では、使用効果も読む。
+  expect(
+    decide.mock.calls.some(
+      ([, , state, qs]) =>
+        !qs.stateConflict && JSON.stringify(state).includes(effect),
+    ),
+  ).toBe(true);
+  expect(await send(18, burn.id, "1")).toMatchObject({
+    outcome: { success: false },
+  });
+  expect(await ctx().node(salve)).toMatchObject({ count: 1 });
+});
+
 test("選択式の state で同席の出現個体に状態を残し、次の手番を渡す", async () => {
   const f = await fixture(1);
   const source = randomUUID();

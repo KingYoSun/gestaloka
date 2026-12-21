@@ -56,11 +56,13 @@ export const selection = new AsyncLocalStorage<{
   calls?: DecisionCall[];
 }>();
 // 照合に添える、申請者が選んだ根拠の原文。
-export const selectedBasis = () => {
+export const selectedBasis = (plain = false) => {
   const { evidence = [], sources } = selection.getStore() ?? {};
   return evidence.flatMap(({ id }) => {
     const source = sources?.get(id);
-    return source ? [{ kind: source.kind, text: source.text }] : [];
+    return source
+      ? [{ kind: source.kind, text: (plain && source.plain) || source.text }]
+      : [];
   });
 };
 export class Measured extends Error {}
