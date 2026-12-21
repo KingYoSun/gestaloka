@@ -444,6 +444,7 @@ export function choiceAction(
         slots.map((s) => `${s.label}は「${s.option!.label}」。`).join("") +
         methodText,
       picks: Object.fromEntries(slots.map((s) => [s.name, s.option!.id])),
+      ...(law.free && { free: true as const }),
     });
   }
   if (template === "travel") {

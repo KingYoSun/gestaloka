@@ -4638,6 +4638,11 @@ export interface paths {
                                 picks: {
                                     [key: string]: string;
                                 };
+                                /**
+                                 * @description 法則がfreeのときに付ける。SPを使わず抽選もしない
+                                 * @enum {boolean}
+                                 */
+                                free?: true;
                             } | {
                                 /** @enum {string} */
                                 type: "remove-place-item";
@@ -6406,6 +6411,11 @@ export interface paths {
                             picks: {
                                 [key: string]: string;
                             };
+                            /**
+                             * @description 法則がfreeのときに付ける。SPを使わず抽選もしない
+                             * @enum {boolean}
+                             */
+                            free?: true;
                         } | {
                             /** @enum {string} */
                             type: "remove-place-item";
@@ -8886,6 +8896,11 @@ export interface paths {
                                 picks: {
                                     [key: string]: string;
                                 };
+                                /**
+                                 * @description 法則がfreeのときに付ける。SPを使わず抽選もしない
+                                 * @enum {boolean}
+                                 */
+                                free?: true;
                             } | {
                                 /** @enum {string} */
                                 type: "remove-place-item";
@@ -10878,6 +10893,11 @@ export interface paths {
                             picks: {
                                 [key: string]: string;
                             };
+                            /**
+                             * @description 法則がfreeのときに付ける。SPを使わず抽選もしない
+                             * @enum {boolean}
+                             */
+                            free?: true;
                         } | {
                             /** @enum {string} */
                             type: "remove-place-item";
@@ -13198,6 +13218,8 @@ export interface paths {
                                         requireMaterial?: boolean;
                                         /** @description 申請に必要な最小所要時間（実時間の分） */
                                         minMinutes?: number;
+                                        /** @description changeの法則を、SPを使わず抽選もせずに使えるようにする。条件の照合もしない。運営者が定義全体を渡すときだけ指定でき、requireSkill・requireMaterialとは併用できない（ADR-227） */
+                                        free?: boolean;
                                         /** @description changeの法則を使える場所のID。省くとどこでも使える */
                                         places?: string[];
                                         /** @description changeの法則を使う本人が、相手や行き先を選ぶ枠 */
@@ -13352,6 +13374,8 @@ export interface paths {
                             requireMaterial?: boolean;
                             /** @description 申請に必要な最小所要時間（実時間の分） */
                             minMinutes?: number;
+                            /** @description changeの法則を、SPを使わず抽選もせずに使えるようにする。条件の照合もしない。運営者が定義全体を渡すときだけ指定でき、requireSkill・requireMaterialとは併用できない（ADR-227） */
+                            free?: boolean;
                             /** @description changeの法則を使える場所のID。省くとどこでも使える */
                             places?: string[];
                             /** @description changeの法則を使う本人が、相手や行き先を選ぶ枠 */
@@ -13411,6 +13435,8 @@ export interface paths {
                                         requireMaterial?: boolean;
                                         /** @description 申請に必要な最小所要時間（実時間の分） */
                                         minMinutes?: number;
+                                        /** @description changeの法則を、SPを使わず抽選もせずに使えるようにする。条件の照合もしない。運営者が定義全体を渡すときだけ指定でき、requireSkill・requireMaterialとは併用できない（ADR-227） */
+                                        free?: boolean;
                                         /** @description changeの法則を使える場所のID。省くとどこでも使える */
                                         places?: string[];
                                         /** @description changeの法則を使う本人が、相手や行き先を選ぶ枠 */
@@ -18532,6 +18558,8 @@ export interface paths {
                                     requireMaterial?: boolean;
                                     /** @description 申請に必要な最小所要時間（実時間の分） */
                                     minMinutes?: number;
+                                    /** @description changeの法則を、SPを使わず抽選もせずに使えるようにする。条件の照合もしない。運営者が定義全体を渡すときだけ指定でき、requireSkill・requireMaterialとは併用できない（ADR-227） */
+                                    free?: boolean;
                                     /** @description changeの法則を使える場所のID。省くとどこでも使える */
                                     places?: string[];
                                     /** @description changeの法則を使う本人が、相手や行き先を選ぶ枠 */
