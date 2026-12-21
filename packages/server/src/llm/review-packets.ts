@@ -8,6 +8,8 @@ export type Review = {
   questions: Record<string, DecisionQuestion>;
   // 資料を分けて読んだ断片。回答が欠けたら照合できなかったものとして止める。
   fragment?: boolean;
+  // 本人が選んだ記録1件の照会。この記録への回答を、設問ごとの最大値で残す先。
+  scores?: Record<string, number>;
 };
 
 export function unresolved(): never {

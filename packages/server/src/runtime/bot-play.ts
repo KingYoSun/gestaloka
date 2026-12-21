@@ -83,6 +83,7 @@ import { craftFits, judgeCraft, type CraftFact } from "../llm/craft.js";
 import {
   askBounded,
   askFixed,
+  recordNames,
   unavailableReview,
   failureEffect,
   failureProposal,
@@ -23773,6 +23774,7 @@ export class BotPlay {
         "生きた個体か召喚石",
         "素材・死骸などその他の物",
       );
+    const opposing = await this.#opposingStates(context, opponents);
     const decision = await judgeChecks(
       this.construction.agent.model,
       requestId,
@@ -23812,7 +23814,7 @@ export class BotPlay {
           opponents,
           strikes: strikes.length,
           adjustment,
-          ...(await this.#opposingStates(context, opponents)),
+          ...opposing,
         },
         ...observers.map((id) => ({
           key: id,
@@ -23910,8 +23912,16 @@ export class BotPlay {
         factors.push({ recipient, label: "技能や実演", impact: "hindered" });
       if (yes("s0OpposingSupport"))
         factors.push({ recipient, label: "道具や状況", impact: "hindered" });
-      if ([0, 1, 2].some((n) => yes("s0OpposingAdverse" + n)))
-        factors.push({ recipient, label: "不利な状態", impact: "helped" });
+      // 本人に付いている状態なので、効いたものの文を本人にだけ添える（ADR-230）。
+      const states = (opposing.opposingStates ?? []).filter((_, n) =>
+        yes("s0OpposingAdverse" + n),
+      );
+      if (states.length)
+        factors.push({
+          recipient,
+          label: `不利な状態（${recordNames(states)}）`,
+          impact: "helped",
+        });
     }
     if (spRequest) await this.#reserveOpposition(spRequest);
     const saved = await this.#roll(
