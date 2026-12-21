@@ -57125,6 +57125,104 @@ test("選択式の state で同席の出現個体に状態を残し、次の手�
   expect((await f.status(0)).actorId).toBe(guest);
 });
 
+test("説明が一度も付いていない手持ちの品への最初の説明は抽選もSPもなしで付き、2回目と場所は抽選になる（ADR-228）", async () => {
+  const f = await fixture(1);
+  const actor = f.actors[0]!;
+  const user = f.people[0]!.id;
+  const held = async (label: string) =>
+    (
+      await f.apply([
+        { type: "create", label, holder: actor, basis: label + "を仕入れた" },
+      ])
+    ).changes.nodes.find((n) => n.text === label)!.id;
+  const horn = await held("拡声器");
+  const decide = mockCraft();
+  const describe = (target: string, property: string) => ({
+    requestId: randomUUID(),
+    template: "state",
+    picks: { target, design: "compose", property, plan: "now" },
+    evidence: [],
+  });
+  const send = async (target: string, property: string) => {
+    const request = await chosen(f, 0, describe(target, property));
+    const result = await access.botCommand(user, f.world, request);
+    return {
+      result,
+      receipt: await f.store.receipt(f.graph, request.requestId),
+    };
+  };
+  const note = expect.stringContaining("抽選なし・0 SP");
+  const loud = "声を大きくして遠くまで届ける。";
+  // 見積もりは上限の1 SPのまま返し、抽選なしで付くことを添える。
+  expect(
+    await access.botChoices(user, f.world, describe(horn, loud), actor),
+  ).toMatchObject({ expectedSp: 1, notes: expect.arrayContaining([note]) });
+  // 記録とはっきり食い違う説明は、今までどおり抽選の前に断る。
+  decide.mockResolvedValue({ ...craftScores, stateConflict: 1 });
+  expect(
+    (await send(horn, "持つだけで誰でも従わせられる。")).result,
+  ).toMatchObject({
+    outcome: { success: false, reason: "STATE_DESCRIPTION_REQUIRED" },
+    spentSp: 0,
+  });
+  // 食い違いを確かめきれなくても、最初の説明は申請者の文のまま付く。
+  decide.mockResolvedValue({ ...craftScores, stateConflict: 0.5 });
+  const first = await send(horn, loud);
+  expect(first.result).toMatchObject({
+    outcome: { success: true },
+    spentSp: 0,
+  });
+  expect(first.result.outcome).not.toHaveProperty("roll");
+  const state = first.receipt!.changes.edges.find((e) => e.source === horn)!;
+  expect(first.receipt!.changes.nodes).toContainEqual(
+    expect.objectContaining({ id: state.target, text: loud }),
+  );
+  // 説明が付いた後は、付いた説明を終えても、1 SPの抽選になる。
+  const again = describe(horn, "持ち手に滑り止めが巻いてある。");
+  expect(
+    (await access.botChoices(user, f.world, again, actor)).notes,
+  ).not.toContainEqual(note);
+  const second = await send(horn, again.picks.property);
+  expect(second.result).toMatchObject({
+    outcome: { success: true, roll: expect.any(Number) },
+    spentSp: 1,
+  });
+  const commitId = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    {
+      commitId,
+      at: (await f.store.context(f.graph).latestTime(horn))! + 1,
+      changes: {
+        nodes: [],
+        edges: [],
+        revisions: [],
+        endEdges: (
+          await f.store
+            .context(f.graph)
+            .relations(horn, "status", "out", Number.MAX_SAFE_INTEGER)
+        ).map((e) => e.id),
+      },
+    },
+  );
+  expect((await send(horn, "口金が磨いてある。")).result).toMatchObject({
+    outcome: { roll: expect.any(Number) },
+    spentSp: 1,
+  });
+  // 場所への状態は、今までどおり抽選になる。
+  const place = await chosen(f, 0, {
+    requestId: randomUUID(),
+    template: "state",
+    picks: { target: f.place, effect: "arrange", plan: "now" },
+    evidence: [],
+  });
+  expect(await access.botCommand(user, f.world, place)).toMatchObject({
+    outcome: { roll: expect.any(Number) },
+    spentSp: 1,
+  });
+});
+
 test("選択式の登場で選んだ品と個数を照合に渡し、その品を個体に持たせる", async () => {
   const { f, item } = await needFixture();
   const token = await item("木札", 3);

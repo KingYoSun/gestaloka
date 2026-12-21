@@ -13453,6 +13453,22 @@ export class BotPlay {
     markLockStage(db, "validate");
     return { visible, context };
   }
+  // 本人が手に持つ品に、働きや性質の説明が一度も付いていないか（ADR-228）。成立時の経緯は説明に数えない。
+  async #undescribed(context: WorldContext, actor: string, item: string) {
+    const now = this.now().getTime();
+    const described = await readItemDescription(context, actor, item, now);
+    return (
+      !!described &&
+      !described.definition &&
+      !described.inherited.length &&
+      !(
+        await context.relations(item, "status", "out", 0, now, {
+          limit: 1,
+          role: "content",
+        })
+      ).length
+    );
+  }
   async inventoryDescription(
     world: string,
     actor: string,
@@ -15335,6 +15351,21 @@ export class BotPlay {
           !p.materials?.length &&
           !reservation,
       );
+      // 説明のない手持ちの品に最初の説明だけを付ける申請は、抽選もSPもなしで成立させる（ADR-228）。
+      const firstDescription =
+        !!stateProposal &&
+        !endStateTargets &&
+        !stateProposal.effects &&
+        !stateProposal.performed &&
+        stateProposal.targets.length === 1 &&
+        !(waitMinutes || when || growth || requirements) &&
+        fresh.every(
+          (p) =>
+            !p.materials?.length &&
+            !p.changes.endEdges.length &&
+            !p.changes.edges.some((edge) => edge.text),
+        ) &&
+        (await this.#undescribed(context, actor, stateProposal.targets[0]!));
       // 現在地に備わるものを本人が取り分けて持つだけなら、出目を使わずに成立させられる。
       const [supply] =
         work && !waitMinutes && !growth && !explore
@@ -16167,7 +16198,7 @@ export class BotPlay {
         };
         attempts.set(proposal.index, attempt);
         const prior =
-          independent || measuring()
+          independent || firstDescription || measuring()
             ? undefined
             : await ExecutionBudget.withCallReserve(fresh.length, () =>
                 this.#repeatedCreation(
@@ -16191,6 +16222,7 @@ export class BotPlay {
           !supplied[i] &&
           // 任意にやめられる状態の終了はSPを使わない。抽選に進む終了だけ、照合の後で確保する。
           selection.getStore()?.template !== "end" &&
+          !firstDescription &&
           !refusals.has(p.index) &&
           !repeated[p.index],
       );
@@ -16810,6 +16842,11 @@ export class BotPlay {
           }
           if (conflict === false && choice?.waived) {
             applied.set(proposal.index, { success: true, ops });
+            continue;
+          }
+          // 申請者の状態案をそのまま残す。予約を進める行動と数えられたときは抽選に進む。
+          if (firstDescription && !progress.advances) {
+            applied.set(proposal.index, { success: true, ops: [] });
             continue;
           }
           answers = [
@@ -26180,7 +26217,15 @@ export class BotPlay {
       notes.push(
         `${regularTurnMessage(session?.data, actor)}。送信は本人の通常手番に行ってください。`,
       );
-    if (sp) {
+    const free =
+      input.template === "state" &&
+      !!input.picks.target &&
+      (await this.#undescribed(context, actor, input.picks.target));
+    if (free)
+      notes.push(
+        "この品にはまだ説明がありません。材料・待ち時間・条件を付けない最初の説明は、抽選なし・0 SPで付きます。",
+      );
+    else if (sp) {
       const prohibition = await this.#spUseProhibition(context, actor);
       const { remaining, resetsAt } = await this.dailySp(world, actor);
       if (prohibition) notes.push(prohibition.message);
