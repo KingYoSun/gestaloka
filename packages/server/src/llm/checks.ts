@@ -1,6 +1,7 @@
 import {
   measurePacket,
   Measured,
+  packetLimit,
   sizeOf,
   selection,
   type Evidence as Selected,
@@ -546,10 +547,31 @@ function separateReviews(
     attempt: (state as Row).attempt ?? main.text ?? main.action ?? main.request,
     checks: main.checks,
   };
-  split(facts, (records) => ({
+  const review = (questions: Questions) => (records: object[]) => ({
     state: { ...context, records },
-    questions: world,
-  }));
+    questions,
+  });
+  // 判定の枠が多いと質問だけで送信量を使い切り、記録を1件ずつにしても収まらない。
+  // 1回に収まらないときは質問を枠ごとにまとめ直し、記録を載せる余地を半分残す。
+  const groups: Questions[] = [];
+  if (fits(review(world)(facts))) groups.push(world);
+  else {
+    const bundles = new Map<string, Questions>();
+    for (const [key, question] of Object.entries(world)) {
+      const check = /^s\d+/.exec(key)?.[0] ?? "";
+      bundles.set(check, { ...bundles.get(check), [key]: question });
+    }
+    for (const bundle of bundles.values()) {
+      const merged = { ...groups.at(-1), ...bundle };
+      if (
+        groups.length &&
+        sizeOf(decisionRequest(model, context, merged)) <= packetLimit / 2
+      )
+        groups[groups.length - 1] = merged;
+      else groups.push(bundle);
+    }
+  }
+  for (const questions of groups) split(facts, review(questions));
   return parts;
 }
 
