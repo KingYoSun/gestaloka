@@ -54593,12 +54593,16 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
     const [me, other] = f.people;
     const read = (user = me!.id, actor = holder) =>
       access.playRequestResult(user, f.world, request.requestId, actor);
+    // 判定中の製作も、技能発展と同じく判定中として読める（#1533）。
+    let judging: unknown;
     decide.mockImplementationOnce(async () => {
-      expect(await read()).toBeUndefined();
+      judging = await read();
       return safeCraft;
     });
     dice.mockReturnValueOnce(14).mockReturnValueOnce(13);
-    expect(await send()).toMatchObject({
+    const sent = await send();
+    expect(judging).toMatchObject({ state: "pending", phase: "judging" });
+    expect(sent).toMatchObject({
       spentSp: 1,
       outcome: { success: false, roll: 14 },
     });
