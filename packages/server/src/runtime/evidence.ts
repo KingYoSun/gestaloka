@@ -63,6 +63,8 @@ export type EvidenceSource = {
     | "experience";
   subjectId: string;
   text: string;
+  // 使用効果を除いた本文。状態の照合では、消費の申請で出る効果を今回の変化と比べない。
+  plain?: string;
   at: number;
   until?: number;
   holderId?: string;
@@ -435,12 +437,11 @@ export async function researchChoices(
       if (!ids.has(id)) continue;
       const item = held.get(id)!;
       // 受け渡しの経緯は品の性質の裏付けにしない。由来は別に選ぶ。
-      const text = [
+      const plain = [
         item.label,
         basis === definition && basis,
         `所持数 ${item.count}`,
         item.reserved && `取り置き ${item.reserved}`,
-        item.use && JSON.stringify(item.use),
       ]
         .filter(Boolean)
         .join(" / ");
@@ -449,7 +450,11 @@ export async function researchChoices(
         subjectId: id,
         holderId: actor,
         at: since,
-        text,
+        text: plain,
+        ...(item.use && {
+          plain,
+          text: plain + " / " + JSON.stringify(item.use),
+        }),
       });
     }
     for (const { id, since, text } of current.skills)

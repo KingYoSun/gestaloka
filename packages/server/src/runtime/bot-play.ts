@@ -16731,7 +16731,7 @@ export class BotPlay {
           // 行動文を資料の先頭に置く。長い記録の後ろにあると、Jevは妥当な変化でも矛盾の有無を決めきれない。
           const { text: actionText, ...material } = selectedMaterial;
           // 選んだ根拠が照合に無いと、技能による変化が裏付けのない変化に見える。
-          const basis = choice?.ending ? [] : selectedBasis();
+          const basis = choice?.ending ? [] : selectedBasis(true);
           // 居場所は所在の記録だけが決める。状態の文が別の場所を述べると、後の判定がそれを事実として読む。
           const location = endStateTargets
             ? []
@@ -16831,7 +16831,7 @@ export class BotPlay {
                 true,
                 "行為の対象と変化する状態の対応",
                 "対象ごとに実際に残る状態、期限・解除条件、終える状態と材料を確かめてください。必ず成功する、相手が既に従ったなど、結果を先に決める内容は外してください。別の場所へ移るには移動か探索を使います。観察済みの内容の記録には record-observation を、新しい世界の仕組みには法則提案を使います。",
-                ["target", "effect", "state", "property"],
+                ["target", "effect", "state", "property", "method", "material"],
               ),
             });
             continue;
@@ -16849,12 +16849,21 @@ export class BotPlay {
             applied.set(proposal.index, { success: true, ops: [] });
             continue;
           }
+          const used = await context.nodes((declared ?? []).map((m) => m.id));
           answers = [
             {
               ...withOps(decision.settings.state!, ops),
               ...progress,
               performed,
-              requiredMaterials: declared ?? [],
+              // 使い切った品に決まっている残品は、消費の申請と同じく手元に残す。
+              requiredMaterials: (declared ?? []).map((m) => {
+                const item = used.get(m.id);
+                return {
+                  ...m,
+                  ...(item?.kind === "existence" &&
+                    item.use?.leaves && { leaves: item.use.leaves }),
+                };
+              }),
             },
           ];
         } else if (direct[proposal.index]) {
@@ -26008,7 +26017,8 @@ export class BotPlay {
       picks: proposal
         ? Object.fromEntries(
             Object.entries(input.picks).filter(
-              ([slot]) => slot !== "title" && slot !== "property",
+              ([slot]) =>
+                !preview.fields.some((f) => f.input && f.slot === slot),
             ),
           )
         : input.picks,
