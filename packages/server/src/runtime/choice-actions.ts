@@ -1254,11 +1254,29 @@ export function choiceAction(
     const duration = "growth" in timing ? { text: "" } : lasting();
     if (!duration) return;
     // 段取りと予約では、使う品を要件か成立時の行動で選ぶ。
-    const used =
-      "growth" in timing || timing.waitMinutes || "when" in timing
-        ? { text: "", action: {} }
-        : consumed(target.id);
+    const planned =
+      "growth" in timing || timing.waitMinutes || "when" in timing;
+    const used = planned ? { text: "", action: {} } : consumed(target.id);
     if (!used) return;
+    // 一つの行為で同じ状態を付ける人物は5人まで（ADR-136）。段取りと予約は1人のまま。
+    const targets =
+      person && !planned
+        ? many(
+            "target",
+            "同じ状態を付けるほかの人物",
+            [{ id: actor, label: "自分" }, ...others.filter((p) => !p.instant)],
+            target,
+            5,
+          )
+        : [target];
+    const together =
+      targets.length > 1
+        ? "同じ状態を付ける相手は、" +
+          targets
+            .map((t) => (t.id === actor ? "自分" : `「${t.label}」`))
+            .join("と") +
+          "。"
+        : "";
     const text =
       effect.id === "arrange"
         ? `「${target.label}」を使いやすいよう整理する。`
@@ -1271,8 +1289,9 @@ export function choiceAction(
               : `「${effect.label}」という状態を目指す。`;
     return apply({
       type: "state",
-      targetId: target.id,
-      text: tried(proposal?.method) + used.text + text + duration.text,
+      targetId: together ? targets.map((t) => t.id) : target.id,
+      text:
+        tried(proposal?.method) + used.text + text + together + duration.text,
       description: effect.label,
       ...used.action,
       ...timing,
