@@ -1437,15 +1437,17 @@ export class WorldContext {
   }
 
   // 呼称に名前を含む存在のIDと呼称。上限を超えて見つかれば、読み切れないので undefined を返す。依存版には含めない。
-  async namedExistences(name: string, limit: number) {
-    // 呼称の一致はTEXT索引で引き、世界中の存在を走査しない。
+  async namedExistences(name: string, limit: number, exact = false) {
+    // 呼称の一致はTEXT索引で引き、世界中の存在を走査しない。exactは呼称の全体が一致する存在だけを引く。
     const result = await this.driver.executeQuery(
       `MATCH (n:WorldNode) USING TEXT INDEX n:WorldNode(data)
        WHERE n.data CONTAINS $name AND n.worldId=$world AND n.kind='existence'
        RETURN n.id AS id,n.data AS data LIMIT $limit`,
       {
         world: this.worldId,
-        name: JSON.stringify(name).slice(1, -1),
+        name: exact
+          ? '"text":' + JSON.stringify(name)
+          : JSON.stringify(name).slice(1, -1),
         limit: int(limit + 1),
       },
     );
