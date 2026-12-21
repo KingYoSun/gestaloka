@@ -57843,6 +57843,63 @@ test("選択式の state で同席の出現個体に状態を残し、次の手�
   expect((await f.status(0)).actorId).toBe(guest);
 });
 
+test("選択式の state で同席者を続けて選ぶと、1回の判定と1 SPで本人と承認した人に同じ状態が付く", async () => {
+  const f = await fixture(3);
+  const [actor, ...peers] = f.actors as [string, ...string[]];
+  for (const i of [1, 2]) {
+    if (i > 1) await f.move(i, f.place);
+    await f.send(i, { command: "contact", targetId: actor });
+  }
+  await giveTurn(f, 0);
+  const decide = mockCraft();
+  vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
+  const glow = "肩に小さな光が灯っている。";
+  const selection = {
+    requestId: randomUUID(),
+    template: "state",
+    picks: {
+      target: actor,
+      target2: peers[0]!,
+      target3: peers[1]!,
+      design: "compose",
+      property: glow,
+      plan: "now",
+    },
+    evidence: [],
+  };
+  // 2人目からの欄は任意で、1人だけ選んだ見積りにも候補として出る。
+  const alone = await access.botChoices(f.people[0]!.id, f.world, {
+    ...selection,
+    requestId: randomUUID(),
+    picks: Object.fromEntries(
+      Object.entries(selection.picks).filter(([k]) => !/^target\d$/.test(k)),
+    ),
+  });
+  expect(alone.revision).toBeTruthy();
+  expect(alone.fields.map((x) => x.slot)).toContain("target2");
+  const request = await chosen(f, 0, selection);
+  const offered = await access.botCommand(f.people[0]!.id, f.world, request);
+  expect(offered).toMatchObject({ state: "receiving", spentSp: 1 });
+  expect(vi.mocked(diceRuntime.rollDice)).toHaveBeenCalledTimes(1);
+  expect(
+    decide.mock.calls.find(([, , , qs]) => qs.stateConflict)![2],
+  ).toMatchObject({ stateTarget: [actor, ...peers] });
+  for (const [i, accept] of [true, false].entries())
+    await f.send(i + 1, {
+      command: "receive",
+      applicationId: request.requestId,
+      accept,
+    });
+  for (const [id, has] of [
+    [actor, true],
+    [peers[0]!, true],
+    [peers[1]!, false],
+  ] as const) {
+    const { own } = await access.botPlay.screen(f.world, id, []);
+    expect(own.states.includes(glow)).toBe(has);
+  }
+});
+
 test("説明が一度も付いていない手持ちの品への最初の説明は抽選もSPもなしで付き、2回目と場所は抽選になる（ADR-228）", async () => {
   const f = await fixture(1);
   const actor = f.actors[0]!;
