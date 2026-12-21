@@ -50796,6 +50796,33 @@ test("欲求を満たした場所を記録し、回復の用件では二人以�
   expect(
     await hasActiveNeed(db, f.store.context(f.graph), f.world, actor),
   ).toBe(true);
+  // 二人以上が満たした別の場所に欲求を満たす品が置かれると、判断を求めずにそこへ移り、1個使う。
+  const stock = await item("備えの携帯食", 2, { satisfies: [needId] }, f.place);
+  await db.query(
+    "INSERT INTO need_place(world_id,need_id,place_id,actor_id,at) VALUES($1,$2,$3,$4,0)",
+    [f.world, needId, f.place, randomUUID()],
+  );
+  for (let tick = 0; tick < 3; tick++) {
+    await db.query(
+      "UPDATE npc_task SET next_at=now()-interval '1 minute' WHERE world_id=$1 AND actor_id=$2 AND recovery",
+      [f.world, actor],
+    );
+    await db.query(
+      "UPDATE bot_npc SET work_due=now()-interval '1 minute' WHERE world_id=$1 AND actor_id=$2",
+      [f.world, actor],
+    );
+    await access.botPlay.tickNpcs(f.world);
+  }
+  expect(await directPlaces(f.store.context(f.graph), actor)).toEqual([
+    f.place,
+  ]);
+  expect(
+    await hasActiveNeed(db, f.store.context(f.graph), f.world, actor),
+  ).toBe(false);
+  expect(await f.store.context(f.graph).node(stock)).toMatchObject({
+    count: 1,
+  });
+  expect(f.calls.mock.calls.length).toBe(asked);
 });
 
 test("接続している人がいないシーンに残った担当NPCは、退出して一人で用件を続け、そのシーンへは戻らない", async () => {
