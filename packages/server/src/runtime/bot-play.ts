@@ -25976,6 +25976,7 @@ export class BotPlay {
           )
         : input.picks,
     };
+    let advances: Advance[] | undefined;
     try {
       // 直接操作はJevに照会する場合だけmeasurePacketで計量する。
       // 確定済みの受領や判定不要の抽選では送信する資料がない。
@@ -26089,6 +26090,7 @@ export class BotPlay {
               command.command === "apply" || command.command === "observe"
                 ? await this.#application(world, actor, command)
                 : command;
+            if ("advances" in action) advances = action.advances;
             await this.#plan(world, actor, user, action);
           },
         ),
@@ -26138,6 +26140,7 @@ export class BotPlay {
         input,
         command,
         preview.expectedSp,
+        advances,
       );
     } else
       preview.summary =
@@ -26166,6 +26169,7 @@ export class BotPlay {
     input: PlaySelection,
     command: { command: string; contributionId?: string | undefined },
     sp = 0,
+    advances: Advance[] = [],
   ) {
     const notes = [
       "見積もりは選択と容量だけを確かめています。記録との照合は送信後に行い、合わなければ抽選の前に差し戻します。差し戻しではSPを消費しません。",
@@ -26193,6 +26197,19 @@ export class BotPlay {
       const full = await context.skillCapacityError(actor);
       if (full) notes.push(full.message);
     }
+    // 予約の行動の要件は、送信後の判定で照合する。見積もりでは候補だけを示す（#advanceCandidates と同じ件数）。
+    const clip = (text: string) =>
+      text.length > 40 ? text.slice(0, 40) + "…" : text;
+    if (advances.length)
+      notes.push(
+        "この行動が成功すると、次の予約の要件と一致するかを送信後に判定します。一致しなくても行動は成立し、SPを使います。",
+        ...new Set(
+          advances.map(
+            (a) =>
+              `予約「${clip(a.reservation)}」の要件「${clip(a.label)}」（${a.provided}/${a.count}回）`,
+          ),
+        ),
+      );
     return notes;
   }
 
