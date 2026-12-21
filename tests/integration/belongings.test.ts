@@ -1,8 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { connectDatabases } from "@gestaloka/server";
-import { WorldStore, type WorldNode } from "@gestaloka/server/world";
 import {
+  type Change,
+  WorldStore,
+  type WorldNode,
+} from "@gestaloka/server/world";
+import {
+  addItemDefinition,
   changeBelongings,
   readBelongings,
   readItemDescription,
@@ -71,7 +76,7 @@ beforeAll(async () => {
   await databases.verify();
   await store.setup();
 });
-test("取り分けた束は元の品の説明を引き継ぎ、既存の束に足すと受け取り先の説明が残る", async () => {
+test("取り分けた束は元の品の説明を引き継ぎ、見える文が違う同名の品は移しても別の束のまま残る", async () => {
   const { worldId, ids, apply, read } = await world("作り手", "買い手", "友人");
   const [maker, buyer, friend] = ids as [string, string, string];
   await apply(1, [
@@ -159,10 +164,63 @@ test("取り分けた束は元の品の説明を引き継ぎ、既存の束に�
   const paper = (await read(maker)).items.find(
     (item) => item.id !== original,
   )!.id;
-  // 別の由来の品を受け取り先の束へ加える。
+  // 由来の違う同名の品は、受け取った先でも往復しても別の束のまま残る（ADR-236）。
+  const texts = async (actor: string) =>
+    (
+      await Promise.all(
+        (await read(actor)).items.map(async ({ id, count }) => {
+          const it = (await readItemDescription(
+            store.context(worldId),
+            actor,
+            id,
+            20,
+          ))!;
+          return { text: it.definition ?? it.origin, count, id };
+        }),
+      )
+    ).sort((a, b) => (a.text! < b.text! ? -1 : 1));
+  const leaf = (count: number) => ({ text: "庭の葉を押して作った", count });
+  const washi = (count: number) => ({ text: "和紙を切って作った", count });
   await move(7, paper, maker, friend, 1);
-  expect((await read(friend)).items).toMatchObject([{ count: 2 }]);
-  expect(await describe(friend, 7)).toEqual(expected);
+  expect(await texts(friend)).toMatchObject([washi(1), leaf(1)]);
+  // 同じ束から分けた品は、分けた経路によらず元の1つの束に戻る。
+  for (const { id } of await texts(friend)) await move(8, id, friend, buyer, 1);
+  expect(await texts(buyer)).toMatchObject([washi(1), leaf(3)]);
+  await move(9, paper, maker, buyer, 1);
+  expect(await texts(buyer)).toMatchObject([washi(2), leaf(3)]);
+  // 1回の確定で分けて渡した品どうしにも、同じ条件を使う。
+  await apply(
+    10,
+    (await texts(buyer)).map(({ id }) => ({
+      type: "move",
+      item: id,
+      from: buyer,
+      to: friend,
+      count: 1,
+      basis: "まとめて渡した",
+    })),
+  );
+  expect(await texts(friend)).toMatchObject([washi(1), leaf(1)]);
+  // 説明を改訂した品は、改訂後の文で比べる。
+  const framed = (await texts(friend))[1]!.id;
+  const changes: Change = {
+    nodes: [],
+    edges: [],
+    revisions: [],
+    endEdges: [],
+  };
+  addItemDefinition(changes, framed, "額に入れて飾った", 11);
+  await store.commit(
+    await store.claim(worldId, randomUUID()),
+    store.context(worldId),
+    { commitId: randomUUID(), at: 11, changes },
+  );
+  await move(12, framed, friend, buyer, 1);
+  expect(await texts(buyer)).toMatchObject([
+    washi(1),
+    leaf(2),
+    { text: "額に入れて飾った", count: 1 },
+  ]);
 });
 test("所在地は古いシーン時刻を補正し、旧所在地と参照を閉じて再送でも増やさない", async () => {
   const { worldId, ids, apply } = await world("人物", "室内", "門前"),

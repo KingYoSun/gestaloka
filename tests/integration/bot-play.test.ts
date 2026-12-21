@@ -14355,17 +14355,11 @@ test("対で作って2か所に置いた物は、場所を登録しなくても�
     picks: { law, ...picks },
     evidence: [],
   });
-  const fields = async (i: number, picks: Record<string, string> = {}) =>
-    (
-      await access.botChoices(
-        f.people[i]!.id,
-        f.world,
-        input(picks),
-        f.actors[i]!,
-      )
-    ).fields;
+  const preview = (i: number, picks: Record<string, string> = {}) =>
+    access.botChoices(f.people[i]!.id, f.world, input(picks), f.actors[i]!);
   const options = async (i: number, slot: string, picks = {}) =>
-    (await fields(i, picks)).find((field) => field.slot === slot)?.options;
+    (await preview(i, picks)).fields.find((field) => field.slot === slot)
+      ?.options;
   expect(await options(1, "gate")).toEqual([{ id: near, label: "銀の姿見" }]);
   expect(await options(1, "to")).toBeUndefined();
   expect(await options(1, "to", { gate: near })).toEqual([
@@ -14426,6 +14420,15 @@ test("対で作って2か所に置いた物は、場所を登録しなくても�
     { type: "grant", person: maker, storage: f.place, basis: "借りた場所" },
   ]);
   expect(await options(1, "to", { gate: far })).toEqual([]);
+  // 候補が無いときは、同じ呼称の物がどの条件に合わなかったかを返す（#1668）。
+  await build(maker, visitor, "銀の姿見");
+  const { summary } = await preview(1, { gate: far });
+  for (const reason of [
+    "使えない保管先にある（1件）",
+    "最初に得た人（作った品なら作り手）が違う・今いる場所に置かれている（1件）",
+    "場所に直接置かれていない（1件）",
+  ])
+    expect(summary).toContain(reason);
   // 道のつながる場所や自分が登録した保管先へも、法則なら離れたまま送れる。
   const box = await build(maker, maker, "木箱");
   const send = { gate: near, to: far, item: box };
