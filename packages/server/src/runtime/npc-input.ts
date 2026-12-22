@@ -33,6 +33,9 @@ export function npcSelf(material: unknown) {
 type Value = null | boolean | number | string | Value[] | Fields;
 type Fields = { [key: string]: Value };
 
+// 再送の照合に使う入力には含めず、Metaへの送信時だけ直前の定義を参照する。
+const beforeReply = Symbol();
+
 // 断られた案はJSONを修復しても成立しない。元の手番の資料で操作を選び直す。
 export class NpcRefusal extends Error {
   constructor(
@@ -45,14 +48,22 @@ export class NpcRefusal extends Error {
     );
   }
 
-  reselect(messages: ChatMessage[]) {
+  reselect(messages: ChatMessage[]): ChatMessage[] {
     return messages.map((message) => {
       if (message[stablePrefix] === undefined || message.role !== "user")
         return message;
       const turn = JSON.parse(message.content);
+      let prior: string | undefined;
       if (this.replies) {
         // 同席者に伝える選択肢がなければ、追加の判断を求めず手番を渡す。
         if (turn.replyOnly || !this.replies.length) throw this;
+        // 用件の手番では pass_turn が直前の文法にないので、従来の返信専用の文法を使う。
+        if (
+          turn.availableOperations.some(
+            (op: { name: string }) => op.name === "pass_turn",
+          )
+        )
+          prior = message.content;
         turn.availableOperations = this.replies;
         turn.replyOnly = true;
         delete turn.commandSchema;
@@ -65,7 +76,11 @@ export class NpcRefusal extends Error {
         (this.replies
           ? "用件は未完了のまま残ります。同席者に状況を説明して相談するか、手番を渡してください。記帳はしません。"
           : "retryBlocked の操作を確かめ、対象・材料・個数などの条件を変えられるなら変え、難しければ別の操作を選び直してください。");
-      return { ...message, content: JSON.stringify(turn) };
+      return {
+        ...message,
+        content: JSON.stringify(turn),
+        [beforeReply]: prior,
+      };
     });
   }
 }
@@ -194,16 +209,27 @@ function shortTurn(input: object) {
 }
 
 export function prepareNpcTurn(
-  message: ChatMessage,
+  message: ChatMessage & { [beforeReply]?: string },
   constrainRecipients = false,
+  reusePrefix = false,
 ): {
   message: ChatMessage;
   recipientSchema: z.core.JSONSchema.JSONSchema | undefined;
   resolve: (raw: string) => string;
 } {
-  const input = JSON.parse(message.content);
+  const prior = reusePrefix && constrainRecipients && message[beforeReply];
+  const input = JSON.parse(prior || message.content);
   const decisions = constrainRecipients ? recipientDecisions(input) : undefined;
   const fields = { ...input, ...decisions?.input };
+  const allowed = prior ? decisions?.replies : undefined;
+  if (allowed) {
+    fields.replyOnly = true;
+    fields.reconsider =
+      JSON.parse(message.content).reconsider +
+      " 今回のdecision.choiceは" +
+      allowed.join("、") +
+      "のいずれかだけ。workJsonはnull。";
+  }
   const pack = (value: object) => npcTurnPrompt(shortTurn(value));
   let packed = pack(fields);
   // 宛先と応答文法を決めてから、送信する引数だけを短くする。
@@ -219,7 +245,9 @@ export function prepareNpcTurn(
     message: packed.message,
     recipientSchema: decisions?.schema,
     resolve: (raw: string) =>
-      decisions ? decisions.decode(packed.resolve(raw)) : packed.resolve(raw),
+      decisions
+        ? decisions.decode(packed.resolve(raw), allowed)
+        : packed.resolve(raw),
   };
 }
 
