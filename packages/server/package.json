@@ -30,6 +30,7 @@
     "@langchain/langgraph-checkpoint-postgres": "1.2.0",
     "aws4fetch": "1.0.20",
     "google-auth-library": "11.4.0",
+    "js-tiktoken": "1.0.21",
     "neo4j-driver": "6.3.2",
     "pg": "8.23.1",
     "pg-boss": "12.41.0",

@@ -1,4 +1,5 @@
 import {
+  diceContent,
   decisionRequest,
   openaiDecision,
   withinDecisionLimit,
@@ -629,11 +630,12 @@ export class LlmClient {
     const { role } = call;
     const openai = profiles[model]?.provider === "openai";
     const provider = openai ? "openai" : "openrouter";
-    // jsonbはキーの順序を保たない。送る文字列をそのまま保存し、照合の鍵にも使う。
-    const sent = JSON.stringify(openai ? openaiDecision(request) : request);
+    // 再送・回答再利用の鍵は境界を設ける前の並びを保つ。
+    const decision = openai ? openaiDecision(request) : undefined;
+    const original = JSON.stringify(decision ?? request);
     const stored = {
       role,
-      request: { model, body: sent },
+      request: { model, body: original },
       connection: { provider, api: "decisions" },
     };
     const digest = (value: unknown) =>
@@ -655,6 +657,12 @@ export class LlmClient {
         return answers;
       }
     }
+    const content =
+      decision && role === "world-dice-fields" && diceContent(request.state);
+    const sent = content
+      ? JSON.stringify({ ...decision, input: [{ role: "user", content }] })
+      : original;
+    if (content) stored.request.body = sent;
     const credit = canFailOver
       ? (await this.#configuration?.latest())?.configuration.fallbacks
           ?.monthlyCreditsUsd?.[provider]
@@ -769,6 +777,7 @@ export class LlmClient {
                 model: z.string(),
                 usage: z.object({
                   input_tokens: count,
+                  input_tokens_details: CacheDetails.nullish(),
                   output_tokens: count,
                   cost: openai
                     ? z.undefined().optional()
@@ -776,10 +785,28 @@ export class LlmClient {
                 }),
               })
               .parse(raw);
-            // OpenAIは費用を返さない。キャッシュの区切りを置かないため、全入力が通常単価になる。
+            const details = openai
+              ? body.usage.input_tokens_details
+              : undefined;
+            const hit = details?.cached_tokens ?? 0;
+            const usage = {
+              prompt_tokens: body.usage.input_tokens,
+              completion_tokens: body.usage.output_tokens,
+              prompt_cache_hit_tokens: hit,
+              prompt_cache_miss_tokens: count.parse(
+                body.usage.input_tokens - hit,
+              ),
+              ...cacheWrites(details),
+            };
+            const rates = profiles[model]!;
             const charged = count.parse(
               body.usage.cost === undefined
-                ? body.usage.input_tokens * profiles[model]!.inputMiss
+                ? calculatedCharge(usage, {
+                    inputMiss: rates.inputMiss,
+                    inputHit: rates.inputHit,
+                    output: 0,
+                    cacheWrite30m: rates.inputMiss * 1.25,
+                  })
                 : Math.ceil(body.usage.cost * NANO_USD),
             );
             const probability = z.number().min(0).max(1);
@@ -806,12 +833,7 @@ export class LlmClient {
             const metadata = {
               id: body.id,
               model: body.model,
-              usage: {
-                prompt_tokens: body.usage.input_tokens,
-                completion_tokens: body.usage.output_tokens,
-                prompt_cache_hit_tokens: 0,
-                prompt_cache_miss_tokens: body.usage.input_tokens,
-              },
+              usage,
             };
             quota.used(body.usage.input_tokens);
             const answers = parsed.success
