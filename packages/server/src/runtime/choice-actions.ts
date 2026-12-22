@@ -114,6 +114,8 @@ export type ChoiceFacts = {
     count?: number;
     vehicle?: boolean;
   })[];
+  // 現在地が持つ品と、現在地に出ている人物以外の物。状態の対象にだけ使う。
+  things?: ChoiceOption[];
   needs: (ChoiceOption & { turns: number })[];
   laws: (ChoiceOption & { law: ExtensionLaw; revision?: string })[];
   // 選んだ法則の枠が、IDで指した存在。
@@ -246,6 +248,7 @@ export function choiceAction(
   const objects = unique([
     ...available,
     ...nearby.filter((i) => i.placeId && i.placeId === here?.id),
+    ...(f.things ?? []),
   ]);
   const passageMeans = [...skills, ...states, ...items];
   const stateTargets = [
@@ -1243,11 +1246,13 @@ export function choiceAction(
     if (!target) return;
     const object = objects.some((o) => o.id === target.id);
     const person = !object && target.id !== here?.id;
+    // 出現個体は確定記録を持たず、受領も予約も乗り物の設定もできない。
+    const instant = others.some((p) => p.id === target.id && p.instant);
     const effect = proposal
       ? { id: "compose", label: proposal.property }
       : pick("effect", "どんな状態を目指すか", [
-          ...options(
-            person
+          ...options({
+            ...(person
               ? {
                   rest: "呼吸が落ち着いている。",
                   ready: "周囲に注意を向けている。",
@@ -1255,12 +1260,12 @@ export function choiceAction(
               : {
                   arrange: "整理されて使いやすくなっている。",
                   repair: "傷んでいた箇所が補修されている。",
-                  ...(object &&
-                    !law?.minMinutes && {
-                      vehicle: "人を乗せて移動できる乗り物にする",
-                    }),
-                },
-          ),
+                }),
+            ...((object || (person && !instant)) &&
+              !law?.minMinutes && {
+                vehicle: "人を乗せて移動できる乗り物にする",
+              }),
+          }),
           ...(person ? skills : []).map((s) => ({
             id: s.id,
             label: `「${s.label}」の練習に集中している。`,
@@ -1273,11 +1278,18 @@ export function choiceAction(
         type: "state",
         feature: "vehicle",
         targetId: target.id,
-        text: `「${target.label}」に人が乗る部分を設け、移動中に人を支えられるよう固定する。`,
-        description: `「${target.label}」は人を乗せて移動できる。`,
+        ...(person
+          ? {
+              text: `${target.id === actor ? "自分" : `「${target.label}」`}が人を乗せ、移動中に支えられるよう備える。`,
+              description: "人を乗せて移動できる。",
+            }
+          : {
+              text: `「${target.label}」に人が乗る部分を設け、移動中に人を支えられるよう固定する。`,
+              description: `「${target.label}」は人を乗せて移動できる。`,
+            }),
       });
-    // 出現個体は確定記録を持たず、受領も予約もできない。働きかけは対抗と同じ確定を使う。
-    if (others.some((p) => p.id === target.id && p.instant))
+    // 出現個体への働きかけは対抗と同じ確定を使う。
+    if (instant)
       return apply({
         type: "oppose",
         targetId: target.id,

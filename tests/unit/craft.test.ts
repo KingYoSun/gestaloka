@@ -45,6 +45,7 @@ function model(scores: Record<string, number>) {
         overclaim: 0,
         materialConflict: 0,
         feasible: 1,
+        recorded: 0,
         supplyLimit: 1,
         risk: 0,
         ...scores,
