@@ -136,6 +136,45 @@ export async function holdingActor(
     : undefined;
 }
 
+// 現地に出ている乗り物を手に戻すときに終える所在の記録。乗り物でない物、人物、現地に出ていない乗り物は空。
+export async function stowableVehicle(
+  db: Db,
+  context: WorldContext,
+  actor: string,
+  id: string,
+) {
+  if (
+    !(await isVehicle(context, id)) ||
+    (await vehiclePerson(db, context.worldId, id))
+  )
+    return [];
+  const { active } = await context.locations(id);
+  if (!active.length) return [];
+  const [from] = await directPlaces(context, actor);
+  if (from !== id)
+    requireVehicleHere(from, (await directPlaces(context, id))[0]);
+  if ((await context.locationSubjects(id, latest, { limit: 1 })).length)
+    vehicleError(
+      "VEHICLE_OCCUPIED",
+      "乗っている人物が全員降りてから手に戻してください",
+    );
+  const operator = await vehicleOperator(context, id);
+  if (operator && operator.actorId !== actor)
+    vehicleError(
+      "VEHICLE_OPERATED",
+      "ほかの人物が操縦権を持つ乗り物は手に戻せません",
+    );
+  const about = await context.outgoingRelations(
+    active.map((e) => e.target),
+    "status",
+    latest,
+  );
+  return [
+    ...active,
+    ...[...about.values()].flat().filter((e) => e.role === "about"),
+  ];
+}
+
 export function requireVehicleHere(
   place: string | null | undefined,
   vehiclePlace: string | undefined,

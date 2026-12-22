@@ -6,6 +6,7 @@ import {
   selfStateTextLimit,
   stageMaterials,
   type ChoiceFacts,
+  type ChoiceOption,
   type NativeCommand,
 } from "./choice-actions.js";
 import { activeLaw, publishedLaws } from "./extension-laws.js";
@@ -358,6 +359,7 @@ import {
   holdingActor,
   isVehicle,
   requireVehicleHere,
+  stowableVehicle,
   ride,
   vehicleLocate,
   vehiclePerson,
@@ -21065,7 +21067,12 @@ export class BotPlay {
             }
             const ground =
               !held && op.from === null
-                ? await groundPlacement(context, id)
+                ? [
+                    ...(await groundPlacement(context, id)),
+                    ...(input.command === "update"
+                      ? await stowableVehicle(db, context, actor, id)
+                      : []),
+                  ]
                 : [];
             if (ground.length) {
               externalEffect = true;
@@ -21079,7 +21086,7 @@ export class BotPlay {
                 }
                 reject(
                   "GROUND_ITEM_NOT_HERE",
-                  "本人がいる場所の発見物を指定してください",
+                  "本人がいる場所の発見物か、現地に出ている乗り物を指定してください",
                 );
               }
               // 一部だけ拾うときは、残りをその場の発見物として残す。
@@ -25935,6 +25942,28 @@ export class BotPlay {
         count: node.count ?? 1,
       });
     }
+    const things: ChoiceOption[] = [];
+    if (["state", "treat", "replace", "end"].includes(template)) {
+      const standing = nearby.filter((n) => !n.placeId);
+      const persons = new Set(
+        (
+          await this.pool.query<{ actor_id: string }>(
+            `SELECT actor_id FROM world_controlled_actor WHERE world_id=$1 AND actor_id=ANY($3::uuid[])
+             UNION SELECT actor_id FROM bot_npc WHERE world_id=$2 AND actor_id=ANY($3::uuid[])`,
+            [ctx.worldId, world, standing.map((n) => n.id)],
+          )
+        ).rows.map((row) => row.actor_id),
+      );
+      for (const { id, label } of [
+        ...standing.filter((n) => !persons.has(n.id)),
+        ...(
+          await Promise.all(
+            locations.map((place) => heldItems(ctx, place, latest, actor)),
+          )
+        ).flat(),
+      ])
+        things.push({ id, label });
+    }
     const goals =
       template === "craft"
         ? await this.blueprints.craftGoals(world, actor)
@@ -26013,6 +26042,7 @@ export class BotPlay {
       template,
       pairs,
       unpaired,
+      things,
       products,
       goals,
       references,
