@@ -52708,25 +52708,27 @@ test("資料枠を超えても、取り分ける場所の説明を判定の資�
     })),
   );
   const decide = mockCraft({ supplyLimit: 0 });
-  const result = await f.send(0, {
-    command: "apply",
-    expectedSp: 1,
-    dependencies: [],
-    action: {
-      type: "generate",
-      plans: [
-        {
-          text: "コップに水をくむ",
-          operation: {
-            type: "create",
-            label: "コップの水",
-            holder: actor,
-            basis: "水をくんだ",
+  const draw = (text: string) =>
+    f.send(0, {
+      command: "apply",
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "generate",
+        plans: [
+          {
+            text,
+            operation: {
+              type: "create",
+              label: "コップの水",
+              holder: actor,
+              basis: "水をくんだ",
+            },
           },
-        },
-      ],
-    },
-  });
+        ],
+      },
+    });
+  const result = await draw("コップに水をくむ");
   expect(result.outcome).toMatchObject({ success: true });
   expect(result.spentSp).toBe(0);
   expect(decide.mock.calls.some((c) => "supplyLimit" in c[3])).toBe(true);
@@ -52772,6 +52774,15 @@ test("資料枠を超えても、取り分ける場所の説明を判定の資�
       dependencies: [],
     }),
   ).toMatchObject({ spentSp: 1, outcome: { success: true } });
+  // 取り分けでも、説明だけで枠を超える場所では、申請に関係する説明から入れて判定に進む。
+  decide.mockClear();
+  expect(await draw("炊事場でコップに水をくむ")).toMatchObject({
+    spentSp: 0,
+    outcome: { success: true },
+  });
+  expect(decide.mock.calls[0]![2]).toMatchObject({
+    context: expect.arrayContaining([expect.objectContaining(origin)]),
+  });
 });
 
 test("新しく作る物品の効果は申請と同時に照合し、死亡は欲求の状態を終えてカウンタを戻す", async () => {

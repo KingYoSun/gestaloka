@@ -15447,7 +15447,7 @@ export class BotPlay {
               ),
           )
         : [];
-      // 取り分ける場所の説明は、行き来の記述を除き、検索と選別で落とさない。資料なので、確定の前提にはしない。
+      // 取り分ける場所の説明は、行き来の記述を除き、枠に収まる限り検索と選別で落とさない。資料なので、確定の前提にはしない。
       const supplyStates =
         supply && supplied.some(Boolean)
           ? (
@@ -16068,6 +16068,7 @@ export class BotPlay {
                       [...pointed.anchors].filter((id) => id !== actor),
                     ),
                   }),
+                  preferred: new Set(supplyStates),
                   requiredIds: new Set([
                     ...(pointed?.states ?? []),
                     ...(p.aids ?? []).map(({ id }) => id),

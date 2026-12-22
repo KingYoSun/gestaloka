@@ -547,6 +547,39 @@ test("名前が同じ品は5件まで必須にし、記録の本文は名前と�
   expect(await pick(24 * 1024)).toEqual([[actor, ...seen]]);
 });
 
+test("取り分ける場所の説明は先に残し、枠を超える分だけ関係の薄いものから外す", async () => {
+  const scenes = ["棚に紙がある", "窓が広い", "床が青い"].map((text, i) =>
+    state("scene" + i, text),
+  );
+  const place = material("library", [], { states: scenes });
+  const actor = material("actor", [], { states: [state("mood", "紙が好き")] });
+  const ids = new Set(scenes.map(({ node }) => node.id));
+  const pick = async (budget: number, preferred?: Set<string>) =>
+    (
+      await selectJudgmentMaterials({
+        materials: [place, actor],
+        requiredIds: new Set(["actor", "library"]),
+        requests: [
+          {
+            text: "紙を取り出す",
+            subjects: ["actor", "library"],
+            requiredIds: ids,
+            ...(preferred && { preferred }),
+          },
+        ],
+        wholeFiltered: true,
+        budget,
+      })
+    )[0];
+  const kept = (n: number) => [
+    { ...place, states: scenes.slice(0, n), omittedStates: 3 - n },
+    { ...actor, states: [], omittedStates: 1 },
+  ];
+  expect(await pick(bytes(kept(3)), ids)).toEqual(kept(3));
+  expect(await pick(bytes(kept(1)), ids)).toEqual(kept(1));
+  expect(await pick(bytes(kept(1)))).toBeUndefined();
+});
+
 test("名指しした技能と結びつく本人の状態を優先し、保管先から取り出した物の元の説明と移動経緯を残す", async () => {
   const item = {
     id: "horn",
