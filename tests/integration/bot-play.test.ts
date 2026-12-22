@@ -42217,6 +42217,36 @@ test("二件の注文の現在の発注状態を同じNPC判断に渡す", async
   });
 });
 
+test("到着待ちで無言の手番を渡した後は、同じ資料だけなら判断を省き、注文の変化と発言は見落とさない", async () => {
+  const f = await npcBindingScene("orders", "小刀と紙はまだ届きませんか。");
+  f.calls.mockClear();
+  f.calls.mockImplementation(async (id) =>
+    answer(id, { operation: "pass_turn", args: {} }),
+  );
+  const turn = async (expected: number) => {
+    await access.botPlay.tickNpcs(f.world);
+    expect((await f.status(0)).actorId).toBe(f.peer);
+    expect(f.calls).toHaveBeenCalledTimes(expected);
+    await f.send(0, { command: "end-turn" });
+  };
+  await turn(1);
+  await turn(2);
+  await turn(2);
+  await turn(2);
+  await isolated.databases.postgres.query(
+    `UPDATE npc_task SET version=version+1, state='ready',wait=NULL,
+       order_record=jsonb_set(order_record,'{production,outcome}','"failed"')
+       WHERE world_id=$1 AND actor_id=$2 AND proof->>'label'='紙'`,
+    [f.world, f.npc],
+  );
+  await turn(3);
+  await turn(3);
+  await access.botPlay.tickNpcs(f.world);
+  await f.send(0, { command: "say", text: "先に小刀だけ受け取れますか。" });
+  await f.send(0, { command: "end-turn" });
+  await turn(4);
+});
+
 test("同じ品の二注文を区別できない製作は、材料を動かさず今の手番で用件名を尋ねる", async () => {
   const f = await npcBindingScene("orders", "紙の作業を進めてください。");
   const db = isolated.databases.postgres;

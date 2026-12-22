@@ -37,6 +37,7 @@ import {
   classifyNpcHistory,
   requestedRecheck,
   compactNpcTurnInput,
+  npcPassKey,
   type NpcMemory,
   refusalLookup,
   usedItem,
@@ -4569,16 +4570,18 @@ export class BotPlay {
           const pending = priorResult === "unchanged" ? read : undefined;
           const earlier = pending ? undefined : checked;
           // 前回の手番から何も届かず、進める用件もなければ、判断を求めずに手番を渡す。
-          if (
+          const quiet =
             member.lastServerTurn &&
             arrived &&
             !arrived.observed.length &&
             !arrived.membership?.joined.length &&
             !arrived.membership?.left.length &&
+            recent[0]?.turn !== guard.turnKey;
+          if (
+            quiet &&
             !selected &&
             !read &&
-            priorResult !== "visible-result-changed" &&
-            recent[0]?.turn !== guard.turnKey
+            priorResult !== "visible-result-changed"
           ) {
             await this.#submitNpc(
               npc,
@@ -5613,19 +5616,49 @@ export class BotPlay {
             },
           ] as const;
           timing?.mark("decideTurn");
-          const completion = await this.#askNpc(
-            derivedId(`${requestId}:choice`),
-            status.receiving ? "receipt" : "action",
-            [...messages],
-            (raw) => {
-              const look = recall.safeParse(parseOutput(raw));
-              return look.success && !refusal?.replies
-                ? look.data
-                : readChoice(raw);
-            },
-            npc,
-          );
-          const look = recall.safeParse(parseOutput(completion.content));
+          const passKey =
+            quiet &&
+            conversation &&
+            selected &&
+            !recovery &&
+            !read &&
+            !recheckRequest &&
+            !errand &&
+            orderFacts.some((o) => o.records?.production?.outcome === "pending")
+              ? npcPassKey(messages[1].content)
+              : undefined;
+          const prior = work?.pass;
+          const reuse =
+            prior &&
+            prior.key === passKey &&
+            prior.requestId === recent[0]?.id &&
+            recent[0].outcome.succeeded;
+          const completion = reuse
+            ? { content: '{"operation":"pass_turn","args":{}}' }
+            : await this.#askNpc(
+                derivedId(`${requestId}:choice`),
+                status.receiving ? "receipt" : "action",
+                [...messages],
+                (raw) => {
+                  const look = recall.safeParse(parseOutput(raw));
+                  return look.success && !refusal?.replies
+                    ? look.data
+                    : readChoice(raw);
+                },
+                npc,
+              );
+          const initial = parseOutput(completion.content);
+          const look = recall.safeParse(initial);
+          if (
+            passKey &&
+            !refusal &&
+            initial &&
+            typeof initial === "object" &&
+            "operation" in initial &&
+            initial.operation === "pass_turn" &&
+            !("work" in initial)
+          )
+            memory.pass = { requestId, key: passKey };
           let chosen = readChoice(
             look.success
               ? (

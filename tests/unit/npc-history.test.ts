@@ -2,10 +2,43 @@ import { expect, test, vi } from "vitest";
 import {
   classifyNpcHistory,
   compactNpcTurnInput,
+  npcPassKey,
   requestedRecheck,
   refusalLookup,
 } from "../../packages/server/src/runtime/npc-history.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
+
+test("到着待ちの手番は報告当時との差分も比較し、同じ差分だけなら前回の判断を使える", () => {
+  const key = (changes: object = {}) =>
+    npcPassKey(
+      JSON.stringify({
+        status: { sessionId: "港", turn: 3 },
+        needs: [{ active: false, remaining: 2 }],
+        recentWork: [],
+        completedWork: {
+          priorResult: "visible-result-changed",
+          changes: ["岸壁"],
+        },
+        ...changes,
+      }),
+    );
+  expect(
+    key({
+      status: { sessionId: "港", turn: 5 },
+      needs: [{ active: false, remaining: 1 }],
+    }),
+  ).toBe(key());
+  expect(
+    key({
+      completedWork: {
+        priorResult: "visible-result-changed",
+        changes: ["船上"],
+      },
+    }),
+  ).not.toBe(key());
+  expect(key({ needs: [{ active: true, remaining: 0 }] })).not.toBe(key());
+  expect(key({ recentWork: [{ retryBlocked: true }] })).not.toBe(key());
+});
 
 test("同じ報告への発言だけを再利用し、続きがあれば直前と再依頼を全文で照合する", async () => {
   const report = { question: "船の出る時刻", readId: "read", recordId: "1" };

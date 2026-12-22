@@ -18,7 +18,23 @@ export type NpcMemory = {
   completed?: NpcReport;
   comparisons?: Record<string, number>;
   rechecks?: Record<string, number>;
+  pass?: { requestId: string; key: string };
 };
+
+// 新着と同席者の出入りを確認した後で使う。無言の手番を重ねても、
+// 報告済みの調査との差分、注文、所持品や選択肢が変われば別の判断になる。
+export function npcPassKey(content: string) {
+  const input = JSON.parse(content);
+  delete input.now;
+  delete input.status.turn;
+  delete input.history;
+  delete input.sinceLastTurn;
+  input.recentWork = input.recentWork.filter(
+    (step: { retryBlocked?: boolean }) => step.retryBlocked,
+  );
+  for (const need of input.needs ?? []) delete need.remaining;
+  return derivedId(JSON.stringify(input));
+}
 
 export async function requestedRecheck(
   report: Pick<NpcReport, "question" | "readId" | "recordId">,
