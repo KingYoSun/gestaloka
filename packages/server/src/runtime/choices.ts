@@ -192,7 +192,21 @@ export function choices(
     const method = changing
       ? text("method", "試みる方法（状態としては残らない）", [], true)
       : "";
-    proposal = { title, property, ...(method && { method }) };
+    const requires =
+      template === "explore"
+        ? text(
+            "requires",
+            "通るのに要る手段（例: 空を飛べること。だれでも通れる道なら書かない）",
+            [],
+            true,
+          )
+        : "";
+    proposal = {
+      title,
+      property,
+      ...(method && { method }),
+      ...(requires && { requires }),
+    };
   }
   const generated = input.direct ?? choiceAction(facts, pick, proposal);
   if (law?.requireSkill)

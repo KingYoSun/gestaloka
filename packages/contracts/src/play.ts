@@ -1649,6 +1649,19 @@ export const PlayCommand = z.discriminatedUnion("command", [
             .array(z.strictObject({ targetId: id, text }))
             .optional()
             .describe("隣接する既知の場所へ通じる近道と、その道の描写"),
+          passage: z
+            .strictObject({
+              requires: text
+                .max(200)
+                .describe("通るのに要る手段。例: 空を飛べること"),
+              meansId: id.describe(
+                "その条件を満たす、本人の技能・状態・品か、同じ場所にある乗り物のID",
+              ),
+            })
+            .optional()
+            .describe(
+              "特別な手段がなければ着けない場所の、通行の条件。入る人が条件を満たすときだけ通れ、戻りは条件なしで通れる",
+            ),
         })
         .optional(),
       label: text.describe("新しい場所の呼び名"),

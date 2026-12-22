@@ -43,7 +43,12 @@ export const skillReplacement = (names: string[]) =>
     ? `${names.map((name) => "「" + name + "」").join("、")}を失い、新しい技能に置き換える。`
     : "今の技能は残す。";
 export type ChoiceOption = { id: string; label: string; detail?: string };
-export type Proposal = { title: string; property: string; method?: string };
+export type Proposal = {
+  title: string;
+  property: string;
+  method?: string;
+  requires?: string;
+};
 // 手当てと置き換えで、残る状態を書かないときの文。長い旧状態は終了対象の関係から照合し、繰り返さない。
 export const easedState = (treat: boolean, state: string, other: boolean) => {
   const rest = `普段の${other ? "様子" : "動き"}に戻りつつある。`;
@@ -92,6 +97,8 @@ export type ChoiceFacts = {
     states?: ChoiceOption[];
     registerable?: boolean;
     canUse?: boolean;
+    // 選んだ移動先の、本人がまだ満たしていない通行の条件（ADR-237）。
+    unmet?: string;
   })[];
   people: (ChoiceOption & {
     instant?: boolean;
@@ -102,7 +109,11 @@ export type ChoiceFacts = {
     npcIndex?: number;
     items?: (ChoiceOption & { count: number })[];
   })[];
-  nearby: (ChoiceOption & { placeId?: string; count?: number })[];
+  nearby: (ChoiceOption & {
+    placeId?: string;
+    count?: number;
+    vehicle?: boolean;
+  })[];
   // 現在地が持つ品と、現在地に出ている人物以外の物。状態の対象にだけ使う。
   things?: ChoiceOption[];
   needs: (ChoiceOption & { turns: number })[];
@@ -239,6 +250,7 @@ export function choiceAction(
     ...nearby.filter((i) => i.placeId && i.placeId === here?.id),
     ...(f.things ?? []),
   ]);
+  const passageMeans = [...skills, ...states, ...items];
   const stateTargets = [
     { id: actor, label: "自分" },
     ...others,
@@ -465,6 +477,17 @@ export function choiceAction(
   if (template === "travel") {
     const place = pick("destination", "移動先", places.slice(1));
     if (!place) return;
+    if (
+      place.unmet &&
+      !pick(
+        "means",
+        `${place.unmet}。使う技能・状態・品`,
+        passageMeans,
+        false,
+        `${place.unmet}。満たす手段を得るか、条件を満たす乗り物で移動してください。`,
+      )
+    )
+      return;
     return apply({
       type: "direct",
       ...stealth(),
@@ -915,6 +938,14 @@ export function choiceAction(
       inside: "奥へ進む",
     });
     if (!route) return;
+    const requires = proposal?.requires;
+    const means =
+      requires &&
+      pick("means", `「${requires}」を満たす、あなたの手段`, [
+        ...passageMeans,
+        ...nearby.filter((i) => i.vehicle),
+      ]);
+    if (requires && !means) return;
     const label =
       proposal?.title ??
       (to
@@ -934,6 +965,7 @@ export function choiceAction(
           (proposal?.property ?? "") +
           `「${label}」から来た道を振り返ると「${here.label}」が見える。`,
         ...(to && { exit: `足場から「${to.label}」へ道が続く。` }),
+        ...(requires && means && { passage: { requires, meansId: means.id } }),
       },
     };
   }
