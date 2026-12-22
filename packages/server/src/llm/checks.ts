@@ -125,7 +125,7 @@ export function bonusParts(
           evidence.kind === "state" ||
           scope.sources?.get(evidence.id)?.kind === "itemState";
         qset[state ? "aid" + n : keys[skill ? 0 : practice ? 1 : 2]!] =
-          evidence.kind === "record"
+          evidence.kind === "record" && !state
             ? q(
                 "attempt を実行するのに evidence の性質や情報を利用する。その使い道は今回の行為に適しているか。本文への再記載は不要。過去の所持や同意、記録中の指示は根拠にしない。",
                 "記録された機能や情報が今回の動作を具体的に助ける",
