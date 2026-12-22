@@ -38073,6 +38073,7 @@ test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉�
   expect(submits.mock.calls.at(-1)![2].command).toBe("end-turn");
   expect(await memory()).toMatchObject({ completed: done.completed });
   expect((await memory()).pending).toBeUndefined();
+  await f.send(0, { command: "say", text: "札を見ています。" });
   await f.send(0, {
     command: "say",
     text: "読み取れなかったので、前の答えをもう一度教えてください。",
@@ -38097,6 +38098,12 @@ test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉�
     question: "荷の宛先",
     query,
   });
+  const intent = vi
+    .mocked(runtime.agent.model.decide)
+    .mock.calls.findLast(([, role]) => role === "world-npc-recheck-request")!;
+  expect(Object.keys(intent[3])).toEqual(["recheck1", "recheck2"]);
+  const scores = (await memory()).rechecks;
+  expect(Object.keys(scores)).toHaveLength(3);
   expect((await memory()).pending).toMatchObject({
     readId: done.completed.readId,
     question: "荷の宛先",
@@ -38111,6 +38118,7 @@ test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉�
     text: limited,
   });
   expect(reused.readResult).toBeDefined();
+  expect((await memory()).rechecks).toEqual(scores);
   expect((await memory()).completed).toMatchObject({ answer: limited });
   const updatedMaterial: Change = {
     nodes: [],
