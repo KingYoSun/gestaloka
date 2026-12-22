@@ -138,6 +138,7 @@ const sure = {
 };
 const craftScores = {
   feasible: 1,
+  recorded: 0,
   impossible: 0,
   short: 0,
   registered: 0,
@@ -56783,7 +56784,7 @@ test("選択式の採取は、取り分けるだけならSP残量0でも0 SPで�
   };
   // 制限に当たるか、制限も得られるかも決めきれないときは、0 SPだけの希望は断り、採取は抽選する。
   for (const [scores, remaining] of [
-    [{ supplyLimit: 1 }, 1],
+    [{ supplyLimit: 1, feasible: 0.1, recorded: 1 }, 1],
     [{ supplyLimit: 0.5, feasible: 0.5 }, 0],
   ] as const) {
     expect((await take("supply", scores)).sent).toMatchObject({

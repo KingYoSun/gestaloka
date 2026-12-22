@@ -46,6 +46,13 @@ test("製作の成立条件は選んだ記録で補わず、0 SPの確認と増�
       { feasible: 1, supplyLimit: 0 },
     ],
     [{ feasible: 0.1 }, { feasible: 0.1 }],
+    // ここにあると書かれた物は、断らずに抽選へ進める。0 SPにはしない。
+    [
+      { feasible: 0.1, recorded: 0.8, supplyLimit: 0.5 },
+      { feasible: 0.5, supplyLimit: 0.5 },
+    ],
+    [{ feasible: 0.1, recorded: 0.5 }, { feasible: 0.1 }],
+    [{ feasible: 0.9, recorded: 1 }, { feasible: 0.9 }],
     // 系列のない品の増量は、明らかに成り立たないときだけ断る。
     [{ impossible: 0.5, short: 0.5 }, { feasible: 1 }],
     [{ impossible: 0.8, short: 0 }, { feasible: 0 }],
