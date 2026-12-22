@@ -255,7 +255,6 @@ import {
   type BaseFee,
 } from "./base-policy.js";
 import { isNonCombatPlace, type CombatPolicy } from "../world/noncombat.js";
-import { namedIn } from "../world/judgment-semantic.js";
 import { canonical, parseOutput, stablePrefix } from "../llm/prompt.js";
 import { changeScope, matchesChangeScope } from "../world/change-scope.js";
 import {
@@ -386,7 +385,6 @@ import {
 } from "./state-selection.js";
 import {
   selectJudgmentMaterials,
-  mentionedCount,
   shortId,
   type JudgmentSelection,
 } from "./judgment-materials.js";
@@ -15939,19 +15937,19 @@ export class BotPlay {
             };
         }),
       );
-      // 選別でも最終判定でも、同じ質問・案・資料でJevの入力を組み立てる。
-      const mention = (text: string, id: string, label: string) => {
-        const body = text.normalize("NFKC").toLowerCase();
-        const name = label.normalize("NFKC").toLowerCase();
-        const ref = [id, shortId(id)].find((key) => body.includes(key));
-        if (
-          !ref &&
-          !namedIn(name, body) &&
-          !(name.length === 1 && body.includes(name))
-        )
-          return;
-        return { ref, count: mentionedCount(body, ref ?? name) };
-      };
+      // 補助のうち、終える状態と変化を残す品だけを確定に使う。技能・観察・経験や、変化のない道具は資料として読む。
+      const effects = await Promise.all(
+        fresh.map(async ({ aids = [] }) => {
+          const kept = await Promise.all(
+            aids.map(
+              async ({ id, text }) =>
+                !!(await context.edge(id)) ||
+                (!!text && (await context.node(id))?.kind === "existence"),
+            ),
+          );
+          return aids.filter((_, i) => kept[i]);
+        }),
+      );
       // 申請が指した要求IDだけを、短縮IDを含めて申請と同じ表記で渡す。
       const citedFacts = <T>(i: number, rows: T[]) =>
         rows.map((row) => {
@@ -15967,43 +15965,24 @@ export class BotPlay {
                 : undefined,
           };
         });
+      // 選別でも最終判定でも、同じ質問・案・資料でJevの入力を組み立てる。
       const craftInput = (i: number, facts: CraftFact[]) => {
-        const { text, operations, method, aids, fumble, revisions } = fresh[i]!;
+        const { text, operations, method, fumble, revisions } = fresh[i]!;
         const product = operations?.[0];
         const increase = increases[i];
-        const labels = judgmentLabels(facts);
-        const plan = proposalFor(i, labels);
+        const plan = proposalFor(i, judgmentLabels(facts));
         const products = operations?.filter((op) => op.type === "create") ?? [];
-        const candidates =
-          !batch &&
-          selection.getStore()?.template !== "craft" &&
-          product?.type === "create" &&
-          !plan.declaredMaterials?.length
-            ? [...labels].flatMap(([id, label]) => {
-                if (
-                  id === actor ||
-                  locations.includes(id) ||
-                  plan.groundSources?.some((g) =>
-                    g.candidates.some((c) => c.id === id),
-                  )
-                )
-                  return [];
-                const match = mention(text, id, label);
-                return match ? [{ id, label, count: match.count }] : [];
-              })
-            : [];
         return {
           actor,
           text,
           method,
-          aids,
+          aids: effects[i],
           revisions,
           reservation,
           fromPlace:
             plan.fromPlace && fresh[i]!.intent !== "craft" ? supply : undefined,
           storagePlace,
           storageReference,
-          candidates,
           groundSources: plan.groundSources,
           fumble,
           facts: citedFacts(i, facts),
@@ -16940,11 +16919,11 @@ export class BotPlay {
             },
           ];
         } else if (direct[proposal.index]) {
-          const aidOps = (proposal.aids ?? []).map(
-            ({ id, when, text }): GmOp =>
-              text
-                ? { op: "describe", target: id, text, when }
-                : { op: "end", id, when },
+          const aids = effects[i]!;
+          const aidOps = aids.map(({ id, when, text }): GmOp =>
+            text
+              ? { op: "describe", target: id, text, when }
+              : { op: "end", id, when },
           );
           const edits = (proposal.revisions ?? []).map(
             ({ id, text }): GmOp => ({ op: "revise", id, text }),
@@ -16963,9 +16942,7 @@ export class BotPlay {
           }
           if (
             ops.length !== aidOps.length + edits.length ||
-            proposal.aids?.some(
-              (a) => !!a.text !== stock.has(a.id) || ended.has(a.id),
-            )
+            aids.some((a) => !!a.text !== stock.has(a.id) || ended.has(a.id))
           ) {
             refusals.set(proposal.index, {
               success: false,
@@ -17017,16 +16994,13 @@ export class BotPlay {
                 (p.carrySlots !== undefined &&
                   p.carrySlots > inventory.limits.attachCarrySlots) ||
                 (p.summons && (p.use || p.carrySlots !== undefined)),
-            ) ||
-            declared?.some(
-              (m) => m.purpose === "source" && m.leaves !== undefined,
             )
           ) {
             refusals.set(proposal.index, {
               success: false,
               reason: "ITEM_POLICY_REJECTED",
               message:
-                "生産元は消費せず、召喚石に使用効果や携行枠は付けられません。世界の欲求と携行枠も確認してください。",
+                "召喚石に使用効果や携行枠は付けられません。世界の欲求と携行枠も確認してください。",
             });
             continue;
           }
@@ -17206,17 +17180,6 @@ export class BotPlay {
           const unresolvedLabels = new Map<string, number>();
           const required = new Map<string, number>();
           const leaves = new Map<string, string>();
-          const operation = p.operations?.[0];
-          const immediate =
-            !batch &&
-            !waitMinutes &&
-            !when &&
-            !requirements &&
-            !growth &&
-            !independent &&
-            p.operations?.length === 1 &&
-            operation?.type === "create" &&
-            operation.holder === actor;
           // 選別から落ちた同名品も含めて一意性を調べる。材料欄で現物を指定したときはその指定を優先する。
           const matchingItems = async (label: string) => {
             const declared = p.materials?.filter(
@@ -17224,20 +17187,13 @@ export class BotPlay {
             );
             if (declared?.length) return declared.map((m) => m.id);
             const ids = new Set(
-              (immediate ? consumable : selectedConsumable)
+              selectedConsumable
                 .filter((item) => item.label === label)
                 .map((item) => item.id),
             );
             for (const place of await currentPlaces()) {
               for (const id of await context.materialIds(place, label))
                 ids.add(id);
-              if (immediate)
-                for (const id of await context.groundMaterialIds(
-                  place,
-                  label,
-                  Date.now(),
-                ))
-                  ids.add(id);
             }
             return [...ids];
           };
@@ -17279,49 +17235,6 @@ export class BotPlay {
               (setting.ops ??= []).push(consumeOp(item, count, leaves.get(id)));
           }
           const spent = consumed(setting.ops);
-          if (immediate && !short.length && !unresolvedLabels.size) {
-            let mismatch = spent.length !== required.size;
-            for (const { id, label, count = 1 } of spent) {
-              mismatch ||= required.get(id) !== count;
-              const declared = p.materials?.find((m) => m.id === id);
-              if (declared) {
-                mismatch ||= (declared.count ?? 1) !== count;
-                continue;
-              }
-              const source = material[i]!.groundSources?.find((s) =>
-                s.candidates.some((c) => c.id === id),
-              );
-              const name = source?.label ?? label;
-              const match = mention(p.text, id, name);
-              if (
-                !match ||
-                (match.count !== undefined && match.count !== count) ||
-                (!source &&
-                  match.count === undefined &&
-                  (stock.get(id)?.count ?? 1) > 1)
-              ) {
-                mismatch = true;
-                continue;
-              }
-              if (match.ref) continue;
-              // 同名品の取得では、拾った後の手持ちと、まだ現地に残っている品を区別する。
-              const matches = source
-                ? source.candidates.map((item) => item.id)
-                : await matchingItems(name);
-              if (matches.length > 1)
-                unresolvedLabels.set(name, matches.length);
-              else if (matches[0] !== id) mismatch = true;
-            }
-            if (mismatch) {
-              refusals.set(p.index, {
-                success: false,
-                reason: "ITEM_POLICY_REJECTED",
-                message:
-                  "使用する材料と消費予定が一致しません。消費する品のIDと個数をmaterialsに指定し、本文の材料と数量を合わせてください。",
-              });
-              continue;
-            }
-          }
           if (
             requiredMaterials === null ||
             (p.materials?.length && requiredMaterials === undefined) ||
