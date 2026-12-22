@@ -151,6 +151,7 @@ const craftScores = {
   productConflict: 0,
   pickup0: 0,
   routeConflict: 0,
+  meansConflict: 0,
   claimConflict: 0,
   ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => ["same" + i, 0])),
   revisionConflict: 0,
@@ -2109,36 +2110,36 @@ function mark(
   );
 }
 
-test.each(["手持ち", "現在地に置いた品"])(
+test.each(["手持ち", "現在地に置いた品", "現地に出ている物"])(
   "検索した品を乗り物に設定する申請がダイス判定に進む（%s）",
   async (placement) => {
     const f = await fixture(2);
     const [actor, other] = f.actors as [string, string];
     const held = placement === "手持ち";
+    const standing = placement === "現地に出ている物";
     const holder = held ? actor : f.place;
     const item = randomUUID();
     const commitId = randomUUID();
+    const changes: Change = {
+      nodes: [{ id: item, kind: "existence", text: "木製のそり" }],
+      edges: [],
+      revisions: [],
+      endEdges: [],
+    };
+    if (standing)
+      mark(changes, item, "location", [{ id: f.place, text: "direct-place" }]);
+    else
+      changes.edges.push({
+        id: randomUUID(),
+        kind: "has",
+        source: holder,
+        target: item,
+        period: { from: 0 },
+      });
     await f.store.commit(
       await f.store.claim(f.graph, commitId),
       f.store.context(f.graph),
-      {
-        commitId,
-        at: 0,
-        changes: {
-          nodes: [{ id: item, kind: "existence", text: "木製のそり" }],
-          edges: [
-            {
-              id: randomUUID(),
-              kind: "has",
-              source: holder,
-              target: item,
-              period: { from: 0 },
-            },
-          ],
-          revisions: [],
-          endEdges: [],
-        },
-      },
+      { commitId, at: 0, changes },
     );
     const { material } = await f.send(0, {
       command: "search",
@@ -2149,7 +2150,7 @@ test.each(["手持ち", "現在地に置いた品"])(
           .items
       : (
           material as { subjects: { id: string; held: { id: string }[] }[] }
-        ).subjects.find(({ id }) => id === f.place)!.held;
+        ).subjects.flatMap((s) => (standing ? s : s.held));
     const found = items.find(({ id }) => id === item);
     expect(found).toBeDefined();
     const details = await f.send(0, {
@@ -2157,33 +2158,60 @@ test.each(["手持ち", "現在地に置いた品"])(
       query: { kind: "subject", targetId: found!.id },
     });
     const targetId = (details.material as { node: { id: string } }).node.id;
-    const application = {
-      command: "apply",
-      expectedSp: 1,
-      dependencies: [],
-      action: {
-        type: "state",
-        feature: "vehicle",
-        targetId,
-        text: "そりに座席を取り付ける",
-        description: "人を乗せて雪の上を移動できるそり",
-      },
-    };
+    const application = () =>
+      chosen(f, 0, {
+        requestId: randomUUID(),
+        template: "state",
+        picks: { target: targetId, effect: "vehicle" },
+        evidence: [],
+      });
     const decide = mockCraft();
     const dice = vi.mocked(diceRuntime.rollDice);
     dice.mockClear();
     // 検索後に手の届かない相手や場所へ移した場合は、同じIDでも申請できない。
     const elsewhere = held ? other : f.far;
     const move = (from: string, to: string) =>
-      f.apply([{ type: "move", item, from, to, basis: "そりを運ぶ" }]);
+      f.apply([
+        standing
+          ? { type: "locate", subjectId: item, aboutIds: [to], text: "運ぶ" }
+          : { type: "move", item, from, to, basis: "そりを運ぶ" },
+      ]);
     await move(holder, elsewhere);
-    await expect(f.send(0, application)).rejects.toMatchObject({
-      code: "TARGET_NOT_FOUND",
+    await expect(application()).rejects.toMatchObject({
+      code: "CHOICE_CHANGED",
     });
     expect(dice).not.toHaveBeenCalled();
     await move(elsewhere, holder);
 
-    await f.send(0, application);
+    await access.botCommand(f.people[0]!.id, f.world, await application());
+    const context = f.store.context(f.graph);
+    expect(await context.marked(item, "status", "vehicle")).toHaveLength(1);
+
+    // 手に取らなくても、付いた損傷を直せる。
+    const crack: Change = { nodes: [], edges: [], revisions: [], endEdges: [] };
+    mark(crack, item, "滑走部が割れている。");
+    const [edge] = crack.edges;
+    delete edge!.text;
+    edge!.stateOrigin = { requestId: randomUUID(), actorId: other };
+    const damaged = randomUUID();
+    await f.store.commit(await f.store.claim(f.graph, damaged), context, {
+      commitId: damaged,
+      at: Date.now(),
+      changes: crack,
+    });
+    await access.botCommand(
+      f.people[0]!.id,
+      f.world,
+      await chosen(f, 0, {
+        requestId: randomUUID(),
+        template: "treat",
+        picks: { target: item, state: edge!.id },
+        evidence: [],
+      }),
+    );
+    expect(
+      (await f.store.context(f.graph).edge(edge!.id))!.period.until,
+    ).toBeDefined();
     expect(decide.mock.calls.at(-1)![2]).toMatchObject({
       stateTarget: targetId,
     });
@@ -2191,6 +2219,45 @@ test.each(["手持ち", "現在地に置いた品"])(
     expect(dice).toHaveBeenCalled();
   },
 );
+
+test("人物は本人と同席者だけを乗り物に設定でき、同席者は本人が受領する", async () => {
+  const f = await fixture();
+  const [actor, peer, apart] = f.actors as [string, string, string];
+  const user = f.people[0]!.id;
+  const vehicle = async (id: string) =>
+    (await f.store.context(f.graph).marked(id, "status", "vehicle")).length > 0;
+  const selection = (target?: string) => ({
+    requestId: randomUUID(),
+    template: "state",
+    picks: { ...(target && { target, effect: "vehicle" }) },
+    evidence: [],
+  });
+  mockCraft();
+  vi.mocked(diceRuntime.rollDice).mockReturnValue(1);
+  // 同じ場所にいても、合流していない人物は候補に出さない。
+  await f.send(0, { command: "contact", targetId: peer });
+  await giveTurn(f, 0);
+  const { fields } = await access.botChoices(user, f.world, selection(), actor);
+  const targets = fields
+    .find(({ slot }) => slot === "target")!
+    .options.map(({ id }) => id);
+  expect(targets).toEqual(expect.arrayContaining([actor, peer]));
+  expect(targets).not.toContain(apart);
+
+  await access.botCommand(user, f.world, await chosen(f, 0, selection(actor)));
+  expect(await vehicle(actor)).toBe(true);
+  const request = await chosen(f, 0, selection(peer));
+  await expect(
+    access.botCommand(user, f.world, request),
+  ).resolves.toMatchObject({ state: "receiving" });
+  expect(await vehicle(peer)).toBe(false);
+  await f.send(1, {
+    command: "receive",
+    applicationId: request.requestId,
+    accept: true,
+  });
+  expect(await vehicle(peer)).toBe(true);
+});
 
 async function vehicleFixture(
   f: Awaited<ReturnType<typeof fixture>>,
@@ -3764,6 +3831,63 @@ test.each(["専用コマンド", "locate"])(
     ]);
   },
 );
+
+test("現地に出した乗り物は、誰も乗らず他人の操縦権もないときだけ手に戻し、また出して乗れる", async () => {
+  const f = await fixture(2);
+  const [actor, other] = f.actors as [string, string];
+  const vehicleId = await vehicleFixture(f, { holder: f.place });
+  const at = (id: string) => directPlaces(f.store.context(f.graph), id);
+  const vehicle = (i: number, command: string, fields: object = {}) =>
+    f.send(i, { command: `vehicle-${command}`, vehicleId, ...fields });
+  const stow = (i: number, item = vehicleId) =>
+    f.send(i, {
+      command: "apply",
+      expectedSp: 0,
+      dependencies: [],
+      action: {
+        type: "direct",
+        text: "台車を手に取る",
+        operations: [
+          {
+            type: "move",
+            item,
+            from: null,
+            to: f.actors[i],
+            basis: "台車を手に取る",
+          },
+        ],
+      },
+    });
+  await vehicle(0, "board");
+  await expect(stow(1)).rejects.toMatchObject({ code: "VEHICLE_OCCUPIED" });
+  await vehicle(0, "request-control");
+  await vehicle(0, "leave");
+  await expect(stow(1)).rejects.toMatchObject({ code: "VEHICLE_OPERATED" });
+  await expect(stow(0)).resolves.toMatchObject({
+    items: [{ itemId: vehicleId, holding: { fromId: null, toId: actor } }],
+  });
+  expect(await at(vehicleId)).toEqual([]);
+  expect((await f.store.context(f.graph).holding(vehicleId))?.source).toBe(
+    actor,
+  );
+
+  await vehicle(0, "board");
+  await vehicle(0, "travel", { destinationId: f.far });
+  expect(await at(vehicleId)).toEqual([f.far]);
+  await expect(stow(1)).rejects.toMatchObject({ code: "VEHICLE_NOT_HERE" });
+  await vehicle(0, "leave");
+  expect(await at(actor)).toEqual([f.far]);
+  // 操縦権のない乗り物は、出した人物でなくても、同じ場所にいれば手に取れる。
+  const spare = await vehicleFixture(f, { holder: f.place });
+  await f.send(1, { command: "vehicle-board", vehicleId: spare });
+  await f.send(1, { command: "vehicle-leave", vehicleId: spare });
+  expect(await at(spare)).toEqual([f.place]);
+  await expect(stow(0, spare)).rejects.toMatchObject({
+    code: "VEHICLE_NOT_HERE",
+  });
+  await stow(1, spare);
+  expect((await f.store.context(f.graph).holding(spare))?.source).toBe(other);
+});
 
 test("別セッションの二人が同じ乗り物を並行して申請しても専用の操縦者は一人だけ", async () => {
   const f = await fixture();
@@ -48822,6 +48946,216 @@ test("隣接地・状態・持ち物が多くても、選択式と担当NPCの�
   expect(fits).not.toContain(false);
 });
 
+test("手段を示した探索は条件つきの道を残し、持つ人だけが入れて、戻りは誰でも通れる", async () => {
+  const f = await fixture(2);
+  const [explorer, other] = f.actors as [string, string];
+  const requires = "空を飛べること";
+  const learned = await f.apply([
+    { type: "learn", person: explorer, text: "翼で空を飛ぶ", basis: "修行" },
+    {
+      type: "create",
+      label: "風の羽衣",
+      holder: other,
+      basis: "着ると風に乗れる",
+    },
+  ]);
+  const node = (text: string) =>
+    learned.changes.nodes.find((n) => n.text === text)!.id;
+  const [flight, robe] = [node("翼で空を飛ぶ"), node("風の羽衣")];
+  let scores: Record<string, number> = {};
+  const decide = mockCraft().mockImplementation(
+    async (_id, _role, _state, questions) =>
+      Object.fromEntries(
+        Object.keys(questions).map((key) => [key, scores[key] ?? 0]),
+      ),
+  );
+  const pick = (template: string, picks: Record<string, string>) => ({
+    requestId: randomUUID(),
+    template,
+    picks,
+    evidence: [],
+  });
+  const send = async (i: number, input: PlaySelection) =>
+    access.botCommand(
+      f.people[i]!.id,
+      f.world,
+      await chosen(f, i, input),
+      f.actors[i],
+    );
+  const at = async (i: number) =>
+    (await directPlaces(f.store.context(f.graph), f.actors[i]!))[0];
+  const sp = async (i: number) => (await f.status(i)).dailySp!.remaining;
+  const search = (title: string) =>
+    send(
+      0,
+      pick("explore", {
+        route: "inside",
+        design: "compose",
+        title,
+        property: "雲の上に祠が建つ。",
+        requires,
+        means: flight,
+      }),
+    );
+  // 手段が条件と明確に合わなければ、抽選せずに断る。
+  const before = await sp(0);
+  scores = { meansConflict: 0.8 };
+  expect(await search("雲の祠")).toMatchObject({
+    spentSp: 0,
+    outcome: {
+      reason: "EXPLORE_POLICY_REJECTED",
+      message: expect.stringContaining(requires),
+    },
+  });
+  expect(await sp(0)).toBe(before);
+  scores = { meansConflict: 0.79 };
+  const found = await search("雲の祠");
+  const shrine = found.placeId as string;
+  expect(found).toMatchObject({ spentSp: 1, outcome: { success: true } });
+  expect(
+    decide.mock.calls.findLast((call) => "meansConflict" in call[3])![2],
+  ).toMatchObject({
+    requires,
+    means: expect.stringContaining("翼で空を飛ぶ"),
+  });
+  // 条件は移動の前に読め、認めた手段の控えは本人の状態に混ざらない。
+  const query = (i: number, kind: string) =>
+    f.send(i, { command: "search", query: { kind } });
+  expect((await query(0, "surroundings")).material).toMatchObject({
+    routes: [{ id: shrine, requires: [requires] }],
+  });
+  expect(JSON.stringify(await query(0, "self"))).not.toContain("を満たす");
+
+  // 手段を認められた探索者は、照合なしで通る。手段のない追従者は残る。
+  const teamId = randomUUID();
+  await f.send(0, {
+    command: "team-invite",
+    targetId: other,
+    requestId: teamId,
+  });
+  await f.send(1, { command: "team-join", teamId });
+  await f.send(1, { command: "team-follow", targetId: explorer });
+  await giveTurn(f, 0);
+  let asked = decide.mock.calls.length;
+  await send(0, pick("travel", { destination: shrine }));
+  expect([await at(0), await at(1)]).toEqual([shrine, f.place]);
+  const { rows } = await isolated.databases.postgres.query<{ text: string }>(
+    "SELECT text FROM player_notice WHERE world_id=$1 AND actor_id=$2",
+    [f.world, other],
+  );
+  expect(rows.map((n) => n.text).join()).toContain(requires);
+
+  // 手段を選ばなければ、足りない条件を示す。SPは使わず、判断モデルにも尋ねない。
+  const spare = await sp(1);
+  const panel = await access.botChoices(
+    f.people[1]!.id,
+    f.world,
+    pick("travel", { destination: shrine }),
+    other,
+  );
+  expect(panel).toMatchObject({
+    ready: false,
+    fields: expect.arrayContaining([
+      expect.objectContaining({
+        slot: "destination",
+        options: [
+          expect.objectContaining({
+            detail: expect.stringContaining(requires),
+          }),
+        ],
+      }),
+      expect.objectContaining({
+        slot: "means",
+        label: expect.stringContaining(requires),
+        options: [expect.objectContaining({ id: robe })],
+      }),
+    ]),
+  });
+  const unmet = {
+    code: "ROUTE_REQUIREMENT_UNMET",
+    message: expect.stringContaining(requires),
+  };
+  await expect(f.send(1, locate(other, shrine))).rejects.toMatchObject(unmet);
+  expect(decide).toHaveBeenCalledTimes(asked);
+  const wear = () =>
+    send(1, pick("travel", { destination: shrine, means: robe }));
+  scores = { meansConflict: 0.8 };
+  await expect(wear()).rejects.toMatchObject(unmet);
+  expect([await at(1), await sp(1)]).toEqual([f.place, spare]);
+  // 認めた手段は、持っている間は尋ね直さない。
+  scores = { meansConflict: 0.79 };
+  asked = decide.mock.calls.length;
+  await wear();
+  expect(await at(1)).toBe(shrine);
+  expect(decide).toHaveBeenCalledTimes(asked + 1);
+  for (const place of [f.place, shrine]) {
+    await giveTurn(f, 1);
+    await send(1, pick("travel", { destination: place }));
+    expect(await at(1)).toBe(place);
+  }
+  // 手段を手放しても戻れるが、もう入れない。
+  await f.apply([
+    { type: "move", item: robe, from: other, to: explorer, basis: "譲る" },
+  ]);
+  await giveTurn(f, 1);
+  await f.send(1, locate(other, f.place));
+  expect(await at(1)).toBe(f.place);
+  await expect(f.send(1, locate(other, shrine))).rejects.toMatchObject(unmet);
+  expect(decide).toHaveBeenCalledTimes(asked + 1);
+  expect(await sp(1)).toBe(spare);
+});
+
+test("条件つきの道は、先につなぐ道と近道にも条件を付け、乗り物は自身の能力で通す", async () => {
+  const { f, context, ids, link, explore, decide } = await explorationMap();
+  const actor = f.actors[0]!;
+  await link(["広場", "街道"], ["広場", "船着き場"]);
+  const balloon = await vehicleFixture(f);
+  const requires = "空を飛べること";
+  const input = explore("浮き島", "街道", ["船着き場"]);
+  const conditioned = (meansId: string, requestId = randomUUID()) => ({
+    ...input,
+    requestId,
+    geography: { ...input.geography, passage: { requires, meansId } },
+  });
+  // 本人の手段でも、同じ場所の乗り物でもないものは選べない。
+  await expect(f.send(0, conditioned(f.far))).rejects.toMatchObject({
+    code: "ROUTE_MEANS_REQUIRED",
+  });
+  const island = (await f.send(0, conditioned(balloon))).placeId as string;
+  const doors = [f.place, ids.get("街道")!, ids.get("船着き場")!];
+  const requirements = async (from: string, to: string) => {
+    const [route, ...rest] = await context().routesBetween(from, to);
+    expect(rest).toEqual([]);
+    return (
+      await context().relations(route!, "status", "out", Date.now())
+    ).filter((e) => e.text === "route-requires").length;
+  };
+  for (const door of doors)
+    expect([
+      await requirements(door, island),
+      await requirements(island, door),
+    ]).toEqual([1, 0]);
+  // 本人が乗り物に設定されていても、自分で移動するときは手段を選ぶ。
+  await vehicleFixture(f, { npcId: actor });
+  await expect(f.send(0, locate(actor, island))).rejects.toMatchObject({
+    code: "ROUTE_REQUIREMENT_UNMET",
+  });
+  // 探索で認めた乗り物は、照合なしで乗客を運ぶ。
+  await f.send(0, {
+    command: "vehicle-request-control",
+    vehicleId: balloon,
+  });
+  await f.send(0, { command: "vehicle-board", vehicleId: balloon });
+  const asked = decide.mock.calls.length;
+  await f.send(0, {
+    command: "vehicle-travel",
+    vehicleId: balloon,
+    destinationId: island,
+  });
+  expect(await directPlaces(context(), balloon)).toEqual([island]);
+  expect(decide).toHaveBeenCalledTimes(asked);
+});
+
 test("探索の指定先と戻り道を含めて新地点の道は12か所まで", async () => {
   const { f, context, link, explore } = await explorationMap();
   await link(...spokes("広場", 11), ["街道", "港"]);
@@ -58014,6 +58348,55 @@ test("自己付与は予約込みで12件・新規200字まで。超過後も旧
   }
   // 文の違う傷は残る。
   expect((await ctx().edge(wound))!.period.until).toBeUndefined();
+});
+
+test("ほかの人が付けた古い状態は、件数の上限まで終了の候補に出て、1件終えると次の古い状態が出る", async () => {
+  const { f, actor, peer, user, commit, changes, add } =
+    await selfStateFixture();
+  const now = 3600000;
+  await isolated.databases.postgres.query(
+    "UPDATE world_construction SET at=$2 WHERE id=$1",
+    [f.world, now],
+  );
+  // 0番がいちばん新しい。
+  const given = Array.from({ length: 40 }, (_, i) => {
+    const edge = add(actor, peer, `相手が付けた光${i}`);
+    edge.period = { from: now - 1000 * (i + 1) };
+    return edge.id;
+  });
+  await commit(changes);
+  mockCraft({ waive: 1, blocked: 0 });
+  const listed = async () => {
+    const preview = await access.botChoices(user, f.world, {
+      requestId: randomUUID(),
+      template: "end",
+      picks: {},
+      evidence: [],
+    });
+    const ids = new Set(
+      preview.fields.find((x) => x.slot === "state")!.options.map((x) => x.id),
+    );
+    return given.filter((id) => ids.has(id));
+  };
+  const first = await listed();
+  // 選別に残る12件と、漏れた分の新しい順の12件まで。
+  expect(first.length).toBeGreaterThan(12);
+  expect(first.length).toBeLessThanOrEqual(24);
+  const older = first.filter((id) => id !== given.at(-1)).at(-1)!,
+    next = given[given.indexOf(older) + 1]!;
+  expect(first).not.toContain(next);
+  const request = await chosen(f, 0, {
+    requestId: randomUUID(),
+    template: "end",
+    picks: { state: older },
+    evidence: [],
+  });
+  await expect(
+    access.botCommand(user, f.world, request),
+  ).resolves.toMatchObject({ outcome: { success: true } });
+  const after = await listed();
+  expect(after).not.toContain(older);
+  expect(after).toContain(next);
 });
 
 test("自分で書いた状態では、選んだ技能の記録と本文の期限の読み方を照合に渡し、終了の照合には渡さない", async () => {

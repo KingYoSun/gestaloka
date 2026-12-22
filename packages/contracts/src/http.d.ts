@@ -5571,6 +5571,16 @@ export interface paths {
                                     targetId: string;
                                     text: string;
                                 }[];
+                                /** @description 特別な手段がなければ着けない場所の、通行の条件。入る人が条件を満たすときだけ通れ、戻りは条件なしで通れる */
+                                passage?: {
+                                    /** @description 通るのに要る手段。例: 空を飛べること */
+                                    requires: string;
+                                    /**
+                                     * Format: uuid
+                                     * @description その条件を満たす、本人の技能・状態・品か、同じ場所にある乗り物のID
+                                     */
+                                    meansId: string;
+                                };
                             };
                             /** @description 新しい場所の呼び名 */
                             label: string;
@@ -7346,6 +7356,16 @@ export interface paths {
                                 targetId: string;
                                 text: string;
                             }[];
+                            /** @description 特別な手段がなければ着けない場所の、通行の条件。入る人が条件を満たすときだけ通れ、戻りは条件なしで通れる */
+                            passage?: {
+                                /** @description 通るのに要る手段。例: 空を飛べること */
+                                requires: string;
+                                /**
+                                 * Format: uuid
+                                 * @description その条件を満たす、本人の技能・状態・品か、同じ場所にある乗り物のID
+                                 */
+                                meansId: string;
+                            };
                         };
                         /** @description 新しい場所の呼び名 */
                         label: string;
@@ -9833,6 +9853,16 @@ export interface paths {
                                     targetId: string;
                                     text: string;
                                 }[];
+                                /** @description 特別な手段がなければ着けない場所の、通行の条件。入る人が条件を満たすときだけ通れ、戻りは条件なしで通れる */
+                                passage?: {
+                                    /** @description 通るのに要る手段。例: 空を飛べること */
+                                    requires: string;
+                                    /**
+                                     * Format: uuid
+                                     * @description その条件を満たす、本人の技能・状態・品か、同じ場所にある乗り物のID
+                                     */
+                                    meansId: string;
+                                };
                             };
                             /** @description 新しい場所の呼び名 */
                             label: string;
@@ -11832,6 +11862,16 @@ export interface paths {
                                 targetId: string;
                                 text: string;
                             }[];
+                            /** @description 特別な手段がなければ着けない場所の、通行の条件。入る人が条件を満たすときだけ通れ、戻りは条件なしで通れる */
+                            passage?: {
+                                /** @description 通るのに要る手段。例: 空を飛べること */
+                                requires: string;
+                                /**
+                                 * Format: uuid
+                                 * @description その条件を満たす、本人の技能・状態・品か、同じ場所にある乗り物のID
+                                 */
+                                meansId: string;
+                            };
                         };
                         /** @description 新しい場所の呼び名 */
                         label: string;

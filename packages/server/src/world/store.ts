@@ -1910,6 +1910,27 @@ export class WorldContext {
       ({ routeId }) => routeId,
     );
   }
+  // 求められた能力のうち、今の本人が満たすもの。認めた手段（means）を伴う記録は、その技能・状態・品を持つ間だけ数える。
+  async capabilities(mover: string, required: string[], at: number) {
+    return this.#readMany(
+      [relationKey(mover, "status", "out"), relationKey(mover, "has", "out")],
+      async (tx) => {
+        const { records } = await tx.run(
+          `MATCH (m:WorldNode {worldId:$world,id:$mover})-[c:status {role:'content'}]->(s)-[a:status {role:'about'}]->(r:WorldNode)
+           WHERE c.validTo IS NULL AND c.data CONTAINS '"text":"capability"'
+             AND a.validTo IS NULL AND r.id IN $required
+           OPTIONAL MATCH (s)-[b:status {role:'about'}]->(x:WorldNode) WHERE b.data CONTAINS '"text":"means"'
+           WITH m,r,x WHERE x IS NULL OR EXISTS {
+             MATCH (m)-[h:has|status]->(x)
+             WHERE h.validFrom <= $at AND (h.validTo IS NULL OR $at < h.validTo)
+           }
+           RETURN DISTINCT r.id AS id`,
+          { world: this.worldId, mover, required, at },
+        );
+        return new Set(records.map((r) => r.get("id") as string));
+      },
+    );
+  }
   // 場所の一覧から道1本で着く、まだ見ていない場所。申請の可否の確認に使い、依存版には含めない。上限を超えたら返さない。
   async routeSteps(from: string[], seen: string[]) {
     const { records } = await this.driver.executeQuery(

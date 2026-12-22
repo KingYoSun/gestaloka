@@ -206,6 +206,21 @@ gestaloka play --template craft --edit-evidence @12ab34cd --source-version <版>
 }
 ```
 
+### 特別な手段が要る場所
+
+飛行や水中での呼吸などがなければ着けない場所は、通行の条件つきの道として探します。`design=compose` を選び、`requires`（通るのに要る手段）に条件を書いて、`means` でそれを満たす自分の技能・状態・品か、同じ場所の乗り物を選びます。だれでも通れる道なら `requires` は書きません。
+
+```sh
+gestaloka play --template explore --pick design=compose --pick route=<進み方> --pick 'title=雲の上の祠' --pick 'property=雲の切れ間に小さな祠が建つ。' --pick 'requires=空を飛べること' --pick means=<技能のID>
+```
+
+成功すると条件が道に残ります。条件は `travel` の行き先と、`search --kind surroundings` の `material.routes` の `requires` で、移動の前に読めます。
+
+- 条件つきの道を初めて通るときは、`--pick means=<ID>` で使う技能・状態・品を選びます。明らかに条件を満たせない手段は断られます。断られてもSPは減りません。
+- 認められた手段は、持っている間は選び直さずに通れます。手放した品や終わった状態では通れません。
+- 条件は入るときだけ確かめます。戻る道には条件がありません。
+- 条件を満たさない同行者はその場に残り、理由が本人に届きます。条件を満たす乗り物に乗れば、乗客も一緒に通れます。
+
 ## 品を渡すなど、IDを直接指定する操作
 
 手渡し、保管、メモの改訂、確定済みの付着を外す操作などでは引き続き `gestaloka play --file <JSONファイル>` を使えます。以下は本を手渡す例です。各IDを自分が照会した値に置き換えます。

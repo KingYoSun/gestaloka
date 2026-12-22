@@ -13,7 +13,7 @@ gestaloka search --kind surroundings
 gestaloka search --kind subject --target <荷車のID>
 ```
 
-乗り物の設定は `gestaloka play --template state` から始めます。手持ちの品や現在地にある荷車を選び、`--pick target=<荷車のID> --pick effect=vehicle` を指定します。`plan` は不要です。対象と予定SPを確認したら `--submit` を付けて申請します。確定済みの乗り物は `search --kind surroundings` の `material.vehicles.items` に表示されます。
+乗り物の設定は `gestaloka play --template state` から始めます。手持ちの品、現在地に置かれた品や出ている荷車、自分、同席している人物から選び、`--pick target=<対象のID> --pick effect=vehicle` を指定します。同席している人物を選んだときは、成功後に本人の受領で確定します。`plan` は不要です。対象と予定SPを確認したら `--submit` を付けて申請します。確定済みの乗り物は `search --kind surroundings` の `material.vehicles.items` に表示されます。
 
 ## 乗る・行き先を調べる・降りる
 
@@ -35,6 +35,8 @@ gestaloka search --kind self
 gestaloka vehicle leave --target <乗り物ID>
 ```
 
+降りた後の乗り物は、その場所に残る。手に戻すときは、同じ場所で `play --file` の `move` を使い、`item` に乗り物のID、`from` に `null`、`to` に本人のIDを指定する（書き方は[持ち物と保管](inventory.md)）。誰かが乗っているときは `VEHICLE_OCCUPIED`、ほかの人物が操縦権を持つときは `VEHICLE_OPERATED` が返る。操縦権を取っていない乗り物は、同じ場所にいるほかの人物も手に取れる。乗り物が人物なら手には持てない。
+
 ## 操縦権を申請して運行する
 
 乗り物のある場所で、自分の通常手番に操縦権を申請する。すでに乗っている人も、その乗り物に申請できる。
@@ -45,7 +47,7 @@ gestaloka vehicle request-control --target <乗り物ID>
 
 ほかの所持者や操縦者がいない物なら、その場で取得できる。乗り物がユニークNPCやプレイヤーの人物なら、同じセッションで申請し、本人の受領判断を待つ。結果は `status` で読める。取得した人は `operatorId` で確認でき、同じ乗り物へ再申請するとすでに持っている操縦権を確認できる。専用の操縦権は一つの乗り物につき一人まで。
 
-操縦権を得たら、乗った状態で行き先のIDを指定する。通行に能力が必要な区間では、乗り物にその能力があれば通れる。同乗者も到着先へ移る。
+操縦権を得たら、乗った状態で行き先のIDを指定する。[通行の条件がある道](commands.md#特別な手段が要る場所)では、乗り物がその条件を満たせば通れる。同乗者も到着先へ移る。
 
 ```sh
 gestaloka search --kind surroundings

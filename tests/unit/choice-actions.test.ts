@@ -1089,18 +1089,33 @@ test("題材だけで得た技能を重ねて題材にしても、説明を包�
     ]),
   ).toThrow("同じ定義");
 });
-test("隠密は選んだ本人の移動と奪取だけに付け、乗り物は手の届く物を対象にする", () => {
+test("隠密は選んだ本人の移動と奪取だけに付け、乗り物は手の届く物と、個体ではない人物を対象にする", () => {
   for (const template of ["travel", "seize"]) {
     expect(selected(template)).not.toHaveProperty("action.stealth");
     expect(selected(template, { stealth: "yes" })).toMatchObject({
       action: { stealth: true },
     });
   }
-  for (const target of [material.id, facts.nearby[0]!.id]) {
-    expect(selected("state", { target, effect: "vehicle" })).toMatchObject({
+  const cart = option("荷車");
+  for (const target of [
+    material.id,
+    facts.nearby[0]!.id,
+    cart.id,
+    facts.actor,
+    npc.id,
+  ]) {
+    expect(
+      selected("state", { target, effect: "vehicle" }, { things: [cart] }),
+    ).toMatchObject({
       action: { type: "state", feature: "vehicle", targetId: target },
     });
   }
+  for (const target of [group.id, place.id])
+    expect(
+      choiceAction({ ...facts, template: "state" }, (slot, _label, options) =>
+        options.find((o) => o.id === { target, effect: "vehicle" }[slot]),
+      ),
+    ).toBeUndefined();
 });
 
 test("報酬は依頼者が明示的に選び、全段の必要数を取り置ける範囲に収める", () => {
