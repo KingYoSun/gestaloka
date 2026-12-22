@@ -57011,6 +57011,7 @@ test("根拠に選んだ本人と手持ちの品の状態は使い切る条件�
   };
   // 手持ちの品に付いた状態も、本人の状態と同じ照会で使い切る。
   const charm = await item("護符", 1);
+  const aids = new Set<string>();
   for (const [request, scores, roll, ends, owner] of [
     [craft, { aid: 1, used: 1 }, 18, true, actor],
     [oppose, { aid: 1, used: 1 }, 18, true, actor],
@@ -57060,9 +57061,11 @@ test("根拠に選んだ本人と手持ちの品の状態は使い切る条件�
     // 状態と同じ名前の品や技能が行動文に並ばないよう、製作では工程だけを照会に渡す。
     const asked = decide.mock.calls
       .filter(([, , , qs]) => Object.keys(qs).some((k) => /^aid\d+$/.test(k)))
-      .at(-1)![2] as { attempt: unknown };
+      .at(-1)!;
+    for (const [key, question] of Object.entries(asked[3]))
+      if (key.startsWith("aid")) aids.add(JSON.stringify(question));
     if (request === craft)
-      expect(asked.attempt).toMatchObject({
+      expect((asked[2] as { attempt: unknown }).attempt).toMatchObject({
         作りたい品: "飾り紐",
         習得済みの技能: undefined,
       });
@@ -57079,6 +57082,8 @@ test("根拠に選んだ本人と手持ちの品の状態は使い切る条件�
         },
       });
   }
+  // 品の状態も、本人の状態と同じ文で尋ねる（#1599）。
+  expect(aids.size).toBe(1);
 });
 
 test("技能を使って作った品は材料や提案の有無によらず技能の説明を引き継いで飲食の照合に届き、製作の照合の成果には数えない", async () => {
