@@ -1334,6 +1334,8 @@ export class LlmClient {
       prepareNpcTurn(
         npcInput,
         !localNpc && (provider === "meta" || provider === "anthropic"),
+        // 形式修復と最終試行には返信専用の文法を使う。
+        provider === "meta" && messages.length === 2 && target !== "resolution",
       );
     const wire = messages.map((message) => {
       if (npc && message === npcInput) return npc.message;

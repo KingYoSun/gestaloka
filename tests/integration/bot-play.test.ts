@@ -40496,18 +40496,19 @@ test("担当NPCは同じ拒否を繰り返したら相談か手番渡しを選�
         );
         choices.push(names);
         const content = {
-          decision: names.includes("world_command")
-            ? {
-                choice: "world_command",
-                argsJson: JSON.stringify(proposal.args),
-              }
-            : {
-                choice: "communicate:next",
-                args: {
-                  text: "このままでは乗れません。別の道を相談できますか。",
-                  mode: "voice",
+          decision:
+            requests.length <= 3
+              ? {
+                  choice: "world_command",
+                  argsJson: JSON.stringify(proposal.args),
+                }
+              : {
+                  choice: "communicate:next",
+                  args: {
+                    text: "このままでは乗れません。別の道を相談できますか。",
+                    mode: "voice",
+                  },
                 },
-              },
           workJson: null,
         };
         return Response.json({
@@ -40530,12 +40531,14 @@ test("担当NPCは同じ拒否を繰り返したら相談か手番渡しを選�
     await model.ledger.setup();
     f.calls.mockImplementation((...args) => model.complete(...args));
     for (let i = 0; i < 3; i++) await access.botPlay.tickNpcs(f.world);
-    expect(requests).toHaveLength(3);
+    expect(requests).toHaveLength(4);
     expect(requests[0]).toContain("retryBlocked");
     expect(requests[1]).toContain("選び直");
     expect(choices[1]).toContain("world_command");
-    expect(choices[2]).toEqual(["communicate:next", "pass_turn"]);
-    expect(requests[2]).not.toContain("world_command");
+    expect(choices[2]).toEqual(choices[1]);
+    expect(requests[2]).toContain("communicate:next、pass_turn");
+    expect(choices[3]).toEqual(["communicate:next", "pass_turn"]);
+    expect(requests[3]).not.toContain("world_command");
     expect(
       logged.mock.calls.filter(([s]) => String(s).includes("打ち切")),
     ).toHaveLength(0);

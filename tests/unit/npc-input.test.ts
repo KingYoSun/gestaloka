@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
+  NpcRefusal,
   npcSelf,
   npcTurnPrompt,
   prepareNpcTurn,
@@ -8,6 +9,64 @@ import { stablePrefix } from "../../packages/server/src/llm/prompt.js";
 import { recipientDecisions } from "../../packages/server/src/runtime/npc-recipient.js";
 
 describe("担当NPCの判断入力の短縮", () => {
+  test("再び拒否されたときは直前の宛先番号で発言か手番渡しだけを復元する", () => {
+    const replies = [
+      {
+        name: "communicate",
+        parameters: { properties: { passTurnTo: { enum: ["次", "他"] } } },
+      },
+      { name: "pass_turn", parameters: {} },
+    ];
+    const message = {
+      role: "user" as const,
+      [stablePrefix]: 0,
+      content: JSON.stringify({
+        normalPassTo: "次",
+        commandSchema: {},
+        availableOperations: [
+          {
+            name: "tell",
+            parameters: { properties: { to: { enum: ["次"] } } },
+          },
+          ...replies,
+        ],
+        reconsider: "選び直す",
+      }),
+    };
+    const [reply] = new NpcRefusal("NG", undefined, replies).reselect([
+      message,
+    ]);
+    const before = prepareNpcTurn(message, true);
+    const after = prepareNpcTurn(reply!, true, true);
+    expect(after.recipientSchema).toEqual(before.recipientSchema);
+    expect(
+      after.message.content.startsWith(
+        before.message.content.split('"reconsider"')[0]!,
+      ),
+    ).toBe(true);
+    const read = (choice: string, workJson: string | null = null) =>
+      JSON.parse(
+        after.resolve(
+          JSON.stringify({
+            decision: { choice, args: {}, argsJson: "{}" },
+            workJson,
+          }),
+        ),
+      );
+    expect(read("communicate:p2").args).toEqual({
+      passTurnTo: "他",
+      endOnSuccess: true,
+    });
+    expect(read("pass_turn").operation).toBe("pass_turn");
+    for (const name of [
+      "tell",
+      "communicate:p1",
+      "communicate:continue",
+      "recall",
+    ])
+      expect(() => read(name)).toThrow();
+    expect(() => read("communicate:next", "{}")).toThrow();
+  });
   test("移動や注文の交代で過去の約束・持ち物・操作定義まで変わらず、候補は今回の値に戻る", () => {
     const pack = (place: string, refs: string[], to: string) => {
       const turn = {

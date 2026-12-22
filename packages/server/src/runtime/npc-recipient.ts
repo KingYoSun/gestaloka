@@ -153,6 +153,14 @@ export function recipientDecisions(turn: Turn) {
   });
   return {
     schema,
+    get replies() {
+      return [...bindings]
+        .filter(
+          ([, b]) => b.operation === "communicate" && b.fixed.endOnSuccess,
+        )
+        .map(([name]) => name)
+        .concat("pass_turn");
+    },
     input: {
       availableOperations,
       recipients: [...people].map(([id, ref]) => ({
@@ -167,8 +175,12 @@ export function recipientDecisions(turn: Turn) {
         }),
       })),
     },
-    decode(raw: string) {
+    decode(raw: string, allowed?: string[]) {
       const { decision, workJson } = JSON.parse(raw);
+      if (allowed && (!allowed.includes(decision.choice) || workJson !== null))
+        throw new Error(
+          "発言か手番渡しだけを選び、workJsonはnullにしてください",
+        );
       const binding = bindings.get(decision.choice);
       const json = jsonChoices.includes(decision.choice);
       if (!binding && !json) throw new Error("提示した操作を選んでください");
