@@ -144,38 +144,75 @@ export function requireVehicleHere(
     vehicleError("VEHICLE_NOT_HERE", "乗り物と同じ場所で操作してください");
 }
 
-export async function checkRoute(
+// 今の本人では満たせない、道の条件（ADR-237）。
+export async function unmetRequirements(
   context: WorldContext,
   mover: string,
   from: string | undefined,
   to: string | undefined,
+  at: number,
 ) {
-  if (!from || !to || from === to) return;
-  const required = (
-    await Promise.all(
-      (await context.routesBetween(from, to)).map((route) =>
-        context.relations(route, "status", "out", latest),
-      ),
-    )
-  )
-    .flat()
-    .filter((e) => e.role === "about" && e.text === "route-requires");
-  if (!required.length) return;
-  const capabilities = (
-    await Promise.all(
-      (await context.marked(mover, "status", "capability")).map((edge) =>
-        context.relations(edge.target, "status", "out", latest),
-      ),
-    )
-  ).flat();
-  const has = new Set(
-    capabilities.filter((e) => e.role === "about").map((e) => e.target),
+  if (!from || !to || from === to) return [];
+  const required = [
+    ...new Set(
+      (
+        await Promise.all(
+          (await context.routesBetween(from, to)).map((route) =>
+            context.relations(route, "status", "out", latest),
+          ),
+        )
+      )
+        .flat()
+        .filter((e) => e.role === "about" && e.text === "route-requires")
+        .map((e) => e.target),
+    ),
+  ];
+  if (!required.length) return [];
+  const met = await context.capabilities(mover, required, at);
+  return Promise.all(
+    required
+      .filter((id) => !met.has(id))
+      .map(async (id) => ({ id, text: (await context.node(id))!.text })),
   );
-  if (required.some((e) => !has.has(e.target)))
-    vehicleError(
-      "ROUTE_REQUIREMENT_UNMET",
-      "この区間を通るための能力が足りません",
-    );
+}
+
+export const requirementText = (required: readonly { text: string }[]) =>
+  `この道を通るには、${required.map(({ text }) => `「${text}」`).join("と")}が要ります`;
+
+// 条件を満たすと認めた手段を残す。乗り物は、それ自身の能力として残す。
+export function recordCapability(
+  changes: Change,
+  at: number,
+  mover: string,
+  required: { id: string; text: string },
+  meansId?: string,
+) {
+  const script = derivedId(
+    `${mover}:capability:${required.id}:${meansId ?? ""}`,
+  );
+  const edge = (
+    role: "content" | "about",
+    source: string,
+    target: string,
+    text?: string,
+  ) =>
+    changes.edges.push({
+      id: derivedId(`${script}:${role}:${target}`),
+      kind: "status",
+      role,
+      ...(text && { text }),
+      source,
+      target,
+      period: { from: at },
+    });
+  changes.nodes.push({
+    id: script,
+    kind: "script",
+    text: `「${required.text}」を満たす`,
+  });
+  edge("content", mover, script, "capability");
+  edge("about", script, required.id);
+  if (meansId) edge("about", script, meansId, "means");
 }
 
 function arrival(subjectId: string, placeId: string, text: string): Locate {
@@ -223,7 +260,6 @@ export async function checkVehicleTravel(
   if (!placeId || (await context.node(to))?.kind !== "existence")
     vehicleError("VEHICLE_PLACE_REQUIRED", "現在地と移動先を確認してください");
   await checkLocationCycle(context, vehicleId, to);
-  await checkRoute(context, vehicleId, placeId, to);
   return { vehicleId, fromId: placeId, destinationId: to };
 }
 
@@ -306,7 +342,6 @@ export async function checkLocation(
     requireVehicleHere(to, placeId);
     return { leave: { vehicleId: from, directPlaceId: placeId! } };
   }
-  await checkRoute(context, op.subjectId, from, to);
   return {
     fees: await checkBaseEntry(db, world, context, op.subjectId, from, to),
   };

@@ -166,6 +166,7 @@ export function addRoute(
   source: { id: string; text: string },
   place: { id: string; text: string },
   text: string,
+  requires?: string,
 ) {
   changes.nodes.push({ id: place.id, kind: "existence", text: place.text });
   linkRoute(
@@ -174,19 +175,36 @@ export function addRoute(
     at,
     [source, place],
     text,
+    requires && { place: place.id, requires },
   );
 }
+export const returnRoute = (route: string) => derivedId(`${route}:return`);
 
 // 二つの場所を、行き来の記述で結ぶ。どちらの場所を調べても相手の名前とIDを読める。
+// 条件つきの場所へは、入る道と戻る道を別の記述にし、入る道にだけ条件を付ける（ADR-237）。
 export function linkRoute(
   changes: Change,
   route: string,
   at: number,
   endpoints: { id: string; text: string }[],
   text: string,
+  entry?: { place: string; requires: string } | "",
 ) {
   changes.nodes.push({ id: route, kind: "script", text });
-  for (const endpoint of endpoints)
+  if (entry) {
+    changes.nodes.push({ id: returnRoute(route), kind: "script", text });
+    changes.edges.push({
+      id: derivedId(`${route}:requires`),
+      kind: "status",
+      role: "about",
+      text: "route-requires",
+      source: route,
+      target: entry.requires,
+      period: { from: at },
+    });
+  }
+  for (const endpoint of endpoints) {
+    const inside = entry && endpoint.id === entry.place;
     changes.edges.push(
       {
         id: derivedId(`${route}:content:${endpoint.id}`),
@@ -194,7 +212,7 @@ export function linkRoute(
         role: "content",
         text: "route",
         source: endpoint.id,
-        target: route,
+        target: inside ? returnRoute(route) : route,
         period: { from: at },
       },
       {
@@ -202,9 +220,10 @@ export function linkRoute(
         kind: "status",
         role: "about",
         text: endpoint.text,
-        source: route,
+        source: entry && !inside ? returnRoute(route) : route,
         target: endpoint.id,
         period: { from: at },
       },
     );
+  }
 }

@@ -150,6 +150,7 @@ const craftScores = {
   productConflict: 0,
   pickup0: 0,
   routeConflict: 0,
+  meansConflict: 0,
   claimConflict: 0,
   ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => ["same" + i, 0])),
   revisionConflict: 0,
@@ -48819,6 +48820,214 @@ test("隣接地・状態・持ち物が多くても、選択式と担当NPCの�
     (decide.mock.calls.at(-1)![2] as { neighbors: object[] }).neighbors,
   ).toHaveLength(11);
   expect(fits).not.toContain(false);
+});
+
+test("手段を示した探索は条件つきの道を残し、持つ人だけが入れて、戻りは誰でも通れる", async () => {
+  const f = await fixture(2);
+  const [explorer, other] = f.actors as [string, string];
+  const requires = "空を飛べること";
+  const learned = await f.apply([
+    { type: "learn", person: explorer, text: "翼で空を飛ぶ", basis: "修行" },
+    {
+      type: "create",
+      label: "風の羽衣",
+      holder: other,
+      basis: "着ると風に乗れる",
+    },
+  ]);
+  const node = (text: string) =>
+    learned.changes.nodes.find((n) => n.text === text)!.id;
+  const [flight, robe] = [node("翼で空を飛ぶ"), node("風の羽衣")];
+  let scores: Record<string, number> = {};
+  const decide = mockCraft().mockImplementation(
+    async (_id, _role, _state, questions) =>
+      Object.fromEntries(
+        Object.keys(questions).map((key) => [key, scores[key] ?? 0]),
+      ),
+  );
+  const pick = (template: string, picks: Record<string, string>) => ({
+    requestId: randomUUID(),
+    template,
+    picks,
+    evidence: [],
+  });
+  const send = async (i: number, input: PlaySelection) =>
+    access.botCommand(
+      f.people[i]!.id,
+      f.world,
+      await chosen(f, i, input),
+      f.actors[i],
+    );
+  const at = async (i: number) =>
+    (await directPlaces(f.store.context(f.graph), f.actors[i]!))[0];
+  const sp = async (i: number) => (await f.status(i)).dailySp!.remaining;
+  const search = (title: string) =>
+    send(
+      0,
+      pick("explore", {
+        route: "inside",
+        design: "compose",
+        title,
+        property: "雲の上に祠が建つ。",
+        requires,
+        means: flight,
+      }),
+    );
+  // 手段が条件と明確に合わなければ、抽選せずに断る。
+  const before = await sp(0);
+  scores = { meansConflict: 0.8 };
+  expect(await search("雲の祠")).toMatchObject({
+    spentSp: 0,
+    outcome: {
+      reason: "EXPLORE_POLICY_REJECTED",
+      message: expect.stringContaining(requires),
+    },
+  });
+  expect(await sp(0)).toBe(before);
+  scores = { meansConflict: 0.79 };
+  const found = await search("雲の祠");
+  const shrine = found.placeId as string;
+  expect(found).toMatchObject({ spentSp: 1, outcome: { success: true } });
+  expect(
+    decide.mock.calls.findLast((call) => "meansConflict" in call[3])![2],
+  ).toMatchObject({
+    requires,
+    means: expect.stringContaining("翼で空を飛ぶ"),
+  });
+  // 条件は移動の前に読め、認めた手段の控えは本人の状態に混ざらない。
+  const query = (i: number, kind: string) =>
+    f.send(i, { command: "search", query: { kind } });
+  expect((await query(0, "surroundings")).material).toMatchObject({
+    routes: [{ id: shrine, requires: [requires] }],
+  });
+  expect(JSON.stringify(await query(0, "self"))).not.toContain("を満たす");
+
+  // 手段を認められた探索者は、照合なしで通る。手段のない追従者は残る。
+  const teamId = randomUUID();
+  await f.send(0, {
+    command: "team-invite",
+    targetId: other,
+    requestId: teamId,
+  });
+  await f.send(1, { command: "team-join", teamId });
+  await f.send(1, { command: "team-follow", targetId: explorer });
+  await giveTurn(f, 0);
+  let asked = decide.mock.calls.length;
+  await send(0, pick("travel", { destination: shrine }));
+  expect([await at(0), await at(1)]).toEqual([shrine, f.place]);
+  const { rows } = await isolated.databases.postgres.query<{ text: string }>(
+    "SELECT text FROM player_notice WHERE world_id=$1 AND actor_id=$2",
+    [f.world, other],
+  );
+  expect(rows.map((n) => n.text).join()).toContain(requires);
+
+  // 手段を選ばなければ、足りない条件を示す。SPは使わず、判断モデルにも尋ねない。
+  const spare = await sp(1);
+  const panel = await access.botChoices(
+    f.people[1]!.id,
+    f.world,
+    pick("travel", { destination: shrine }),
+    other,
+  );
+  expect(panel).toMatchObject({
+    ready: false,
+    fields: expect.arrayContaining([
+      expect.objectContaining({
+        slot: "destination",
+        options: [
+          expect.objectContaining({
+            detail: expect.stringContaining(requires),
+          }),
+        ],
+      }),
+      expect.objectContaining({
+        slot: "means",
+        label: expect.stringContaining(requires),
+        options: [expect.objectContaining({ id: robe })],
+      }),
+    ]),
+  });
+  const unmet = {
+    code: "ROUTE_REQUIREMENT_UNMET",
+    message: expect.stringContaining(requires),
+  };
+  await expect(f.send(1, locate(other, shrine))).rejects.toMatchObject(unmet);
+  expect(decide).toHaveBeenCalledTimes(asked);
+  const wear = () =>
+    send(1, pick("travel", { destination: shrine, means: robe }));
+  scores = { meansConflict: 0.8 };
+  await expect(wear()).rejects.toMatchObject(unmet);
+  expect([await at(1), await sp(1)]).toEqual([f.place, spare]);
+  // 認めた手段は、持っている間は尋ね直さない。
+  scores = { meansConflict: 0.79 };
+  asked = decide.mock.calls.length;
+  await wear();
+  expect(await at(1)).toBe(shrine);
+  expect(decide).toHaveBeenCalledTimes(asked + 1);
+  for (const place of [f.place, shrine]) {
+    await giveTurn(f, 1);
+    await send(1, pick("travel", { destination: place }));
+    expect(await at(1)).toBe(place);
+  }
+  // 手段を手放しても戻れるが、もう入れない。
+  await f.apply([
+    { type: "move", item: robe, from: other, to: explorer, basis: "譲る" },
+  ]);
+  await giveTurn(f, 1);
+  await f.send(1, locate(other, f.place));
+  expect(await at(1)).toBe(f.place);
+  await expect(f.send(1, locate(other, shrine))).rejects.toMatchObject(unmet);
+  expect(decide).toHaveBeenCalledTimes(asked + 1);
+  expect(await sp(1)).toBe(spare);
+});
+
+test("条件つきの道は、先につなぐ道と近道にも条件を付け、乗り物は自身の能力で通す", async () => {
+  const { f, context, ids, link, explore, decide } = await explorationMap();
+  const actor = f.actors[0]!;
+  await link(["広場", "街道"], ["広場", "船着き場"]);
+  const balloon = await vehicleFixture(f);
+  const requires = "空を飛べること";
+  const input = explore("浮き島", "街道", ["船着き場"]);
+  const conditioned = (meansId: string, requestId = randomUUID()) => ({
+    ...input,
+    requestId,
+    geography: { ...input.geography, passage: { requires, meansId } },
+  });
+  // 本人の手段でも、同じ場所の乗り物でもないものは選べない。
+  await expect(f.send(0, conditioned(f.far))).rejects.toMatchObject({
+    code: "ROUTE_MEANS_REQUIRED",
+  });
+  const island = (await f.send(0, conditioned(balloon))).placeId as string;
+  const doors = [f.place, ids.get("街道")!, ids.get("船着き場")!];
+  const requirements = async (from: string, to: string) => {
+    const [route, ...rest] = await context().routesBetween(from, to);
+    expect(rest).toEqual([]);
+    return (
+      await context().relations(route!, "status", "out", Date.now())
+    ).filter((e) => e.text === "route-requires").length;
+  };
+  for (const door of doors)
+    expect([
+      await requirements(door, island),
+      await requirements(island, door),
+    ]).toEqual([1, 0]);
+  await expect(f.send(0, locate(actor, island))).rejects.toMatchObject({
+    code: "ROUTE_REQUIREMENT_UNMET",
+  });
+  // 探索で認めた乗り物は、照合なしで乗客を運ぶ。
+  await f.send(0, {
+    command: "vehicle-request-control",
+    vehicleId: balloon,
+  });
+  await f.send(0, { command: "vehicle-board", vehicleId: balloon });
+  const asked = decide.mock.calls.length;
+  await f.send(0, {
+    command: "vehicle-travel",
+    vehicleId: balloon,
+    destinationId: island,
+  });
+  expect(await directPlaces(context(), balloon)).toEqual([island]);
+  expect(decide).toHaveBeenCalledTimes(asked);
 });
 
 test("探索の指定先と戻り道を含めて新地点の道は12か所まで", async () => {
