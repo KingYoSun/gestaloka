@@ -58108,6 +58108,55 @@ test("自己付与は予約込みで12件・新規200字まで。超過後も旧
   expect((await ctx().edge(wound))!.period.until).toBeUndefined();
 });
 
+test("ほかの人が付けた古い状態は、件数の上限まで終了の候補に出て、1件終えると次の古い状態が出る", async () => {
+  const { f, actor, peer, user, commit, changes, add } =
+    await selfStateFixture();
+  const now = 3600000;
+  await isolated.databases.postgres.query(
+    "UPDATE world_construction SET at=$2 WHERE id=$1",
+    [f.world, now],
+  );
+  // 0番がいちばん新しい。
+  const given = Array.from({ length: 40 }, (_, i) => {
+    const edge = add(actor, peer, `相手が付けた光${i}`);
+    edge.period = { from: now - 1000 * (i + 1) };
+    return edge.id;
+  });
+  await commit(changes);
+  mockCraft({ waive: 1, blocked: 0 });
+  const listed = async () => {
+    const preview = await access.botChoices(user, f.world, {
+      requestId: randomUUID(),
+      template: "end",
+      picks: {},
+      evidence: [],
+    });
+    const ids = new Set(
+      preview.fields.find((x) => x.slot === "state")!.options.map((x) => x.id),
+    );
+    return given.filter((id) => ids.has(id));
+  };
+  const first = await listed();
+  // 選別に残る12件と、漏れた分の新しい順の12件まで。
+  expect(first.length).toBeGreaterThan(12);
+  expect(first.length).toBeLessThanOrEqual(24);
+  const older = first.filter((id) => id !== given.at(-1)).at(-1)!,
+    next = given[given.indexOf(older) + 1]!;
+  expect(first).not.toContain(next);
+  const request = await chosen(f, 0, {
+    requestId: randomUUID(),
+    template: "end",
+    picks: { state: older },
+    evidence: [],
+  });
+  await expect(
+    access.botCommand(user, f.world, request),
+  ).resolves.toMatchObject({ outcome: { success: true } });
+  const after = await listed();
+  expect(after).not.toContain(older);
+  expect(after).toContain(next);
+});
+
 test("自分で書いた状態では、選んだ技能の記録と本文の期限の読み方を照合に渡し、終了の照合には渡さない", async () => {
   const f = await fixture(1);
   const actor = f.actors[0]!;

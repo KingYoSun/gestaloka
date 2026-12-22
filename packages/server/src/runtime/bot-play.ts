@@ -13759,10 +13759,17 @@ export class BotPlay {
       ),
       chosen = select ? selectStates(all) : all;
     // 同文でも関係ごとに終了・置換できるようにする。旧版で上限を超えた分も残す。
+    // 本人が付けたのではない分は、選別から漏れたうちの新しい順に上限まで足す。
     if (select === "book") {
-      const listed = new Set(chosen);
-      for (const state of all)
-        if (selfState(state.relation) && !listed.has(state)) chosen.push(state);
+      const listed = new Set(chosen),
+        rest = all.filter((s) => !listed.has(s));
+      chosen.push(
+        ...rest.filter((s) => selfState(s.relation)),
+        ...rest
+          .filter((s) => !selfState(s.relation))
+          .sort((a, b) => b.relation.period.from - a.relation.period.from)
+          .slice(0, materialLimit),
+      );
     }
     return {
       states: chosen.map(({ node, relation, about }) => ({
