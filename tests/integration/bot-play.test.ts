@@ -51141,6 +51141,103 @@ test("欲求を満たした場所を記録し、回復の用件では二人以�
   expect(f.calls.mock.calls.length).toBe(asked);
 });
 
+test.each(["手持ち", "行き先"])(
+  "一人の担当NPCは、%sにある効果が未定の飲食物を製作時と同じ照合で確かめて使い、用件の品とひと口に届かない品は使わない",
+  async (where) => {
+    const { f, actor, needId, item, endTurn } = await needFixture({
+      turns: 20,
+    });
+    const db = isolated.databases.postgres;
+    const ctx = () => f.store.context(f.graph);
+    const count = async (id: string) => {
+      const node = await ctx().node(id);
+      return (await ctx().holding(id)) && node?.kind === "existence"
+        ? node.count
+        : 0;
+    };
+    // 手持ちに道具と用件で渡す食べ物、離れた場所に道具12種を置き、どちらかに食べ物を足す。
+    const tool = await item("木べら", 1);
+    const ordered = await item("注文の弁当", 1);
+    const held = where === "手持ち";
+    const food = await item("煮込み", 2, undefined, held ? actor : f.far);
+    const tools = [];
+    for (let i = 0; i < 12; i++)
+      tools.push(await item(`道具${i}`, 1, undefined, f.far));
+    for (const person of [randomUUID(), randomUUID()])
+      await db.query(
+        "INSERT INTO need_place(world_id,need_id,place_id,actor_id,at) VALUES($1,$2,$3,$4,0)",
+        [f.world, needId, f.far, person],
+      );
+    for (let i = 0; i < 20; i++) await endTurn();
+    expect(await hasActiveNeed(db, ctx(), f.world, actor)).toBe(true);
+    await f.send(0, { command: "finish" });
+    await auth.operations.execute(
+      f.admin.id,
+      randomUUID(),
+      {
+        operation: "npcs.put",
+        worldId: f.world,
+        actorId: actor,
+        controller: "server",
+        reason: "隔離試験",
+      },
+      { players: access.players },
+    );
+    await db.query(
+      `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,proof,wait,next_at)
+     VALUES($1,$2,$3,'work','waiting','弁当を渡す','弁当が渡る',$4,$5,now()+interval '7 days')`,
+      [
+        randomUUID(),
+        f.world,
+        actor,
+        { kind: "item", toId: randomUUID(), label: "注文の弁当", count: 1 },
+        { kind: "time", at: new Date(Date.now() + 7 * 86400000).toISOString() },
+      ],
+    );
+    const decide = mockCraft();
+    const label = (state: unknown) =>
+      (state as { item: { label: string } }).item.label;
+    decide.mockImplementation(async (_id, _role, state) =>
+      ["注文の弁当", "煮込み"].includes(label(state))
+        ? mealScores
+        : { ...mealScores, sip: 0, serving: 0 },
+    );
+    const asked = () => new Set(decide.mock.calls.map(([, , s]) => label(s)));
+    const judged = f.calls.mock.calls.length;
+    // 1か所で確かめるのは8件まで。超える分は、時刻が進むと選び直す。
+    const now = vi.spyOn(access.botPlay, "now");
+    const start = Date.now();
+    for (let i = 0; i < 40 && (await count(food)) === 2; i++) {
+      decide.mockClear();
+      now.mockReturnValue(new Date(start + i * 3600000));
+      await db.query(
+        "UPDATE npc_task SET next_at=now()-interval '1 minute' WHERE world_id=$1 AND actor_id=$2 AND recovery",
+        [f.world, actor],
+      );
+      await db.query(
+        "UPDATE bot_npc SET work_due=now()-interval '1 minute' WHERE world_id=$1 AND actor_id=$2",
+        [f.world, actor],
+      );
+      await access.botPlay.tickNpcs(f.world);
+      const labels = asked();
+      expect(labels).not.toContain("注文の弁当");
+      if (held)
+        expect([...labels].every((l) => !l.startsWith("道具"))).toBe(true);
+      else labels.delete("木べら");
+      expect(labels.size).toBeLessThanOrEqual(8);
+    }
+    now.mockRestore();
+    // 食べ物を1個だけ使い、ほかの品は減らさない。未定の効果は品に残さない。
+    expect(await count(food)).toBe(1);
+    expect(await ctx().node(food)).not.toHaveProperty("use");
+    for (const id of [...tools, tool, ordered]) expect(await count(id)).toBe(1);
+    expect(await directPlaces(ctx(), actor)).toEqual([held ? f.place : f.far]);
+    expect(await hasActiveNeed(db, ctx(), f.world, actor)).toBe(false);
+    // 次の一手はモデルに選ばせない（ADR-212）。
+    expect(f.calls.mock.calls.length).toBe(judged);
+  },
+);
+
 test("接続している人がいないシーンに残った担当NPCは、退出して一人で用件を続け、そのシーンへは戻らない", async () => {
   const { f, actor, endTurn } = await needFixture({}, 2);
   const db = isolated.databases.postgres;

@@ -2683,6 +2683,16 @@ function instantReductionText({
 const diceStatePrompt =
   "人物設定を引用した発言・申請や本人の自己認識（interpret）は、その人物がそう語る根拠です。能力の効力や成功範囲は、世界の基準と、そこで確定した技能・経験・道具・状態が今回の使用条件を満たすかで決めます。自己申告だけで効果を加えたり被害を無効にしたりしません。" +
   "同じ対象の確定済みの状態（states）が矛盾するときは、状態が有効になった時点（since）が新しい記述を、矛盾する範囲の判定に使う。同じ時点の記述には新旧の差をつけない。申請中の変化は成功前の状態に含めない。";
+// 消費の効果がまだ決まっていない品。召喚石と系列のある品は消費の効果を持たない。
+const undeterminedItem = (
+  n: Extract<Change["nodes"][number], { kind: "existence" }>,
+) => !n.use && !n.summons && !n.seriesId;
+const fullDose = (need: Need): ItemUse => ({
+  satisfies: [need.id],
+  restore: { [need.id]: need.turns },
+});
+// 一人の担当NPCが回復のために、1か所で1回に確かめる未定の品と欲求の組の上限。
+const recoveryJudgmentLimit = 8;
 function validItemUse(use: ItemUse, needs: readonly Need[]): boolean {
   return (
     use.satisfies.every((id) => {
@@ -6171,6 +6181,7 @@ export class BotPlay {
               id: used,
               count: 1,
               onSelf: true,
+              ...("use" in step && { use: step.use as ItemUse }),
             },
           ],
         }),
@@ -6198,8 +6209,9 @@ export class BotPlay {
       await blocked(refusalReason(error, actor_id));
     }
   }
-  // 回復の用件の次の手順。欲求は効果の記録がある手持ちの品か今いる場所に置かれた品で満たす。
-  // なければ、満たした記録のある場所のうち合う品が置かれた所へ、それもなければ記録のある場所へ移る。
+  // 回復の用件の次の手順。欲求は手持ちの品か今いる場所に置かれた品で満たす。効果の記録がある品を先に使い、
+  // なければ効果が未定の品を、製作時と同じ照合で確かめて使う（ADR-229）。
+  // どちらもなければ、満たした記録のある場所のうち合う品が置かれた所へ、それもなければ記録のある場所へ移る。
   // 欲求がなく手が満杯なら用件に結び付かない品を今いる場所の保管先へ預け、ホームを離れていればホームへ戻る。
   async #recoveryStep(
     npc: NpcClaim,
@@ -6208,7 +6220,10 @@ export class BotPlay {
     items: Stock[],
     home?: { id: string; text: string },
   ): Promise<
-    | (Extract<NpcPlanStep, { do: "use" }> & { id: string })
+    | (Extract<NpcPlanStep, { do: "use" }> & {
+        id: string;
+        use?: ItemUse;
+      })
     | { do: "apply"; action: WorldApplication; note: string }
     | undefined
   > {
@@ -6229,18 +6244,75 @@ export class BotPlay {
         ],
       },
     });
-    const active = (
-      await needStatus(this.pool, context, world_id, actor_id)
-    ).filter((need) => need.active);
+    // 未完了の用件の品と段取りに出てくる品。預けず、効果が未定なら使わない。
+    const tied = new Set(
+      (
+        await this.pool.query<{ label: string }>(
+          `SELECT proof->>'label' AS label FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND state IN ('ready','waiting') AND proof->>'kind'='item'
+           UNION SELECT coalesce(step->>'label',need->>'label') FROM npc_task t, jsonb_array_elements(t.plan->'steps') step
+             LEFT JOIN LATERAL jsonb_array_elements(step->'needs') need ON true
+             WHERE t.world_id=$1 AND t.actor_id=$2 AND t.state IN ('ready','waiting')`,
+          [world_id, actor_id],
+        )
+      ).rows.map((row) => row.label),
+    );
+    const [needs, status] = await Promise.all([
+      worldNeeds(this.pool, world_id),
+      needStatus(this.pool, context, world_id, actor_id),
+    ]);
+    const active = needs.filter(({ id }) =>
+      status.some((need) => need.active && need.id === id),
+    );
     if (active.length) {
-      const fits = (use?: ItemUse) =>
-        use?.satisfies.some((id) => active.some((n) => n.id === id));
-      for (const item of items) {
-        const node = await context.node(item.id);
-        if (node?.kind === "existence" && fits(node.use))
-          return { do: "use", id: item.id, label: item.label };
-      }
-      // 手持ちになければ、今いる場所に置かれた品を使う。候補はプレイヤーの消費と同じ（ADR-165）。
+      const recorded = async (stock: { id: string; label: string }[]) => {
+        const nodes = await context.nodes(stock.map(({ id }) => id));
+        const item = stock.find(({ id }) => {
+          const node = nodes.get(id);
+          return (
+            node?.kind === "existence" &&
+            node.use?.satisfies.some((need) =>
+              active.some((n) => n.id === need),
+            )
+          );
+        });
+        return item && { do: "use" as const, id: item.id, label: item.label };
+      };
+      // 照合の数は置かれた品の数に比例させない。上限を超える分は、1時間ごとに選び直して順に確かめる。
+      const judged = async (stock: { id: string; label: string }[]) => {
+        const nodes = await context.nodes(stock.map(({ id }) => id));
+        const hour = Math.floor(+this.now() / 3600000);
+        const asked = stock
+          .flatMap(({ id, label }) => {
+            const node = nodes.get(id);
+            return node?.kind === "existence" &&
+              undeterminedItem(node) &&
+              !tied.has(label)
+              ? active.map((need) => ({
+                  node,
+                  need,
+                  order: derivedId(`${hour}:${id}:${need.id}`),
+                }))
+              : [];
+          })
+          .sort((a, b) => a.order.localeCompare(b.order))
+          .slice(0, recoveryJudgmentLimit);
+        const uses = await Promise.all(
+          asked.map(({ node, need }) =>
+            this.#fullUse(world_id, context, actor_id, node, needs, need),
+          ),
+        );
+        const found = asked[uses.findIndex(Boolean)];
+        return (
+          found && {
+            do: "use" as const,
+            id: found.node.id,
+            label: found.node.text,
+            // 確定時も同じ照合を使うので、答えは保存済みのものになる。
+            use: fullDose(found.need),
+          }
+        );
+      };
+      // 置かれた品の候補はプレイヤーの消費と同じ（ADR-165）。
       const placed = async (place: string, remote = false) =>
         (
           await this.#localConsumables(
@@ -6252,14 +6324,26 @@ export class BotPlay {
             undefined,
             remote,
           )
-        ).find((item) => fits(item.use) && item.count > (item.reserved ?? 0));
+        ).filter((item) => item.count > (item.reserved ?? 0));
       const [here] = await directPlaces(context, actor_id);
-      const stock = here && (await placed(here));
-      if (stock) return { do: "use", id: stock.id, label: stock.label };
+      const stock = here ? await placed(here) : [];
+      const use =
+        (await recorded(items)) ??
+        (await recorded(stock)) ??
+        (await judged(items)) ??
+        (await judged(stock));
+      if (use) return use;
       // 行き先の候補に合う品が置かれていれば、そこへ向かう。
       const [found] = await needPlaces(this.pool, context, world_id, actor_id);
-      for (const place of found?.places ?? [])
-        if (await placed(place.id, true)) return go(place.id, place.name);
+      const stocks = await Promise.all(
+        (found?.places ?? []).map(async (place) => ({
+          place,
+          stock: await placed(place.id, true),
+        })),
+      );
+      for (const usable of [recorded, judged])
+        for (const { place, stock } of stocks)
+          if (await usable(stock)) return go(place.id, place.name);
       // 二人以上が満たした場所に着いた後は、別の場所へ移り続けない。
       const arrived = (
         await this.pool.query(
@@ -6279,16 +6363,7 @@ export class BotPlay {
     const [storage] = (await organizeTargets(context, actor_id, material))
       .storages;
     if (!storage) return;
-    const { rows } = await this.pool.query<{ label: string }>(
-      `SELECT proof->>'label' AS label FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND state IN ('ready','waiting') AND proof->>'kind'='item'
-       UNION SELECT coalesce(step->>'label',need->>'label') FROM npc_task t, jsonb_array_elements(t.plan->'steps') step
-         LEFT JOIN LATERAL jsonb_array_elements(step->'needs') need ON true
-         WHERE t.world_id=$1 AND t.actor_id=$2 AND t.state IN ('ready','waiting')`,
-      [world_id, actor_id],
-    );
-    const loose = items.find(
-      (item) => !item.seriesId && !rows.some((row) => row.label === item.label),
-    );
+    const loose = items.find((item) => !item.seriesId && !tied.has(item.label));
     return (
       loose && {
         do: "apply",
@@ -17678,6 +17753,37 @@ export class BotPlay {
       }),
     };
   }
+  // 効果が未定の品を、満量を選んだ初回の消費として照合する。断られた欲求、回答を得られなかった欲求、
+  // ひと口に届かない欲求では値を返さない（ADR-229）。
+  async #fullUse(
+    world: string,
+    context: WorldContext,
+    actor: string,
+    node: { id: string; text: string },
+    needs: readonly Need[],
+    need: Need,
+    made?: string,
+  ) {
+    const use = await this.#itemUse(
+      world,
+      context,
+      actor,
+      derivedId(`use:${node.id}`),
+      node,
+      needs,
+      fullDose(need),
+      undefined,
+      made,
+    ).catch((e: unknown) => {
+      if (!(e instanceof AccessError)) throw e;
+    });
+    if (
+      use &&
+      use.restore![need.id]! >=
+        recoveryPortions(need.turns).find((p) => p.id === "10")!.n
+    )
+      return use;
+  }
   // 成立した製作で新しく作った品の効果を、初回の消費と同じ資料と設問で決めて品に残す（ADR-229）。
   // 欲求ごとに満量を選んだ消費と同じ量になる。使っても減らない品と、ひと口に届く欲求がない品は、未定のまま初回の消費に任せる。
   async #madeUses(
@@ -17692,11 +17798,7 @@ export class BotPlay {
       ),
     );
     const made = changes.nodes.flatMap((n) =>
-      n.kind === "existence" &&
-      !n.use &&
-      !n.summons &&
-      !n.seriesId &&
-      holdings.has(n.id)
+      n.kind === "existence" && undeterminedItem(n) && holdings.has(n.id)
         ? [n]
         : [],
     );
@@ -17707,28 +17809,18 @@ export class BotPlay {
       const uses = (
         await Promise.all(
           needs.map((need) =>
-            this.#itemUse(
+            this.#fullUse(
               world,
               context,
               actor,
-              derivedId(`use:${node.id}`),
               node,
               needs,
-              { satisfies: [need.id], restore: { [need.id]: need.turns } },
-              undefined,
+              need,
               holdings.get(node.id) ?? "",
-            ).catch((e: unknown) => {
-              // 断られた欲求と、回答を得られなかった欲求は載せない。製作は成立させる。
-              if (!(e instanceof AccessError)) throw e;
-            }),
+            ),
           ),
         )
-      ).filter(
-        (use, i) =>
-          use &&
-          use.restore![needs[i]!.id]! >=
-            recoveryPortions(needs[i]!.turns).find((p) => p.id === "10")!.n,
-      );
+      ).filter(Boolean);
       const buff = uses.find((use) => use!.buff)?.buff;
       if (uses.length && !uses.some((use) => use!.stays))
         node.use = {
