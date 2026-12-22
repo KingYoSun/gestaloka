@@ -2,9 +2,58 @@ import { expect, test, vi } from "vitest";
 import {
   classifyNpcHistory,
   compactNpcTurnInput,
+  requestedRecheck,
   refusalLookup,
 } from "../../packages/server/src/runtime/npc-history.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
+
+test("同じ報告への発言だけを再利用し、続きがあれば直前と再依頼を全文で照合する", async () => {
+  const report = { question: "船の出る時刻", readId: "read", recordId: "1" };
+  const statements = ["ありがとう", "今の時刻表を見直して", "待って"].map(
+    (text, i) => ({ id: i + 2 + ".0", text }),
+  );
+  const decide = vi
+    .fn()
+    .mockResolvedValue(undefined)
+    .mockResolvedValueOnce({ recheck0: 0, recheck1: 0.8, recheck2: 0.1 })
+    .mockResolvedValueOnce({ recheck1: 0, recheck2: 0, recheck3: 0.9 });
+  const model = {
+    decision: decisionSettings({ LLM_DECISION_MODEL: "test" }),
+    decide,
+  };
+  const first = {};
+  expect(
+    await requestedRecheck(report, statements, undefined, first, model),
+  ).toBe(statements[1]);
+  const same = {};
+  expect(await requestedRecheck(report, statements, first, same, model)).toBe(
+    statements[1],
+  );
+  expect(decide).toHaveBeenCalledTimes(1);
+  statements.push({ id: "5.0", text: "やっぱり今の出航時刻を港で聞いて" });
+  const next = {};
+  expect(await requestedRecheck(report, statements, same, next, model)).toBe(
+    statements[3],
+  );
+  expect(decide.mock.calls[1]![2].statements).toEqual(statements);
+  expect(Object.keys(decide.mock.calls[1]![3])).toEqual([
+    "recheck1",
+    "recheck2",
+    "recheck3",
+  ]);
+  const missing = {};
+  expect(
+    await requestedRecheck(
+      { ...report, recordId: "6" },
+      statements,
+      next,
+      missing,
+      model,
+    ),
+  ).toBeUndefined();
+  expect(Object.keys(decide.mock.calls[2]![3])).toHaveLength(4);
+  expect(missing).toEqual({});
+});
 
 test("同じ結果と同じ記録の発言だけ参照に置き換える", () => {
   const viewer = { displayedTo: ["guest"], pendingFor: [] };
