@@ -58554,14 +58554,12 @@ test("選択式で作った召喚石は、その呼称の個体を呼び出せ�
     action: { type: "summon", itemId: stone.id },
   });
   // 石に書いた性質と、石に付けた状態が、現れた個体の人物像になる。
-  const [profile] = await ctx.relations(
-    String(npcId),
-    "status",
-    "out",
-    Date.now(),
-  );
-  expect(profile).not.toHaveProperty("stateOrigin");
-  expect((await ctx.node(profile!.target))!.text).toBe(
+  const statuses = (
+    await ctx.relations(String(npcId), "status", "out", Date.now())
+  ).filter((e) => e.text === undefined);
+  expect(statuses).toHaveLength(1);
+  expect(statuses[0]).not.toHaveProperty("stateOrigin");
+  expect((await ctx.node(statuses[0]!.target))!.text).toBe(
     `粘土の小鳥を呼び出す。\n${mark}`,
   );
 });
