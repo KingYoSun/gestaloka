@@ -298,8 +298,45 @@ function first(fields: Fields, keys: string[]): Fields {
   );
 }
 
-// 短縮形はその値だけから決める。出現順の番号や前方への参照を使うと、
-// 一か所の変化で変わっていない項目まで前の判断と違う文字列になり、入力キャッシュが効かない。
+// メモ検索では同じ記録が相手・類似度・新着の複数の経路から届く。
+// 報告当時と現在は混ぜず、片方の中で全項目が一致する行だけをまとめる。
+function memoReport(fields: Fields) {
+  const report = fields.completedWork as Fields | undefined;
+  if (!report?.alreadyDelivered || (report.query as Fields)?.kind !== "memos")
+    return;
+  const change = (report.changes as Fields[] | undefined)?.find(
+    (c) => c.field === "material",
+  );
+  if (!change) return;
+  const texts = new Map(
+    ((fields.memos ?? []) as Fields[]).map((m) => [
+      m.id,
+      (m.共有当時の記録 as Fields)?.["当時のメモ本文（引用）"],
+    ]),
+  );
+  const people = new Map<string, number>();
+  for (const side of ["before", "after"]) {
+    const seen = new Set<string>();
+    change[side] = (change[side] as Fields[]).filter((memo) => {
+      const row = encode(memo);
+      if (seen.has(row)) return false;
+      seen.add(row);
+      if (memo.text && texts.get(memo.id) === memo.text) delete memo.text;
+      if (!Array.isArray(memo.participants)) return true;
+      const key = encode(memo.participants);
+      if (!people.has(key)) people.set(key, people.size);
+      memo.participants = people.get(key)!;
+      return true;
+    });
+  }
+  report.参加者一覧 = [...people.keys()].map((key) => JSON.parse(key));
+  report.読み方 =
+    "省略したtextはmemosの同じidの共有当時の記録にある本文。participantsの番号は参加者一覧の添字（0始まり）。";
+  const { afterReport, recheckRequest, ...stable } = report;
+  return { stable, afterReport, recheckRequest };
+}
+
+// UUIDの短縮形は出現順によらず、その値だけから決める。
 export function npcTurnPrompt(input: object) {
   const raw = encode(input);
   const fields = JSON.parse(raw) as Fields;
@@ -320,8 +357,16 @@ export function npcTurnPrompt(input: object) {
     ]);
   const options: Value[] = [];
   const rest: Fields = {};
+  const report = memoReport(fields);
   for (const [key, value] of Object.entries(fields)) {
     if (commonKeys.includes(key)) continue;
+    if (report && (key === "self" || key === "completedWork"))
+      rest.completedWork ??= report.stable;
+    if (report && key === "completedWork") {
+      if (report.afterReport) rest.afterReport = report.afterReport;
+      if (report.recheckRequest) rest.recheckRequest = report.recheckRequest;
+      continue;
+    }
     if (key === "self" && fields.availableOperations)
       rest.availableOperations ??= fields.availableOperations;
     if (key === "availableOperations") {
