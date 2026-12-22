@@ -1001,7 +1001,6 @@ type Decision = {
   fumbleMinutes: number;
   methodSupported: boolean;
   verdicts: Record<string, boolean | null>;
-  certainThrough: number | null;
 };
 
 function reservation({ issue, advance }: Decision) {
@@ -1359,7 +1358,6 @@ export async function judgeChecks(
     // 抵抗に使えた相手の技能の名前。相手本人にだけ返す（ADR-235）。
     resisted: Object.fromEntries(checks.map((c, i) => [c.key, resisted[i]!])),
     verdicts: decision.verdicts,
-    certainThrough: decision.certainThrough,
     fumbleThrough: decision.fumbleThrough,
     fumbleMinutes: decision.fumbleMinutes,
     reservation: decision.reservation,
