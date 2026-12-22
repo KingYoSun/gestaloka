@@ -498,7 +498,7 @@ export function eligibility(
         answers.feasible =
           no(decision.supplyLimit) || impossible
             ? +!(yes(decision.impossible) || yes(decision.short))
-            : decision.feasible!;
+            : Math.max(decision.feasible!, yes(decision.recorded) ? 0.5 : 0);
         if (supplyLimit) answers.supplyLimit = decision.supplyLimit!;
       }
       if (consumptionTest && test) {
