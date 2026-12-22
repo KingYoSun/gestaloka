@@ -3830,6 +3830,63 @@ test.each(["専用コマンド", "locate"])(
   },
 );
 
+test("現地に出した乗り物は、誰も乗らず他人の操縦権もないときだけ手に戻し、また出して乗れる", async () => {
+  const f = await fixture(2);
+  const [actor, other] = f.actors as [string, string];
+  const vehicleId = await vehicleFixture(f, { holder: f.place });
+  const at = (id: string) => directPlaces(f.store.context(f.graph), id);
+  const vehicle = (i: number, command: string, fields: object = {}) =>
+    f.send(i, { command: `vehicle-${command}`, vehicleId, ...fields });
+  const stow = (i: number, item = vehicleId) =>
+    f.send(i, {
+      command: "apply",
+      expectedSp: 0,
+      dependencies: [],
+      action: {
+        type: "direct",
+        text: "台車を手に取る",
+        operations: [
+          {
+            type: "move",
+            item,
+            from: null,
+            to: f.actors[i],
+            basis: "台車を手に取る",
+          },
+        ],
+      },
+    });
+  await vehicle(0, "board");
+  await expect(stow(1)).rejects.toMatchObject({ code: "VEHICLE_OCCUPIED" });
+  await vehicle(0, "request-control");
+  await vehicle(0, "leave");
+  await expect(stow(1)).rejects.toMatchObject({ code: "VEHICLE_OPERATED" });
+  await expect(stow(0)).resolves.toMatchObject({
+    items: [{ itemId: vehicleId, holding: { fromId: null, toId: actor } }],
+  });
+  expect(await at(vehicleId)).toEqual([]);
+  expect((await f.store.context(f.graph).holding(vehicleId))?.source).toBe(
+    actor,
+  );
+
+  await vehicle(0, "board");
+  await vehicle(0, "travel", { destinationId: f.far });
+  expect(await at(vehicleId)).toEqual([f.far]);
+  await expect(stow(1)).rejects.toMatchObject({ code: "VEHICLE_NOT_HERE" });
+  await vehicle(0, "leave");
+  expect(await at(actor)).toEqual([f.far]);
+  // 操縦権のない乗り物は、出した人物でなくても、同じ場所にいれば手に取れる。
+  const spare = await vehicleFixture(f, { holder: f.place });
+  await f.send(1, { command: "vehicle-board", vehicleId: spare });
+  await f.send(1, { command: "vehicle-leave", vehicleId: spare });
+  expect(await at(spare)).toEqual([f.place]);
+  await expect(stow(0, spare)).rejects.toMatchObject({
+    code: "VEHICLE_NOT_HERE",
+  });
+  await stow(1, spare);
+  expect((await f.store.context(f.graph).holding(spare))?.source).toBe(other);
+});
+
 test("別セッションの二人が同じ乗り物を並行して申請しても専用の操縦者は一人だけ", async () => {
   const f = await fixture();
   const vehicleId = await vehicleFixture(f);

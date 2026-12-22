@@ -35,6 +35,8 @@ gestaloka search --kind self
 gestaloka vehicle leave --target <乗り物ID>
 ```
 
+降りた後の乗り物は、その場所に残る。手に戻すときは、同じ場所で `play --file` の `move` を使い、`item` に乗り物のID、`from` に `null`、`to` に本人のIDを指定する（書き方は[持ち物と保管](inventory.md)）。誰かが乗っているときは `VEHICLE_OCCUPIED`、ほかの人物が操縦権を持つときは `VEHICLE_OPERATED` が返る。操縦権を取っていない乗り物は、同じ場所にいるほかの人物も手に取れる。乗り物が人物なら手には持てない。
+
 ## 操縦権を申請して運行する
 
 乗り物のある場所で、自分の通常手番に操縦権を申請する。すでに乗っている人も、その乗り物に申請できる。
