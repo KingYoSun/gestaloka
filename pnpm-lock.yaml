@@ -464,6 +464,9 @@ importers:
       google-auth-library:
         specifier: 11.4.0
         version: 11.4.0(supports-color@10.2.2)
+      js-tiktoken:
+        specifier: 1.0.21
+        version: 1.0.21
       neo4j-driver:
         specifier: 6.3.2
         version: 6.3.2

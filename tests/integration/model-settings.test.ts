@@ -384,6 +384,63 @@ test("判断はOpenAIから尋ね、クレジット切れ・失敗・回答拒�
   expect(await decide(first)).toEqual({ paid: 0.9 });
   expect(send).toHaveBeenCalledTimes(1);
 
+  const rules = {
+    recentAttempts: ["前の試行"],
+    premise: "山川".repeat(1200),
+    fumble: "転倒",
+  };
+  const attempt = { item: "干し魚", rules };
+  const world = randomUUID();
+  await pool.query(
+    "INSERT INTO world_budget(world_id,limit_nano) VALUES($1,1000000000)",
+    [world],
+  );
+  const cached = () =>
+    ExecutionBudget.run(
+      pool,
+      randomUUID(),
+      () =>
+        model.decide(
+          randomUUID(),
+          "world-dice-fields",
+          attempt,
+          { paid: question },
+          30,
+        ),
+      world,
+    );
+  openai = () =>
+    Response.json({
+      model: "gpt-6-luna",
+      answers: [{ name: "paid", probability: 0.9 }],
+      usage: {
+        ...usage,
+        input_tokens: 3000,
+        input_tokens_details: { cached_tokens: 1024, cache_write_tokens: 1200 },
+      },
+    });
+  expect(await cached()).toEqual({ paid: 0.9 });
+  expect(await cached()).toEqual({ paid: 0.9 });
+  expect(send).toHaveBeenCalledTimes(2);
+  const {
+    rows: [saved],
+  } = await pool.query(
+    "SELECT request #>> '{request,body}' AS body,response->'usage' AS usage,charged_nano FROM llm_call WHERE world_id=$1",
+    [world],
+  );
+  expect(saved.charged_nano).toBe("237840");
+  expect(saved.body).toBe(send.mock.calls[1]![1]!.body);
+  expect(saved.usage).toMatchObject({
+    prompt_cache_hit_tokens: 1024,
+    prompt_cache_miss_tokens: 1976,
+    cache_write_30m_tokens: 1200,
+  });
+  const [head, tail] = JSON.parse(saved.body).input[0].content;
+  expect(head.prompt_cache_breakpoint).toEqual({ mode: "explicit" });
+  expect(head.text).not.toContain("recentAttempts");
+  expect(tail.prompt_cache_breakpoint).toBeUndefined();
+  expect(JSON.parse(head.text + tail.text)).toEqual(attempt);
+
   for (const failure of [
     () => new Response(null, { status: 429 }),
     answer({ type: "refusal" }),

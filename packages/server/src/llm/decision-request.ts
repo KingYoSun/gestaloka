@@ -1,3 +1,5 @@
+import { Tiktoken } from "js-tiktoken/lite";
+import ranks from "js-tiktoken/ranks/o200k_base";
 import { selection, fitsPacket } from "./selection.js";
 export type DecisionQuestion = {
   instructions: string;
@@ -108,7 +110,45 @@ export function decisionState(
   return keep || !ids.size ? state : short;
 }
 
-// 同じ照会をOpenAIのDecisions APIの形へ直す。書込料のかかる暗黙のキャッシュは使わない。
+let encoding: Tiktoken | undefined;
+
+// 連結すると元と同じ階層のJSONになる。rules内の履歴や周囲の状況は境界の後ろに残す。
+export function diceContent(state: unknown) {
+  if (!state || typeof state !== "object") return;
+  const data = state as Record<string, unknown>;
+  const rules = data.rules as Record<string, unknown> | undefined;
+  const keys = rules
+    ? ["premise", "criteria", "skillCriteria", "fumble"]
+    : "premise" in data
+      ? ["premise", "criteria"]
+      : ["records"];
+  const source = rules ?? data;
+  const shared = Object.fromEntries(
+    keys.filter((k) => k in source).map((k) => [k, source[k]]),
+  );
+  const prefix = JSON.stringify(rules ? { rules: shared } : shared).slice(
+    0,
+    rules ? -2 : -1,
+  );
+  if (
+    Buffer.byteLength(prefix) < 1024 ||
+    (encoding ??= new Tiktoken(ranks)).encode(prefix, [], []).length < 1024
+  )
+    return;
+  const ordered = rules ? { ...data, rules: { ...shared, ...rules } } : data;
+  const text = JSON.stringify(
+    rules ? { rules: ordered.rules, ...ordered } : { ...shared, ...data },
+  );
+  return [
+    {
+      type: "input_text",
+      text: prefix,
+      prompt_cache_breakpoint: { mode: "explicit" },
+    },
+    { type: "input_text", text: text.slice(prefix.length) },
+  ];
+}
+
 export const openaiDecision = ({
   model,
   state,
