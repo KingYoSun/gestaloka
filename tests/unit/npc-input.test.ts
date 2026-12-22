@@ -9,6 +9,53 @@ import { stablePrefix } from "../../packages/server/src/llm/prompt.js";
 import { recipientDecisions } from "../../packages/server/src/runtime/npc-recipient.js";
 
 describe("担当NPCの判断入力の短縮", () => {
+  test("共有メモの差分は同じ側の重複だけまとめ、本文と参加者を復元できる形で操作候補より先に置く", () => {
+    const text = "貸主の許可があれば代理で返却できる";
+    const participants = [{ id: "甲", name: "貸主" }];
+    const memo = { id: "m1", text, participants };
+    const revised = { ...memo, text: "貸主本人に返す" };
+    const change = {
+      field: "material",
+      before: [revised, revised],
+      after: [memo, { ...memo, id: "m2" }, memo, { ...memo, participants: [] }],
+    };
+    const pack = (reply: string, kind = "memos") =>
+      npcTurnPrompt({
+        memos: [
+          { id: "m1", 共有当時の記録: { "当時のメモ本文（引用）": text } },
+        ],
+        self: {},
+        availableOperations: [],
+        completedWork: {
+          query: { kind },
+          alreadyDelivered: "本人に返してください",
+          changes: [change],
+          afterReport: [{ id: "1.0", text: reply }],
+        },
+      }).message.content;
+    const raw = pack("誰に返す？");
+    const d = JSON.parse(raw);
+    expect(d.completedWork.changes[0]).toEqual({
+      field: "material",
+      before: [{ ...revised, participants: 0 }],
+      after: [
+        { id: "m1", participants: 0 },
+        { ...memo, id: "m2", participants: 0 },
+        { id: "m1", participants: 1 },
+      ],
+    });
+    expect(d.completedWork.参加者一覧).toEqual([participants, []]);
+    expect(raw.indexOf('"completedWork"')).toBeLessThan(
+      raw.indexOf('"availableOperations"'),
+    );
+    expect(pack("本人に届けます")).toBe(
+      raw.replace("誰に返す？", "本人に届けます"),
+    );
+    expect(d.afterReport[0].text).toBe("誰に返す？");
+    expect(
+      JSON.parse(pack("誰に返す？", "history")).completedWork.afterReport,
+    ).toEqual(d.afterReport);
+  });
   test("再び拒否されたときは直前の宛先番号で発言か手番渡しだけを復元する", () => {
     const replies = [
       {
