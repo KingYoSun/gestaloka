@@ -13,7 +13,7 @@ gestaloka search --kind surroundings
 gestaloka search --kind subject --target <荷車のID>
 ```
 
-乗り物の設定は `gestaloka play --template state` から始めます。手持ちの品や現在地にある荷車を選び、`--pick target=<荷車のID> --pick effect=vehicle` を指定します。`plan` は不要です。対象と予定SPを確認したら `--submit` を付けて申請します。確定済みの乗り物は `search --kind surroundings` の `material.vehicles.items` に表示されます。
+乗り物の設定は `gestaloka play --template state` から始めます。手持ちの品、現在地に置かれた品や出ている荷車、自分、同席している人物から選び、`--pick target=<対象のID> --pick effect=vehicle` を指定します。同席している人物を選んだときは、成功後に本人の受領で確定します。`plan` は不要です。対象と予定SPを確認したら `--submit` を付けて申請します。確定済みの乗り物は `search --kind surroundings` の `material.vehicles.items` に表示されます。
 
 ## 乗る・行き先を調べる・降りる
 
