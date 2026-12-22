@@ -422,6 +422,44 @@ test("種別を持たない選択肢を含む応答には、どの項目が余�
   expect(located({ text: "休む", command: "end-turn" })).toContain('"command"');
 });
 
+test("担当NPCが製作案の種類をコマンド名に書いても、同じ申請を検証する", () => {
+  const ops = npcOperations([], false);
+  const plans = [
+    {
+      text: "枝を集める",
+      operation: {
+        type: "create",
+        holder: randomUUID(),
+        label: "枝",
+        basis: "落ち枝",
+      },
+    },
+  ];
+  const choice = (action: object) => ({
+    operation: "world_command",
+    args: { endOnSuccess: true, action },
+  });
+  const flat = choice({ command: "generate", plans, waitMinutes: 5 });
+  const normal = choice({
+    command: "apply",
+    action: { type: "generate", plans, waitMinutes: 5 },
+  });
+  expect(ops.read(flat)).toEqual(normal.args);
+  expect(ops.read(normal)).toEqual(normal.args);
+  expect(npcOperations([], true).read(flat)).toEqual(flat.args);
+  const mixed = choice({ command: "generate", type: "direct", plans });
+  expect(ops.read(mixed)).toEqual(mixed.args);
+  const invalid = ops.read(choice({ command: "generate", plans: [] }));
+  expect(
+    PlayerPlayCommand.safeParse({
+      ...invalid?.action,
+      requestId: randomUUID(),
+      expectedSp: 1,
+      dependencies: [],
+    }).success,
+  ).toBe(false);
+});
+
 test("即時の製作・技能・個数増加と単段の予約で工程と変化案を指定できる", () => {
   const holder = randomUUID(),
     id = randomUUID();

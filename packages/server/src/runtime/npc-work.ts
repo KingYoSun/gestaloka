@@ -1452,7 +1452,21 @@ ${orderStatus(row)}`,
         ? "receiveのapplicationIdもサーバーが設定する。承認して確定するのはreceiving.previewとchangesの内容だけで、receiving.textは申請者の言い分として確定しない。"
         : ""),
     worldCommand,
-    (v) => v,
+    (v) => {
+      // 申請の種類がコマンドの位置に来たときも、案はそのまま通常の apply で検証する。
+      const { command, ...fields } = v.action;
+      if (
+        receiving ||
+        command !== "generate" ||
+        !("plans" in fields) ||
+        "type" in fields
+      )
+        return v;
+      return {
+        ...v,
+        action: { command: "apply", action: { type: command, ...fields } },
+      };
+    },
   );
   const all = Array.from(operations, ([name, op]) => ({
     name,
