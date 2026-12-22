@@ -142,11 +142,12 @@ test("状態の変化では、試みる方法と残る状態を分け、選ん�
   expect(
     fields.find((f) => f.slot === "material")!.options.map((o) => o.id),
   ).toEqual([food.id]);
-  // 残る状態の候補には、選んだ状態に合わせた既定の文を出す。
+  // 置き換えで残る状態の候補には、選んだ状態に合わせた既定の文を出す。
   expect(
-    choose("treat", { design: "compose", state: state.id }).preview.fields.find(
-      (f) => f.slot === "property",
-    )!.options[0]!.label,
+    choose("replace", {
+      design: "compose",
+      state: state.id,
+    }).preview.fields.find((f) => f.slot === "property")!.options[0]!.label,
   ).toContain(state.label);
 });
 

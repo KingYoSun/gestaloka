@@ -31,6 +31,11 @@ export { BelongingOp } from "@gestaloka/contracts";
 import { BelongingOp } from "@gestaloka/contracts";
 export class BelongingRejected extends Error {}
 export const stoneLabel = (name: string) => name + "の召喚石";
+// 製作記録のうち、作った人が書いた性質・用途。工程と材料の記録は判定でだけ使い、読む人には性質だけを見せる（ADR-238）。
+export const craftedProperty = (text?: string | null) =>
+  /^製作記録。.*?性質・用途は「(.*?)」。(?:「[^\n]*?」から「[^\n]*?」が\d+個残る。)*(?:\n技能「.*)?$/s.exec(
+    text ?? "",
+  )?.[1];
 // モデルは操作を1件ずつJSON文字列で返す。操作の形を応答スキーマへ並べると、
 // 行動解決の構造化出力が文法の上限を超えるため、形は実行側で検証する。
 export function belongingOps(texts: readonly string[]) {
@@ -1361,7 +1366,13 @@ export async function readBelongings(
       : undefined;
     return {
       items: held.map(({ node, edge }) => ({
-        ...itemFact(node, edge, false, false, definitions?.get(node.id)),
+        ...itemFact(
+          node,
+          edge,
+          false,
+          false,
+          definitions?.get(node.id) ?? craftedProperty(edge.text),
+        ),
         ...(limits
           ? itemUsage(node, limits.unitsPerSlot, totals?.get(node.id) ?? 0)
           : {}),

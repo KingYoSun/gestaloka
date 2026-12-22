@@ -12,7 +12,7 @@ import {
 import type { z } from "zod";
 import { AccessError } from "../http/access-error.js";
 import type { CraftGoal } from "./blueprints.js";
-import { stoneLabel } from "../world/belongings.js";
+import { craftedProperty, stoneLabel } from "../world/belongings.js";
 import { derivedId } from "../world/model.js";
 
 export type NativeCommand = z.infer<typeof PlayerPlayCommand>;
@@ -21,9 +21,12 @@ export const selfStateTextLimit = 200;
 export const skillOrigin = ({ label, detail }: ChoiceOption) =>
   detail && detail !== label ? `\n技能「${label}」の説明: ${detail}` : "";
 // 使った本人に残す状態の本文。材料や工程の記録は効果ではないので、製作時に付けた文から外す。
-export const lastingEffect = (label: string, description: string) =>
+export const lastingEffect = (label: string, description: string, basis = "") =>
   `本人は「${label}」を使った者として、次の説明にある効果を受けている。` +
-  description.replace(/^製作記録。.*?(?=性質・用途は|$)/m, "").trim();
+  description
+    .replace(basis, () => craftedProperty(basis) ?? basis)
+    .replace(/^製作記録。.*$/m, "")
+    .trim();
 export const skillPractice = (subject: string, skill: string) =>
   `「${subject}」を題材に、手順を一つずつ確かめて繰り返し練習する。新たに身につけるのは「${skill}」。`;
 // 題材だけで得た技能の定型文。名前がなければ全文が呼称になるので、重ねずに段数で数える。
@@ -49,17 +52,13 @@ export type Proposal = {
   method?: string;
   requires?: string;
 };
-// 手当てと置き換えで、残る状態を書かないときの文。長い旧状態は終了対象の関係から照合し、繰り返さない。
-export const easedState = (treat: boolean, state: string, other: boolean) => {
+// 置き換えで、残る状態を書かないときの文。長い旧状態は終了対象の関係から照合し、繰り返さない。
+export const easedState = (state: string, other: boolean) => {
   const rest = `普段の${other ? "様子" : "動き"}に戻りつつある。`;
-  const linked = treat
-    ? `「${state}」の影響が和らぎ、軽い違和感だけが残っている。`
-    : `「${state}」の影響は軽くなり、${rest}`;
+  const linked = `「${state}」の影響は軽くなり、${rest}`;
   return [...linked].length <= selfStateTextLimit
     ? linked
-    : treat
-      ? "手当てした箇所には、軽い違和感だけが残っている。"
-      : `状態の影響は軽くなり、${rest}`;
+    : `状態の影響は軽くなり、${rest}`;
 };
 export type PickChoice = <T extends ChoiceOption>(
   slot: string,
@@ -1123,8 +1122,9 @@ export function choiceAction(
     const treat = template === "treat";
     // 同じ文の状態は同じ具合なので、1回の手当てで一緒に終える（ADR-216）。
     const endStateIds = (treat && f.sameStates) || [state.id];
-    const description =
-      proposal?.property ?? easedState(treat, state.label, !!target);
+    // 手当てでは、残る状態を書いたときだけ付ける。書かなければ、終えるだけにする。
+    const left =
+      proposal?.property || (treat ? "" : easedState(state.label, !!target));
     const method = target
       ? `「${target.label}」${treat ? "を手当てする" : "に働きかける"}。`
       : proposal?.method
@@ -1132,7 +1132,7 @@ export function choiceAction(
         : treat
           ? "負担のかかる箇所を動かさずに支えて手当てする。"
           : "動作を止めて無理のない姿勢に戻す。";
-    const duration = lasting();
+    const duration = left ? lasting() : { text: "" };
     if (!duration) return;
     const used = consumed(targetId);
     if (!used) return;
@@ -1140,11 +1140,13 @@ export function choiceAction(
       type: "state",
       targetId,
       ...(treat && { stateId: state.id }),
-      text: `${method}${tried(proposal?.method)}${used.text}成功したら指定した状態${endStateIds.length > 1 ? `と、同じ文の状態${endStateIds.length - 1}件` : ""}を終え、次の状態だけに置き換える。${duration.text}${description}`,
-      description,
+      text: `${method}${tried(proposal?.method)}${used.text}成功したら指定した状態${endStateIds.length > 1 ? `と、同じ文の状態${endStateIds.length - 1}件` : ""}${left ? "を終え、次の状態だけに置き換える。" + duration.text + left : "を終える。新しい状態は残さない。"}`,
+      description: left || "手当てした状態が治まる。",
       ...used.action,
-      ...(duration.minutes && { minutes: duration.minutes }),
-      effects: [{ targetId, states: [{ text: description }], endStateIds }],
+      ...("minutes" in duration && { minutes: duration.minutes }),
+      effects: [
+        { targetId, states: left ? [{ text: left }] : [], endStateIds },
+      ],
     });
   }
   if (!["craft", "learn", "state"].includes(template)) return;
@@ -1502,9 +1504,11 @@ export function choiceAction(
       !byMaterial &&
       !sample &&
       !law?.requireMaterial && {
-        gather: "現在地で採取する",
+        gather:
+          "現在地で採取する（取り分けるだけで済めば0 SP、それ以外は1 SPの抽選）",
         ...(!law?.minMinutes && {
-          supply: "0 SPで取り分けられる場合だけ入手する",
+          supply:
+            "0 SPで取り分けられる場合だけ入手する（抽選になるなら入手しない）",
         }),
       }),
     ...(available.length &&

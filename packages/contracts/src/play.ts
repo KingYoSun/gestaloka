@@ -383,7 +383,7 @@ export const BelongingOp = z.discriminatedUnion("type", [
         .boolean()
         .optional()
         .describe(
-          "使わずに捨てる。効果も残る品も出さずに無くす。手に持つ品と、今いる自分の保管先の品が対象。onSelfとは併用できない",
+          "使わずに捨てる。効果も残る品も出さずに無くす。手に持つ品、今いる自分の保管先の品、本人の技能が対象。onSelfとは併用できない",
         ),
     })
     .strict()

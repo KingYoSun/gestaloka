@@ -388,26 +388,42 @@ test("手当ては同じ文の状態だけをまとめて終え、置き換え�
     ).toMatchObject({
       action: {
         text: expect.stringContaining(text),
-        effects: [{ targetId: npc.id, endStateIds: ids }],
+        effects: [
+          {
+            targetId: npc.id,
+            endStateIds: ids,
+            states: template === "treat" ? [] : [expect.anything()],
+          },
+        ],
       },
     });
+  // 手当ての後に残る状態は、書いたときだけ付ける。
+  const property = "傷口を覆う布が巻かれている。";
+  expect(
+    selected("treat", { target: npc.id, state: wound.id }, extra, {
+      title: "",
+      property,
+    }),
+  ).toMatchObject({ action: { effects: [{ states: [{ text: property }] }] } });
 });
 
 test("状態・手当て・置き換えでは続く時間を選べ、選ばなければ期限を付けない", () => {
   const day = { duration: "days", durationCount: "1" };
-  for (const [template, picks] of [
+  for (const [template, picks, proposal] of [
     ["state", { effect: "rest", plan: "now" }],
     ["state", { effect: "rest", plan: "when" }],
-    ["treat", {}],
+    ["treat", {}, { title: "", property: "傷口を覆う布が巻かれている。" }],
     ["replace", {}],
   ] as const) {
-    expect(selected(template, { ...picks, ...day })).toMatchObject({
+    expect(
+      selected(template, { ...picks, ...day }, {}, proposal),
+    ).toMatchObject({
       action: {
         minutes: 1440,
         text: expect.stringContaining("成立から1日で自然に終わる。"),
       },
     });
-    const command = selected(template, picks);
+    const command = selected(template, picks, {}, proposal);
     expect(command?.command === "apply" && command.action).not.toHaveProperty(
       "minutes",
     );
@@ -1461,13 +1477,20 @@ test("SPと抽選なしの指定は、運営者が定義する変化の法則だ
 test("使った本人に残す本文は、製作の経緯を外し、性質と技能の説明を残す", () => {
   const head = "本人は「茶」を使った者として、次の説明にある効果を受けている。";
   const made = "製作記録。「湯」を1個使い、「茶」を1個作る。";
-  for (const [description, rest] of [
-    [made + "性質・用途は「体が温まる」。", "性質・用途は「体が温まる」。"],
+  const origin = "\n技能「茶」の説明: 飲むと体が温まる。";
+  for (const [basis, states, rest] of [
     [
-      made + "\n技能「茶」の説明: 飲むと体が温まる。",
-      "技能「茶」の説明: 飲むと体が温まる。",
+      made + "性質・用途は「体が温まる。\n香りは「森」。」。" + origin,
+      "\n湯気が立つ。",
+      "体が温まる。\n香りは「森」。\n湯気が立つ。",
     ],
-    ["飲むと体が温まる。", "飲むと体が温まる。"],
+    [
+      made + "性質・用途は「体が温まる」。「湯」から「空の椀」が1個残る。",
+      "",
+      "体が温まる",
+    ],
+    [made + origin, "", origin.trim()],
+    ["飲むと体が温まる。", "", "飲むと体が温まる。"],
   ] as const)
-    expect(lastingEffect("茶", description)).toBe(head + rest);
+    expect(lastingEffect("茶", basis + states, basis)).toBe(head + rest);
 });
