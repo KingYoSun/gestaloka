@@ -17,6 +17,8 @@ type Request = {
   // 現在地が同じだけの経験と、状態変更・観察の対象を直接指す経験を分ける。
   targets?: readonly string[];
   requiredIds?: ReadonlySet<string>;
+  // requiredIds のうち、枠に収まる分だけを先に残す記録（取り分ける場所の説明、ADR-125）。
+  preferred?: ReadonlySet<string>;
   // 本人の実績を裏付けに使う判定（技能の習得・発展など）。
   practiceWorld?: string;
   // 申請文がIDで指した記録（ADR-202）。
@@ -300,7 +302,7 @@ function requiredRows(
         ids.some(
           (id) =>
             requiredIds.has(id) ||
-            request.requiredIds?.has(id) ||
+            (request.requiredIds?.has(id) && !request.preferred?.has(id)) ||
             words.has(id) ||
             words.has(shortId(id)),
         )
@@ -459,7 +461,8 @@ function shortlist(
           (id) => typeof id === "string" && request.requiredIds?.has(id),
         ) ||
         (row.kind === "state" &&
-          [effect.targetId].flat().includes(row.owner)) ||
+          ([effect.targetId].flat().includes(row.owner) ||
+            row.ids.some((id) => request.requiredIds?.has(id)))) ||
         (focus.has(row.owner) &&
           row.kind !== "storage" &&
           row.parent?.kind !== "storage");
