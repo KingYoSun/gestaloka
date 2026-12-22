@@ -208,6 +208,7 @@ import {
   checkBelongingCapacity,
   planBelongings,
   stoneLabel,
+  craftedProperty,
   belongingEdges,
   heldItems,
   readBelongings,
@@ -2360,6 +2361,20 @@ function recordSelfAction(
   return event;
 }
 // 人物に残る状態を加える。続く時間があれば、その時点で終わる関係にする。
+// 登場する個体の人物像。申請の由来のない状態は、プロフィールの項目になる。
+function addProfile(changes: Change, id: string, text: string, at: number) {
+  const profile = derivedId(id + ":profile-description");
+  changes.nodes.push({ kind: "script", id: profile, text });
+  changes.edges.push({
+    id: derivedId(profile + ":status"),
+    kind: "status",
+    source: id,
+    target: profile,
+    role: "content",
+    period: { from: at },
+  });
+}
+
 function addState(
   changes: Change,
   key: string,
@@ -13621,7 +13636,7 @@ export class BotPlay {
     cursor?: DescriptionCursor,
   ) {
     const context = this.store.context((await this.world(world)).id);
-    return readItemDescription(
+    const described = await readItemDescription(
       context,
       actor,
       item,
@@ -13640,6 +13655,14 @@ export class BotPlay {
         (await context.storageAccess(item, actor)).allowed ||
         (await this.#places(context, actor)).includes(item),
     );
+    const property = craftedProperty(described?.origin);
+    return described && property
+      ? {
+          ...described,
+          definition: described.definition ?? property,
+          origin: described.definition ? property : null,
+        }
+      : described;
   }
   async inventoryContents(
     world: string,
@@ -13817,7 +13840,10 @@ export class BotPlay {
     ];
     // 経緯は、本人の品か、その場に置かれた品のときだけ読める（ADR-178）。
     const origin =
-      described?.definition ?? (inReach ? described?.origin : undefined);
+      described?.definition ??
+      (inReach
+        ? (craftedProperty(described?.origin) ?? described?.origin)
+        : undefined);
     // 登録された保管先の中身は、登録した人物だけが読める。
     const present = storages.some((s) => s.registered && !s.allowed)
       ? []
@@ -17702,6 +17728,7 @@ export class BotPlay {
       place || made !== undefined ? undefined : await context.holding(node.id);
     const basis = made ?? held?.text;
     return {
+      basis,
       item: {
         ...(await this.#itemMaterial(context, actor, node, basis, true)),
         ...(place && { place }),
@@ -17751,7 +17778,7 @@ export class BotPlay {
             made,
           ),
       );
-    const used = await this.#usedItem(
+    const { basis, ...used } = await this.#usedItem(
       world,
       context,
       actor,
@@ -17780,7 +17807,7 @@ export class BotPlay {
       // 続く効果は説明の文のまま残す。長さは一律にし、別に尋ねない。
       ...(lasts && {
         buff: {
-          text: lastingEffect(node.text, used.item.description!),
+          text: lastingEffect(node.text, used.item.description!, basis),
           turns: 10,
         },
       }),
@@ -20258,6 +20285,13 @@ export class BotPlay {
         kind: "existence",
         text: stone.summons,
       });
+      // 石に書かれた性質と、石に付いた状態を、現れる個体の人物像として引き継ぐ（ADR-215）。
+      const { definition, origin, states, inherited } =
+        (await readItemDescription(context, actor, id, this.now().getTime()))!;
+      const own = definition ?? craftedProperty(origin);
+      const individual = [...(own ? [own] : []), ...states, ...inherited];
+      if (individual.length)
+        addProfile(planned.changes, npc, individual.join("\n"), w.at);
       const needs = await worldNeeds(db, world);
       if (needs.length)
         await rollAppearanceNeeds(
@@ -26753,20 +26787,7 @@ export class BotPlay {
         text: npc.name,
       });
       if (!npc.description) continue;
-      const profile = derivedId(id + ":profile-description");
-      changes.nodes.push({
-        kind: "script",
-        id: profile,
-        text: npc.description,
-      });
-      changes.edges.push({
-        id: derivedId(profile + ":status"),
-        kind: "status",
-        source: id,
-        target: profile,
-        role: "content",
-        period: { from: w.at },
-      });
+      addProfile(changes, id, npc.description, w.at);
     }
     const context = speechContext ?? this.store.context(w.id);
     for (const { id } of (

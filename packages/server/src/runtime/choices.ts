@@ -159,6 +159,7 @@ export function choices(
     }
     // 状態の変化では、試みる方法と残る状態を別の欄で受け取る。
     const changing = ["state", "treat", "replace"].includes(template);
+    const treat = template === "treat";
     const other = !!picks.target && picks.target !== facts.actor;
     const ended = (other ? facts.targetStates : facts.states)?.find(
       (s) => s.id === picks.state,
@@ -180,14 +181,14 @@ export function choices(
             ].includes(template)
               ? "試みる方法（対象・数量・効果は変更しない）"
               : changing
-                ? "成功後に残る状態（どう試みるかは method に書く）"
+                ? "成功後に残る状態（どう試みるかは method に書く）" +
+                  (treat ? "。書かなければ、選んだ状態を終えるだけ" : "")
                 : "提案する性質・効果や行動の内容",
             [
-              ...(ended
-                ? [easedState(template === "treat", ended.label, other)]
-                : []),
+              ...(ended && !treat ? [easedState(ended.label, other)] : []),
               ...records.map((r) => r.detail ?? r.label),
             ],
+            treat,
           );
     const method = changing
       ? text("method", "試みる方法（状態としては残らない）", [], true)

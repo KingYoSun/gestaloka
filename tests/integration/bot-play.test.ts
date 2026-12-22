@@ -51962,6 +51962,28 @@ test("捨てる品は効果も残る品も出さずに無くなり、本人の�
     code: "STORAGE_NOT_HERE",
   });
   expect((await ctx().holding(away))?.source).toBe(f.far);
+  // 覚えた技能も、同じ操作で一つだけ手放せる（ADR-238）。
+  const [lost, kept] = (
+    await f.apply(
+      ["縄の結び方", "火の起こし方"].map((text) => ({
+        type: "learn" as const,
+        person: actor,
+        text,
+        basis: "練習",
+      })),
+    )
+  ).changes.edges.flatMap((e) => (e.role === "skill" ? [e.target] : []));
+  const spent = await access.botPlay.dailySp(f.world, actor);
+  await f.send(0, {
+    command: "update",
+    text: "縄の結び方を手放す",
+    operations: [{ type: "consume", id: lost!, discard: true }],
+    dependencies: [],
+  });
+  const { skills } = await readBelongings(ctx(), actor);
+  expect(skills.map((s) => s.id)).not.toContain(lost);
+  expect(skills.map((s) => s.id)).toContain(kept);
+  expect(await access.botPlay.dailySp(f.world, actor)).toEqual(spent);
   // 本人に作用させる指定とは併用できない。
   expect(() => discard(bread, { onSelf: true })).toThrow(
     "onSelfとdiscardは併用できません",
@@ -57683,7 +57705,7 @@ test("1件だけで照会を超える旧状態も分割し、末尾が明確な�
   }
 });
 
-test("選択式の状態終了は任意性が未決か行動禁止なら止め、手放せる状態だけを抽選とSPなしで1回で終える", async () => {
+test("選択式の状態終了は任意性が未決か行動禁止なら止め、手放せる状態だけを、付けた人を問わず抽選とSPなしで1回で終える", async () => {
   const { f, actor, peer, user, changes, commit, add, ctx } =
     await selfStateFixture();
   const posture = add(actor, actor, "両手を上げている。");
@@ -57695,6 +57717,10 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
   const buff = add(actor, actor, "体が軽くなっている。");
   Object.assign(buff, { turns: 3 }).period.until = until;
   const hum = add(actor, actor, "鼻歌を歌っている。");
+  const tale = add(actor, peer, "聞いた昔話が気になっている。");
+  const slip = add(actor, actor, "足元がふらついている。");
+  delete slip.stateOrigin;
+  slip.text = "judged";
   await commit(changes);
   const before = await access.botPlay.dailySp(f.world, actor);
   const decide = mockCraft();
@@ -57720,12 +57746,13 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
   ).rejects.toMatchObject({ code: "ACTION_RESTRICTED" });
   expect(dice).not.toHaveBeenCalled();
   expect(await access.botPlay.dailySp(f.world, actor)).toEqual(before);
-  // はっきり否定されない終了は抽選に進む。他者の拘束を混ぜた終了と、期限のほかに
-  // 手番数でも続く状態は、任意放棄に肯定があっても抽選なしでは終えない。
+  // はっきり否定されない終了は抽選に進む。付けた記録のない状態（ファンブルなど）と、
+  // 期限のほかに手番数でも続く状態は、任意放棄に肯定があっても抽選なしでは終えない。
   dice.mockReturnValue(18);
   for (const [scores, both, state] of [
     [{ waive: 0.21, stateConflict: 0.79 }, false, hum.id],
-    [{}, true, posture.id],
+    [{ waive: 0.5 }, true, posture.id],
+    [{}, false, slip.id],
     [{}, false, buff.id],
   ] as const) {
     decide.mockResolvedValue({ ...ok, ...scores });
@@ -57741,7 +57768,7 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
     spentSp: 0,
     outcome: { success: false, reason: "STATE_DESCRIPTION_REQUIRED" },
   });
-  expect(dice).toHaveBeenCalledTimes(3);
+  expect(dice).toHaveBeenCalledTimes(4);
   decide.mockResolvedValue(ok);
   expect(
     decide.mock.calls.map(([, , state, qs]) => qs.waive && state),
@@ -57777,10 +57804,12 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
   expect(await access.botPlay.dailySp(f.world, actor)).toEqual(spent);
   expect((await ctx().edge(posture.id))!.period.until).toBeDefined();
   expect((await ctx().edge(restraint.id))!.period.until).toBeUndefined();
-  // 期限だけがある状態は、期限を待たずにやめられる。
-  expect(
-    await access.botCommand(user, f.world, await request(false, glow.id)),
-  ).toMatchObject({ spentSp: 0, outcome: { success: true } });
+  // 期限だけがある状態は期限を待たずにやめられ、ほかの人が付けた状態も自分の意思でやめられる。
+  for (const id of [glow.id, tale.id])
+    expect(
+      await access.botCommand(user, f.world, await request(false, id)),
+    ).toMatchObject({ spentSp: 0, outcome: { success: true } });
+  expect((await ctx().edge(tale.id))!.period.until).toBeDefined();
   expect((await ctx().edge(glow.id))!.period.until).toBeLessThan(until);
   expect(dice).not.toHaveBeenCalled();
 });
@@ -57844,6 +57873,12 @@ test("選択式の手当て・終了で同席者・品・現在地の状態を�
     applicationId: offer.applicationId,
     accept: true,
   });
+  // 残る状態を書かなければ、手当てした相手に新しい状態は付かない。
+  expect(
+    (await ctx().relations(peer, "status", "out", Date.now())).flatMap((e) =>
+      e.stateOrigin?.actorId === actor ? [e.id] : [],
+    ),
+  ).toEqual([bruise]);
   // 重なった同じ文の傷は1回の手当てで一緒に終わり、文の違う傷は残る。
   expect(await Promise.all([...wounds, bruise].map(ended))).toEqual([
     true,
@@ -57975,11 +58010,7 @@ test("自己付与は予約込みで12件・新規200字まで。超過後も旧
     const current = applied.edges.filter(
       (e) => e.stateOrigin?.actorId === actor,
     );
-    expect(current).toHaveLength(template === "end" ? 0 : 1);
-    for (const edge of current)
-      expect((await ctx().node(edge.target))!.text.length).toBeLessThanOrEqual(
-        200,
-      );
+    expect(current).toEqual([]);
   }
   // 文の違う傷は残る。
   expect((await ctx().edge(wound))!.period.until).toBeUndefined();
@@ -58497,14 +58528,42 @@ test("選択式で作った召喚石は、その呼称の個体を呼び出せ�
     await readBelongings(f.store.context(f.graph), actor)
   ).items.find((i) => i.label === "粘土の小鳥の召喚石")!;
   expect(stone.summons).toBe("粘土の小鳥");
+  // 持ち主に見える説明は、書いた性質だけにする。工程の記録は判定用に残す（ADR-238）。
+  const ctx = f.store.context(f.graph);
+  expect(stone.basis).toBe("粘土の小鳥を呼び出す。");
+  expect((await ctx.holding(stone.id))!.text).toContain("製作記録。");
   expect(
-    await f.send(0, {
-      command: "apply",
-      expectedSp: 0,
-      dependencies: [],
-      action: { type: "summon", itemId: stone.id },
-    }),
-  ).toMatchObject({ npcId: expect.any(String) });
+    await access.botPlay.inventoryDescription(f.world, actor, stone.id),
+  ).toMatchObject({ definition: "粘土の小鳥を呼び出す。", origin: null });
+  const mark = "首に青い紐を巻いている。";
+  await f.send(0, {
+    command: "apply",
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      targetId: stone.id,
+      text: "素体に青い紐を結ぶ",
+      description: mark,
+    },
+  });
+  const { npcId } = await f.send(0, {
+    command: "apply",
+    expectedSp: 0,
+    dependencies: [],
+    action: { type: "summon", itemId: stone.id },
+  });
+  // 石に書いた性質と、石に付けた状態が、現れた個体の人物像になる。
+  const [profile] = await ctx.relations(
+    String(npcId),
+    "status",
+    "out",
+    Date.now(),
+  );
+  expect(profile).not.toHaveProperty("stateOrigin");
+  expect((await ctx.node(profile!.target))!.text).toBe(
+    `粘土の小鳥を呼び出す。\n${mark}`,
+  );
 });
 
 test("選択式の製作で選んだ個数を見積もりと可否の照合に渡し、その数だけ作る", async () => {

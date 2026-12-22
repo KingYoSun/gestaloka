@@ -559,12 +559,13 @@ export function eligibility(
       }
       if (end && test) {
         const current = end;
-        // 自分の意思だけでやめられる状態は、成否を争わない。それ以外は抽選に進む。
+        // 自分の意思だけでやめられる状態は、誰が付けたかを問わず成否を争わない。
+        // 付けた記録のない状態（ファンブルなど）と、それ以外は抽選に進む。
         scope.waived =
           yes(decision.waive) &&
           !current.some(
             (r) =>
-              r.creator !== "self" ||
+              r.creator === "unknown" ||
               r.attached ||
               r.affectsMovement ||
               (r.lifetime ?? "") !== deadlineText(r.until) ||
