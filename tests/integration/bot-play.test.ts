@@ -140,6 +140,7 @@ const craftScores = {
   feasible: 1,
   recorded: 0,
   fabled: 0,
+  boundless: 0,
   precious: 0,
   impossible: 0,
   short: 0,
@@ -54945,6 +54946,7 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
     supplyLimit: 0.95,
     precious: 0.05,
     fabled: 0.05,
+    boundless: 0.05,
     overclaim: 0.05,
     skill: 0.95,
     practice: 0.95,
@@ -57437,6 +57439,8 @@ test("同じ名前の品がその場にあっても、加工と技能の製作�
     return {
       outcome,
       asked: decide.mock.calls.some(([, , , q]) => "pickup0" in q),
+      boundless: decide.mock.calls.find(([, , , q]) => q.boundless)?.[3]
+        .boundless!.instructions,
     };
   };
   const process = { method: "process", material, quantity: "1" };
@@ -57449,6 +57453,24 @@ test("同じ名前の品がその場にあっても、加工と技能の製作�
       outcome: { success: true },
       asked: false,
     });
+  // 望んだ物を何でも出す技能は抽選せずに断る。材料を使うときは、別の物質への作り替えだけを尋ねる。
+  for (const [picks, asked, reason] of [
+    [
+      { method: "skill", skill },
+      "望んだ物を",
+      "この技能だけで、材料を使わずに",
+    ],
+    [{ ...process, skill }, "無関係な物質", "選んだ材料がこの品の本体になるか"],
+  ] as const) {
+    const { outcome, boundless } = await send(picks, { boundless: 1 });
+    expect(outcome).toMatchObject({
+      success: false,
+      message: expect.stringContaining(reason),
+    });
+    expect(boundless).toContain(asked);
+  }
+  for (const picks of [process, { method: "gather", skill }])
+    expect((await send(picks, {})).boundless).toBeUndefined();
   for (const [scores, reason] of [
     [{ pickup0: 0.5 }, "その場にある同じ名前の品とは別に得る品か"],
     [{ pickup0: 1, feasible: 0 }, "この品がここで得られるか"],

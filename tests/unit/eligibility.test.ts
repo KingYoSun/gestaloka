@@ -70,6 +70,10 @@ test("製作の成立条件は選んだ記録で補わず、0 SPの確認と増�
       { feasible: 1 },
     ],
     [{ impossible: 0, short: 0, fabled: 0.8 }, { feasible: 0 }],
+    // 望んだ物を何でも出す技能は、ほかの答えによらず断る。
+    [{ feasible: 1, boundless: 0.8, supplyLimit: 1 }, { feasible: 0 }],
+    [{ feasible: 1, boundless: 0.79, supplyLimit: 1 }, { feasible: 1 }],
+    [{ impossible: 0, short: 0, boundless: 0.8 }, { feasible: 0 }],
     // 系列のない品の増量は、明らかに成り立たないときだけ断る。
     [{ impossible: 0.5, short: 0.5 }, { feasible: 1 }],
     [{ impossible: 0.8, short: 0 }, { feasible: 0 }],
