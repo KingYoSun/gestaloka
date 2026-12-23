@@ -2,6 +2,7 @@ import Rules
 
 #print axioms sound
 #print axioms Judgment.setting_bounds
+#print axioms Judgment.lower_bounds
 #print axioms Judgment.skill_once
 #print axioms Rules.passed_iff
 #print axioms Rules.effects_iff

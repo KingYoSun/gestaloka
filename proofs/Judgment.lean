@@ -65,6 +65,21 @@ theorem other_actor (p : Pool) (base : Int) (e : Extension) (actor : String)
 private def score (a : Json) (key : String) : Option JsonNumber :=
   (a.getObjValD key).getNum?.toOption
 
+-- 手段の届く範囲を超える見込みに比例して、加点と減点を終えた上限を最小値まで下げる。0.2以下は下げない。
+def lower (pool : Pool) (s : Setting) (reach : Option JsonNumber) : Setting :=
+  let ⟨m, e⟩ := reach.getD 0
+  let unit : Nat := 10 ^ e
+  let room : Nat := s.successThrough - pool.count
+  -- 四捨五入した room * (reach - 0.2) / 0.8
+  let drop : Nat := min room ((room * (5 * m - unit).toNat * 2 + 4 * unit) / (8 * unit))
+  { successThrough := s.successThrough - drop, factors := s.factors ++ add (drop != 0) "reach" (-drop) }
+
+theorem lower_bounds (p : Pool) (s : Setting) (reach : Option JsonNumber) (h : p.count ≤ s.successThrough) :
+    p.count ≤ (lower p s reach).successThrough ∧
+    (lower p s reach).successThrough ≤ s.successThrough :=
+  ⟨Nat.le_trans (by omega : p.count ≤ s.successThrough - (s.successThrough - p.count))
+    (Nat.sub_le_sub_left (Nat.min_le_left _ _) _), Nat.sub_le _ _⟩
+
 private def yes (a : Json) (key : String) : Bool :=
   (score a key).any fun n => !(n < 0.8)
 
@@ -105,7 +120,7 @@ private def check (p : Pool) (policy : Policy) (a : Json) (prepared : Option Str
   let pos := fun name => yes a s!"s{i}{name}"
   -- 相手に付いた不利な状態は、照合した1件ごとに数える。
   let adverse := ([0, 1, 2].filter fun n => pos s!"OpposingAdverse{n}").length
-  setting p policy c.actor (pos "Skill") (pos "Practice") (
+  lower p (setting p policy c.actor (pos "Skill") (pos "Practice") (
     add (prepared == some c.actor) "preparation" 1 ++
     add (pos "Support") "support" 1 ++
     add (pos "Adverse") "adverse" (-1) ++
@@ -114,7 +129,7 @@ private def check (p : Pool) (policy : Policy) (a : Json) (prepared : Option Str
     add (c.opposed && pos "OpposingSupport") "opposingSupport" (-1) ++
     add (c.opposed && adverse > 0) "opposingAdverse" (2 * adverse : Nat) ++
     add (c.opposed && c.adjustment != 0) "opposingStrength" c.adjustment ++
-    add (c.strikes > 1) "series" ((c.strikes - 1 : Nat) * (if pos "Series" then -2 else -3 : Int)))
+    add (c.strikes > 1) "series" ((c.strikes - 1 : Nat) * (if pos "Series" then -2 else -3 : Int)))) (score a s!"s{i}Reach")
 
 structure Material where
   id : String
@@ -219,11 +234,10 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
   -- 現在地からの取り分けは、代価・危険・制限に当たると分かるときと、個数が多すぎるか決めきれないときだけ抽選に回す。
   let checkSupply := questions.contains "supplyLimit"
   if checkSupply && (score a "supplyLimit").isNone then return { issue := some "unknown" }
-  let limit := setting p policy c.actor (c.skill && pos "skill") (c.practice && pos "practice") (
+  let limit := lower p (setting p policy c.actor (c.skill && pos "skill") (c.practice && pos "practice") (
     add (questions.contains "preparation" && pos "preparation") "preparation" 1 ++
     add (pos "property") "property" 1 ++
-    add (pos "adverse") "adverse" (-1) ++
-    add (pos "scale") "scale" (-2))
+    add (pos "adverse") "adverse" (-1))) (score a "reach")
   return { r with
     settings := [limit]
     apply := c.fromPlace && checkSupply && !pos "supplyLimit" && !pos "risk" &&
