@@ -17431,7 +17431,7 @@ test.each(["材料", "状況"])(
   async (condition) => {
     const f = await fixture(1);
     const actor = f.actors[0]!;
-    const decisions = mockCraft({ scale: 1, s0Scale: 1, f0: 0 });
+    const decisions = mockCraft({ reach: 1, s0Scale: 1, f0: 0 });
     const repair = (
       requestId = randomUUID(),
       material?: string,
@@ -25738,7 +25738,7 @@ describe("現場材料", () => {
         person = f.actors[0]!,
         requestId = randomUUID();
       const names = ["伏流水を探る", "水鏡"];
-      const decide = mockCraft({ scale: learned ? 0 : 1 });
+      const decide = mockCraft({ reach: learned ? 0 : 1 });
       const request = {
         requestId,
         command: "update",
@@ -25785,7 +25785,7 @@ describe("現場材料", () => {
       const person = f.actors[0]!;
       const craft = plan(1, ids[0]);
       const names = ["帆を繕う", "風を読む"];
-      const decide = mockCraft({ scale: built ? 0 : 1 });
+      const decide = mockCraft({ reach: built ? 0 : 1 });
       const request = {
         ...craft,
         command: "update",
@@ -26079,7 +26079,7 @@ describe("現場材料", () => {
     const { f, ids, plan, inventory } = await workshop(1);
     mockCraft().mockResolvedValueOnce({
       ...craftScores,
-      scale: 1,
+      reach: 1,
     });
     const failed = await f.send(0, {
       command: "update",
@@ -26109,7 +26109,7 @@ describe("現場材料", () => {
   test("同じ船体の5案は失敗、成功、材料不足3件で交易船1隻", async () => {
     const { f, ids, plan, inventory } = await workshop(1);
     const requestId = randomUUID();
-    mockCraft().mockResolvedValueOnce({ ...craftScores, scale: 1 });
+    mockCraft().mockResolvedValueOnce({ ...craftScores, reach: 1 });
     const command = {
       command: "create-batch",
       requestId,
@@ -26120,7 +26120,7 @@ describe("現場材料", () => {
     expect(result).toMatchObject({
       spentSp: 2,
       dice: [
-        expect.stringMatching(/出目 9（3d6）、成功は 8 以下（失敗）$/),
+        expect.stringMatching(/出目 9（3d6）、成功は 3 以下（失敗）$/),
         expect.stringMatching(/出目 9（3d6）、成功は 10 以下（成功）$/),
       ],
       outcome: {
@@ -26190,7 +26190,7 @@ describe("現場材料", () => {
     const decide = mockCraft();
     await f.send(0, batch);
     await f.send(0, batch);
-    decide.mockResolvedValueOnce({ ...craftScores, scale: 1 });
+    decide.mockResolvedValueOnce({ ...craftScores, reach: 1 });
     await f.send(0, {
       command: "update",
       requestId: updateId,
@@ -26675,7 +26675,7 @@ test("探索と複数案の生成は日次SPを共有し、生成と素材消費
   const decide = mockCraft()
     .mockResolvedValueOnce(craftScores)
     .mockResolvedValueOnce(craftScores)
-    .mockResolvedValueOnce({ ...craftScores, scale: 1 });
+    .mockResolvedValueOnce({ ...craftScores, reach: 1 });
   const created = await f.send(0, batch);
   expect(created).toMatchObject({
     spentSp: 3,
@@ -27599,7 +27599,7 @@ describe("中断した技能発展のSP精算", () => {
   test("通常のダイス失敗は取り消さず、結果と1 SPを確定する", async () => {
     const t = await pendingDevelopment();
     const before = await t.balance();
-    t.decide.mockResolvedValue({ ...craftScores, scale: 1 });
+    t.decide.mockResolvedValue({ ...craftScores, reach: 1 });
     const result = await t.f.send(0, t.request);
     expect(result).toMatchObject({
       state: "accepted",
@@ -27853,7 +27853,7 @@ describe("中断した技能発展のSP精算", () => {
       };
       t.decide
         .mockResolvedValueOnce(craftScores)
-        .mockResolvedValueOnce({ ...craftScores, scale: 1 });
+        .mockResolvedValueOnce({ ...craftScores, reach: 1 });
       try {
         expect(await t.f.send(0, request)).toMatchObject({ spentSp: 2 });
         const found = await app.inject({
@@ -27869,7 +27869,7 @@ describe("中断した技能発展のSP精算", () => {
             success: true,
             proposals: [
               { success: true, roll: 9, setting: { successThrough: 10 } },
-              { success: false, roll: 9, setting: { successThrough: 8 } },
+              { success: false, roll: 9, setting: { successThrough: 3 } },
             ],
           },
         });
@@ -27911,7 +27911,7 @@ describe("中断した技能発展のSP精算", () => {
             )
           ).statusCode,
         ).toBe(302);
-        t.decide.mockResolvedValue({ ...craftScores, scale: 1 });
+        t.decide.mockResolvedValue({ ...craftScores, reach: 1 });
         cli.dropNextResponse("choose");
         const lost = await run(
           "play",
@@ -27940,7 +27940,7 @@ describe("中断した技能発展のSP精算", () => {
           outcome: {
             success: false,
             roll: expect.any(Number),
-            setting: { successThrough: 8 },
+            setting: { successThrough: 3 },
           },
           sp: { spent: 1, reserved: 0 },
         });
@@ -28058,7 +28058,7 @@ test("技能枠が満杯でも元技能を本人が選んだときだけ作成�
     PlayCommand.parse(request(skill(actor, "重複", [ids[0]!, ids[0]!]))),
   ).toThrow();
   expect(decide).not.toHaveBeenCalled();
-  decide.mockResolvedValueOnce({ ...craftScores, scale: 1 });
+  decide.mockResolvedValueOnce({ ...craftScores, reach: 1 });
   const lost = await f.send(0, request(skill(actor, "遠洋航海", ids)));
   expect(lost.outcome).toMatchObject({ success: false });
   expect((await list(actor)).skills.map((s) => s.id)).toEqual(ids);
@@ -29531,8 +29531,8 @@ test("ダイスの出目と成功範囲を申請者と同席プレイヤーがCL
       connected.userCode,
       `actor:${f.actors[0]}`,
     );
-    const basis = "効果の規模-2";
-    mockCraft({ s0Scale: 1 });
+    const basis = "手段の届く範囲-7";
+    mockCraft({ s0Reach: 1 });
     const text =
       "「広場」から、元の場所まで引き返せる道を確かめながら奥へ進む。「広場の奥」への道を探す。";
     const { result } = await cli.run(
@@ -29545,10 +29545,10 @@ test("ダイスの出目と成功範囲を申請者と同席プレイヤーがCL
       "--submit",
     );
     const { roll } = result.outcome as { roll: number };
-    const dice = [`判定 出目 ${roll}（3d6）、成功は 8 以下（失敗）`];
+    const dice = [`判定 出目 ${roll}（3d6）、成功は 3 以下（失敗）`];
     expect(result.dice).toEqual(dice);
     expect(result.thresholdReasons).toEqual([
-      expect.stringContaining(`成功上限 8 の根拠：${basis}`),
+      expect.stringContaining(`成功上限 3 の根拠：${basis}`),
     ]);
     expect(JSON.stringify(result.outcome)).not.toContain(basis);
     await f.send(0, { command: "end-turn" });
@@ -29560,7 +29560,7 @@ test("ダイスの出目と成功範囲を申請者と同席プレイヤーがCL
         ?.result.diceReasons,
     ).toEqual(result.diceReasons);
     expect(result.diceReasons).toEqual([
-      expect.stringContaining(`出目 ${roll} が成功上限 8 を超えたため、失敗`),
+      expect.stringContaining(`出目 ${roll} が成功上限 3 を超えたため、失敗`),
     ]);
 
     const record = expect.objectContaining({
@@ -29612,7 +29612,7 @@ test("ダイスの出目と成功範囲を申請者と同席プレイヤーがCL
     ]) {
       expect(JSON.stringify(entries)).toContain(basis);
       expect(JSON.stringify(entries)).toContain(
-        `出目 ${roll} が成功上限 8 を超えたため、失敗`,
+        `出目 ${roll} が成功上限 3 を超えたため、失敗`,
       );
       expect(JSON.stringify(entries)).not.toContain("GMの根拠記録なし");
     }
@@ -37054,9 +37054,9 @@ test("同行NPCの持ち主は、離れていても範囲に関係なくNPCの�
 
 test("同行NPCの持ち主は、NPCの判定の上限の根拠と有利・不利の内訳も読める", async () => {
   const { f, npc } = await companionFixture();
-  const basis = "効果の規模-2",
+  const basis = "手段の届く範囲-7",
     text = "広場の裏手から小道を探す";
-  mockCraft({ s0Scale: 1 });
+  mockCraft({ s0Reach: 1 });
   await giveTurn(f, 1);
   await f.send(1, {
     command: "explore",
@@ -37073,9 +37073,9 @@ test("同行NPCの持ち主は、NPCの判定の上限の根拠と有利・不�
       .flatMap(({ payload }) => payload.entries ?? [])
       .find((e: { input: string }) => e.input === text).result;
   expect(await entry()).toMatchObject({
-    dice: [expect.stringContaining("成功は 8 以下")],
+    dice: [expect.stringContaining("成功は 3 以下")],
     thresholdReasons: [expect.stringContaining(basis)],
-    diceReasons: [expect.stringContaining("成功上限 8")],
+    diceReasons: [expect.stringContaining("成功上限 3")],
   });
   // 同行を終えると、出目だけに戻る。
   await f.send(0, { command: "companion-dismiss", targetId: npc });
@@ -42465,7 +42465,7 @@ test.each([false, true])(
         })),
       );
     f.calls.mockClear();
-    mockCraft(materialsMissing ? { pickup0: 1 } : { scale: 1 });
+    mockCraft(materialsMissing ? { pickup0: 1 } : { reach: 1 });
     f.calls.mockImplementationOnce(async (id) =>
       answer(id, {
         operation: "prepare_item",
@@ -49985,7 +49985,7 @@ test("確定した販売と判定に成功した作成・状態・探索が、�
   // 探索は成功したときだけ、確定した場所の名前で残す。
   const explore = async (label: string, successThrough: number) => {
     await giveTurn(f, 0);
-    mockCraft({ s0Scale: successThrough === 3 ? 1 : 0 });
+    mockCraft({ s0Reach: successThrough === 3 ? 1 : 0 });
     await f.send(0, {
       command: "explore",
       geography: explored,
@@ -54952,7 +54952,7 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
     practice: 0.95,
     property: 0.95,
     adverse: 0.05,
-    scale: 0.05,
+    reach: 0.05,
     risk: 0.95,
     riskMinor: 1,
     riskSevere: 0,

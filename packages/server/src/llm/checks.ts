@@ -977,6 +977,7 @@ const reasons = {
   support: "道具や状況",
   adverse: "不利な状態",
   scale: "効果の規模",
+  reach: "手段の届く範囲",
   opposingSkill: "相手側の技能や実演",
   opposingSupport: "相手側の道具や状況",
   opposingAdverse: "相手側の不利",
@@ -1193,7 +1194,8 @@ export async function judgeChecks(
     field("Practice", "本人が同じ工程を実際に行った経験があるか");
     field("Support", "使える道具や状況が具体的に有利に働くか");
     field("Adverse", "現在の状態が不利に働くか");
-    field("Scale", "裏付けを超える規模や効果を求めるか。対象の件数を除く");
+    if (!questions[`s${i}Reach`])
+      field("Scale", "裏付けを超える規模や効果を求めるか。対象の件数を除く");
     if (c.opponents?.length) {
       if (!c.opposingSkills)
         field("OpposingSkill", "技能または実演が対抗に役立つか", "opponents");

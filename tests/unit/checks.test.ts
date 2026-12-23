@@ -718,6 +718,32 @@ test("技能や材料を要する拡張は、他人の所持や申請者の主�
   });
 });
 
+test("手段の届く範囲を添えた判定は、規模の代わりに確度に比例して上限を下げる", async () => {
+  const reach = {
+    instructions: "遠すぎるか",
+    criteria: { true: "はい", false: "いいえ" },
+  };
+  const ask = async (s0Reach: number) => {
+    const decide = vi.fn().mockResolvedValue({ s0Skill: 1, s0Reach });
+    const result = await judgeChecks(
+      { decision, decide },
+      "request",
+      defaultDice,
+      {},
+      [{ key: "explore", actorId: "a" }],
+      { s0Reach: reach },
+    );
+    expect(decide.mock.calls[0]![3]).toMatchObject({ s0Reach: reach });
+    expect(decide.mock.calls[0]![3]).not.toHaveProperty("s0Scale");
+    return result!.settings.explore!;
+  };
+  expect(await ask(0.2)).toMatchObject({ successThrough: 12 });
+  expect(await ask(0.99)).toMatchObject({
+    successThrough: 3,
+    thresholdBasis: expect.stringContaining("手段の届く範囲-9"),
+  });
+});
+
 test("同じ資料で行為・相手・目撃者の補正を区別し、相手の名前や人数を理由に出さない", async () => {
   const decide = vi.fn().mockResolvedValue({
     s0Skill: 1,

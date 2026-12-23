@@ -190,8 +190,11 @@ test.each<[Record<string, number>, number]>([
   [{ skill: 1, practice: 1 }, 12],
   [{ property: 1 }, 11],
   [{ adverse: 1 }, 9],
-  [{ scale: 1 }, 8],
-  [{ skill: 1, practice: 1, property: 1, adverse: 1, scale: 1 }, 10],
+  [{ reach: 0.2 }, 10],
+  [{ reach: 0.61 }, 6],
+  [{ reach: 1 }, 3],
+  [{ skill: 1, property: 1, reach: 0.48 }, 9],
+  [{ skill: 1, practice: 1, property: 1, adverse: 1, reach: 1 }, 3],
 ])("3d6で根拠 %j の成功上限は %i", async (scores, successThrough) => {
   const result = await judgeCraft(model(scores), "request", defaultDice, input);
   expect(result).toMatchObject({ successThrough });
@@ -352,10 +355,10 @@ test("照合と補正をまとめて問い、材料の適合だけを分け、�
     "practice",
     "preparation",
     "property",
+    "reach",
     "risk",
     "riskMinor",
     "riskSevere",
-    "scale",
     "skill",
   ]);
   if ("reason" in result) throw new Error(result.message);
@@ -596,8 +599,30 @@ test("2d8の基本は9、危険がある場合のファンブル上限は最小�
   ).not.toHaveProperty("fumble");
 });
 
+test("手段の届く範囲は、材料や技能の力で作る試みと習得だけで尋ね、下げた幅を理由に示す", async () => {
+  const m = model({ skill: 1, reach: 0.78 });
+  expect(await judgeCraft(m, "request", defaultDice, input)).toMatchObject({
+    successThrough: 5,
+    thresholdBasis: expect.stringContaining("手段の届く範囲-7"),
+  });
+  const asked = async (change: object) => {
+    m.decide.mockClear();
+    await judgeCraft(m, "request", defaultDice, { ...input, ...change });
+    expect(m.decide).toHaveBeenCalled();
+    return m.decide.mock.calls.some(([, , , q]) => "reach" in q);
+  };
+  expect(await asked({ operations: [learn] })).toBe(true);
+  for (const purpose of ["payment", "source"] as const)
+    expect(
+      await asked({
+        consume: [{ ...item, purpose }],
+        locations: [item.id],
+      }),
+    ).toBe(false);
+});
+
 test("1d2は加点でも減点でも成功上限を1に収める", async () => {
-  for (const m of [model({ skill: 1 }), model({ scale: 1 })]) {
+  for (const m of [model({ skill: 1 }), model({ reach: 1 })]) {
     const result = await judgeCraft(
       m,
       "request",
