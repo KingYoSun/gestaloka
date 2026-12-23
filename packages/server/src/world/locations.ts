@@ -159,6 +159,29 @@ export async function beyondExit(
   return new Set([...reached.values()].flatMap((via) => [...via])).size === 1;
 }
 
+/**
+ * 通行の条件のある道を通らなければ from から to へ着けないとき、その道の手前の場所を返す（ADR-237）。
+ * 条件のない道だけを to から逆にたどり、from に届かずに尽きたら着けない。
+ * 100か所まで広がれば外とつながっているとみなし、調べ切らずに通す。
+ */
+export async function gateBefore(
+  context: Pick<WorldContext, "routeEntrances">,
+  from: string,
+  to: string,
+) {
+  const seen = new Set([to]);
+  let next = [to];
+  let gate: { id: string; label: string } | undefined;
+  while (next.length) {
+    const found = await context.routeEntrances(next, [...seen]);
+    gate ??= found.find(({ open }) => !open);
+    next = found.filter(({ open }) => open).map(({ id }) => id);
+    for (const id of next) seen.add(id);
+    if (seen.has(from) || seen.size >= 100) return undefined;
+  }
+  return gate;
+}
+
 export function addRoute(
   changes: Change,
   requestId: string,
