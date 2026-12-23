@@ -57453,7 +57453,7 @@ test("同じ名前の品がその場にあっても、加工と技能の製作�
       outcome: { success: true },
       asked: false,
     });
-  // 望んだ物を何でも出す技能は抽選せずに断る。材料を使うときは、別の物質への作り替えだけを尋ねる。
+  // 望んだ物を何でも出す技能は抽選せずに断る。材料を使うときは、技能がなくても、別の物質への作り替えだけを尋ねる。
   for (const [picks, asked, reason] of [
     [
       { method: "skill", skill },
@@ -57461,6 +57461,7 @@ test("同じ名前の品がその場にあっても、加工と技能の製作�
       "この技能だけで、材料を使わずに",
     ],
     [{ ...process, skill }, "無関係な物質", "選んだ材料がこの品の本体になるか"],
+    [process, "含まれない物質", "選んだ材料がこの品の本体になるか"],
   ] as const) {
     const { outcome, boundless } = await send(picks, { boundless: 1 });
     expect(outcome).toMatchObject({
@@ -57469,8 +57470,9 @@ test("同じ名前の品がその場にあっても、加工と技能の製作�
     });
     expect(boundless).toContain(asked);
   }
-  for (const picks of [process, { method: "gather", skill }])
-    expect((await send(picks, {})).boundless).toBeUndefined();
+  expect(
+    (await send({ method: "gather", skill }, {})).boundless,
+  ).toBeUndefined();
   for (const [scores, reason] of [
     [{ pickup0: 0.5 }, "その場にある同じ名前の品とは別に得る品か"],
     [{ pickup0: 1, feasible: 0 }, "この品がここで得られるか"],
