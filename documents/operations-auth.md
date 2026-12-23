@@ -187,11 +187,11 @@ API送信前に、その世界の計算済み額と未確定予約額へ新し�
 
 管理者の共通APIは `models.read`・`models.put`・`credentials.put`。`models.read` は現在の設定版、設定本文、変更者・日時と、登録済みAPIキーのプロバイダー・版・変更者・日時を返す。APIキーの値は返さない。
 
-`models.put` は取得した `expectedVersion`、変更理由 `reason`、`configuration` を指定する。設定本文は `default`（基本モデル）・`resolution`（上位モデル）・`judgment`（`separate` または `combined`）で構成する。両モデルには `provider`・`model`・`baseUrl`・`api`・`effort`・`initialEffort`・`contextTokens`・`maxOutputTokens`・`inputUsdPerMillion`・`cachedInputUsdPerMillion`・`outputUsdPerMillion`・`pricingDate` を指定する。単価はUSD／100万トークン、適用日はYYYY-MM-DD。DeepSeekの上位担当には必要に応じて `harnessBaseUrl` も指定できる。
+`models.put` は取得した `expectedVersion`、変更理由 `reason`、`configuration` を指定する。設定本文は `default`（基本モデル）・`resolution`（上位モデル）・`judgment`（`separate` または `combined`）で構成する。両モデルには `provider`・`model`・`baseUrl`・`api`・`effort`・`initialEffort`・`contextTokens`・`maxOutputTokens`・`inputUsdPerMillion`・`cachedInputUsdPerMillion`・`outputUsdPerMillion`・`pricingDate` を指定する。単価はUSD／100万トークン、適用日はYYYY-MM-DD。
 
 保存前に接続先のモデル一覧を確認する。新しいプロバイダーを使う場合はAPIキーを先に登録する。接続・設定版・権限の確認に失敗した設定は適用しない。接続確認中にモデル設定やAPIキーが変わった場合も、現在の設定を読み直してから変更する。基本モデルと上位モデルの担当は維持し、DeepSeekも直接APIを使う。
 
-`configuration.fallbacks` に担当NPCの `npcFallbacks` と、生成・探索・対抗の `diceFallbacks` を設定できる。各候補は基本モデルと同じ形式で、無料候補には単価0を設定できる。上から順に試すため、例えば `npcFallbacks` にAnthropicのHaiku、OpenRouterのMuse Ember 1.1を、`diceFallbacks` にOpenAIのTerra、OpenRouterのMuse Ember 1.1を並べる。配列を省くと従来の環境変数を使う。現在利用できるAPI識別子を指定する。
+`configuration.fallbacks` に担当NPCの `npcFallbacks` を設定できる。各候補は基本モデルと同じ形式で、無料候補には単価0を設定できる。上から順に試すため、例えばAnthropicのHaiku、OpenRouterのMuse Emberを並べる。配列を省くと従来の環境変数を使う。現在利用できるAPI識別子を指定する。`diceFallbacks` は生成モデルで判定していた旧版の設定で、プレイの判定には使わない。
 
 `monthlyCreditsUsd` に `{"anthropic":200,"openai":100}` のように指定すると、日本時間の毎月1日0時を境にプロバイダーごとの計算済み額と未確定の予約額を合算し、今回の予約が枠に収まらない候補を飛ばす。費用台帳にある全世界の同じプロバイダーの費用が枠を消費する。枠による切り替えは候補の送信に適用する。プロバイダーの請求残高やGESTALOKAの外で発生した費用は参照しない。書式の修正や再送では保存済みの設定版と各候補の記録を使う。
 

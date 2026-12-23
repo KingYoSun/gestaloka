@@ -31,8 +31,8 @@
 
 ## 推論先をどこまで調べるか
 
-1. [モデルの運用設定](operations-auth.md#モデル単価apiキーの運用設定)の `models.read` で基本・上位モデルの提供者、接続先、APIと設定版を確認する。[配備設定](deployment.md)でNPC・生成・探索・対抗の専用モデル、判断モデル、埋め込み先を照合する。`LLM_NPC_PRIMARY_MODEL`、`LLM_DICE_PRIMARY_MODEL`、`LLM_CREATION_DICE_MODEL`、`LLM_DECISION_MODEL`、`JUDGMENT_EMBEDDING_URL` と、DBに保存した設定を両方見る。
-2. [送信処理](../packages/server/src/llm/client.ts)に沿って主モデルから順に並べる。接続失敗、HTTPエラー、受信断や応答期限超過で次の候補へ移る場合、先の事業者にも入力が届いていることがある。`LLM_NPC_MAX_WAIT_SECONDS` を超えると、切替先のあるNPCは主モデルを飛ばせる。`npcFallbacks` と `diceFallbacks` は設定順で、省略時は環境変数の経路を確認する。
+1. [モデルの運用設定](operations-auth.md#モデル単価apiキーの運用設定)の `models.read` で基本・上位モデルの提供者、接続先、APIと設定版を確認する。[配備設定](deployment.md)でNPCの専用モデル、判断モデル、埋め込み先を照合する。`LLM_NPC_PRIMARY_MODEL`、`LLM_NPC_MODEL`、`LLM_NPC_FALLBACK_MODEL`、`LLM_DECISION_MODEL`、`JUDGMENT_EMBEDDING_URL` と、DBに保存した設定を両方見る。
+2. [送信処理](../packages/server/src/llm/client.ts)に沿って主モデルから順に並べる。接続失敗、HTTPエラー、受信断や応答期限超過で次の候補へ移る場合、先の事業者にも入力が届いていることがある。`LLM_NPC_MAX_WAIT_SECONDS` を超えると、切替先のあるNPCは主モデルを飛ばせる。`npcFallbacks` は設定順で、省略時は環境変数の経路を確認する。
 3. `LLM_DECISION_MODEL` に複数のモデルを並べた環境では、先頭が `gpt-6-luna` ならOpenAIのDecisions APIへ直接届く。失敗して次へ進んだ照会は、両方の事業者に届く。`monthlyCreditsUsd` で候補の生成を見送っても、予約前に入力を数えるAPIへ本文が届く場合がある。OpenAI Responses、Anthropic Messages、Geminiの計数先も記入する。最終応答のモデル名や請求額だけでは送信先を特定できない。
 4. 直結先にはMeta、OpenAI、Anthropic、Google、DeepSeekなどがある。OpenRouter経由なら中継先と実際の処理先を両方調べる。`LLM_NPC_VERTEX_PROJECT` によるGoogle Vertex AIへの直接接続と、`LLM_NPC_OPENROUTER_VERTEX_ONLY` によるOpenRouter経由のVertex限定を区別する。人物別の `LLM_NPC_ACTOR_ROUTING` で[OpenClaw](../infra/production/openclaw/completion.mjs)を使う場合は、担当別または既定の主モデルと障害・利用枠超過時の候補も確認する。
 
