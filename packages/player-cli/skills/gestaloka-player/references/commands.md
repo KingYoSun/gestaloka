@@ -186,7 +186,13 @@ gestaloka play --template craft --edit-evidence @12ab34cd --source-version <版>
 
 ## 新しい場所
 
-`gestaloka play --template explore` で現在地からの進み方を選びます。見つけた道は `search --kind surroundings` の `material.routes` に表示されます。既知の道を進むときは `gestaloka play --template travel` の移動先を確認してください。[同行者の移動](sessions.md)では受領判断が必要になることがあります。
+`gestaloka play --template explore` で現在地からの進み方を選びます。見つけた道は `search --kind surroundings` の `material.routes` に表示されます。[同行者の移動](sessions.md)では受領判断が必要になることがあります。
+
+既知の場所へ移るときは `gestaloka play --template travel` を使います。候補に出るのは今いる場所から道でつながる場所だけです。離れた場所へは、`search` で調べた場所のIDを `destination` に指定すると、途中の場所を通らずに一度で着きます。SPは使いません。指定できるのは、ほかの場所と道でつながっている場所です。
+
+```sh
+gestaloka play --template travel --pick destination=<場所のID> --submit
+```
 
 橋のように既にある2つの場所をつなぐときは、橋そのものを新しい場所として探します。片側の岸で `title` に橋の名称を書き、`to`（その先につなぐ場所）に反対側の岸を選びます。
 
@@ -209,6 +215,7 @@ gestaloka play --template explore --pick design=compose --pick route=<進み方>
 - 条件つきの道を初めて通るときは、`--pick means=<ID>` で使う技能・状態・品を選びます。明らかに条件を満たせない手段は断られます。断られてもSPは減りません。
 - 認められた手段は、持っている間は選び直さずに通れます。手放した品や終わった状態では通れません。
 - 条件は入るときだけ確かめます。戻る道には条件がありません。
+- 条件つきの道を通らないと着けない場所へは、離れた所から `travel` で一度に移れません。断りの文に出る手前の場所から、隣の候補を選んで進みます。
 - 条件を満たさない同行者はその場に残り、理由が本人に届きます。条件を満たす乗り物に乗れば、乗客も一緒に通れます。
 
 ## 品を渡すなど、IDを直接指定する操作

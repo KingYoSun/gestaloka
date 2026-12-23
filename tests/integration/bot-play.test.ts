@@ -48808,17 +48808,25 @@ async function explorationMap() {
   const f = await fixture(1);
   const context = () => f.store.context(f.graph);
   const ids = new Map([["広場", f.place]]);
-  const link = async (...pairs: [string, string][]) => {
+  // 3つ目を書くと、2つ目の場所へ入る道の条件になる。
+  const link = async (...pairs: [string, string, string?][]) => {
     const route: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
-    for (const pair of pairs) {
-      const ends = pair.map((text) => {
-        if (!ids.has(text)) {
+    for (const [from, to, requires] of pairs) {
+      const [start, end, condition] = [from, to, requires ?? ""].map((text) => {
+        if (text && !ids.has(text)) {
           ids.set(text, randomUUID());
           route.nodes.push({ id: ids.get(text)!, kind: "existence", text });
         }
         return { id: ids.get(text)!, text };
       });
-      linkRoute(route, randomUUID(), 0, ends, "土の道");
+      linkRoute(
+        route,
+        randomUUID(),
+        0,
+        [start!, end!],
+        "土の道",
+        requires && { place: end!.id, requires: condition!.id },
+      );
     }
     await f.store.commit(
       await f.store.claim(f.graph, randomUUID()),
@@ -49413,6 +49421,67 @@ test("CLIの探索は、隣の場所を候補から、離れた場所をIDで先
     await app.close();
   }
 }, 120000);
+
+test("離れた場所へはIDの指定で一度に移り、通行の条件のある道は飛び越えない", async () => {
+  const { f, context, ids, link, decide } = await explorationMap();
+  await link(
+    ["広場", "小道"],
+    ["小道", "港"],
+    ["港", "灯台"],
+    ["小道", "空の島", "空を飛べること"],
+    ["空の島", "雲の宿"],
+    ["雲の宿", "雲の庭"],
+  );
+  const at = () => directPlaces(context(), f.actors[0]!);
+  const input = (to?: string): PlaySelection => ({
+    requestId: randomUUID(),
+    template: "travel",
+    picks: to ? { destination: ids.get(to) ?? f.far } : {},
+    evidence: [],
+  });
+  const go = async (to: string) =>
+    access.botCommand(
+      f.people[0]!.id,
+      f.world,
+      await chosen(f, 0, input(to)),
+      f.actors[0],
+    );
+  const { fields } = await access.botChoices(
+    f.people[0]!.id,
+    f.world,
+    input(),
+    f.actors[0],
+  );
+  expect(fields.find(({ slot }) => slot === "destination")!.options).toEqual([
+    { id: ids.get("小道"), label: "小道" },
+  ]);
+  const { dailySp } = await f.status(0);
+  // どの道にもつながらない場所と、今いる場所。
+  for (const to of ["離れた場所", "広場"])
+    await expect(go(to)).rejects.toMatchObject({ code: "CHOICE_CHANGED" });
+  // 条件のある道の先は、その奥の条件のない場所も断り、手前の場所を案内する。
+  for (const to of ["空の島", "雲の宿", "雲の庭"])
+    await expect(go(to)).rejects.toMatchObject({
+      code: "ROUTE_REQUIREMENT_UNMET",
+      message: expect.stringContaining(`「小道」（ID: ${ids.get("小道")}）`),
+    });
+  expect(await at()).toEqual([f.place]);
+  // 手前の場所に着いた人にも、同じ場所からの進み方を案内する。
+  await go("小道");
+  await expect(go("雲の宿")).rejects.toMatchObject({
+    message: expect.stringContaining("から、隣の候補にある"),
+  });
+  await go("灯台");
+  expect(await at()).toEqual([ids.get("灯台")]);
+  // 条件のある道の先では、奥どうしも、外へ出るときも一度に移れる。
+  await f.move(0, ids.get("空の島")!);
+  for (const to of ["雲の庭", "灯台"]) {
+    await go(to);
+    expect(await at()).toEqual([ids.get(to)]);
+  }
+  expect((await f.status(0)).dailySp).toEqual(dailySp);
+  expect(decide).not.toHaveBeenCalled();
+});
 
 test("発声制限は原因の状態を返し、無声の行動と状態終了後の発言を受け付ける", async () => {
   const f = await fixture(1);

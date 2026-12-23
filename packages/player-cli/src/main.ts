@@ -108,9 +108,18 @@ const welcomePending = "1",
   welcomePrinted = "2";
 let welcomeShown = false;
 let readingHistory = false;
+// 送信後の手元の保存に失敗しても、確定した操作の結果をエラーに変えない（#1728）。
+const keep = <T>(save: () => T) => {
+  try {
+    return save();
+  } catch (error) {
+    if ((error as { code?: string }).code !== "ERR_SQLITE_ERROR") throw error;
+  }
+};
 const render = (value: unknown) =>
   JSON.stringify(
-    !references || values["full-ids"] ? value : references.convert(value),
+    // 短縮IDを保存できないときは、そのまま入力にも使える完全なIDで出す。
+    (!values["full-ids"] && keep(() => references?.convert(value))) || value,
     localTime,
   );
 async function save(path: string, data: unknown) {
@@ -559,11 +568,13 @@ async function send(
       ({ actorId }) => actorId === device.actorId,
     );
     if (scene)
-      references!.recordSpeech(
-        device.id,
-        scene.sceneId,
-        saved.id,
-        saved.submittedAt,
+      keep(() =>
+        references!.recordSpeech(
+          device.id,
+          scene.sceneId,
+          saved.id,
+          saved.submittedAt!,
+        ),
       );
   }
   const joiningWithIcon = profile.joinIconRequestId === saved.id;

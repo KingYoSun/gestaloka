@@ -1946,6 +1946,35 @@ export class WorldContext {
       ? undefined
       : records.map((r) => [r.get("id"), r.get("to")] as [string, string]);
   }
+  // 場所の一覧と道でつながる、まだ見ていない場所。open は、そこから通行の条件なしで入れるか。
+  // 場所には滞在の記録も集まるので、着く側の場所からはたどらず、IDで照合する。
+  async routeEntrances(places: string[], seen: string[]) {
+    const { records } = await this.driver.executeQuery(
+      `UNWIND $places AS id
+       MATCH (p:WorldNode {worldId:$world,id:id})-[c:status {role:'content'}]->()-[a:status {role:'about'}]->(x:WorldNode)
+       WHERE c.validTo IS NULL AND c.data CONTAINS '"text":"route"'
+         AND a.validTo IS NULL AND NOT a.data CONTAINS '"text":"route-requires"'
+         AND NOT x.id IN $seen
+       WITH DISTINCT p,x
+       RETURN x.id AS id, x.data AS data, max(EXISTS {
+         MATCH (x)-[d:status {role:'content'}]->(s)
+         WHERE d.validTo IS NULL AND d.data CONTAINS '"text":"route"'
+           AND EXISTS {
+             MATCH (s)-[b:status {role:'about'}]->(y) WHERE b.validTo IS NULL AND y.id=p.id
+           }
+           AND NOT EXISTS {
+             MATCH (s)-[r:status {role:'about'}]->()
+             WHERE r.validTo IS NULL AND r.data CONTAINS '"text":"route-requires"'
+           }
+       }) AS open ORDER BY id`,
+      { world: this.worldId, places, seen },
+    );
+    return records.map((r) => ({
+      id: r.get("id") as string,
+      label: (JSON.parse(r.get("data") as string) as { text: string }).text,
+      open: r.get("open") as boolean,
+    }));
+  }
   // 探索は上限に達した時点で読み終える。他の判定の候補は従来どおりID順の8件。
   async routeNeighbors(id: string, to?: string, limit?: number) {
     const key = limit ? routeKey(id) : relationKey(id, "status", "out");
