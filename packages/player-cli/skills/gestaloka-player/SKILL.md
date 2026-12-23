@@ -35,7 +35,7 @@ CLIが出力する期限や記録の時刻は、実行環境の現地時刻で�
 
 既知の情報は `search` で読む。対象を調べるときは `play --template observe` で対象を選ぶ。説明、記載や付いた状態、そこにある物と個数のうち、記録に残っていることが原文のまま返る。同席者にも届く。抽選はなく、0 SPで済む。記録に無いことは分からない。周囲の出現は `observe --kind surroundings` か、今いる場所を対象にした `play --template observe`、隠れている人物の捜索は `observe --kind seek` を使う。
 
-行き先は `search --kind surroundings` の `material.routes` を読む。気になる場所を `search --kind subject --target <ID>` で調べ、行き来できる場所へは `play --template travel`、新しい場所を探すときは `play --template explore` を使う。
+行き先は `search --kind surroundings` の `material.routes` を読む。気になる場所を `search --kind subject --target <ID>` で調べ、`play --template travel` で移る。隣の場所は候補から選び、離れた場所はIDで指定する。新しい場所を探すときは `play --template explore` を使う。
 
 出発や移動の承認の前に、`status` の `departureFollowers` で一緒に移動するNPCと、自分を追従しているチームの仲間を確認する。NPCにその場に残ってもらうには `companion wait --target <NPCのID>` を使う。大人数での移動は[セッション・手番・受領とチーム](references/sessions.md)の「チームで遠出する」を読む。
 

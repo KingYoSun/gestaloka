@@ -239,6 +239,7 @@ import {
   addRoute,
   beyondExit,
   exploreRouteLimit,
+  gateBefore,
   directPlaces,
   directPlacesOf,
   linkRoute,
@@ -1871,21 +1872,40 @@ const opponentMissing = (node: { kind: string } | undefined) =>
     : "指定した相手は今この場にいません。離れたか倒れた可能性があります。候補を取り直して、本人以外の今いる相手を選んでください。") +
   "抽選なし・0 SPです。";
 
-// 探索した場所の先には、隣でなくても、道でつながる既存の場所を指定できる（ADR-089）。
+// 隣でなくても、今いる場所とは別の、道でつながる既存の場所なら指定できる（ADR-063、ADR-089）。
+async function routedPlace(context: WorldContext, from: string, to: string) {
+  const place = await context.node(to);
+  return place?.kind === "existence" &&
+    to !== from &&
+    (await context.routeNeighbors(to, undefined, 1)).length
+    ? place
+    : undefined;
+}
 async function exploreDestination(
   context: WorldContext,
   from: string,
   to: string,
 ) {
-  const place = await context.node(to);
-  if (
-    place?.kind !== "existence" ||
-    to === from ||
-    !(await context.routeNeighbors(to, undefined, 1)).length
-  )
+  return (
+    (await routedPlace(context, from, to)) ??
     reject(
       "EXPLORE_DESTINATION_REQUIRED",
       "その先につなぐ場所（to）には、ほかの場所と道でつながっている既存の場所を、今いる場所とは別に指定してください。抽選なし・0 SPです。",
+    )
+  );
+}
+// 離れた場所へは直接移れるが、通行の条件のある道は飛び越えられない（ADR-237）。
+async function travelDestination(
+  context: WorldContext,
+  from: string,
+  to: string,
+) {
+  const place = await routedPlace(context, from, to);
+  const gate = place && (await gateBefore(context, from, to));
+  if (gate)
+    reject(
+      "ROUTE_REQUIREMENT_UNMET",
+      `「${place.text}」へは、通行の条件のある道を通らないと着けません。手前の「${gate.label}」（ID: ${gate.id}）から、隣の候補にある条件つきの行き先を選んで進んでください。SPは消費していません。`,
     );
   return place;
 }
@@ -26379,10 +26399,16 @@ export class BotPlay {
           )
         : [];
     // 隣の場所は一覧から選び、離れた場所はIDで指定する。
-    const to = template === "explore" && input.picks.to;
+    const [to, distant] =
+      template === "explore"
+        ? [input.picks.to, exploreDestination]
+        : [
+            template === "travel" ? input.picks.destination : undefined,
+            travelDestination,
+          ];
     if (first && to && !routes.some(({ id }) => id === to)) {
-      const { id, text } = await exploreDestination(ctx, first.id, to);
-      routes.push({ id, label: text });
+      const place = await distant(ctx, first.id, to);
+      if (place) routes.push({ id: place.id, label: place.text });
     }
     const facts: ChoiceFacts = {
       ...book,
