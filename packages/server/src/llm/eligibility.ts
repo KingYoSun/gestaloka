@@ -497,7 +497,8 @@ export function eligibility(
         const limit = yes(decision.precious) ? 1 : decision.supplyLimit;
         // 取り分けるだけなら、得られることも確かめてある。増量は、明らかに成り立たないときだけ断る。
         answers.feasible =
-          yes(decision.fabled) && !yes(decision.recorded)
+          yes(decision.boundless) ||
+          (yes(decision.fabled) && !yes(decision.recorded))
             ? 0
             : no(limit) || impossible
               ? +!(yes(decision.impossible) || yes(decision.short))

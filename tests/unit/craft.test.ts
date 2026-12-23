@@ -47,6 +47,7 @@ function model(scores: Record<string, number>) {
         feasible: 1,
         recorded: 0,
         fabled: 0,
+        boundless: 0,
         precious: 0,
         supplyLimit: 1,
         risk: 0,
