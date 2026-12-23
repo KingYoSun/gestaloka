@@ -49141,20 +49141,40 @@ test("条件つきの道は、先につなぐ道と近道にも条件を付け�
   await expect(f.send(0, locate(actor, island))).rejects.toMatchObject({
     code: "ROUTE_REQUIREMENT_UNMET",
   });
+  const board = async (vehicleId: string) => {
+    await f.send(0, { command: "vehicle-request-control", vehicleId });
+    await f.send(0, { command: "vehicle-board", vehicleId });
+  };
+  const drive = (vehicleId: string, destinationId: string) =>
+    f.send(0, { command: "vehicle-travel", vehicleId, destinationId });
   // 探索で認めた乗り物は、照合なしで乗客を運ぶ。
-  await f.send(0, {
-    command: "vehicle-request-control",
-    vehicleId: balloon,
-  });
-  await f.send(0, { command: "vehicle-board", vehicleId: balloon });
+  await board(balloon);
   const asked = decide.mock.calls.length;
-  await f.send(0, {
-    command: "vehicle-travel",
-    vehicleId: balloon,
-    destinationId: island,
-  });
+  await drive(balloon, island);
   expect(await directPlaces(context(), balloon)).toEqual([island]);
   expect(decide).toHaveBeenCalledTimes(asked);
+  // 認めていない乗り物は、乗ったまま自身の記録を条件と照合し、認めた後は尋ねない。
+  await drive(balloon, f.place);
+  await f.send(0, { command: "vehicle-leave", vehicleId: balloon });
+  await giveTurn(f, 0);
+  const cart = await vehicleFixture(f);
+  await board(cart);
+  decide.mockResolvedValue({ ...craftScores, meansConflict: 0.8 });
+  await expect(drive(cart, island)).rejects.toMatchObject({
+    code: "ROUTE_REQUIREMENT_UNMET",
+    message: expect.stringContaining(requires),
+  });
+  expect(decide.mock.calls.at(-1)![2]).toEqual({
+    requires,
+    means: expect.stringContaining("台車"),
+  });
+  expect(await directPlaces(context(), cart)).toEqual([f.place]);
+  decide.mockResolvedValue({ ...craftScores, meansConflict: 0.79 });
+  for (const place of [island, f.place, island]) {
+    await drive(cart, place);
+    expect(await directPlaces(context(), cart)).toEqual([place]);
+  }
+  expect(decide).toHaveBeenCalledTimes(asked + 2);
 });
 
 test("探索の指定先と戻り道を含めて新地点の道は12か所まで", async () => {
