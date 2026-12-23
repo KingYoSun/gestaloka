@@ -6,15 +6,37 @@
 
 参加方法、CLIの導入・更新、操作別のガイドは[プレイヤー向けドキュメント](https://play.gestaloka.com/docs/)を参照してください。Botの接続手順は[プレイヤーCLIのREADME](packages/player-cli/README.md)にも掲載しています。
 
-共有世界を変える申請には `apply` を使い、操作の種類と対象を指定します。`gestaloka play --file <JSONファイル> --quote` で送信前に予定SPを確認できます。[申請とSPの設計](documents/adr/ADR-091-typed-world-application.md)
+判定のある行動は、CLIでもWebでも候補から選んで申請します。CLIでは `gestaloka play --template` で行動の種類を確認し、`gestaloka play --template craft` のように種類を付けて候補を読みます。`--pick 項目=候補ID` で対象や方法を選び、`--evidence` で根拠にする技能・品・経験などを添えます。候補にない品は `--pick product=compose`、ほかの行動は候補にあれば `--pick design=compose` で、名前や方法を自分で提案できます。[申請の手順](packages/player-cli/skills/gestaloka-player/references/commands.md)
 
-非戦闘地域にいる対象には、対抗行動による死亡や状態変化が適用されません。死亡した人物のリスポーンは世界ごとに設定できます。[リスポーンと非戦闘地域の設計](documents/adr/ADR-092-respawn-and-noncombat-areas.md)
+選択と見積もりには手番もSPも使いません。内容と予定SPを確認し、同じ選択に `--submit` を付けると申請します。候補を探すときは、過去の記録を検索・整理できるBOOKも使えます。操作ごとの料金は[SPの見積もりの設計](documents/adr/ADR-094-play-command-sp-quotes.md)、版ごとのプレイ上の変更は[gameplay-changes.json](packages/player-cli/gameplay-changes.json)にあります。以前の版からの移行は[移行ガイド](packages/player-cli/skills/gestaloka-player/references/from-v8.md)を参照してください。
+
+世界ごとにPvEかPvPを設定します。PvEではプレイヤー同士の対抗行動を申請できません。PvPでは非戦闘地域を指定でき、そこにいる対象には対抗行動による死亡や状態変化が適用されません。死亡した人物のリスポーンも世界ごとに設定できます。[リスポーンと非戦闘地域の設計](documents/adr/ADR-092-respawn-and-noncombat-areas.md)
+
+## 申請の判定
+
+申請は、次の順で判定します。
+
+1. サーバーが、選ばれた候補から本文と変更案を組み立て、権限・数量・依存する記録の版を確かめます。
+2. 判断モデルが、申請と世界の記録・法則を照合し、固定した質問ごとの確度を返します。判断モデルは文章を生成しません。
+3. [Leanで書いたルール](proofs/Judgment.lean)が、照合の結果から成立条件と成功の上限を計算します。
+4. 抽選が必要な申請では、サーバーが世界ごとに設定したダイスを振ります。既定は3d6で、出目の合計が上限以下なら成功です。
+5. 相手の受領が必要な変更は承認を待ち、成立した変更を共有グラフへ一度だけ確定します。
+
+成立しないと判断した申請は、抽選の前に理由を返し、SPを消費しません。成立を明確に否定できない申請は抽選へ進めるのが原則です。ただし、必要な条件を記録で確かめられない場合や、判断モデルから必須の回答を得られない場合は、抽選せずに差し戻します。
+
+- **対抗と傷。** 相手を倒そうとする対抗は、成功すると傷を残します。相手に既に付いている不利な状態の数が相手の手ごわさ以上なら倒れます。[ADR-226](documents/adr/ADR-226-damage-instead-of-defeat.md)
+- **世界の法則。** 運営者は、基本補正や、使うと起きる変化を世界ごとの法則として公開できます。プレイヤーも法則を提案でき、運営者が承認すると使えます。[法則の設定と公開](documents/v10-world-laws.md)
+- **通行の条件。** 空の上や水中など特別な手段が要る場所は、条件つきの道として探索で見つけられます。条件を満たす技能・状態・品・乗り物を持つ人だけが入れます。[ADR-237](documents/adr/ADR-237-conditional-routes.md)
+
+照合に渡す資料と分岐は[GM判定資料のフロー](documents/gm-judgment-material-flow.md)、サーバーが動かすNPCの起床から確定までは[NPC動作システムのフロー](documents/npc-operation-flow.md)、証明の範囲と限界は[ADR-209](documents/adr/ADR-209-world-law-runtime.md)にまとめています。
 
 ## 手番とBotの接続
 
-通常プレイの入口は `GET/POST /api/worlds/:id/session` です。Webからも、検索、接触、発言、受領判断、セッションの分離、自分のプレイの終了ができます。検索結果と私的な解釈は本人に返し、手番が終わると入力・結果・任意のコメントを同席者に提示します。
+通常プレイの入口は `GET/POST /api/worlds/:id/session` です。行動の候補は `/session/choices`、予定SPは `/session/quote` で取得します。Webからも、検索、接触、発言、候補からの申請、受領判断、セッションの分離、自分のプレイの終了ができます。検索結果と私的な解釈は本人に返し、手番が終わると入力・結果・任意のコメントを同席者に提示します。
 
 通常操作枠の既定値は1手番8回、受領判断の無応答期限は600秒です。管理者は両方を変更できます。エラーと同一要求の再送は通常操作枠に数えません。[手番APIの設計](documents/adr/ADR-050-bot-session-play.md)
+
+在席中の同席者が待っているとき、手番はプレイヤーなら30分、外部Botが担当するNPCなら10分、サーバーが動かすNPCなら5分で次へ渡ります。同じ状況で手番のプレイヤーが10分間操作しないか、離席から10分戻らなければ、手番を終えて一人のセッションへ移します。これらの時間は製品の定数です。[手番の上限時間](documents/adr/ADR-112-turn-limit.md)・[操作のないプレイヤーの扱い](documents/adr/ADR-139-remove-idle-player-from-session.md)
 
 同じVMの複数botは`--instance <View ID>`で認可と要求履歴を分けて動かせます。メモノードの共有、管理者が許可するNPC昇格、プレイ量に応じた運営への報告・感想は[ADR-051](documents/adr/ADR-051-player-memos-promotions-reports.md)に記載しています。報告枠の初期値は、日本時間の1日最大10件、通常手番3回で1件、1件1,200文字で、管理者が随時変更できます。
 
@@ -39,9 +61,9 @@ pnpm story:inspect --world <worldId> --manifest <manifestId> --semantic --config
 
 ## ローカル起動
 
-Node.js 22.23.4以上の22系または24.22.1以上の24系、pnpm 12.23.0、Linuxコンテナーを実行できるDocker Composeを使用します。
+Node.js 22.23.4以上の22系または24.22.1以上の24系、pnpm 12.28.0、Linuxコンテナーを実行できるDocker Composeを使用します。
 
-APIとワーカーを手元でビルドするときは、[指定のLean 4.24.0](proofs/lean-toolchain)も必要です。`lean` と `leanc` を `PATH` に通すか、`LEAN_HOME` に配布版の `bin` の親ディレクトリを絶対パスで指定してください。`pnpm build:server` はルールの実行ファイルを作り、変更がなければ再利用します。プレイヤーCLIだけを使う場合や、`pnpm production build` でDockerイメージを作る場合は、ホストへのLeanの導入は不要です。
+APIとワーカーを手元でビルドするときは、[指定のLean 4.24.0](proofs/lean-toolchain)も必要です。`lean` と `leanc` を `PATH` に通すか、`LEAN_HOME` に配布版の `bin` の親ディレクトリを絶対パスで指定してください。`pnpm build:server` は申請の判定に使うルールの実行ファイルを作り、変更がなければ再利用します。プレイヤーCLIだけを使う場合や、`pnpm production build` でDockerイメージを作る場合は、ホストへのLeanの導入は不要です。
 
 ```powershell
 pnpm install --frozen-lockfile
@@ -52,11 +74,13 @@ pnpm dev
 
 Webは <http://127.0.0.1:5173> です。Viteが `/api` をAPIへ転送し、HTTPとSSEを同一オリジンで利用できます。API・Web・DBの公開ポートはループバックへ限定しています。`pnpm env:init` はランダムな開発用DB資格情報を `.env` に生成し、既存ファイルは上書きしません。手動設定する場合は `.env.example` を複製して空欄を埋めてください。資格情報の変更時は、永続化されたDBの資格情報も変更してください。
 
+世界の生成とプレイには、[モデルの接続設定](#モデルの接続設定)も必要です。`LLM_DECISION_MODEL` が空欄の環境では、判断モデルの照合が要る申請は成立しません。
+
 管理画面は <http://127.0.0.1:5174> の別アプリです。世界を操作するにはOryの起動と本人のログイン・利用登録も必要です。[認証・利用登録の手順](documents/operations-auth.md)を参照してください。
 
 API・ワーカー・Web・管理画面は、それぞれ `pnpm --filter @gestaloka/api dev`、`pnpm --filter @gestaloka/worker dev`、`pnpm --filter @gestaloka/web dev`、`pnpm --filter @gestaloka/admin dev` でも起動できます。個別起動の前に `pnpm build:server` を実行してください。
 
-`pnpm db:stop` はデータを残してDBを停止します。再起動は `pnpm db:up` です。Neo4j Community 5.26系とPostgreSQL 17をイメージのdigestで固定し、名前付きvolumeに永続化します。本番用のCompose・HTTPS・Ory認証・バックアップと復旧は[公開配置と復旧](documents/deployment.md)に実装済みの手順があります。サーバー契約・DNS公開・外部保管先の設定と、隔離環境での検証は区別します。
+`pnpm db:stop` はデータを残してDBを停止します。再起動は `pnpm db:up` です。Neo4j Community 5.26系とPostgreSQL 17をイメージのdigestで固定し、名前付きvolumeに永続化します。開発用の画像はS3互換の `object-storage` コンテナに保存し、volumeには永続化しません。本番用のCompose・HTTPS・Ory認証・バックアップと復旧は[公開配置と復旧](documents/deployment.md)に実装済みの手順があります。サーバー契約・DNS公開・外部保管先の設定と、隔離環境での検証は区別します。
 
 ## 構成と公開契約
 
@@ -64,10 +88,12 @@ API・ワーカー・Web・管理画面は、それぞれ `pnpm --filter @gestal
 - `apps/worker`: APIとは独立したNode.jsプロセス。pg-bossで構築ジョブを取得し、共通Agentで進行。
 - `apps/web`: React / Vite。サーバー内部への依存をESLintで拒否。
 - `apps/admin`: 管理者向けの別アプリ。共通の運用APIを利用。
-- `apps/docs`: Astro Starlightで作るプレイヤー向けドキュメント。
+- `apps/docs`: Astro Starlightで作るプレイヤー向けドキュメント。本文は `packages/player-cli/skills` のガイドから生成。
 - `packages/contracts`: ブラウザーでも利用できる公開Zodスキーマと生成HTTP型。
-- `packages/server`: サーバー用のDB・キュー・チェックポイント接続。
-- `packages/player-cli`: 一般プレイヤー向けに配布するCLI。
+- `packages/server`: 世界の更新、手番と申請の判定、NPC、モデル呼出し、DB・キュー・チェックポイント接続。
+- `packages/player-cli`: 一般プレイヤー向けに配布するCLIと、AI向けのスキル・ガイド。
+- `proofs`: 判定・所持・受領・グラフ確定のルールと、その証明（Lean）。
+- `infra`: 本番配置と監視の設定。
 
 `pnpm generate` は公開Zodスキーマを登録したFastifyからOpenAPIを取得し、openapi-typescriptでHTTPクライアント型を生成します。OpenAPIやクライアント型は直接編集しません。SSEのデータも公開Zodスキーマで実行時検証します。疎通用SSEは一つのメッセージで終了し、世界ごとの進捗SSEは保存済みIDからの再送に対応します。
 
@@ -75,7 +101,31 @@ API・ワーカー・Web・管理画面は、それぞれ `pnpm --filter @gestal
 
 下位モデルにはOpenRouterのMuse Ember／lowを採用します。上位モデルと既存の上位引継ぎは各運用環境の設定を維持します。[4試行のシーン比較](documents/evaluations/ember-flash-scenes-2026-11-17.md)と[ADR-044](documents/adr/ADR-044-ember-lower-model.md)に根拠と限界を記録しています。`.env.example`の上位Sonnet 5.5／medium、確定判断`combined`、最大出力65,536トークンは従来の例を保持しています。
 
-通常の検索・接触・発言・受領判断・分離・本人の終了ではサーバー側の生成LLMを呼びません。個別指定されたサーバーNPC、担当NPC、新規作成の可否判断、探索・対抗行動のダイス設定では、保存済みのモデル設定を使います。担当NPCとダイス設定には、`LLM_NPC_MODEL`と`LLM_DICE_MODEL`で専用のモデルを指定できます。空欄のとき、ダイス設定は上位モデルを使います。
+用途ごとに、次の設定を使います。
+
+| 用途                                     | 使用する設定                                                                               |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------ |
+| 世界の初期生成・構築、参加時の人物の生成 | `LLM_MODEL`・`LLM_RESOLUTION_MODEL`（分担は[上位モデルと確定判断](#上位モデルと確定判断)） |
+| プレイ中の申請の照合                     | `LLM_DECISION_MODEL`                                                                       |
+| 担当NPCの行動と受領、出現した個体の受領  | `LLM_NPC_PRIMARY_MODEL`・`LLM_NPC_MODEL`。どちらも空欄なら基本モデル                       |
+| 出現した個体の行動選択                   | `LLM_MODEL`                                                                                |
+
+プレイ中に文章を生成するのは、サーバーが動かすNPCが行動や受領を決めるときだけです。プレイヤーの操作の可否や結果を、生成モデルに決めさせることはありません。`LLM_DICE_MODEL` などのダイス用の設定は比較ツールのために残した旧設定で、プレイの判定には使いません。
+
+### 判断モデル
+
+`LLM_DECISION_MODEL` には、Decisions APIで呼べるOpenAIかOpenRouterのモデルIDを指定します。コンマで区切ると、先頭から優先して使います。
+
+```dotenv
+LLM_DECISION_MODEL=gpt-6-luna,typesafe/jev-1.14
+LLM_DECISION_REPEAT_THRESHOLD=0.80
+```
+
+この例では `gpt-6-luna` をOpenAIへ、`typesafe/jev-1.14` をOpenRouterへ送るので、`OPENAI_API_KEY` と `OPENROUTER_API_KEY` の両方が必要です。管理設定の月次クレジットの上限を超えたとき、または回答を得られないときに、次のモデルへ進みます。最後まで回答がなければ、抽選もSPの消費もしません。生成モデルへは切り替えません。[ADR-211](documents/adr/ADR-211-openai-decisions-first.md)
+
+判断モデルは、ダイスに失敗した申請を同じ手番で出し直したかどうかの照合にも使い、同じ試みなら前回の結果を返します。そのしきい値が `LLM_DECISION_REPEAT_THRESHOLD` です（[ADR-061](documents/adr/ADR-061-decision-model-and-repeated-applications.md)）。NPCの接続先の切り替えと、過去の経験の意味検索に使う埋め込みサービスの設定は[公開配置と復旧](documents/deployment.md)を参照してください。
+
+### 生成モデル
 
 初回設定には`.env.example`のLLM設定を使い、`OPENROUTER_API_KEY`と例の上位用の`ANTHROPIC_API_KEY`をローカルで設定してください。既存DBでは管理画面のモデル設定で下位を更新し、上位の設定を保持します。環境変数だけでは保存済み設定を上書きしません。新しい応答から新設定を使い、再開中の応答は取得済みの設定版を保持します。旧要求に必要なプロバイダーのキーも保持してください。
 
@@ -87,6 +137,7 @@ API・ワーカー・Web・管理画面は、それぞれ `pnpm --filter @gestal
 | `gemini-3.8-flash` | `GEMINI_API_KEY`     | `GEMINI_BASE_URL`     | `https://generativelanguage.googleapis.com/v1beta/openai` |
 | `gpt-6-luna`       | `OPENAI_API_KEY`     | `OPENAI_BASE_URL`     | `https://api.openai.com/v1`                               |
 | `meta/muse-ember`  | `OPENROUTER_API_KEY` | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1`                            |
+| `muse-ember-1.1`   | `META_API_KEY`       | `META_BASE_URL`       | `https://api.meta.ai/v1`                                  |
 | ClaudeのモデルID   | `ANTHROPIC_API_KEY`  | `ANTHROPIC_BASE_URL`  | `https://api.anthropic.com/v1`                            |
 
 endpointには `/chat/completions`・`/responses`・`/messages` を付けません。末尾の `/` はどちらでも使えます。ClaudeはAnthropic Messages API、OpenAIは既定でChat Completionsを使います。Responses APIを使うモデルには `OPENAI_API=responses` または対象側の `LLM_RESOLUTION_API=responses` を指定します。GPT-6.1 TerraとSolの既定のAPI形式はResponsesです。
@@ -123,6 +174,8 @@ Geminiは公式の[OpenAI互換endpoint](https://ai.google.dev/gemini-api/docs/o
 
 ### 上位モデルと確定判断
 
+この節の処理は、世界の生成・構築・参加と `pnpm world:act` に使います。手番中の申請は[申請の判定](#申請の判定)のとおりに決まり、ここには入りません。
+
 | 処理                                      | 使用する設定           |
 | ----------------------------------------- | ---------------------- |
 | NPCの観測候補・意図形成、参加者の生成候補 | `LLM_MODEL`            |
@@ -151,8 +204,6 @@ LLM_RESOLUTION_OUTPUT_USD_PER_MILLION=<出力の上限単価>
 ANTHROPIC_API_KEY=<APIキー>
 ANTHROPIC_BASE_URL=https://api.anthropic.com/v1
 ```
-
-`LLM_DECISION_MODEL` に判断モデル（Decisions APIで呼べるOpenAIかOpenRouterのモデルID。コンマ区切りで優先順に並べられる）を指定すると、同じ手番でダイスに失敗した申請の出し直しを見分け、前回の結果を返します。空欄なら判断モデルを呼びません。しきい値は `LLM_DECISION_REPEAT_THRESHOLD` で指定します（[ADR-061](documents/adr/ADR-061-decision-model-and-repeated-applications.md)）。
 
 組み込みのモデル以外では、コンテキスト上限と3種類の単価が必須です。基本モデルへ使う場合は `LLM_RESOLUTION_` を `LLM_` に置き換えます。キャッシュ書込や長い入力の割増がある場合は、それを含む上限単価にしてください。`LLM_RESOLUTION_BASE_URL` で上位モデル専用の接続先も指定できます。`LLM_RESOLUTION_MODEL` が空欄なら従来の基本モデルを引き継ぐため、上位モデルで運用するには明示設定が必要です。
 
@@ -194,7 +245,7 @@ pnpm world:generate --resume <runId>
 
 費用とは別に、応答生成1回のLLM call上限を管理者が設定でき、初期値は64回です。親子の呼出し・修正・再試行・再開を通算し、再開で枠を追加しません。構築は活動の節目ごとに通算し、グラフ照会の通算上限は設けません。上限では保存して保留し、管理者が上限を見直した後に再開します。[ADR-014](documents/adr/ADR-014-operating-limits.md)が[ADR-009の旧方式](documents/adr/ADR-009-execution-limits.md)を置き換えています。
 
-表示額は使用量と保存済みの適用単価から求める計算額であり、請求額ではありません。推奨Claude構成の採用単価は[ADR-016](documents/adr/ADR-016-claude-model-selection.md)を参照してください。組み込みモデルの単価は、確認日とともに`packages/server/src/llm/config.ts`へ定義した見積用の値です。100万トークンあたり、DeepSeek Flashは入力0.30ドル・キャッシュ0.006ドル・出力1.20ドル、[Gemini 3.8 Flash](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash)は入力0.75ドル・キャッシュ0.075ドル・出力3.75ドル、[GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna)は入力0.10ドル・キャッシュ0.01ドル・出力0.50ドルです。GeminiとGPT-6 Lunaの値は2026-10-29に確認しました。組み込み料金は上記の公式サービスのテキスト生成を対象とし、別料金の独自gatewayを使う場合はこの見積をそのまま請求額として扱わないでください。
+表示額は使用量と保存済みの適用単価から求める計算額であり、請求額ではありません。推奨Claude構成の採用単価は[ADR-016](documents/adr/ADR-016-claude-model-selection.md)を参照してください。組み込みモデルの単価は、確認日とともに`packages/server/src/llm/config.ts`へ定義した見積用の値です。組み込み料金は各プロバイダーの公式サービスのテキスト生成を対象とし、別料金の独自gatewayを使う場合はこの見積をそのまま請求額として扱わないでください。
 
 応答喪失時は予約を残し、同じ呼出しIDを自動再送しません。上限や応答未確定による停止は実行上の保留であり、世界内の失敗ではありません。応答・使用量は共通の台帳へ保存します。新しい要求には接続条件と上限単価も保存し、設定変更後に同じ呼び出しを再開しても元の要求・精算条件を保持します。
 
@@ -270,13 +321,14 @@ API・ワーカーとOryを起動し、ブラウザーからは同じオリジ�
 
 ```powershell
 pnpm check
+pnpm test:proofs
 pnpm db:up
 pnpm test:integration
 pnpm exec playwright install chromium
 pnpm test:e2e
 ```
 
-`pnpm check` は生成物の整合性、tscの型検査、lint、整形、単体・コンポーネントテスト、ビルドを実行します。Viteビルドとは別に型検査します。生成物の変更後は `pnpm generate` を実行してください。
+`pnpm check` は生成物の整合性、tscの型検査、lint、整形、単体・コンポーネントテスト、ビルドを実行します。Viteビルドとは別に型検査します。生成物の変更後は `pnpm generate` を実行してください。`pnpm test:proofs` はLeanの証明が依存する公理を検査し、所持のルールの参照例をTypeScriptと照合します。
 
 統合テストは実DBを使い、Neo4jの再接続後の読取、PostgreSQLトランザクション内のキュー投入のロールバック、LangGraphの中断・再開と保存済みtaskの再利用を確認します。ブラウザーテストは専用の実API・独立ワーカー・DBとテスト用モデル応答を使い、構築から通常行動・再読込・長い履歴まで確認します。専用キューと予算を使用し、外部LLMへ送信しません。
 
@@ -286,6 +338,6 @@ pnpm test:e2e
 
 ## 設計資料
 
-作業・設計の原則は [AGENTS.md](AGENTS.md)、視覚ルールは [DESIGN.md](DESIGN.md) にあります。実装対象は [#25](https://github.com/KingYoSun/gestaloka/issues/25) と関連Issueです。この開発基盤は [#29](https://github.com/KingYoSun/gestaloka/issues/29) の最初の実装単位です。
+作業・設計の原則は [AGENTS.md](AGENTS.md)、視覚ルールは [DESIGN.md](DESIGN.md)、製品全体で守る条件と利用場面は[製品の受入条件](documents/product-acceptance.md)、個別の設計判断は[ADR](documents/adr)にあります。実装対象は [#25](https://github.com/KingYoSun/gestaloka/issues/25) と関連Issueです。この開発基盤は [#29](https://github.com/KingYoSun/gestaloka/issues/29) の最初の実装単位です。
 
 公開契約は [Fastify Zod provider](https://github.com/fastify/fastify-type-provider-zod)、疎通配信は [Fastify SSE](https://github.com/fastify/sse)、チェックポイントの再利用は [LangGraph Functional API](https://docs.langchain.com/oss/javascript/langgraph/functional-api) の仕様に従います。TypeScriptはtypescript-eslintとopenapi-typescriptの両方の対応範囲に合わせて6.0.3へ固定しています。
