@@ -49235,6 +49235,93 @@ test("外へ抜ける場所が1つだけの行き止まりは、そこから3か
   expect(f.calls).not.toHaveBeenCalled();
 });
 
+test("CLIの探索は、隣の場所を候補から、離れた場所をIDで先につなげ、つなげない場所は制限を示して断る", async () => {
+  const { f, context, ids, link, decide } = await explorationMap();
+  await link(["広場", "中州"], ["中州", "対岸"]);
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  const cli = await playerCli(app);
+  const run = (...args: string[]) =>
+    cli.run(join(cli.directory, "player.json"), ...args);
+  const explore = (title: string, to: string, ...args: string[]) =>
+    run(
+      ...["play", "--template", "explore", "--pick", "design=compose"],
+      ...["--pick", "route=across", "--pick", `title=${title}`],
+      ...["--pick", "property=川に架かる木の橋。", "--pick", `to=${to}`],
+      ...args,
+    );
+  try {
+    const entry = await run(
+      ...["connect", "--server", cli.base, "--world", f.world],
+    );
+    await cli.approve(
+      f.people[0]!.cookie,
+      entry.userCode,
+      `actor:${f.actors[0]}`,
+    );
+    const near = ids.get("中州")!,
+      beyond = ids.get("対岸")!;
+    // 候補に並ぶのは隣だけ。
+    const { fields } = await access.botChoices(
+      f.people[0]!.id,
+      f.world,
+      { requestId: randomUUID(), template: "explore", picks: {}, evidence: [] },
+      f.actors[0],
+    );
+    expect(fields.find(({ slot }) => slot === "to")!.options).toEqual([
+      { id: near, label: "中州" },
+    ]);
+    // どの道にもつながらない場所と今いる場所は、抽選の前に断る。
+    const { dailySp } = await f.status(0);
+    for (const to of [f.far, f.place])
+      expect(await explore("木の橋", to, "--submit")).toMatchObject({
+        state: "error",
+        code: "EXPLORE_DESTINATION_REQUIRED",
+        message: expect.stringContaining("道でつながっている既存の場所"),
+      });
+    // 選択を経ない探索は、選択式へ案内する。
+    const file = join(cli.directory, "explore.json");
+    await writeFile(
+      file,
+      JSON.stringify({
+        command: "explore",
+        fromId: f.place,
+        toId: beyond,
+        dependencies: [],
+        label: "木の橋",
+        text: "橋を渡る。",
+      }),
+    );
+    expect(await run("play", "--file", file)).toMatchObject({
+      state: "error",
+      message: expect.stringContaining("--template explore"),
+    });
+    expect(decide).not.toHaveBeenCalled();
+    expect((await f.status(0)).dailySp).toEqual(dailySp);
+    for (const [title, to] of [
+      ["石の橋", near],
+      ["木の橋", beyond],
+    ] as const) {
+      expect((await explore(title, to, "--submit")).state).not.toBe("error");
+      expect(decide.mock.calls.at(-1)![2]).toMatchObject({
+        fromId: f.place,
+        toId: to,
+        label: title,
+      });
+      const bridge = (await context().routePlace(title))!;
+      for (const end of [f.place, to])
+        expect(await context().routesBetween(bridge, end)).toHaveLength(1);
+    }
+  } finally {
+    await cli.close();
+    await app.close();
+  }
+}, 120000);
+
 test("発声制限は原因の状態を返し、無声の行動と状態終了後の発言を受け付ける", async () => {
   const f = await fixture(1);
   const actor = f.actors[0]!;
