@@ -58396,7 +58396,7 @@ test("選択式の手当て・終了で同席者・品・現在地の状態を�
         evidence: [skill],
       }),
     );
-  // 候補に出すのは、申請者が読める状態だけ。同じ文の状態は1件にまとまる。
+  // 候補に出すのは、申請者が読める状態だけ。同じ文の状態も1件ずつ選べる。
   const { fields } = await access.botChoices(user, f.world, {
     requestId: randomUUID(),
     template: "treat",
@@ -58404,9 +58404,10 @@ test("選択式の手当て・終了で同席者・品・現在地の状態を�
     evidence: [],
   });
   const options = fields.find((x) => x.slot === "state")!.options;
-  expect(options).toHaveLength(3);
-  const wound = options.find((o) => ![burn, bruise].includes(o.id))!.id;
-  expect(wounds).toContain(wound);
+  expect(options.map((o) => o.id).sort()).toEqual(
+    [...wounds, burn, bruise].sort(),
+  );
+  const wound = wounds[0]!;
   const ended = async (id: string) =>
     (await ctx().edge(id))!.period.until !== undefined;
   const offer = await send("treat", {
@@ -58632,6 +58633,85 @@ test("ほかの人が付けた古い状態は、件数の上限まで終了の�
   const after = await listed();
   expect(after).not.toContain(older);
   expect(after).toContain(next);
+});
+
+test("状態が多い本人・相手・現在地でも、候補から漏れた状態をIDで選んで終えられ、読めない状態は選べない", async () => {
+  const { f, actor, peer, user, ctx, commit, changes, add } =
+    await selfStateFixture();
+  const now = 3600000;
+  await isolated.databases.postgres.query(
+    "UPDATE world_construction SET at=$2 WHERE id=$1",
+    [f.world, now],
+  );
+  // 0番がいちばん新しい。いちばん古い状態は必ず候補に残るので、その1つ前を選ぶ。
+  const given = (target: string, from: string) =>
+    Array.from({ length: 40 }, (_, i) => {
+      const edge = add(target, from, `ほかの人が付けた光${i}`);
+      edge.period = { from: now - 1000 * (i + 1) };
+      return edge.id;
+    });
+  const states = new Map([
+    [actor, given(actor, peer)],
+    [peer, given(peer, actor)],
+    [f.place, given(f.place, actor)],
+  ]);
+  const secret = add(peer, peer, "人に言えない約束を抱えている。");
+  Object.assign(
+    changes.nodes.find((n) => n.id === secret.target)!,
+    {
+      viewers: [peer],
+    },
+  );
+  // 道の記述が多くても、終えられる状態の枠を使わない。
+  for (let i = 0; i < 30; i++) {
+    mark(changes, f.place, "route");
+    changes.edges.at(-1)!.period = { from: now };
+  }
+  await commit(changes);
+  await f.send(0, { command: "contact", targetId: peer });
+  mockCraft({ waive: 1, blocked: 0 });
+  const preview = (template: string, picks: Record<string, string>) =>
+    access.botChoices(user, f.world, {
+      requestId: randomUUID(),
+      template,
+      picks,
+      evidence: [],
+    });
+  for (const [target, ids] of states) {
+    const hidden = ids.at(-2)!;
+    const { fields } = await preview("end", { target });
+    const options = fields
+      .find((x) => x.slot === "state")!
+      .options.map((x) => x.id);
+    expect(options.length).toBeGreaterThan(12);
+    expect(options.length).toBeLessThanOrEqual(24);
+    expect(options).not.toContain(hidden);
+    for (const template of ["treat", "replace", "end"])
+      await expect(
+        preview(template, { target, state: hidden }),
+      ).resolves.toMatchObject({ ready: true });
+  }
+  await expect(
+    preview("treat", { target: peer, state: secret.id }),
+  ).rejects.toMatchObject({ code: "CHOICE_CHANGED" });
+  await giveTurn(f, 0);
+  const state = states.get(peer)!.at(-2)!;
+  const offer = await access.botCommand(
+    user,
+    f.world,
+    await chosen(f, 0, {
+      requestId: randomUUID(),
+      template: "treat",
+      picks: { target: peer, state },
+      evidence: [],
+    }),
+  );
+  await f.send(1, {
+    command: "receive",
+    applicationId: offer.applicationId,
+    accept: true,
+  });
+  expect((await ctx().edge(state))!.period.until).toBeDefined();
 });
 
 test("自分で書いた状態では、選んだ技能の記録と本文の期限の読み方を照合に渡し、終了の照合には渡さない", async () => {

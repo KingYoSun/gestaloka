@@ -13815,10 +13815,11 @@ export class BotPlay {
     }));
   }
 
+  // selectに選択済みのIDを渡すと、選択式の候補を返す。
   async #physicalStates(
     context: WorldContext,
     target: string,
-    select: boolean | "book" = false,
+    select: boolean | readonly string[] = false,
     viewer?: string | readonly string[],
     preview = false,
   ) {
@@ -13829,18 +13830,26 @@ export class BotPlay {
           node?.kind === "script" &&
           !node.spawn &&
           !node.type &&
-          relation.text !== "location",
+          relation.text !== "location" &&
+          // 本人以外の候補は、終えられる状態だけにしてから件数を数える。
+          (typeof select === "boolean" ||
+            target === viewer ||
+            (editableStatus(relation, node) &&
+              !notScenery.includes(relation.text ?? ""))),
       ),
       chosen = select ? selectStates(all) : all;
     // 同文でも関係ごとに終了・置換できるようにする。旧版で上限を超えた分も残す。
     // 本人が付けたのではない分は、選別から漏れたうちの新しい順に上限まで足す。
-    if (select === "book") {
+    // それでも漏れた状態は、IDで選ばれたときに足す。
+    if (typeof select === "object") {
       const listed = new Set(chosen),
-        rest = all.filter((s) => !listed.has(s));
+        rest = all.filter((s) => !listed.has(s)),
+        always = ({ relation }: (typeof all)[number]) =>
+          selfState(relation) || select.includes(relation.id);
       chosen.push(
-        ...rest.filter((s) => selfState(s.relation)),
+        ...rest.filter(always),
         ...rest
-          .filter((s) => !selfState(s.relation))
+          .filter((s) => !always(s))
           .sort((a, b) => b.relation.period.from - a.relation.period.from)
           .slice(0, materialLimit),
       );
@@ -26033,10 +26042,11 @@ export class BotPlay {
     const ctx = this.store.context(w.id);
     const locations = await this.#places(ctx, actor);
     const place = locations[0];
+    const picked = Object.values(input.picks);
     const [scope, physical, entries, placeNode, placeStates] =
       await Promise.all([
         readJudgmentScope(ctx, [actor], [], []),
-        this.#physicalStates(ctx, actor, "book", actor),
+        this.#physicalStates(ctx, actor, picked, actor),
         this.#recentWitnessedEntries(world, actor),
         place ? ctx.node(place) : undefined,
         place ? this.#physicalStates(ctx, place, true, actor) : undefined,
@@ -26391,18 +26401,12 @@ export class BotPlay {
         .map((s) => s.relationId),
       ...(stateOwner && {
         targetStates: (
-          await this.#physicalStates(ctx, stateOwner, true, actor)
-        ).states
-          .filter(
-            ({ relation, id, text }) =>
-              editableStatus(relation, { id, kind: "script", text }) &&
-              !notScenery.includes(relation.text ?? ""),
-          )
-          .map(({ relationId, text, relation }) => ({
-            id: relationId,
-            label: text,
-            detail: stateNote(relation),
-          })),
+          await this.#physicalStates(ctx, stateOwner, [...picked], actor)
+        ).states.map(({ relationId, text, relation }) => ({
+          id: relationId,
+          label: text,
+          detail: stateNote(relation),
+        })),
       }),
       requestId,
       template,
