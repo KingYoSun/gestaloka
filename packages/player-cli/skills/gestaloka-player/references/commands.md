@@ -188,22 +188,12 @@ gestaloka play --template craft --edit-evidence @12ab34cd --source-version <版>
 
 `gestaloka play --template explore` で現在地からの進み方を選びます。見つけた道は `search --kind surroundings` の `material.routes` に表示されます。既知の道を進むときは `gestaloka play --template travel` の移動先を確認してください。[同行者の移動](sessions.md)では受領判断が必要になることがあります。
 
-橋のように既にある2つの場所をつなぐときは、橋そのものを新しい場所として探します。片側の岸で `title` に橋の名称を書き、`to`（その先につなぐ場所）に反対側の岸を選びます。`to` の候補には、今いる場所から道でつながる場所だけが出ます。反対側の岸が候補にないときは、次の例のように `gestaloka play --file <JSONファイル>` で `toId` に岸のIDを指定します。岸は、ほかの場所と道でつながっている必要があります。
+橋のように既にある2つの場所をつなぐときは、橋そのものを新しい場所として探します。片側の岸で `title` に橋の名称を書き、`to`（その先につなぐ場所）に反対側の岸を選びます。
 
-```json
-{
-  "command": "explore",
-  "fromId": "今いる岸のID",
-  "toId": "反対側の岸のID",
-  "dependencies": [],
-  "label": "木の橋",
-  "text": "架けた木の橋を渡って、反対側の岸へ出る。",
-  "geography": {
-    "route": "岸の橋台から木の橋へ上がる。",
-    "description": "川に架かる木の橋。",
-    "exit": "橋を渡ると反対側の岸に着く。"
-  }
-}
+`to` の候補に出るのは今いる場所から道でつながる場所だけです。離れた場所へつなぐときは、`search` で調べた場所のIDを `to` に指定します。指定できるのは、ほかの場所と道でつながっている既存の場所です。どの道にもつながっていない場所と、今いる場所は指定できません。
+
+```sh
+gestaloka play --template explore --pick design=compose --pick route=across --pick title=木の橋 --pick 'property=川に架かる木の橋。' --pick to=<反対側の岸のID>
 ```
 
 ### 特別な手段が要る場所
