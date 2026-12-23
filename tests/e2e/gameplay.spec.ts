@@ -196,14 +196,15 @@ test("構築・追加進行・完了・別村民の行動を実APIと独立ワ�
     .screenshot({ path: "artifacts/screenshots/world-budget.png" });
   await page.getByLabel("さらに進める日数", { exact: true }).fill("2");
   await page.getByRole("button", { name: "試遊を進める", exact: true }).click();
+  // 日数の進行は別のワーカーが処理する。1件だけでも約3秒かかるので、既定の5秒では足りないことがある。
   await expect(
     page.getByRole("button", { name: "さらに進める", exact: true }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 20000 });
   await page.getByLabel("さらに進める日数", { exact: true }).fill("1");
   await page.getByRole("button", { name: "さらに進める", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "世界構築を完了する", exact: true }),
-  ).toBeEnabled();
+  ).toBeEnabled({ timeout: 20000 });
   await expect(page.locator(".time-summary")).toContainText("3日");
   await page
     .getByRole("button", { name: "世界構築を完了する", exact: true })
