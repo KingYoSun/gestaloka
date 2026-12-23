@@ -494,12 +494,15 @@ export function eligibility(
       }
       if (workCheck) {
         const { supplyLimit, impossible } = workCheck.questions;
+        const limit = yes(decision.precious) ? 1 : decision.supplyLimit;
         // 取り分けるだけなら、得られることも確かめてある。増量は、明らかに成り立たないときだけ断る。
         answers.feasible =
-          no(decision.supplyLimit) || impossible
-            ? +!(yes(decision.impossible) || yes(decision.short))
-            : Math.max(decision.feasible!, yes(decision.recorded) ? 0.5 : 0);
-        if (supplyLimit) answers.supplyLimit = decision.supplyLimit!;
+          yes(decision.fabled) && !yes(decision.recorded)
+            ? 0
+            : no(limit) || impossible
+              ? +!(yes(decision.impossible) || yes(decision.short))
+              : Math.max(decision.feasible!, yes(decision.recorded) ? 0.5 : 0);
+        if (supplyLimit) answers.supplyLimit = limit!;
       }
       if (consumptionTest && test) {
         const sources = chosen.filter(

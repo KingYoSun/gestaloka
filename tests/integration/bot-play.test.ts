@@ -139,6 +139,8 @@ const sure = {
 const craftScores = {
   feasible: 1,
   recorded: 0,
+  fabled: 0,
+  precious: 0,
   impossible: 0,
   short: 0,
   registered: 0,
@@ -54943,6 +54945,8 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
     forbidden: 0.05,
     personEffect: 0.05,
     supplyLimit: 0.95,
+    precious: 0.05,
+    fabled: 0.05,
     overclaim: 0.05,
     skill: 0.95,
     practice: 0.95,
@@ -57268,7 +57272,7 @@ test("選択式の採取は、取り分けるだけならSP残量0でも0 SPで�
   // 制限に当たるか、制限も得られるかも決めきれないときは、0 SPだけの希望は断り、採取は抽選する。
   for (const [scores, remaining] of [
     [{ supplyLimit: 1, feasible: 0.1, recorded: 1 }, 1],
-    [{ supplyLimit: 0.5, feasible: 0.5 }, 0],
+    [{ supplyLimit: 0, precious: 1 }, 0],
   ] as const) {
     expect((await take("supply", scores)).sent).toMatchObject({
       spentSp: 0,
@@ -57284,10 +57288,11 @@ test("選択式の採取は、取り分けるだけならSP残量0でも0 SPで�
     });
   }
   // ここで得られない品は、技能や材料ではなく、品と場所の選び直しを案内する。
-  for (const method of ["gather", "supply"])
-    expect(
-      (await take(method, { supplyLimit: 1, feasible: 0.1 })).sent,
-    ).toMatchObject({
+  for (const [method, scores] of [
+    ["gather", { supplyLimit: 1, feasible: 0.1 }],
+    ["supply", { supplyLimit: 0, fabled: 1 }],
+  ] as const)
+    expect((await take(method, scores)).sent).toMatchObject({
       spentSp: 0,
       outcome: {
         success: false,

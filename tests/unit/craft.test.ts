@@ -46,6 +46,8 @@ function model(scores: Record<string, number>) {
         materialConflict: 0,
         feasible: 1,
         recorded: 0,
+        fabled: 0,
+        precious: 0,
         supplyLimit: 1,
         risk: 0,
         ...scores,
@@ -741,6 +743,8 @@ test("禁止をはっきり認めたときと回答が欠けたときだけ止�
       materialConflict: 0,
       skillConflict: 0,
       supplyLimit: 0,
+      precious: 0,
+      fabled: 0,
       feasible: 1,
       risk: 0,
     });

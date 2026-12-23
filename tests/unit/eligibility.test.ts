@@ -53,6 +53,23 @@ test("製作の成立条件は選んだ記録で補わず、0 SPの確認と増�
     ],
     [{ feasible: 0.1, recorded: 0.5 }, { feasible: 0.1 }],
     [{ feasible: 0.9, recorded: 1 }, { feasible: 0.9 }],
+    // 落ちていると書かれた宝石などは、取るだけで済んでも抽選に回す。
+    [
+      { feasible: 0.1, recorded: 1, precious: 0.8, supplyLimit: 0 },
+      { feasible: 0.5, supplyLimit: 1 },
+    ],
+    [
+      { feasible: 0.5, precious: 0.79, supplyLimit: 0 },
+      { feasible: 1, supplyLimit: 0 },
+    ],
+    // 架空の植物は、記録にないと言い切れるときだけ断る。
+    [{ feasible: 1, fabled: 0.8, supplyLimit: 0 }, { feasible: 0 }],
+    [{ feasible: 1, fabled: 0.79, supplyLimit: 0 }, { feasible: 1 }],
+    [
+      { feasible: 1, fabled: 1, recorded: 0.8, supplyLimit: 0 },
+      { feasible: 1 },
+    ],
+    [{ impossible: 0, short: 0, fabled: 0.8 }, { feasible: 0 }],
     // 系列のない品の増量は、明らかに成り立たないときだけ断る。
     [{ impossible: 0.5, short: 0.5 }, { feasible: 1 }],
     [{ impossible: 0.8, short: 0 }, { feasible: 0 }],
