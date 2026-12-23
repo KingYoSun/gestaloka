@@ -8,7 +8,7 @@
 
 設定ディレクトリは環境ごとに作る。開発環境の`.env`・`.env.ory`・Identity・DB・鍵は読み込まない。配置名に開発用の`gestaloka-v3`は使えない。
 
-1. LinuxにDocker Engine、Compose、Node.js、pnpmを用意し、リポジトリを配置する。
+1. LinuxにDocker Engine、Compose、Node.js、pnpmを用意し、リポジトリを配置する。Node.jsとpnpmの版は[README](../README.md#ローカル起動)に従う。
 2. 次の内容を`profile.json`として用意する。`accessCidrs`は初代管理者が接続するIPだけにする。DNSの`play`、`admin`、`api`を同じサーバーへ向け、80/443を開く。
 
    ```json
@@ -22,9 +22,18 @@
    }
    ```
 
-3. `pnpm production init .deployments/production profile.json`を実行する。生成した`deployment.env`に公開環境専用のGoogle/Xの値を設定する。Googleは`https://api.example.com/self-service/methods/oidc/callback/google`、Xは同じパスの末尾を`twitter`とする。XはOAuth 1.0aのAPI Key/Secretを使う。画像の保存先（S3互換）の `OBJECT_STORAGE_ENDPOINT`・`OBJECT_STORAGE_BUCKET`・`OBJECT_STORAGE_ACCESS_KEY_ID`・`OBJECT_STORAGE_SECRET_ACCESS_KEY` も設定する。Cloudflare R2では `OBJECT_STORAGE_REGION` を省略（`auto`）し、トークンはそのバケットの読み書きだけに限る（[ADR-173](adr/ADR-173-object-storage-images.md)）。利用者向けのDiscordサーバーがあれば、招待URLを `DISCORD_INVITE_URL` に設定する。画面のヘッダーにDiscordのボタンが出る。値はWebのビルド時に埋め込むため、変えたら `caddy` を作り直す。GA4を使うときは[Webのアクセス解析](web-analytics.md)に従い、`GA_MEASUREMENT_ID` を設定する。
+3. `pnpm production init .deployments/production profile.json`を実行する。生成した`deployment.env`に公開環境専用のGoogle/Xの値を設定する。Googleは`https://api.example.com/self-service/methods/oidc/callback/google`、Xは同じパスの末尾を`twitter`とする。XはOAuth 1.0aのAPI Key/Secretを使う。画像の保存先（S3互換）の `OBJECT_STORAGE_ENDPOINT`・`OBJECT_STORAGE_BUCKET`・`OBJECT_STORAGE_ACCESS_KEY_ID`・`OBJECT_STORAGE_SECRET_ACCESS_KEY` も設定する。Cloudflare R2では `OBJECT_STORAGE_REGION` を省略（`auto`）し、トークンはそのバケットの読み書きだけに限る（[ADR-173](adr/ADR-173-object-storage-images.md)）。利用者向けのDiscordサーバーがあれば、招待URLを `DISCORD_INVITE_URL` に設定する。画面のヘッダーにDiscordのボタンが出る。値はビルド時に画面へ埋め込むため、変えたら `build` と `up` をやり直す。GA4を使うときは[Webのアクセス解析](web-analytics.md)に従い、`GA_MEASUREMENT_ID` を設定する。
+
+   次の値も、利用登録とプレイを始める前に設定する。
+
+   | 設定                                   | 用途                                                                                                                                                                                          |
+   | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `LEGAL_OPERATOR_NAME`・`LEGAL_CONTACT` | 規約に載せる運営者名と問い合わせ先。どちらかが空欄の間は同意を受け付けず、初代管理者も利用登録できない（[利用規約とプライバシーポリシー](operations-auth.md#利用規約とプライバシーポリシー)） |
+   | `LLM_DECISION_MODEL`                   | プレイ中の申請を照合する[判断モデル](#判断モデル)。空欄の間は、照合の要る申請が成立しない                                                                                                     |
+   | `SUPPORT_URL`                          | お問い合わせページのURL。空欄の間は案内のリンクを出さない                                                                                                                                     |
+
 4. `pnpm production build .deployments/production`、`pnpm production up .deployments/production`を実行する。Caddyが証明書を取得する。
-5. `https://api.example.com/auth/login`から本人がログインして利用登録する。最初の1人だけが初代管理者になり、その後は招待制となる。管理者はモデル、単価、上限、世界予算を設定する。開発費100ドルは公開環境の予算に流用しない。
+5. `https://api.example.com/auth/login`から本人がログインして利用登録する。最初の1人だけが初代管理者になり、その後は招待制となる。管理者は管理画面で、使うモデルのAPIキー、モデル、単価、上限、世界予算を設定する。開発費100ドルは公開環境の予算に流用しない。
 6. Google/X双方のログイン、ログアウト、管理者の権限、管理画面を確認する。公開するときは`profile.json`の`accessCidrs`を公開対象へ変更し、`pnpm production render .deployments/production`の後に同じ`up`を実行する。
 
 利用者画面は`https://play.example.com`、管理画面は`https://admin.example.com`、認証・API・MCPの入口は`https://api.example.com`となる。ブラウザー向けURLとOry内部接続先を分け、認証フローのフォーム・戻り先・発行者には公開HTTPS URLを使う。OryのCookieはこの環境の親ドメインに限定する。MCPクライアントの登録と権限は[管理MCP](mcp.md)を参照する。
@@ -76,79 +85,120 @@ npx wrangler@4.168.0 deploy --config <設定ファイル>
 
 ## サービスを稼働させたままデプロイする
 
-`pnpm production up` は、稼働中の旧ワーカーへ新しいNPC手番の受付停止を求める。処理中の手番があれば、モデル応答と手番の確定を待ってからコンテナを交換する。4分以内に準備が整わなければ終了コード75を返す。旧ワーカーは処理を続け、遅れて届いた応答も保存する。
+1. 前回の反映後にたまったCLIの変更を、`pnpm player:version` で1つの版にまとめてマージする（[手順](../packages/player-cli/changes/README.md)）。同じ版のまま配布物の中身が変わると、新しいAPIが起動時に止まる。
+2. `pnpm production build <設定ディレクトリ>` で新しいイメージを作る。次の `up` と `rollout` はビルドしない。
+3. `pnpm production up <設定ディレクトリ>` を実行する。稼働中の環境では `rollout` も同じ手順で切り替える。`rollout` は、Caddyが動いていなければ失敗する。
 
-稼働中の環境で `pnpm production rollout <設定ディレクトリ>` を実行すると、起動確認が済んだAPIとビルド済みのWebへ、Caddyを再起動せずに転送先を切り替える。その後で旧APIを停止する。稼働中の `up` もこの手順を使う。APIコンテナを指定して操作する場合は、`pnpm production status <設定ディレクトリ>` で稼働中のAPIを確認する。
+稼働中の環境では、次の順に切り替わる。
 
-既存の配置を初めて切り替えるときは、管理者が `rollout <設定ディレクトリ> --initialize` を実行する。認証用の内部経路を更新するため、その回だけKratosを再起動する。ポートや基盤コンテナを変更する場合は、メンテナンス中に `stop` と `up` を使う。
+1. 旧ワーカーに新しいNPC手番の受付停止を求め、処理中の手番のモデル応答と確定を待つ。
+2. 制御サービスを更新し、ビルド済みのWebを配置して、新しいAPIを起動する。起動を確認してからワーカーを交換する。
+3. Caddyを再起動せずに、APIとWebの転送先を切り替える。
+4. 旧APIが受け付けた申請の処理を最長4分待ち、終わったら旧APIを停止する。終わらなければ動かしたままにし、次の配備の最初に停止する。
 
-停止準備に未対応の旧版が稼働中の場合も75で終了する。初回は、実行中の処理を完了させて旧ワーカーを停止した状態で新版を起動する。
+次のときは何も切り替えず、終了コード75を返す。時間を置いて同じコマンドを実行する。
 
-## 担当NPCのMuse EmberをOpenRouter経由でGoogle Vertexに固定する
+- 60秒待っても、バックアップか別の配備が終わらない。
+- 前回の配備で残った旧APIの処理が、4分以内に終わらない。
+- 旧ワーカーの準備が4分以内に整わない。旧ワーカーは処理を続け、遅れて届いた応答も保存する。
+- 稼働中のワーカーが、停止準備に対応していない旧版である。実行中の処理を完了させて旧ワーカーを停止してから、新版を起動する。
 
-`LLM_NPC_MODEL=meta/muse-ember` と `LLM_NPC_OPENROUTER_VERTEX_ONLY=true` を設定します。認証にはOpenRouterのAPIキーを使います。`LLM_NPC_BASE_URL`、`LLM_NPC_VERTEX_PROJECT`、`LLM_NPC_FALLBACK_MODEL` は空欄にします。
+APIコンテナを指定して操作する場合は、`pnpm production status <設定ディレクトリ>` で稼働中のAPIを確認する。`api` と `api-next` のどちらが動いているかは、配備のたびに入れ替わる。
 
-Haikuを優先する場合は `LLM_NPC_MODEL=claude-haiku-5-5`、`LLM_NPC_FALLBACK_MODEL=meta/muse-ember`、`LLM_NPC_OPENROUTER_VERTEX_ONLY=true` を設定します。`LLM_NPC_BASE_URL` と `LLM_NPC_VERTEX_PROJECT` は空欄にします。Haikuから切り替わったときだけ、Muse EmberをOpenRouterの `google-vertex/global` へ送ります。
+この仕組みに対応していない既存の配置を初めて切り替えるときは、管理者が `rollout <設定ディレクトリ> --initialize` を実行する。認証用の内部経路を更新するため、その回だけKratosを再起動する。ポートや基盤コンテナを変更する場合は、メンテナンス中に `stop` と `up` を使う。
 
-この設定は担当NPCの手番と時間差の受領判断、および出現個体の受領判断に適用します。Google Vertexが使えない場合は、OpenRouterからのエラーを受け取ります。
+## 担当NPCのモデル
 
-## 担当NPCとダイス判定をMeta Model APIに直接接続する
+サーバーが動かすNPCの判断に使うモデルは、`deployment.env` で指定する。対象は、担当NPCの手番と時間差の受領判断、出現した個体の受領判断である。出現した個体の行動選択には基本モデルを使う。どの設定も空欄なら、すべて基本モデルを使う。変更はAPIとワーカーをローリング配備して反映する。
 
-配置先の `deployment.env` に `META_API_KEY` を設定する。`LLM_NPC_PRIMARY_MODEL=muse-ember-1.1` を指定すると、担当NPCの主モデルは Meta Model API に `low` で送る。障害時や順番待ちが上限を超えたときは `LLM_NPC_MODEL` で指定した従来の専用モデルへ送り、その推論量は `LLM_NPC_REASONING_EFFORT` に従う。本番では `LLM_NPC_MODEL=claude-haiku-5-5` を使う。
+| 設定                                  | 役割                                                                                                                                              |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LLM_NPC_PRIMARY_MODEL`               | 最初に使うモデル。切り替え先は `LLM_NPC_MODEL`、空欄なら基本モデルになる。`LLM_NPC_BASE_URL` と `LLM_NPC_FALLBACK_MODEL` は使わない               |
+| `LLM_NPC_MODEL`                       | `LLM_NPC_PRIMARY_MODEL` が空欄のときに最初に使うモデル                                                                                            |
+| `LLM_NPC_FALLBACK_MODEL`              | `LLM_NPC_MODEL` からの切り替え先                                                                                                                  |
+| `LLM_NPC_MAX_WAIT_SECONDS`            | 担当NPCの順番待ちがこの秒数を超えたら、最初のモデルを飛ばして切り替え先へ送る。空欄なら待つ                                                       |
+| `LLM_NPC_REASONING_EFFORT`            | `LLM_NPC_MODEL` と切り替え先の推論量。`LLM_NPC_PRIMARY_MODEL` と、`LLM_NPC_BASE_URL` のサーバーには使わない                                       |
+| `LLM_NPC_BASE_URL`・`LLM_NPC_API_KEY` | `LLM_NPC_MODEL` を動かすOpenAI互換サーバーの接続先とキー。推論なしで、出力は1,536トークンまでとする。空欄ならモデル名から決まる事業者へ送る       |
+| `LLM_NPC_ACTOR_ROUTING`               | 特定の人物だけ別の接続先へ送るJSON。`baseUrl`・`apiKey` と、「世界ID/人物ID」をキーにモデル名を書く `models` を指定する。上の切り替え先は使わない |
 
-生成モデルを使う作成の主モデルは `LLM_DICE_PRIMARY_MODEL=muse-ember-1.1`、推論量は `LLM_DICE_REASONING_EFFORT=medium` で指定する。`LLM_CREATION_DICE_MODEL` の指定がある場合は生成だけそちらを使う。接続失敗、HTTPエラー、受信断が起きるか、60秒のうちに応答を受け取り終えなければ、`LLM_DICE_MODEL=gpt-6.1-terra` で指定したモデルへ切り替わる。担当NPCの主モデルも、同じ条件で切り替わる。APIとワーカーをローリング配備して設定を反映する。
+切り替えるのは、接続失敗、HTTPエラー、受信断のときと、60秒のうちに応答を受け取り終えないときである。切り替え先がなければ60秒では打ち切らない。管理画面のモデル設定で「担当NPCの切り替え先」（`npcFallbacks`）を登録すると、環境変数の切り替え先に代えて、その候補を上から順に使う（[モデルの運用設定](operations-auth.md#モデル単価apiキーの運用設定)）。
 
-Muse Ember 1.1の費用台帳は、無料期間を2026年12月16日0:00 UTCまでとして、以降はMetaの公開単価を適用する。
+### Meta Model APIに直接接続する
 
-## 担当NPCのMuse EmberをVertex AIに直接接続する
+`META_API_KEY` を設定し、`LLM_NPC_PRIMARY_MODEL=muse-ember-1.1` を指定する。推論量は `low` で送る。次は、障害時や順番待ちが30秒を超えたときにHaikuへ切り替える例である。
 
-`LLM_NPC_MODEL=meta/muse-ember` を指定し、`LLM_NPC_VERTEX_PROJECT` にGoogle CloudのプロジェクトIDを設定します。`LLM_NPC_BASE_URL` は空欄にします。担当NPCの判断は、指定プロジェクトのグローバルResponses APIへ `muse-ember-1.0` として送ります。接続先をVertex AIに固定する場合は `LLM_NPC_FALLBACK_MODEL` も空欄にします。
+```dotenv
+LLM_NPC_PRIMARY_MODEL=muse-ember-1.1
+LLM_NPC_MODEL=claude-haiku-5-5
+LLM_NPC_MAX_WAIT_SECONDS=30
+```
 
-プロジェクトではCloud Billing、Vertex AI API、Model GardenのMuse Emberを有効にします。APIとワーカーからGoogle Cloudのアプリケーションデフォルト認証情報（ADC）を参照できるようにします。Google Cloud外で動かすコンテナでは、ADCが参照する認証設定ファイルを読み取り専用でマウントし、コンテナ内のパスを `GOOGLE_APPLICATION_CREDENTIALS` に指定します。
+費用台帳には[組み込みの単価](../packages/server/src/llm/config.ts)を使う。2026年12月16日0:00 UTCより前の呼び出しは、無料期間として0ドルで記録している。
 
-費用台帳はResponses APIが返す入力・キャッシュ済み入力・出力トークンから計算します。1リクエストの入力が20万トークンを超える場合は、全トークンに長文単価を適用します。[Google Cloudの接続手順](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/meta)
+### OpenRouter経由でGoogle Vertexに固定する
+
+`LLM_NPC_OPENROUTER_VERTEX_ONLY=true` を指定すると、OpenRouterへ送るMuse Emberの提供元を `google-vertex/global` に固定する。Google Vertexが使えない場合は、OpenRouterからエラーを受け取る。認証にはOpenRouterのAPIキーを使い、`LLM_NPC_VERTEX_PROJECT` は空欄にする。
+
+| 使い方                             | `LLM_NPC_MODEL`         | `LLM_NPC_FALLBACK_MODEL` | `LLM_NPC_BASE_URL`        |
+| ---------------------------------- | ----------------------- | ------------------------ | ------------------------- |
+| Muse Emberだけを使う               | `meta/muse-ember`       | 空欄                     | 空欄                      |
+| ほかのモデルからの切り替え先にする | `claude-haiku-5-5` など | `meta/muse-ember`        | 事業者のAPIへ送るなら空欄 |
+
+この組み合わせに合わないときは、APIとワーカーが起動時にエラーを出して止まる。
+
+### Vertex AIに直接接続する
+
+`LLM_NPC_MODEL=meta/muse-ember` を指定し、`LLM_NPC_VERTEX_PROJECT` にGoogle CloudのプロジェクトIDを設定する。`LLM_NPC_BASE_URL` は空欄にする。担当NPCの判断は、指定プロジェクトのグローバルResponses APIへ `muse-ember-1.0` として送る。接続先をVertex AIに固定する場合は `LLM_NPC_FALLBACK_MODEL` も空欄にする。
+
+プロジェクトではCloud Billing、Vertex AI API、Model GardenのMuse Emberを有効にする。APIとワーカーからGoogle Cloudのアプリケーションデフォルト認証情報（ADC）を参照できるようにする。Google Cloud外で動かすコンテナでは、ADCが参照する認証設定ファイルを読み取り専用でマウントし、コンテナ内のパスを `GOOGLE_APPLICATION_CREDENTIALS` に指定する。このマウントと環境変数は同梱のComposeにないため、配備先で追加する。
+
+費用台帳はResponses APIが返す入力・キャッシュ済み入力・出力トークンから計算する。1リクエストの入力が20万トークンを超える場合は、全トークンに長文単価を適用する。[Google Cloudの接続手順](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/meta)
 
 ## 判断モデル
 
-v9では、本人がその場で申請する製作（単品の購入や召喚石も含む）、技能の習得・発展、個数増加にサーバー側のJevが必要です。人物の即時の状態変更、対抗、隠密・捜索、要求、探索にも同じ設定を使います。改名・訂正、設計図の着工、場所の描写と現物の対応、通行や運行の可否、未確定の携行枠や消費効果もJevで照合します。抽選器では設定の審査、旧表の召喚先の確認、当選後の試みに使います。説明式の抽選器は設定者が非公開の候補を登録してから使えます。予約の開始と進行にもJevが必要です。新しい申請では条件文に対応する式を、多段の予約では各段の成果と要件を添えます。
+プレイ中の申請は、サーバーが候補から変更案を組み立て、判断モデルに固定の質問で照合します。質問ごとの確度をもとに、Leanが成功の上限を決め、サーバーがダイスを振ります。製作や採取、技能の習得、状態の変更、対抗、探索など、照合の要る申請はこのモデルなしでは成立しません。NPCの申請、昇格の自動審査、登場する個体の持ち物の照合にも使います。照合する場面と資料は[GM判定資料のフロー](gm-judgment-material-flow.md)にまとめています。
 
-OpenRouterのDecisions APIで使えるJevのモデル名を `LLM_DECISION_MODEL` に指定します。公開配置では管理画面にOpenRouterのキーを保存し、`deployment.env` にモデル名を設定して `api` と `worker` を作り直します。開発環境では `.env` にモデル名と `OPENROUTER_API_KEY` を設定します。
-
-`LLM_DECISION_MODEL=gpt-6-luna,typesafe/jev-1.14` のようにコンマで区切ると、先頭のモデルから順に尋ねます（[ADR-211](adr/ADR-211-openai-decisions-first.md)）。`gpt-6-luna` はOpenAIのDecisions APIへ直接送るので、OpenAIのキーも保存します。管理設定の `monthlyCreditsUsd.openai` に月の上限をドルで入れると、生成モデルと合わせた利用額が上限を超えた後は、翌月まで次のモデルを使います。上限を入れなければOpenAIを使い続けます。失敗や回答拒否でも次のモデルへ進みます。
-
-未設定、通信障害、必須の照合に回答がない場合は、理由を返し、抽選もSP消費も行いません。生成モデルへの切り替えはありません。判断モデルは[同じ手番の出し直し](adr/ADR-061-decision-model-and-repeated-applications.md)の照合にも使います。次は設定例です。
+`LLM_DECISION_MODEL` に、OpenAIかOpenRouterのDecisions APIで使えるモデル名を指定します。コンマで区切ると、先頭から順に尋ねます（[ADR-211](adr/ADR-211-openai-decisions-first.md)）。
 
 ```dotenv
-LLM_DECISION_MODEL=typesafe/jev-1.14
+LLM_DECISION_MODEL=gpt-6-luna,typesafe/jev-1.14
 LLM_DECISION_REPEAT_THRESHOLD=0.80
 ```
 
-プレイ中のサーバーで文章生成を使うのは、管理者がサーバー担当に指定した人物、召喚・昇格の記録がある人物、出現した個体が行動や受領を決めるときです。呼び出しの台帳では `npcDecision` に根拠の種類・参照先と利用目的を記録します。昇格の自動審査、登場する個体の持ち物や数量、他者への製作や技能の申請、物や場所の状態もJevで照合します。世界構築と参加時の生成は別の処理です。
+この例では `gpt-6-luna` をOpenAIへ、`typesafe/jev-1.14` をOpenRouterへ直接送ります。公開配置では管理画面に両方のAPIキーを保存し、`deployment.env` にモデル名を設定して、APIとワーカーを配備し直します。開発環境では `.env` にモデル名と `OPENAI_API_KEY`・`OPENROUTER_API_KEY` を設定します。
+
+次のモデルへ進むのは、回答を得られないときと、月の上限を超えるときです。上限は、管理画面のモデル設定の「プロバイダー別の月次クレジット」（`monthlyCreditsUsd`）の `openai` にドルで入れます。生成モデルと合わせた日本時間の暦月の利用額で数え、翌月に先頭のモデルへ戻ります。最後に並べたモデルには上限を適用しません。上限を入れなければ、OpenAIを使い続けます。
+
+モデルが未設定のときや、最後のモデルまで必須の質問に回答がないときは、理由を返し、抽選もSPの消費も行いません。生成モデルへの切り替えはありません。`LLM_DECISION_REPEAT_THRESHOLD` は、[同じ手番の出し直し](adr/ADR-061-decision-model-and-repeated-applications.md)を同じ試みとみなす確度です。
+
+プレイ中のサーバーで文章生成を使うのは、管理者がサーバー担当に指定した人物、召喚・昇格の記録がある人物、出現した個体が、行動や受領を決めるときだけです。呼び出しの台帳では `npcDecision` に根拠の種類・参照先と利用目的を記録します。世界構築と参加時の生成は別の処理です。
+
+`LLM_DICE_MODEL`・`LLM_DICE_PRIMARY_MODEL`・`LLM_CREATION_DICE_MODEL`・`LLM_DICE_REASONING_EFFORT` と、モデル設定の `diceFallbacks` は、生成モデルで判定していた旧版の設定です。プレイの判定には使わないので、新しい配置では空欄にします。
 
 ### 判定資料の選別
 
-[判定資料](gm-judgment-material-flow.md)は申請の対象と確定記録から選びます。各案の資料枠は24 KiBです。資料の選別と長文のプレビューには判断APIを使いません。旧版の `LLM_DECISION_MATERIAL_THRESHOLD`、`LLM_JUDGMENT_MERGE_GRAPH_ID`、`LLM_JUDGMENT_MERGE_ENABLED` は参照しません。
+プレイヤーの申請では、本人が選んだ対象と根拠に、サーバーが必須の記録を加えて[判定資料](gm-judgment-material-flow.md)とします。関連しそうな記録を自動で補うのは、NPCの申請だけです。1回の照会に載せる資料は24 KiB、質問を含む全体は30 KiBまでです。
 
-本人の過去の経験を意味検索でも補う場合は、APIとワーカーから到達できるローカルの埋め込みサービスを用意します。試験では `intfloat/multilingual-e5-small` を使いました。`JUDGMENT_EMBEDDING_URL` に384次元の正規化ベクトルを返す `/embed` のURL、`JUDGMENT_EMBEDDING_REVISION` にモデルと重みの版を設定します。本文の断片と申請文をこの接続先へ送ります。[サービスの起動と入出力](https://huggingface.co/docs/text-embeddings-inference/quick_tour)
+NPCの過去の経験を意味検索でも補う場合は、APIとワーカーから到達できるローカルの埋め込みサービスを用意します。担当NPCの記憶の検索にも同じサービスを使います。試験では `intfloat/multilingual-e5-small` を使いました。`JUDGMENT_EMBEDDING_URL` に384次元の正規化ベクトルを返す `/embed` のURL、`JUDGMENT_EMBEDDING_REVISION` にモデルと重みの版を設定します。どちらかが空欄なら意味検索を使いません。記録やNPCの記憶の本文の断片と、申請文をこの接続先へ送ります。[サービスの起動と入出力](https://huggingface.co/docs/text-embeddings-inference/quick_tour)
 
-ワーカーは、本人の出来事と、状態を成立・終了させた時点の記録を順次索引化します。更新前の記録にも同じ処理を適用します。モデルを替えるときは版も更新してください。意味検索の結果は、対象ID・同系列・検索語から得た資料と合わせて選別します。索引の準備中や埋め込みサービスの停止中も、既存の検索経路で判定を続けます。
+ワーカーは、出来事、状態の成立・終了、現在の所持と状態、NPCの記憶を順次索引化します。設定する前の記録にも同じ処理を適用します。モデルを替えるときは版も更新してください。索引の準備中や埋め込みサービスの停止中も、語と参照先による検索で判定を続けます。
 
 ### 製作の判定時間を調べる
 
-APIの環境変数 `GESTALOKA_JUDGMENT_TIMING=1` を設定して起動すると、`apply` の `generate` で1秒未満の要求も含めて `judgment-timing` を標準出力に記録します。既定ではこの追加出力はありません。1秒以上の要求は従来どおり標準エラーの `slow-request` でも確認できます。
+`deployment.env` に `GESTALOKA_JUDGMENT_TIMING=1` を設定してAPIを配備し直すと、製作と技能の習得の申請で、1秒未満の要求も含めて `judgment-timing` を標準出力に記録します。製作には、採取、購入、取り分けも含みます。既定ではこの追加出力はありません。1秒以上の要求は、種類によらず標準エラーの `slow-request` でも確認できます。
 
 `stages` の値はミリ秒で、同じ要求内の同じ項目は累計です。追加出力はイベント名と以下の時間だけを含みます。
 
-| 項目                                        | 計測範囲                                                                                              |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `judgment.total`                            | 製作の申請を受けてから、再送の確認や結果の保存を含めて処理を終えるまで。HTTPやCLIの往復は含みません。 |
-| `judgment.lawSelect`、`judgment.lawConfirm` | 指定した拡張の取得と適用範囲の確認、抽選前の再照合。通常の製作では記録しません。                      |
-| `judgment.facts`、`judgment.selection`      | 現在の資料の取得、経験の検索と資料の選別・復元。                                                      |
-| `judgment.jev`                              | 製作の固定質問の照会。通信や利用記録の処理を含みます。                                                |
-| `judgment.lean`                             | Lean実行系への要求から応答まで。待ち行列とプロセス間の通信を含みます。                                |
-| `judgment.roll`、`judgment.commit`          | 製作の抽選と成否の確認、申請中の世界の変更の確定処理。後日の受領待ち時間は含みません。                |
+| 項目                                        | 計測範囲                                                                                                      |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `judgment.total`                            | 選んだ候補を申請に組み立てた後、判定と結果の保存を終えるまで。候補の読み直しと、HTTPやCLIの往復は含みません。 |
+| `judgment.lawSelect`、`judgment.lawConfirm` | 指定した拡張の取得と適用範囲の確認、抽選前の再照合。拡張を使わない申請では記録しません。                      |
+| `judgment.facts`、`judgment.selection`      | 現在の資料の取得、経験の検索と資料の選別・復元。                                                              |
+| `judgment.jev`                              | 判断モデルへの製作の固定質問の照会。どのモデルでもこの名前で記録し、通信や利用記録の処理を含みます。          |
+| `judgment.lean`                             | Lean実行系への要求から応答まで。待ち行列とプロセス間の通信を含みます。                                        |
+| `judgment.roll`、`judgment.commit`          | 製作の抽選と成否の確認、申請中の世界の変更の確定処理。後日の受領待ち時間は含みません。                        |
 
-通らなかった処理の項目はありません。例えば確定済みの申請の再送では合計だけが残ります。合計は各区間を含み、Leanの時間は法則の確認や抽選などにも含まれるので、項目を足して合計を求めることはできません。
+通らなかった処理の項目はありません。結果を保存済みの申請を同じ要求IDで再送したときは、計測の出力もありません。合計は各区間を含み、Leanの時間は法則の確認や抽選などにも含まれるので、項目を足して合計を求めることはできません。
 
 ## 秘密情報
 
@@ -181,7 +231,7 @@ APIの環境変数 `GESTALOKA_JUDGMENT_TIMING=1` を設定して起動すると�
 | `backups.job`       | ジョブIDで段階、完了・失敗、操作した人と理由を取得               |
 | `backups.restore`   | 一覧の完全なスナップショットIDと理由を指定して復元               |
 
-設定には`enabled`、`intervalHours`、`retentionDays`、`repository`、`password`を指定する。S3を使う場合は`repository`に`s3:`で始まる保存先を指定し、`accessKey`、`secretKey`、`region`を加える。ホスト内の保存は`repository: "local"`で指定する。管理画面では「配備先ホスト内」を選ぶ。`enabled: true`にすると定期取得を始める。手動取得は保存先を設定すれば利用できる。取得時は暗号化し、同じ配置の保持期間外のスナップショットを整理して保管データを検証する。
+設定には`enabled`、`intervalHours`、`retentionDays`、`repository`、`password`を指定する。S3を使う場合は`repository`に`s3:`で始まる保存先を指定し、`accessKey`、`secretKey`、`region`を加える。ホスト内の保存は`repository: "local"`で指定する。管理画面では「配備先ホスト内」を選ぶ。`enabled: true`にすると定期取得を始める。手動取得は保存先を設定すれば利用できる。取得時は暗号化して送り、保管データを検証する。保持期間を過ぎたスナップショットは、取得とは別に、制御サービスがおよそ1時間ごとに確認して消す。退会の受付があると、その人の情報を含む世代の期限が早まることがある。
 
 管理画面の`/operations/backups`とMCPも同じAPIを使う。サーバー上では`pnpm production controller <設定ディレクトリ> <操作JSONファイル>`でも操作できる。これはOSの管理権限による復旧手段で、実行者を`null`、理由と結果を独立した制御記録へ保存する。操作JSONには`requestId`も指定できる。秘密値を含むJSONファイルは権限を制限し、設定後に削除する。
 
@@ -211,7 +261,7 @@ APIの環境変数 `GESTALOKA_JUDGMENT_TIMING=1` を設定して起動すると�
 
 画像は画像の保存先にあり、この一組に含めない。DBには画像の名前だけがあり、保存先の画像は退会のとき以外は消さないので、どの世代へ戻しても読める。退会した人の画像は、復元後の再適用で行と一緒に消える。
 
-取得のために停止したサービスだけを再起動し、設定先へ暗号化して保存する。もとの運用設定が稼働中であれば、停止前に処理中だった対象を保存状態から再開する。未確定のAPI送信は予約額を残し、自動再送しない。
+取得を終えたら基盤のサービスとAPIを起動し、ワーカーとCaddyは取得前に動いていたものだけを再開する。その後、設定先へ暗号化して保存する。もとの運用設定が稼働中であれば、停止前に処理中だった対象を保存状態から再開する。未確定のAPI送信は予約額を残し、自動再送しない。
 
 復元は保管データとファイルの検証を終えてから書き換えを始める。復元先の配置名、ドメイン、バックアップ先の接続、制御トークン、PostgreSQL接続用パスワードは維持し、アプリ・Ory・Neo4jの復号に必要な鍵を復元する。別ドメインへの復元ではCaddyの証明書を持ち込まない。APIの起動後、receiptを使う既存の再開処理でDB間の確定差異を照合する。取得時か復元開始時に運用停止中だった場合は、復元後も停止を保つ。
 
@@ -241,7 +291,7 @@ Linuxで、同じBtrfsサブボリュームの中にデータを置く配置が�
 
 ### 応答の分からないLLM呼び出し
 
-ワーカーは、予約から30分を過ぎても精算されていないLLM呼び出しを、原因を問わず予約額で精算する（[ADR-116](adr/ADR-116-llm-settlement-limit.md)）。費用レポートでは計算額が予約額と同じで、使用量のない呼び出しになる。予算の使用額は変わらない。精算するまで、その呼び出しで止まった参加は play 監視が再開しない。精算した後は、play 監視の再開か `jobs.resume` で、新しい呼び出しとして進む。
+ワーカーは、予約から30分を過ぎても精算されていないLLM呼び出しを、原因を問わず予約額で精算する（[ADR-116](adr/ADR-116-llm-settlement-limit.md)）。費用レポートでは計算額が予約額と同じで、使用量のない呼び出しになる。予算の使用額は変わらない。精算するまで、その呼び出しで止まった参加は、[監視スクリプト](../infra/production/monitor/monitor.mjs)の `play` が再開しない。精算した後は、`play` の再開か `jobs.resume` で、新しい呼び出しとして進む。
 
 ### STORIESの掲載停止
 
