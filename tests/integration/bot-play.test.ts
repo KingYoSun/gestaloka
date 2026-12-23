@@ -58182,7 +58182,11 @@ test("選択式の手当て・終了で同席者・品・現在地の状態を�
     { length: 3 },
     () => add(peer, actor, "腕に切り傷があり、血がにじんでいる。").id,
   );
+  const burn = add(peer, actor, "指先に火傷を負っている。").id;
   const bruise = add(peer, actor, "すねに青あざがある。").id;
+  const cuts = ["膝を擦りむいている。", "肩を打って痛む。"].map(
+    (text) => add(actor, peer, text).id,
+  );
   const secret = add(peer, peer, "人に言えない約束を抱えている。");
   Object.assign(
     changes.nodes.find((n) => n.id === secret.target)!,
@@ -58221,12 +58225,16 @@ test("選択式の手当て・終了で同席者・品・現在地の状態を�
     evidence: [],
   });
   const options = fields.find((x) => x.slot === "state")!.options;
-  expect(options).toHaveLength(2);
-  const wound = options.find((o) => o.id !== bruise)!.id;
+  expect(options).toHaveLength(3);
+  const wound = options.find((o) => ![burn, bruise].includes(o.id))!.id;
   expect(wounds).toContain(wound);
   const ended = async (id: string) =>
     (await ctx().edge(id))!.period.until !== undefined;
-  const offer = await send("treat", { target: peer, state: wound });
+  const offer = await send("treat", {
+    target: peer,
+    state: wound,
+    state2: burn,
+  });
   expect(offer).toMatchObject({ state: "receiving", spentSp: 1 });
   expect(await ended(wound)).toBe(false);
   await f.send(1, {
@@ -58240,13 +58248,34 @@ test("選択式の手当て・終了で同席者・品・現在地の状態を�
       e.stateOrigin?.actorId === actor ? [e.id] : [],
     ),
   ).toEqual([bruise]);
-  // 重なった同じ文の傷は1回の手当てで一緒に終わり、文の違う傷は残る。
-  expect(await Promise.all([...wounds, bruise].map(ended))).toEqual([
+  // 続けて選んだ傷と、重なった同じ文の傷は1回の手当てで一緒に終わり、選ばなかった傷は残る。
+  expect(await Promise.all([...wounds, burn, bruise].map(ended))).toEqual([
+    true,
     true,
     true,
     true,
     false,
   ]);
+  // 本人の文の違う傷も、残る状態を1件だけにして1回で終えられる。
+  await giveTurn(f, 0);
+  expect(
+    await send("treat", {
+      state: cuts[0]!,
+      state2: cuts[1]!,
+      design: "compose",
+      property: "膝と肩に包帯が巻かれている。",
+    }),
+  ).toMatchObject({
+    state: "accepted",
+    outcome: { success: true },
+    spentSp: 1,
+  });
+  expect(await Promise.all(cuts.map(ended))).toEqual([true, true]);
+  expect(
+    (await ctx().relations(actor, "status", "out", Date.now())).filter(
+      (e) => e.stateOrigin?.actorId === actor,
+    ),
+  ).toHaveLength(1);
   for (const [template, target, state] of [
     ["end", f.place, dust.id],
     ["replace", bowl, crack.id],

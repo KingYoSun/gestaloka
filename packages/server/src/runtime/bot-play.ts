@@ -26298,9 +26298,10 @@ export class BotPlay {
         ? (await this.#physicalStates(ctx, stateOwner || actor, false, actor))
             .states
         : [];
-    const treated = treatable.find(
-      (s) => s.relationId === input.picks.state,
-    )?.text;
+    const picked = new Set(Object.values(input.picks));
+    const treated = new Set(
+      treatable.filter((s) => picked.has(s.relationId)).map((s) => s.text),
+    );
     const unmet =
       template === "travel" &&
       routes.some((r) => r.requires && r.id === input.picks.destination)
@@ -26315,7 +26316,7 @@ export class BotPlay {
     const facts: ChoiceFacts = {
       ...book,
       sameStates: treatable
-        .filter((s) => s.text === treated)
+        .filter((s) => treated.has(s.text))
         .map((s) => s.relationId),
       ...(stateOwner && {
         targetStates: (

@@ -438,7 +438,7 @@ test("長い状態の一括終了では照会ごとに終了IDと本文を対応
   );
   const decide = vi.fn().mockResolvedValue({ stateConflict: 0, blocked: 0 });
   await selection.run(
-    { actor: "a", picks, declaration, evidence: [tool] },
+    { actor: "a", template: "end", picks, declaration, evidence: [tool] },
     () =>
       askFixed(
         { decision, decide },

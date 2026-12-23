@@ -90,7 +90,7 @@ export type ChoiceFacts = {
   states: ChoiceOption[];
   // 手当て・置き換え・終了で本人以外を対象に選んだとき、その対象から本人が読める状態。
   targetStates?: ChoiceOption[];
-  // 手当てで選んだ状態と同じ文の状態。候補では1件にまとめた分も含む全件のID。
+  // 手当てで選んだ状態と、それぞれと同じ文の状態。候補では1件にまとめた分も含む全件のID。
   sameStates?: string[];
   places: (ChoiceOption & {
     states?: ChoiceOption[];
@@ -1120,8 +1120,12 @@ export function choiceAction(
       });
     }
     const treat = template === "treat";
-    // 同じ文の状態は同じ具合なので、1回の手当てで一緒に終える（ADR-216）。
+    // 続けて選んだ状態と、それぞれと同じ文の状態を、1回の手当てで一緒に終える（ADR-216）。
+    const selected = treat
+      ? many("state", "一緒に手当てする状態", current, state)
+      : [state];
     const endStateIds = (treat && f.sameStates) || [state.id];
+    const same = endStateIds.length - selected.length;
     // 手当てでは、残る状態を書いたときだけ付ける。書かなければ、終えるだけにする。
     const left =
       proposal?.property || (treat ? "" : easedState(state.label, !!target));
@@ -1140,7 +1144,7 @@ export function choiceAction(
       type: "state",
       targetId,
       ...(treat && { stateId: state.id }),
-      text: `${method}${tried(proposal?.method)}${used.text}成功したら指定した状態${endStateIds.length > 1 ? `と、同じ文の状態${endStateIds.length - 1}件` : ""}${left ? "を終え、次の状態だけに置き換える。" + duration.text + left : "を終える。新しい状態は残さない。"}`,
+      text: `${method}${tried(proposal?.method)}${used.text}成功したら${selected.length > 1 ? selected.map((s) => `「${s.label}」`).join("") : "指定した状態"}${same > 0 ? `と、同じ文の状態${same}件` : ""}${left ? "を終え、次の状態だけに置き換える。" + duration.text + left : "を終える。新しい状態は残さない。"}`,
       description: left || "手当てした状態が治まる。",
       ...used.action,
       ...("minutes" in duration && { minutes: duration.minutes }),
