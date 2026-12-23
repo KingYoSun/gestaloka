@@ -1,6 +1,6 @@
 # ADR-226 倒す対抗を、傷を与える対抗に変え、倒れるかは不利な状態の数で決める
 
-状態は採用。2026年12月21日のユーザー判断を記録する。[ADR-224](ADR-224-opposition-strength-and-inflicted-states.md) の補正の掛け方を改め、[ADR-064](ADR-064-instant-npc-death-and-drops.md) と [ADR-065](ADR-065-person-death-penalty.md) の「申請が死亡を指定する」形を置き換える。
+状態は採用。2026年12月21日のユーザー判断を記録する。退ける結果は [ADR-241](ADR-241-expel-and-counter-duration.md) で加えた。[ADR-224](ADR-224-opposition-strength-and-inflicted-states.md) の補正の掛け方を改め、[ADR-064](ADR-064-instant-npc-death-and-drops.md) と [ADR-065](ADR-065-person-death-penalty.md) の「申請が死亡を指定する」形を置き換える。
 
 ## 問題
 
