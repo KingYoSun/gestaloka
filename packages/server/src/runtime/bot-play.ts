@@ -23153,11 +23153,13 @@ export class BotPlay {
           await this.#legacyVehicleStates(context, vehicleId),
         );
   }
-  // 本人が今使える技能・状態・品か、同じ場所にある乗り物を、通行の手段として読む。
+  // 本人が今使える技能・状態・品か、動く者と同じ場所にある乗り物を、通行の手段として読む。
+  // 乗車中の本人の現在地は乗り物なので、運行では乗り物を動く者とする。
   async #means(
     context: WorldContext,
     actor: string,
     id: string,
+    mover = actor,
   ): Promise<PassageMeans> {
     const edge = await context.edge(id);
     const node = await context.node(edge?.target ?? id);
@@ -23172,7 +23174,7 @@ export class BotPlay {
     if (
       !node ||
       !(vehicle
-        ? placeId && (await directPlaces(context, actor)).includes(placeId)
+        ? placeId && (await directPlaces(context, mover)).includes(placeId)
         : mine)
     )
       reject(
@@ -23239,7 +23241,7 @@ export class BotPlay {
       mover === actor ? selection.getStore()?.picks.means : undefined;
     const means =
       picked || (mover !== actor && (await isVehicle(context, mover)))
-        ? await this.#means(context, actor, picked ?? mover)
+        ? await this.#means(context, actor, picked ?? mover, mover)
         : deny(requirementText(unmet));
     if (
       await this.#meansConflict(
