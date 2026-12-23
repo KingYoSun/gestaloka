@@ -562,7 +562,12 @@ function separateReviews(
     split(rows.slice(mid), make);
   }
   const changes = main.changes as Change | undefined;
-  if (scope.picks.state2 && changes?.endEdges.length && !fits(parts[0]!)) {
+  if (
+    scope.template === "end" &&
+    scope.picks.state2 &&
+    changes?.endEdges.length &&
+    !fits(parts[0]!)
+  ) {
     // 一括終了の生成文は各状態の本文を繰り返す。各組の終了対象を関係IDで示す。
     parts.shift();
     main.text = `指定した状態計${changes.endEdges.length}件を終了する。この照会ではchanges.endEdgesに対応する状態だけを確認する。`;
@@ -700,7 +705,8 @@ export async function askFixed(
     // 一括終了の期限・解除条件は世界側で照合する。加点の照会だけがあふれる
     // ときは、選んだ状態の本文を順に残し、生成文に繰り返した付記を省く。
     const part =
-      player?.picks.state2 &&
+      player?.template === "end" &&
+      player.picks.state2 &&
       Array.isArray(player.declaration) &&
       !withinDecisionLimit(
         decisionRequest(name ?? "", bonus.state, bonus.questions),

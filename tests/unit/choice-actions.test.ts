@@ -397,6 +397,24 @@ test("手当ては同じ文の状態だけをまとめて終え、置き換え�
         ],
       },
     });
+  // 文の違う状態は、続けて選んだものだけを一緒に終える。
+  const burn = option("腕に火傷を負っている。");
+  const several = [...sameStates, burn.id];
+  const treat = { target: npc.id, state: wound.id, state2: burn.id };
+  expect(
+    selected("treat", treat, {
+      targetStates: [wound, burn, option("すねに青あざがある。")],
+      sameStates: several,
+    }),
+  ).toMatchObject({
+    expectedSp: 1,
+    action: {
+      text: expect.stringContaining(
+        `「${wound.label}」「${burn.label}」と、同じ文の状態1件を終える。`,
+      ),
+      effects: [{ targetId: npc.id, endStateIds: several, states: [] }],
+    },
+  });
   // 手当ての後に残る状態は、書いたときだけ付ける。
   const property = "傷口を覆う布が巻かれている。";
   expect(
