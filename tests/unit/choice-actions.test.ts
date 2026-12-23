@@ -292,6 +292,24 @@ test("支払う品と個数、消える状態、対抗の対象と作用を選�
       ],
     },
   });
+  // その場から退ける試みは、出現個体にだけ出す（ADR-241）。
+  expect(
+    selected("oppose", { target: group.id, effect: "remove" }),
+  ).toMatchObject({
+    action: {
+      effects: [
+        {
+          targetId: group.id,
+          separate: 1,
+          stays: false,
+          states: [{ minutes: 10 }],
+        },
+      ],
+    },
+  });
+  expect(() =>
+    selected("oppose", { target: npc.id, effect: "remove" }),
+  ).toThrow();
   // 足止めや体勢崩しで付く状態は、次の働きかけまで残る長さにする（ADR-224）。
   expect(
     selected("oppose", { target: group.id, effect: "push" }),

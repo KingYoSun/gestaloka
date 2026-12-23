@@ -1897,6 +1897,12 @@ const meansConflict = q(
   "requires を満たす働きがある、又は働きがはっきりせず、満たせないとまでは言い切れない",
 );
 
+const woundQuestion = (i: number) =>
+  q(
+    `proposal.effects[${i}].states に書かれた変化に、相手の体に負わせた傷が含まれるか。`,
+    "含まれる。噛み傷・切り傷・刺し傷・打撲・火傷・出血・骨折など、手当てや癒えるまでの時間が要る体の損傷",
+    "含まれない。押し退けられた、追い払われた、足を止められた、体勢を崩した、警戒しているなど、位置・体勢・気持ちの変化だけ",
+  );
 // 認めたときは確度を返す。threshold を0.2にすると、合わないと言い切れるときだけ断る（ADR-233）。
 async function reviewProposal(
   model: Parameters<typeof askFixed>[0],
@@ -2729,6 +2735,8 @@ function instantReductionText({
       : separatedId
         ? "一団から分かれた"
         : "その場から離れた";
+  if (kind === "separation" && !separatedId && !remaining)
+    return `${count}体が${change}。その場には残っていない。`;
   return `一団のうち${count}体が${change}（残り${remaining}体）`;
 }
 const diceStatePrompt =
@@ -6851,7 +6859,8 @@ export class BotPlay {
       const target = session.data.members.find(
         (m) => m.actorId === result.targetId,
       )?.instant;
-      if (!target || target.count !== result.remaining + result.count)
+      // 個体数を持たない個体は1体として数える。
+      if (!target || (target.count ?? 1) !== result.remaining + result.count)
         reject("WORLD_CHANGED", "出現した一団の個体数が変わりました");
       if (result.remaining) target.count = result.remaining;
       else await this.#removeInstants(db, session, [result.targetId]);
@@ -7237,6 +7246,7 @@ export class BotPlay {
           {
             recordAction: !!requester && !npc,
             narrateFailure: !!requester && !npc,
+            counter: !!npc && !!session.data.responding,
             ...(movable.length
               ? { locate: { subjects: movable, places: destinations } }
               : {}),
@@ -7319,7 +7329,7 @@ export class BotPlay {
         if (previous && changes.endEdges.includes(previous.relationId))
           stateEnd = { actorId, ids: [previous.relationId] };
         const groups = hits.filter(
-          ({ id, victim }) => victim?.count !== undefined && !shielded.has(id),
+          ({ id, victim }) => victim && !shielded.has(id),
         );
         for (const reduction of outcome.success
           ? [saved.setting.instantReduction ?? []].flat()
@@ -7327,8 +7337,8 @@ export class BotPlay {
           const hit =
             groups.find(({ id }) => id === reduction.targetId) ??
             (groups.length === 1 ? groups[0] : undefined);
-          const count = hit?.victim?.count;
-          if (!hit || count === undefined || hit.reduction) continue;
+          if (!hit?.victim || hit.reduction) continue;
+          const count = hit.victim.count ?? 1;
           if (reduction.count > count)
             reject("WORLD_CHANGED", "出現した一団の個体数が変わりました");
           hit.reduction = {
@@ -17784,7 +17794,9 @@ export class BotPlay {
         "ATTACHMENT_REQUIRED",
         `身に付けて増える枠数を carrySlots に0〜${max}で指定してください。入れ物でなければ0です。`,
       );
+    // 0枠は過大にならないので照合しない。過大と言い切れるときだけ断る（ADR-233）。
     if (
+      carrySlots &&
       !(await reviewProposal(
         this.construction.agent.model,
         derivedId(`carry:${node.id}`),
@@ -17794,11 +17806,12 @@ export class BotPlay {
           carrySlots,
         },
         q(
-          "carrySlots は品の説明・用途・大きさに見合う追加枠数か。" +
+          "carrySlots は、この品を身に付けて増える枠数の申告。品の説明・用途・大きさに照らして、認められる枠数か。控えめな枠数は認める。" +
             itemCarryFields,
-          "用途と大きさに合う。入れ物以外は0",
-          "過大な枠数か、入れ物以外に枠を加えた",
+          "用途と大きさに合うか、控えめ。又は大きさがはっきりせず、過大とまでは言い切れない",
+          "大きさや用途から見て明らかに過大。又は入れ物でない品に枠を加えた",
         ),
+        0.2,
       ))
     )
       reject(
@@ -24144,6 +24157,7 @@ export class BotPlay {
     {
       recordAction = false,
       narrateFailure = false,
+      counter = false,
       drops = [],
       reasonRecipients = [],
       locate,
@@ -24154,6 +24168,8 @@ export class BotPlay {
       recordAction?: boolean;
       // 失敗した行為も場面の出来事に残す経路だけが、失敗の叙述を求める。
       narrateFailure?: boolean;
+      // 出現個体の反撃で付く状態は、体の傷でなければ10分で終える（ADR-241）。
+      counter?: boolean;
       drops?: { id: string; label: string; description: string }[];
       reasonRecipients?: string[];
       locate?: NonNullable<OpScope["locate"]>;
@@ -24176,8 +24192,10 @@ export class BotPlay {
       await Promise.all(opponents.map((id) => instantProfile(context, id)))
     ).map((profile) => profile?.opposedAdjustment ?? 0);
     const strength = Math.min(opponents.length ? Infinity : 0, ...strengths);
-    // 傷を与える試みにはそのまま、状態を付けるだけの試みには半分を掛ける（ADR-226）。
-    const adjustment = proposal.effects?.some((e) => e.damage)
+    // 傷を与える試みと退ける試みにはそのまま、状態を付けるだけの試みには半分を掛ける（ADR-226・ADR-241）。
+    const adjustment = proposal.effects?.some(
+      (e) => e.damage || (e.separate && !e.stays),
+    )
       ? strength
       : Math.trunc(strength / 2) || 0;
     const scope: OpScope = {
@@ -24216,7 +24234,7 @@ export class BotPlay {
       else delete current.ops;
       if (fatal?.length) current.fatal = fatal;
       else delete current.fatal;
-      if (!groups.length) delete current.instantReduction;
+      if (!groups.length && !mortal.length) delete current.instantReduction;
       if (protection?.actor) delete current.fumble;
       return current;
     }
@@ -24228,7 +24246,8 @@ export class BotPlay {
     const ops: GmOp[] = [],
       fatal: string[] = [],
       reductions: z.infer<typeof InstantReduction>[] = [],
-      wounded: string[] = [];
+      wounded: string[] = [],
+      expelled: { targetId: string; count: number }[] = [];
     const effects = proposal.effects ?? [];
     const targets = new Set(effects.map((e) => e.targetId));
     if (
@@ -24291,19 +24310,29 @@ export class BotPlay {
         wounded.push(target);
       }
       if (e.separate) {
-        const group = groups.find((g) => g.id === target);
+        const group =
+          groups.find((g) => g.id === target) ??
+          // 個体数を持たない出現個体は、1体だけを退けられる。
+          (mortal.includes(target) && !reasonRecipients.includes(target)
+            ? {
+                count: 1,
+                allowSeparation: typeof actor === "string" && !e.stays,
+              }
+            : undefined);
         if (
           !group?.allowSeparation ||
           e.stays === undefined ||
           e.separate > group.count
         )
           invalid();
-        reductions.push({
-          kind: "separation",
-          targetId: target,
-          count: e.separate,
-          stays: e.stays!,
-        });
+        if (e.stays)
+          reductions.push({
+            kind: "separation",
+            targetId: target,
+            count: e.separate,
+            stays: true,
+          });
+        else expelled.push({ targetId: target, count: e.separate });
       }
     }
     for (const { id, when, text } of proposal.aids ?? []) {
@@ -24351,6 +24380,9 @@ export class BotPlay {
         "以前の遺体が必要",
         "復帰後の本人が対象",
       );
+    if (counter)
+      for (const [i, { states }] of effects.entries())
+        if (states.length) extras["wound" + i] = woundQuestion(i);
     for (const i of drops.keys())
       extras["drop" + i] = q(
         `drops[${i}]は生きた個体そのものか、その個体を呼ぶ召喚石か。`,
@@ -24367,7 +24399,10 @@ export class BotPlay {
       pool,
       {
         instruction:
-          "proposal.effects の各要素は成功時に targetId の相手へ起きる変化。states は相手に残る状態、minutes は続く分数、release は解ける条件、damage は states の傷を与える試み。groups.count は今いる個体数。",
+          "proposal.effects の各要素は成功時に targetId の相手へ起きる変化。states は相手に残る状態、minutes は続く分数、release は解ける条件、damage は states の傷を与える試み。groups.count は今いる個体数。" +
+          (expelled.length
+            ? "separate は相手のうちその場から去らせる数で、states は去らなかったときに残る状態。"
+            : ""),
         actor,
         action,
         changes,
@@ -24430,19 +24465,20 @@ export class BotPlay {
     const summons = drops.flatMap(({ id, label }, i) =>
       yes("drop" + i) ? [{ id, name: label }] : [],
     );
-    // 傷が成功したとき、相手に付いている不利な状態の数が手ごわさ以上なら倒れる。
+    // 傷か退ける試みが成功したとき、相手に付いている不利な状態の数が手ごわさ以上なら、倒れるか退く。
     // 手ごわさは出現個体なら強さの補正（3まで）、人物は3。複数の相手では状態を数えない（ADR-226）。
     const adverse =
       opponents.length === 1
         ? [0, 1, 2].filter((n) => yes("s0OpposingAdverse" + n)).length
         : 0;
+    const beaten = (id: string) =>
+      adverse >=
+      (reasonRecipients.includes(id)
+        ? 3
+        : Math.min(3, -(strengths[opponents.indexOf(id)] ?? 0)));
     const fallen = wounded.filter(
       (id) =>
-        (mortal.includes(id) || groups.some((g) => g.id === id)) &&
-        adverse >=
-          (reasonRecipients.includes(id)
-            ? 3
-            : Math.min(3, -(strengths[opponents.indexOf(id)] ?? 0))),
+        (mortal.includes(id) || groups.some((g) => g.id === id)) && beaten(id),
     );
     for (const id of fallen)
       if (mortal.includes(id)) fatal.push(id);
@@ -24456,16 +24492,28 @@ export class BotPlay {
             strikes.filter((s) => s === id).length || 1,
           ),
         });
+    const gone = expelled.filter(({ targetId }) => beaten(targetId));
+    for (const e of gone)
+      reductions.push({ kind: "separation", ...e, stays: false });
     const setting: SavedDice = {
       ...withOps(decision.settings.opposition!, [
-        // 一団から倒れた個体の傷を、残った個体には残さない。
-        ...checked.filter(
-          (op) =>
-            op.op !== "describe" ||
-            op.mark ||
-            !fallen.includes(op.target) ||
-            mortal.includes(op.target),
-        ),
+        // 一団から倒れた個体の傷や、退いた個体の状態を、残った個体には残さない。
+        ...checked
+          .filter(
+            (op) =>
+              op.op !== "describe" ||
+              op.mark ||
+              fatal.includes(op.target) ||
+              (!fallen.includes(op.target) &&
+                !gone.some((e) => e.targetId === op.target)),
+          )
+          .map((op) => {
+            const i =
+              counter && op.op === "describe" && !op.mark
+                ? effects.findIndex((e) => e.targetId === op.target)
+                : -1;
+            return i < 0 || yes("wound" + i) ? op : { ...op, minutes: 10 };
+          }),
         ...spent,
       ]),
       ...(fatal.length && { fatal }),

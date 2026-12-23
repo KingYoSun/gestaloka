@@ -15995,6 +15995,13 @@ test("身に付けた入れ物は手持ち枠を増やし、身に付けられ�
       code: "ATTACHMENT_REQUIRED",
     });
   expect(decide).not.toHaveBeenCalled();
+  // 明らかに過大なときだけ断り、決めきれない枠数は認める（#1723）。
+  decide.mockResolvedValueOnce({ valid: 0.2 });
+  await expect(attach("背負い袋", 10)).rejects.toMatchObject({
+    code: "ATTACHMENT_REQUIRED",
+  });
+  decide.mockClear();
+  decide.mockResolvedValueOnce({ valid: 0.21 });
   const worn = await attach("背負い袋", 10);
   expect(decide.mock.calls[0]![2]).toMatchObject({
     item: { label: "背負い袋", description: "携行品" },
@@ -16012,17 +16019,17 @@ test("身に付けた入れ物は手持ち枠を増やし、身に付けられ�
       attachLimit: 2,
     },
   });
-  // 入れ物でない品は枠を増やさず、身に付ける数だけを使う。
+  // 入れ物でない品は枠を増やさず、身に付ける数だけを使う。0枠は照合しない。
   await attach("革の兜", 0);
   expect((await own()).capacity).toMatchObject({
     limitSlots: 13,
     attachedCount: 2,
   });
-  expect(decide).toHaveBeenCalledTimes(2);
+  expect(decide).toHaveBeenCalledTimes(1);
   await expect(attach("銀の腕輪")).rejects.toMatchObject({
     code: "ATTACH_LIMIT",
   });
-  expect(decide).toHaveBeenCalledTimes(2);
+  expect(decide).toHaveBeenCalledTimes(1);
   // 外すと上限が戻る。超えた品は残り、増える変更だけが断られる。
   await access.botCommand(
     f.people[0]!.id,
@@ -16046,7 +16053,7 @@ test("身に付けた入れ物は手持ち枠を増やし、身に付けられ�
   // 一度決めた枠数は品に残り、身に付け直しても判定を繰り返さない。
   await attach("背負い袋");
   expect((await own()).capacity).toMatchObject({ limitSlots: 13 });
-  expect(decide).toHaveBeenCalledTimes(2);
+  expect(decide).toHaveBeenCalledTimes(1);
   await gain();
   // 新しく作る品は、製作と同時に追加枠数を申告できる。
   const requestId = randomUUID();
@@ -30965,11 +30972,113 @@ test("隠れて倒した個体の死体には、行為者の分かる文を残�
     ),
   ).toEqual(["クマが倒されて残った。"]);
 });
-test("傷を与える対抗は、相手に付いた不利な状態の数が手ごわさに届くまで傷だけを残し、届くと倒す", async () => {
+test.each([
+  ["傷を与える", "倒す", { damage: true }],
+  ["その場から退ける", "死体を残さず去らせる", { separate: 1, stays: false }],
+])(
+  "%s対抗は、相手に付いた不利な状態の数が手ごわさに届くまで状態だけを残し、届くと%s",
+  async (_, __, attempt) => {
+    const f = await fixture(),
+      source = randomUUID(),
+      bear = derivedId(source + ":manual:0"),
+      setup = randomUUID();
+    await f.send(1, { command: "contact", targetId: f.actors[0] });
+    const decide = mockCraft();
+    await f.send(0, {
+      command: "say",
+      requestId: source,
+      text: "クマが足を止めた",
+      instantNpcs: ["クマ"],
+    });
+    // 強さの補正が−2の個体は、手ごわさ2になる（ADR-226）。
+    await f.store.commit(
+      await f.store.claim(f.graph, setup),
+      f.store.context(f.graph),
+      {
+        commitId: setup,
+        at: 0,
+        management: {
+          editorId: (await auth.person()).id,
+          reason: "クマの出現時の設定",
+          requestHash: "d".repeat(64),
+        },
+        changes: {
+          nodes: [
+            {
+              id: derivedId(bear + ":profile"),
+              kind: "script",
+              text: "クマの出現時の設定",
+              instantProfile: {
+                items: [],
+                skills: [],
+                states: [],
+                opposedAdjustment: -2,
+              },
+              viewers: [],
+            },
+          ],
+          edges: [],
+          endEdges: [],
+        },
+      },
+    );
+    const strike = async (text: string, adverse: number) => {
+      decide.mockResolvedValue({
+        ...craftScores,
+        ...Object.fromEntries(
+          [0, 1, 2].map((n) => ["s0OpposingAdverse" + n, +(n < adverse)]),
+        ),
+      });
+      await giveTurn(f, 0);
+      vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(3);
+      return f.send(0, {
+        command: "oppose",
+        effects: [{ targetId: bear, states: [{ text }], ...attempt }],
+        text: "クマに短槍で挑む",
+        dependencies: [],
+        effect: { targetId: bear, state: "クマが攻撃を受けた" },
+      });
+    };
+    const wounds = ["肩に傷を負っている。", "脚に傷を負っている。"];
+    for (const [adverse, text] of wounds.entries()) {
+      expect((await strike(text, adverse)).appearances ?? []).toEqual([]);
+      expect((await f.status(1)).characters).toContainEqual(
+        expect.objectContaining({ actorId: bear }),
+      );
+    }
+    const [, , judged, asked] = decide.mock.calls.at(-1)!;
+    expect(asked).not.toHaveProperty("standing0");
+    expect(
+      (judged as { checks: { opposingStates?: string[] }[] }).checks[0]!
+        .opposingStates,
+    ).toEqual([wounds[0]]);
+    const last = await strike("首に傷を負っている。", 2);
+    if ("damage" in attempt)
+      expect(last.appearances).toMatchObject([
+        { species: "クマの死体", count: 1 },
+      ]);
+    else {
+      expect(last.appearances).toBeUndefined();
+      expect(last.instantReduction).toEqual({
+        targetId: bear,
+        kind: "separation",
+        count: 1,
+        remaining: 0,
+      });
+    }
+    expect((await f.status(1)).characters).not.toContainEqual(
+      expect.objectContaining({ actorId: bear }),
+    );
+  },
+);
+test.each([
+  ["体の傷でなければ10分で終わる", 0, 10 * 60_000],
+  ["体の傷なら期限を付けない", 1, undefined],
+])("出現個体の反撃で付く状態は、%s", async (_, wound0, lasting) => {
   const f = await fixture(),
     source = randomUUID(),
     bear = derivedId(source + ":manual:0"),
-    setup = randomUUID();
+    state = "クマの反撃を受けた";
   await f.send(1, { command: "contact", targetId: f.actors[0] });
   const decide = mockCraft();
   await f.send(0, {
@@ -30978,71 +31087,34 @@ test("傷を与える対抗は、相手に付いた不利な状態の数が手�
     text: "クマが足を止めた",
     instantNpcs: ["クマ"],
   });
-  // 強さの補正が−2の個体は、手ごわさ2になる（ADR-226）。
-  await f.store.commit(
-    await f.store.claim(f.graph, setup),
-    f.store.context(f.graph),
-    {
-      commitId: setup,
-      at: 0,
-      management: {
-        editorId: (await auth.person()).id,
-        reason: "クマの出現時の設定",
-        requestHash: "d".repeat(64),
-      },
-      changes: {
-        nodes: [
-          {
-            id: derivedId(bear + ":profile"),
-            kind: "script",
-            text: "クマの出現時の設定",
-            instantProfile: {
-              items: [],
-              skills: [],
-              states: [],
-              opposedAdjustment: -2,
-            },
-            viewers: [],
-          },
-        ],
-        edges: [],
-        endEdges: [],
-      },
-    },
+  await giveTurn(f, 0);
+  await f.send(0, {
+    command: "oppose",
+    effects: [{ targetId: bear, states: [{ text: "足が止まっている" }] }],
+    text: "クマの行く手を塞ぐ",
+    dependencies: [],
+    effect: { targetId: bear, state: "足が止まっている" },
+  });
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      text: "前足を振るう",
+      effect: { targetId: f.actors[0], state },
+    }),
   );
-  const strike = async (text: string, adverse: number) => {
-    decide.mockResolvedValue({
-      ...craftScores,
-      ...Object.fromEntries(
-        [0, 1, 2].map((n) => ["s0OpposingAdverse" + n, +(n < adverse)]),
-      ),
-    });
-    await giveTurn(f, 0);
-    vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(3);
-    return f.send(0, {
-      command: "oppose",
-      effects: [{ targetId: bear, states: [{ text }], damage: true }],
-      text: "クマに短槍で挑む",
-      dependencies: [],
-      effect: { targetId: bear, state: "クマが攻撃を受けた" },
-    });
-  };
-  const wounds = ["肩に傷を負っている。", "脚に傷を負っている。"];
-  for (const [adverse, text] of wounds.entries()) {
-    expect((await strike(text, adverse)).appearances ?? []).toEqual([]);
-    expect((await f.status(1)).characters).toContainEqual(
-      expect.objectContaining({ actorId: bear }),
-    );
-  }
-  const [, , judged, asked] = decide.mock.calls.at(-1)!;
-  expect(asked).not.toHaveProperty("standing0");
-  expect(
-    (judged as { checks: { opposingStates?: string[] }[] }).checks[0]!
-      .opposingStates,
-  ).toEqual([wounds[0]]);
-  expect((await strike("首に傷を負っている。", 2)).appearances).toMatchObject([
-    { species: "クマの死体", count: 1 },
-  ]);
+  decide.mockResolvedValue({ ...craftScores, wound0 });
+  vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(3);
+  const { sessionId, turn } = await f.status(0);
+  await access.botPlay.tickNpcs(f.world);
+  expect(decide.mock.calls.at(-1)![3]).toHaveProperty("wound0");
+  const { nodes, edges } = (await f.store.receipt(
+    f.graph,
+    derivedId(`instant:${sessionId}:${bear}:${turn}`),
+  ))!.changes;
+  const left = nodes.find((n) => n.text === state)!.id;
+  const { period } = edges.find(
+    (e) => e.kind === "status" && e.target === left,
+  )!;
+  expect(period.until && period.until - period.from).toBe(lasting);
 });
 test("発言で登場した個体が死亡すると、期限つきの死体がその場の発見物として残り、拾わずに材料にできる", async () => {
   const f = await fixture(),

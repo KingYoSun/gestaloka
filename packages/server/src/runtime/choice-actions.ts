@@ -977,20 +977,27 @@ export function choiceAction(
       unique([...skills, ...items]),
       true,
     );
-    // 傷を与える試みで相手が倒れるかは、相手に付いた不利な状態の数と手ごわさで決まる（ADR-226）。
+    // 相手が倒れるか退くかは、相手に付いた不利な状態の数と手ごわさで決まる（ADR-226・ADR-241）。
     const attack = menu(
       "effect",
       proposal ? "成功したときの結果" : "試みる作用",
-      proposal
-        ? {
-            state: "提案した内容を、約10分続く状態として相手に残す",
-            damage: "提案した内容を、傷として相手に残す",
-          }
-        : {
-            block: "進路に立ち、足を止めさせる",
-            push: "押して体勢を崩す",
-            damage: "隙を突き、傷を負わせる",
-          },
+      {
+        ...(proposal
+          ? {
+              state: "提案した内容を、約10分続く状態として相手に残す",
+              damage: "提案した内容を、傷として相手に残す",
+            }
+          : {
+              block: "進路に立ち、足を止めさせる",
+              push: "押して体勢を崩す",
+              damage: "隙を突き、傷を負わせる",
+            }),
+        ...(person.instant && {
+          remove: proposal
+            ? "提案した内容で、相手をその場から退ける"
+            : "追い払い、その場から去らせる",
+        }),
+      },
     );
     if (!attack) return;
     const targetId = person.id;
@@ -1001,7 +1008,9 @@ export function choiceAction(
         ? "傷を負っている。"
         : attack.id === "push"
           ? "体勢が崩れている。"
-          : "行く手を遮られて足が止まっている。");
+          : attack.id === "remove"
+            ? "追い払われ、この場から離れようとしている。"
+            : "行く手を遮られて足が止まっている。");
     return apply({
       type: "oppose",
       text: `「${person.label}」に対し、${aid ? `「${aid.label}」を使って` : ""}${proposal?.property ?? attack.label}。`,
@@ -1020,6 +1029,7 @@ export function choiceAction(
             },
           ],
           ...(damage && { damage }),
+          ...(attack.id === "remove" && { separate: 1, stays: false }),
         },
       ],
     });
