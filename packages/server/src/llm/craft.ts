@@ -61,6 +61,12 @@ const boundless = (transform: boolean) =>
         "別の世界や離れた所から望みの物を取り出す、「あらゆる」「何でも」と書かれた品やある分野の品なら何でも出す、思い描いた品を材料なしで形にする、石を食べ物に変えるように物質を作り替える",
         "技能が生み出す物が、水・火・灯り・石の粒・布など決まった物に限られる。又は、現在地の資源を採る・捕る・掘る・汲む、選んだ材料を元の素材のまま加工・調理・組み立てる、決まった場所の間で手持ちの物を移す。又は、今回の品を得るのにその力を使わない",
       );
+// 技能を選ばない製作でも、材料と無関係な物質の品へは作り替えられない（ADR-239）。
+const transmuted = q(
+  "作りたい品の本体は、消費する材料に含まれない物質でできているか。品の種類と材料だけを比べ、来歴、難しさ、量、成功の見込みは考えない。",
+  "石からパン・布・金属の機械を、木から鉄や金貨を得るように、材料をどう加工しても本体にならない",
+  "材料のどれかを切る・焼く・煮る・漉く・精錬する・育てる・組み立てるなどして作る。元の素材が焼成や発酵で変わる場合、材料に刻印や細工を施す場合、紙や板に図・色見本・記録をかく場合、容器に水や食べ物を入れる場合、荷物や死体が持っていた物を取り出す場合、代金を払って買う場合も含む。材料の姿をした個体を呼ぶ召喚石もこちら。食材を一つでも使う料理、飲み物、菓子は、書かれていない調味料や副材料があってもこちら",
+);
 const methodSupported = q(
   "method と attempt の二つの文を比較する。method の内容がすべて attempt に今回の製作の手順として明記されているか。語尾の違いや同じ操作の言い換えは一致とする。",
   "method は attempt にある手順の抜粋または同じ操作の言い換え",
@@ -523,9 +529,11 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
               }),
             }),
         ...((gather || !parts.length) && !payments.length && { fabled }),
-        ...(means?.kind === "skill" &&
-          !gather &&
-          !payments.length && { boundless: boundless(!!parts.length) }),
+        ...(!gather &&
+          !payments.length &&
+          (means?.kind === "skill"
+            ? { boundless: boundless(!!parts.length) }
+            : scope && parts.length && { boundless: transmuted })),
         ...(supply && { supplyLimit, precious }),
       },
     };
