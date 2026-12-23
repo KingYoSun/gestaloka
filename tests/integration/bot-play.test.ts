@@ -58814,6 +58814,107 @@ test("選択式の state で同席の出現個体に状態を残し、次の手�
   expect((await f.status(0)).actorId).toBe(guest);
 });
 
+test("選択式の手当て・置き換え・終了で、同席の出現個体に付いた状態を終える", async () => {
+  const f = await fixture(1);
+  const source = randomUUID();
+  const guest = derivedId(source + ":manual:0");
+  mockCraft();
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "獣が岩陰から出てくる。",
+    instantNpcs: ["獣"],
+  });
+  const attempt = async (
+    template: string,
+    picks: Record<string, string>,
+    property?: string,
+  ) => {
+    await giveTurn(f, 0);
+    return access.botCommand(
+      f.people[0]!.id,
+      f.world,
+      await chosen(f, 0, {
+        requestId: randomUUID(),
+        template,
+        picks: {
+          target: guest,
+          ...picks,
+          ...(property && { design: "compose", property }),
+        },
+        evidence: [],
+      }),
+    );
+  };
+  const success = { outcome: { success: true }, spentSp: 1 };
+  const bite = "肩に噛み傷がある。";
+  await expect(attempt("state", {}, bite)).resolves.toMatchObject(success);
+  const texts = [bite, "足を引きずっている。", "毛を逆立てている。"];
+  const marked: Change = { nodes: [], edges: [], revisions: [], endEdges: [] };
+  for (const text of texts) mark(marked, guest, text);
+  for (const edge of marked.edges) delete edge.text;
+  const setup = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, setup),
+    f.store.context(f.graph),
+    { commitId: setup, at: 0, changes: marked },
+  );
+  const [, limp, bristle] = marked.edges.map(({ id }) => id) as [
+    string,
+    string,
+    string,
+  ];
+  const current = async () => {
+    const ctx = f.store.context(f.graph);
+    const edges = await ctx.relations(guest, "status", "out", Date.now());
+    const rows = await Promise.all(
+      edges
+        .filter((e) => e.role === "content" && !e.text?.startsWith("location"))
+        .map(async (e) => [e.id, (await ctx.node(e.target))!.text] as const),
+    );
+    return new Map(rows);
+  };
+  await giveTurn(f, 0);
+  const listed = await access.botChoices(f.people[0]!.id, f.world, {
+    requestId: randomUUID(),
+    template: "treat",
+    picks: { target: guest },
+    evidence: [],
+  });
+  const { options } = listed.fields.find(({ slot }) => slot === "state")!;
+  expect(options.map(({ label }) => label).toSorted()).toEqual(
+    texts.toSorted(),
+  );
+  const wound = options.find(({ label }) => label === bite)!.id;
+
+  // 失敗したら、どの状態も残る。
+  vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(20);
+  await expect(attempt("treat", { state: wound })).resolves.toMatchObject({
+    outcome: { success: false },
+  });
+  expect((await current()).size).toBe(4);
+
+  // 重なった同じ文の傷は、1回の手当てで一緒に終わる。
+  await expect(attempt("treat", { state: wound })).resolves.toMatchObject(
+    success,
+  );
+  const treated = await current();
+  expect([...treated.keys()].toSorted()).toEqual([limp, bristle].toSorted());
+
+  const splint = "足に添え木が当てられている。";
+  await expect(
+    attempt("replace", { state: limp }, splint),
+  ).resolves.toMatchObject(success);
+  const replaced = await current();
+  expect(replaced.has(limp)).toBe(false);
+  expect([...replaced.values()]).toContain(splint);
+
+  await expect(attempt("end", { state: bristle })).resolves.toMatchObject(
+    success,
+  );
+  expect([...(await current()).values()]).toEqual([splint]);
+});
+
 test("選択式の state で同席者を続けて選ぶと、1回の判定と1 SPで本人と承認した人に同じ状態が付く", async () => {
   const f = await fixture(3);
   const [actor, ...peers] = f.actors as [string, ...string[]];

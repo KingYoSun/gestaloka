@@ -357,7 +357,7 @@ test("出現個体に状態を残す働きかけは、受領や予約を伴わ�
   });
 });
 
-test("手当て・置き換え・終了は選んだ相手の状態を対象にし、出現個体は候補に出さない", () => {
+test("手当て・置き換え・終了は選んだ相手の状態を対象にし、出現個体には対抗として申請する", () => {
   const wound = option("腕に切り傷がある。");
   const picks = { target: npc.id, state: wound.id };
   const extra = { targetStates: [wound] };
@@ -388,9 +388,44 @@ test("手当て・置き換え・終了は選んだ相手の状態を対象に�
   ).preview;
   expect(fields.map((f) => f.slot)).toEqual(["design", "target", "state"]);
   const ids = fields[1]!.options.map((o) => o.id);
-  expect(ids).toEqual(expect.arrayContaining([facts.actor, npc.id, place.id]));
-  expect(ids).not.toContain(group.id);
+  expect(ids).toEqual(
+    expect.arrayContaining([facts.actor, npc.id, group.id, place.id]),
+  );
   expect(fields[2]!.options).toEqual([wound]);
+  // 出現個体は受領できないので、終える状態と残る状態を対抗の変更案に入れる。
+  const property = "傷口を覆う布が巻かれている。";
+  const instant = { target: group.id, state: wound.id };
+  const day = { duration: "days", durationCount: "1" };
+  for (const [template, more, states, proposal] of [
+    ["end", {}, []],
+    ["treat", { material: material.id, quantity: "2" }, []],
+    [
+      "treat",
+      day,
+      [{ text: property, minutes: 1440 }],
+      { title: "", property },
+    ],
+    ["replace", {}, [{ text: expect.any(String) }]],
+  ] as const) {
+    const command = selected(
+      template,
+      { ...instant, ...more },
+      extra,
+      proposal,
+    );
+    expect(command).toMatchObject({
+      expectedSp: 1,
+      action: {
+        type: "oppose",
+        targetId: group.id,
+        text: expect.stringContaining(`「${group.label}」`),
+        effects: [{ targetId: group.id, states, endStateIds: [wound.id] }],
+        ...("material" in more && {
+          materials: [{ id: material.id, count: 2 }],
+        }),
+      },
+    });
+  }
 });
 
 test("手当ては同じ文の状態だけをまとめて終え、置き換えは選んだ1件だけを終える", () => {

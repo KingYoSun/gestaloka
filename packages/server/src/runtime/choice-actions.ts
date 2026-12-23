@@ -256,6 +256,9 @@ export function choiceAction(
     ...objects,
     ...places.slice(0, 1),
   ];
+  // 出現個体は受領も予約もできないので、働きかけは対抗と同じ確定を使う。
+  const isInstant = (id: string) =>
+    others.some((p) => p.instant && p.id === id);
   const lawOutput = law ? [{ id: "law", label: law.outcome }] : [];
   // 在庫に比例する数の候補を並べず、端数も選べるようにする。
   const quantity = (
@@ -1096,13 +1099,10 @@ export function choiceAction(
     });
   }
   if (["treat", "replace", "end"].includes(template)) {
-    // 出現個体の状態は確定記録に無いので、終えられない。
     const chosen = pick(
       "target",
       "対象（選ばなければ自分）",
-      stateTargets.filter(
-        (t) => !others.some((p) => p.instant && p.id === t.id),
-      ),
+      stateTargets,
       true,
     );
     const target = chosen?.id === actor ? undefined : chosen;
@@ -1112,22 +1112,28 @@ export function choiceAction(
     if (!state) return;
     if (template === "end") {
       const selected = many("state", "一緒に終える状態", current, state);
-      return apply({
-        type: "state",
-        operation: "end",
-        targetId,
-        text:
-          methodText +
-          selected
-            .map(
-              (s) =>
-                (target ? `「${target.label}」の` : "") +
-                `「${s.label}」を終える。` +
-                (s.detail ?? ""),
-            )
-            .join(""),
-        endStateIds: selected.map((s) => s.id),
-      });
+      const endStateIds = selected.map((s) => s.id);
+      const text =
+        methodText +
+        selected
+          .map(
+            (s) =>
+              (target ? `「${target.label}」の` : "") +
+              `「${s.label}」を終える。` +
+              (s.detail ?? ""),
+          )
+          .join("");
+      return apply(
+        isInstant(targetId)
+          ? {
+              type: "oppose",
+              targetId,
+              text,
+              description: "選んだ状態が終わる。",
+              effects: [{ targetId, states: [], endStateIds }],
+            }
+          : { type: "state", operation: "end", targetId, text, endStateIds },
+      );
     }
     const treat = template === "treat";
     // 続けて選んだ状態と、それぞれと同じ文の状態を、1回の手当てで一緒に終える（ADR-216）。
@@ -1150,18 +1156,32 @@ export function choiceAction(
     if (!duration) return;
     const used = consumed(targetId);
     if (!used) return;
-    return apply({
-      type: "state",
+    const change = {
       targetId,
-      ...(treat && { stateId: state.id }),
       text: `${method}${tried(proposal?.method)}${used.text}成功したら${selected.length > 1 ? selected.map((s) => `「${s.label}」`).join("") : "指定した状態"}${same > 0 ? `と、同じ文の状態${same}件` : ""}${left ? "を終え、次の状態だけに置き換える。" + duration.text + left : "を終える。新しい状態は残さない。"}`,
       description: left || "手当てした状態が治まる。",
       ...used.action,
-      ...("minutes" in duration && { minutes: duration.minutes }),
-      effects: [
-        { targetId, states: left ? [{ text: left }] : [], endStateIds },
-      ],
-    });
+    };
+    const minutes = "minutes" in duration && { minutes: duration.minutes };
+    const instant = isInstant(targetId);
+    const effects = [
+      {
+        targetId,
+        states: left ? [{ text: left, ...(instant && minutes) }] : [],
+        endStateIds,
+      },
+    ];
+    return apply(
+      instant
+        ? { type: "oppose", ...change, effects }
+        : {
+            type: "state",
+            ...change,
+            ...(treat && { stateId: state.id }),
+            ...minutes,
+            effects,
+          },
+    );
   }
   if (!["craft", "learn", "state"].includes(template)) return;
   const schedule = (
@@ -1262,8 +1282,7 @@ export function choiceAction(
     if (!target) return;
     const object = objects.some((o) => o.id === target.id);
     const person = !object && target.id !== here?.id;
-    // 出現個体は確定記録を持たず、受領も予約も乗り物の設定もできない。
-    const instant = others.some((p) => p.id === target.id && p.instant);
+    const instant = isInstant(target.id);
     const effect = proposal
       ? { id: "compose", label: proposal.property }
       : pick("effect", "どんな状態を目指すか", [
@@ -1304,7 +1323,6 @@ export function choiceAction(
               description: `「${target.label}」は人を乗せて移動できる。`,
             }),
       });
-    // 出現個体への働きかけは対抗と同じ確定を使う。
     if (instant)
       return apply({
         type: "oppose",
