@@ -2060,7 +2060,7 @@ test.each([false, true])(
       expect(diceCalls).toEqual([
         expect.arrayContaining(["forbidden", "adverse"]),
         ["property"],
-        ["feasible"],
+        ["feasible", "boundless"],
       ]);
       expect((await replacement.inject(probe)).json()).toEqual({ pending: 0 });
       const afterDrain = await replacement.inject({
@@ -25479,7 +25479,7 @@ describe("現場材料", () => {
     expect(JSON.stringify(materials![2])).not.toMatch(
       /腕輪|絵葉書|記念硬貨|古い記念品/,
     );
-    expect(Object.keys(materials![3])).toEqual(["feasible"]);
+    expect(Object.keys(materials![3])).toEqual(["feasible", "boundless"]);
     // 加工の可否は、材料が本体の素材になり得るかだけを尋ねる。難しさや出来ばえは抽選で扱う。
     expect(materials![3].feasible?.instructions).toContain(
       "材料のどれかが本体の素材になればよい",
