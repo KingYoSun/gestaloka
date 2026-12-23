@@ -49014,12 +49014,10 @@ test("手段を示した探索は条件つきの道を残し、持つ人だけ�
   const found = await search("雲の祠");
   const shrine = found.placeId as string;
   expect(found).toMatchObject({ spentSp: 1, outcome: { success: true } });
+  // 手段は条件とだけ比べ、本人のほかの技能や世界の方針を混ぜない。
   expect(
     decide.mock.calls.findLast((call) => "meansConflict" in call[3])![2],
-  ).toMatchObject({
-    requires,
-    means: expect.stringContaining("翼で空を飛ぶ"),
-  });
+  ).toEqual({ requires, means: expect.stringContaining("翼で空を飛ぶ") });
   // 条件は移動の前に読め、認めた手段の控えは本人の状態に混ざらない。
   const query = (i: number, kind: string) =>
     f.send(i, { command: "search", query: { kind } });
