@@ -2060,7 +2060,7 @@ test.each([false, true])(
       expect(diceCalls).toEqual([
         expect.arrayContaining(["forbidden", "adverse"]),
         ["property"],
-        ["feasible"],
+        ["feasible", "boundless"],
       ]);
       expect((await replacement.inject(probe)).json()).toEqual({ pending: 0 });
       const afterDrain = await replacement.inject({
@@ -25479,7 +25479,7 @@ describe("現場材料", () => {
     expect(JSON.stringify(materials![2])).not.toMatch(
       /腕輪|絵葉書|記念硬貨|古い記念品/,
     );
-    expect(Object.keys(materials![3])).toEqual(["feasible"]);
+    expect(Object.keys(materials![3])).toEqual(["feasible", "boundless"]);
     // 加工の可否は、材料が本体の素材になり得るかだけを尋ねる。難しさや出来ばえは抽選で扱う。
     expect(materials![3].feasible?.instructions).toContain(
       "材料のどれかが本体の素材になればよい",
@@ -57453,7 +57453,7 @@ test("同じ名前の品がその場にあっても、加工と技能の製作�
       outcome: { success: true },
       asked: false,
     });
-  // 望んだ物を何でも出す技能は抽選せずに断る。材料を使うときは、別の物質への作り替えだけを尋ねる。
+  // 望んだ物を何でも出す技能は抽選せずに断る。材料を使うときは、技能がなくても、別の物質への作り替えだけを尋ねる。
   for (const [picks, asked, reason] of [
     [
       { method: "skill", skill },
@@ -57461,6 +57461,7 @@ test("同じ名前の品がその場にあっても、加工と技能の製作�
       "この技能だけで、材料を使わずに",
     ],
     [{ ...process, skill }, "無関係な物質", "選んだ材料がこの品の本体になるか"],
+    [process, "含まれない物質", "選んだ材料がこの品の本体になるか"],
   ] as const) {
     const { outcome, boundless } = await send(picks, { boundless: 1 });
     expect(outcome).toMatchObject({
@@ -57469,8 +57470,9 @@ test("同じ名前の品がその場にあっても、加工と技能の製作�
     });
     expect(boundless).toContain(asked);
   }
-  for (const picks of [process, { method: "gather", skill }])
-    expect((await send(picks, {})).boundless).toBeUndefined();
+  expect(
+    (await send({ method: "gather", skill }, {})).boundless,
+  ).toBeUndefined();
   for (const [scores, reason] of [
     [{ pickup0: 0.5 }, "その場にある同じ名前の品とは別に得る品か"],
     [{ pickup0: 1, feasible: 0 }, "この品がここで得られるか"],
