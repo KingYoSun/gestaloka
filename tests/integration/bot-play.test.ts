@@ -52,7 +52,11 @@ import {
   altered as alteredExample,
   refused as refusedExample,
 } from "../../proofs/examples.js";
+import type { PoolClient } from "pg";
 import { run, type Scenario } from "../../proofs/reference.js";
+import { readReservationTraces } from "../../packages/server/src/runtime/reservation-trace.js";
+import { readPlayOutcomes } from "../../packages/server/src/runtime/play-outcomes.js";
+import { ReadSlots } from "../../packages/server/src/runtime/observation.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
 import {
   decisionRequest,
@@ -35079,6 +35083,22 @@ test("他の人物を対象にした多段の予約は本人の受領で作ら�
   const kept = offer();
   await f.send(0, kept);
   await receive(kept.requestId, true);
+  // 承認で立ったかは、要求の確定記録で見分ける（ADR-243）。
+  const traces = await readReservationTraces(
+    isolated.databases.postgres,
+    f.store,
+    f.world,
+    [refused.requestId, kept.requestId],
+  );
+  for (const [id, request] of [
+    [refused.requestId, "absent"],
+    [kept.requestId, "present"],
+  ] as const)
+    expect(traces.get(id)).toMatchObject({
+      create: { reservationId: id, reward: 0 },
+      world: { request },
+      end: "receiving",
+    });
   await giveTurn(f, 1);
   const practised = await f.send(1, {
     command: "apply",
@@ -57829,6 +57849,710 @@ test("手番の終了で精算を待つ申請の再送は、見積もり直さ�
     expect(await g.ledger()).toEqual(after);
   }
 }, 60000);
+
+// 予約との対応の記録（ADR-243）。段取りを直接指定して、要件名と回数を決める。
+async function traceFixture(players = 1) {
+  const g = await growthFixture(players);
+  const { f } = g;
+  const db = isolated.databases.postgres;
+  let scores: Record<string, number> = {};
+  const decide = mockCraft();
+  decide.mockImplementation(async () => ({ ...craftScores, ...scores }));
+  const say = (next: Record<string, number>) => {
+    scores = next;
+  };
+  const apply = (action: object, requestId: string = randomUUID()) => ({
+    command: "apply",
+    requestId,
+    expectedSp: 1,
+    dependencies: [],
+    action,
+  });
+  // 二段の予約を立てる。最初の段の予約IDは、立てた要求のIDになる。
+  const plant = async (first: number, label = watering, more: object = {}) => {
+    const stage = (text: string, count: number) => ({
+      outcome: { kind: "state", text },
+      needs: [{ label, count, by: "action" }],
+    });
+    const command = apply({
+      type: "state",
+      targetId: f.place,
+      text: "畝に藍を育てる",
+      description: indigo,
+      growth: true,
+      stages: [stage("藍の苗が根付いている。", first), stage(indigo, 2)],
+      ...more,
+    });
+    say({});
+    await f.send(0, command);
+    say({ advance0: 1 });
+    return command.requestId;
+  };
+  const water = (requestId?: string) =>
+    apply(
+      {
+        type: "state",
+        targetId: f.place,
+        text: watering,
+        description: "畝の土が湿っている。",
+      },
+      requestId,
+    );
+  const coins = async () => {
+    const receipt = await f.apply([
+      {
+        type: "create",
+        label: "銀貨",
+        holder: f.actors[0],
+        count: 40,
+        basis: "初期設定",
+      },
+    ]);
+    const { id } = receipt.changes.nodes.find((n) => n.kind === "existence")!;
+    return { reward: { itemId: id, count: 2 } };
+  };
+  const read = async (id: string, world = f.world) =>
+    (await readReservationTraces(db, f.store, world, [id])).get(id);
+  const row = async (id: string) =>
+    (
+      await db.query<{ reservation: Record<string, unknown> | null }>(
+        "SELECT reservation FROM bot_request WHERE id=$1",
+        [id],
+      )
+    ).rows[0]?.reservation;
+  const settle = async (i: number) => {
+    await f.send(i, { command: "end-turn" });
+    await access.botPlay.expire(f.world);
+  };
+  return {
+    ...g,
+    db,
+    decide,
+    say,
+    apply,
+    plant,
+    water,
+    coins,
+    read,
+    row,
+    settle,
+  };
+}
+const nextStage = (id: string) => derivedId(id + ":next");
+// 指定した問い合わせの直前で、取引の接続を失う。
+async function cutBefore(sql: string, work: () => Promise<unknown>) {
+  const pool = isolated.databases.postgres;
+  const connect = pool.connect.bind(pool) as (...args: unknown[]) => unknown;
+  const restore = new Map<object, () => void>();
+  let cut = false;
+  const spy = vi.spyOn(pool, "connect").mockImplementation(((
+    ...args: unknown[]
+  ) =>
+    args.length
+      ? connect(...args)
+      : (connect() as Promise<PoolClient>).then((client) => {
+          if (restore.has(client)) return client;
+          const query = client.query.bind(client) as (
+            ...args: unknown[]
+          ) => unknown;
+          const spied = vi.spyOn(client, "query").mockImplementation(((
+            ...args: unknown[]
+          ) => {
+            if (
+              !cut &&
+              typeof args[0] === "string" &&
+              args[0].startsWith(sql)
+            ) {
+              cut = true;
+              throw new Error("ここで切断");
+            }
+            return query(...args);
+          }) as never);
+          restore.set(client, () => spied.mockRestore());
+          return client;
+        })) as never);
+  try {
+    await expect(work()).rejects.toThrow();
+  } finally {
+    spy.mockRestore();
+    for (const undo of restore.values()) undo();
+  }
+  expect(cut).toBe(true);
+}
+const beforeCount = "UPDATE bot_reservation SET requirements=jsonb_set";
+const beforeReward = "UPDATE bot_reservation SET reward=";
+const beforeResult = "UPDATE bot_request SET result=";
+
+test.each(["apply", "choose"])(
+  "選んだ予約・要件の一致・判定・加算を分けて残し、IDと番号と区分だけを保存する（%s、ADR-243）",
+  async (route) => {
+    const t = await traceFixture();
+    const a = await t.plant(3);
+    const b = await t.plant(3, "畝の草を抜いて束ねる");
+    for (const [scores, roll, number, fits, judgment, end] of [
+      [[0, 0], 3, null, ["mismatch", "mismatch"], "success", "no_match"],
+      [[0.5, 0], 3, null, ["undecided", "mismatch"], "success", "no_match"],
+      [[0, 0.95], 3, 2, ["mismatch", "match"], "success", "counted"],
+      [[0, 0.95], 18, 2, ["mismatch", "match"], "failure", "failed"],
+    ] as const) {
+      t.say({ advance0: scores[0], advance1: scores[1] });
+      const direct = route === "apply";
+      const command = direct
+        ? t.water()
+        : await chosen(t.f, 0, t.select({ ...t.care, method: watering }));
+      const send = () =>
+        direct ? t.f.send(0, command) : t.submit(command as never);
+      vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(roll);
+      const result = await send();
+      const record = await t.read(command.requestId);
+      const counted = end === "counted";
+      expect(record).toEqual({
+        requestId: command.requestId,
+        command: "update",
+        kind: "candidates",
+        state: "accepted",
+        candidates: [a, b].map((reservationId, i) => ({
+          number: i + 1,
+          reservationId,
+          requirement: 0,
+          fit: fits[i],
+        })),
+        selection: { by: "judgment", number },
+        judgment,
+        world: { request: "present", escrow: "absent" },
+        count: {
+          status: counted ? "counted" : "not_counted",
+          asSelected: counted ? true : null,
+          ...(number && {
+            reservationId: b,
+            requirement: 0,
+            provided: 1,
+          }),
+        },
+        end,
+        payment: { savedRun: "none", receipt: "absent", from: null },
+      });
+      const saved = await t.row(command.requestId);
+      expect(saved).toEqual({
+        candidates: [a, b].map((id) => ({ id, index: 0 })),
+        chosen: number,
+        fits: fits.map(
+          (fit) => ({ match: true, mismatch: false, undecided: null })[fit],
+        ),
+        end,
+      });
+      // 応答に記録を加えず、再送は応答も記録も変えない。
+      expect(result).not.toHaveProperty("reservation");
+      expect((await send()).advanced).toEqual(result.advanced);
+      expect(await t.row(command.requestId)).toEqual(saved);
+    }
+  },
+  90000,
+);
+
+test("予約の指定・候補なし・候補を探さない申請・作成・旧い記録を分け、読めない記録を「なし」としない（ADR-243）", async () => {
+  const t = await traceFixture();
+  const kinds = async (command: { requestId: string }) => {
+    await t.f.send(0, command);
+    return t.read(command.requestId);
+  };
+  expect(await kinds(t.water())).toMatchObject({
+    kind: "none",
+    candidates: [],
+    selection: { by: "none", number: null },
+    count: { status: "not_counted" },
+    end: null,
+  });
+  expect(
+    await kinds({
+      command: "say",
+      text: "よい畝だ",
+      requestId: randomUUID(),
+    } as never),
+  ).toMatchObject({ command: "say", kind: "unsearched" });
+  const plain = await t.plant(2);
+  expect(await t.read(plain)).toMatchObject({
+    kind: "create",
+    create: { reservationId: plain, reward: 0 },
+    world: { request: "present", escrow: "absent" },
+    end: "reserved",
+  });
+  // 報酬つきの作成は、取り置きの確定も示す。確定後に中断して手番が終わると、取り置く予定だった総数を残す。
+  const reward = await t.coins();
+  const paid = await t.plant(2, watering, reward);
+  expect(await t.read(paid)).toMatchObject({
+    create: { reservationId: paid, reward: 2 },
+    world: { request: "present", escrow: "present" },
+    end: "reserved",
+  });
+  await t.f.send(0, { command: "withdraw", reservationId: paid });
+  const commit = t.f.store.commit.bind(t.f.store);
+  let late = "";
+  vi.spyOn(t.f.store, "commit").mockImplementationOnce(async (...args) => {
+    late = args[2].commitId;
+    await commit(...args);
+    throw new Error("ここで中断");
+  });
+  await expect(t.plant(2, watering, reward)).rejects.toThrow("ここで中断");
+  await t.settle(0);
+  expect(await t.read(late)).toMatchObject({
+    create: { reservationId: late, reward: 2, escrow: 8 },
+    world: { request: "present", escrow: "absent" },
+    end: "turn_ended",
+  });
+  t.say({ advance0: 1 });
+  const explicit = {
+    ...t.water(),
+    advances: { reservationId: plain, requirement: 0 },
+  };
+  expect(await kinds(explicit)).toMatchObject({
+    kind: "candidates",
+    candidates: [{ number: 1, reservationId: plain, fit: "match" }],
+    selection: { by: "applicant", number: 1 },
+    count: { status: "counted", asSelected: true },
+  });
+  const { requestId } = explicit;
+  // 列のない版で受け付けた申請は、結果から分かることだけを返す。
+  await t.db.query("UPDATE bot_request SET reservation=NULL WHERE id=$1", [
+    requestId,
+  ]);
+  expect(await t.read(requestId)).toMatchObject({
+    kind: "missing",
+    candidates: [],
+    count: { status: "counted", asSelected: null, reservationId: plain },
+    payment: { savedRun: "unrecorded", receipt: "absent", from: null },
+    end: null,
+  });
+  // 別の世界の要求と、ない要求は見分けられない。
+  expect(await t.read(requestId, randomUUID())).toBeUndefined();
+  expect(await t.read(randomUUID())).toBeUndefined();
+}, 60000);
+
+test("照合の後に断られた製作にも、要件との一致を残す（ADR-243）", async () => {
+  const t = await traceFixture();
+  const self = await t.plant(3, watering, { targetId: t.actor });
+  const craft = t.apply({
+    type: "generate",
+    plans: [
+      {
+        text: watering,
+        operation: {
+          type: "create",
+          label: "藍の束",
+          holder: t.actor,
+          basis: "畝の世話",
+        },
+      },
+    ],
+  });
+  t.say({ advance0: 1, forbidden: 1 });
+  expect(await t.f.send(0, craft)).toMatchObject({
+    outcome: { success: false, reason: "ITEM_POLICY_REJECTED" },
+  });
+  expect(await t.read(craft.requestId)).toMatchObject({
+    candidates: [{ reservationId: self, fit: "match" }],
+    selection: { by: "none", number: null },
+    judgment: "failure",
+    count: { status: "not_counted" },
+    end: "refused",
+  });
+}, 60000);
+
+test("断られた申請は選んだ番号を残さず、同じ要求の決め直しは今の対象で記録する（ADR-243）", async () => {
+  const t = await traceFixture(2);
+  const first = await t.plant(1);
+  const command = t.water();
+  // 判定の間に、別の申請が段を終える。
+  t.decide.mockImplementationOnce(async () => {
+    await t.f.send(0, t.water());
+    return { ...craftScores, advance0: 1 };
+  });
+  await expect(t.f.send(1, command)).rejects.toMatchObject({
+    code: "WORLD_CHANGED",
+  });
+  expect(await t.row(command.requestId)).toEqual({
+    candidates: [{ id: first, index: 0 }],
+    end: "discarded",
+  });
+  expect(await t.read(command.requestId)).toMatchObject({
+    state: "absent",
+    selection: { by: "none", number: null },
+    count: { status: "unknown" },
+    end: "discarded",
+  });
+  await t.f.send(1, command);
+  expect(await t.read(command.requestId)).toMatchObject({
+    candidates: [{ reservationId: nextStage(first), fit: "match" }],
+    count: { asSelected: true, reservationId: nextStage(first) },
+    end: "counted",
+  });
+}, 90000);
+
+test("保存した判定を使う再送は受付時の対象を残し、使えない判定の決め直しは今の対象に直す（ADR-243）", async () => {
+  for (const at of ["出目の保存後", "計画の保存後", "旧い形式の計画"]) {
+    const t = await traceFixture(2);
+    const first = await t.plant(1);
+    const command = t.water();
+    const query = t.db.query.bind(t.db) as (...args: unknown[]) => unknown;
+    const stopped =
+      at === "出目の保存後"
+        ? vi.spyOn(t.db, "query").mockImplementation(((...args: unknown[]) => {
+            if (
+              typeof args[0] === "string" &&
+              args[0].includes("INSERT INTO bot_plan(id,plan)")
+            )
+              throw new Error("ここで中断");
+            return query(...args);
+          }) as never)
+        : vi
+            .spyOn(t.f.store, "commit")
+            .mockRejectedValueOnce(new Error("ここで中断"));
+    await expect(t.f.send(1, command)).rejects.toThrow("ここで中断");
+    stopped.mockRestore();
+    expect(await t.read(command.requestId), at).toMatchObject({
+      state: "running",
+      world: { request: "pending" },
+      selection: { number: 1 },
+      judgment: "unknown",
+      count: { status: "unknown" },
+      end: null,
+    });
+    if (at === "旧い形式の計画")
+      await t.db.query(
+        "UPDATE bot_plan SET plan=jsonb_set(plan,'{format}','0') WHERE id=$1",
+        [command.requestId],
+      );
+    // 止まっている間に、別の申請が段を終える。
+    await t.f.send(0, t.water());
+    await t.f.send(1, command);
+    const redone = at === "旧い形式の計画";
+    expect(await t.read(command.requestId), at).toMatchObject({
+      candidates: [{ reservationId: redone ? nextStage(first) : first }],
+      selection: { number: 1 },
+      count: { asSelected: redone, reservationId: nextStage(first) },
+      end: "counted",
+    });
+  }
+}, 90000);
+
+test("手番の終了の精算は、予約に反映しなかった理由を残す。退会した本人の記録は申請と共に消える（ADR-243）", async () => {
+  for (const confirmed of [true, false]) {
+    const t = await traceFixture(2);
+    const first = await t.plant(3);
+    const command = t.water();
+    const commit = t.f.store.commit.bind(t.f.store);
+    vi.spyOn(t.f.store, "commit").mockImplementationOnce(async (...args) => {
+      if (confirmed) await commit(...args);
+      throw new Error("ここで中断");
+    });
+    await expect(t.f.send(1, command)).rejects.toThrow("ここで中断");
+    // 再送と期限処理の精算が重なっても、残る理由は一つになる。
+    await t.f.send(1, { command: "end-turn" });
+    await Promise.all([t.f.send(1, command), access.botPlay.expire(t.f.world)]);
+    const record = await t.read(command.requestId);
+    expect(record).toMatchObject({
+      state: confirmed ? "accepted" : "cancelled",
+      candidates: [{ reservationId: first, fit: "match" }],
+      judgment: confirmed ? "success" : "unknown",
+      world: { request: confirmed ? "present" : "absent" },
+      count: { status: "not_counted", asSelected: null },
+      end: confirmed ? "turn_ended" : "cancelled",
+      payment: { savedRun: "none", receipt: "absent", from: null },
+    });
+    // 同じ名前で作り直しても、前の申請は元の予約を指す。
+    await t.f.send(0, { command: "withdraw", reservationId: first });
+    const rebuilt = await t.plant(3);
+    const later = t.water();
+    await t.f.send(1, later);
+    expect(await t.read(command.requestId)).toEqual(record);
+    expect(await t.read(later.requestId)).toMatchObject({
+      candidates: [{ reservationId: rebuilt }],
+      count: { reservationId: rebuilt },
+    });
+    // 退会の処理が使う文で、申請した本人の行だけを消す。
+    const erase = "DELETE FROM bot_request WHERE user_id=$1";
+    expect(await readFile("infra/production/withdrawal.mjs", "utf8")).toContain(
+      `"${erase}"`,
+    );
+    await t.db.query(erase, [t.f.people[0]!.id]);
+    expect(await t.read(rebuilt)).toBeUndefined();
+    expect(await t.read(command.requestId)).toEqual(record);
+    await t.db.query(erase, [t.f.people[1]!.id]);
+    expect(await t.read(command.requestId)).toBeUndefined();
+  }
+}, 90000);
+
+test("利用内訳は、実際の申請の行から、対象・加算・加算しなかった理由を分けて数える（#1755、ADR-243）", async () => {
+  const outcomes = async (t: Awaited<ReturnType<typeof traceFixture>>) => {
+    const day = 86400000,
+      now = Date.now();
+    const report = await new ReadSlots().run((within) =>
+      readPlayOutcomes(
+        t.db,
+        t.f.store,
+        {
+          worldId: t.f.world,
+          from: new Date(now - day).toISOString(),
+          to: new Date(now + day).toISOString(),
+        },
+        {
+          observedAt: new Date(now).toISOString(),
+          graph: t.f.graph,
+          within,
+        },
+      ),
+    );
+    return report
+      .rows!.filter((r) => r.command === "update")
+      .flatMap((r) =>
+        Array<string>(r.requests).fill(
+          [r.candidates, r.fit, r.chosen, r.count, r.target].join(),
+        ),
+      )
+      .sort();
+  };
+  const skip = "notApplicable",
+    created = [skip, skip, skip, skip, skip].join();
+  const t = await traceFixture(2);
+  await t.f.send(0, t.water());
+  const first = await t.plant(1);
+  t.say({ advance0: 0 });
+  await t.f.send(0, t.water());
+  t.say({ advance0: 1 });
+  // 失敗した試みを繰り返すと、照合も抽選もせずに前の失敗を使う。
+  vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(18);
+  const other = () => {
+    const { action, ...rest } = t.water();
+    return { ...rest, action: { ...action, text: "苗の葉に水をかける" } };
+  };
+  await t.f.send(0, other());
+  await t.f.send(0, other());
+  const until = [
+    created,
+    `none,${skip},${skip},${skip},${skip}`,
+    "present,mismatch,none,noMatch,notCounted",
+    "present,match,chosen,failed,notCounted",
+    "present,notAsked,notAsked,failed,notCounted",
+  ];
+  expect(await outcomes(t)).toEqual([...until].sort());
+  // 判定の途中で止まった申請は、再送か精算を待っている。
+  const command = t.water();
+  await cutBefore(beforeCount, () => t.f.send(1, command));
+  expect(await outcomes(t)).toEqual(
+    [...until, "present,match,chosen,pending,countUnknown"].sort(),
+  );
+  // 別の申請が段を終える。その判定中に断られた申請は、計画も結果もなく、処理中ではない。
+  t.decide.mockImplementationOnce(async () => {
+    await expect(t.f.send(0, t.water())).rejects.toMatchObject({
+      code: "REQUEST_IN_PROGRESS",
+    });
+    return { ...craftScores, advance0: 1 };
+  });
+  await t.f.send(0, t.water());
+  await t.f.send(1, command);
+  expect(await t.read(command.requestId)).toMatchObject({
+    candidates: [{ reservationId: first }],
+    count: { asSelected: false },
+  });
+  const later = [
+    ...until,
+    "present,match,chosen,counted,same",
+    "present,notAsked,notAsked,unknown,countUnknown",
+    "present,match,chosen,counted,different",
+  ];
+  expect(await outcomes(t)).toEqual([...later].sort());
+  // 世界に確定した後で手番が終わった申請と、列のない版で受け付けた申請。
+  const commit = t.f.store.commit.bind(t.f.store);
+  const ended = t.water();
+  vi.spyOn(t.f.store, "commit").mockImplementationOnce(async (...args) => {
+    await commit(...args);
+    throw new Error("ここで中断");
+  });
+  await expect(t.f.send(1, ended)).rejects.toThrow("ここで中断");
+  await t.settle(1);
+  expect(await outcomes(t)).toEqual(
+    [...later, "present,match,chosen,turnEnded,notCounted"].sort(),
+  );
+  await t.db.query("UPDATE bot_request SET reservation=NULL WHERE id=ANY($1)", [
+    [command.requestId, ended.requestId],
+  ]);
+  expect(await outcomes(t)).toEqual(
+    [
+      ...later.slice(0, -1),
+      "noRecord,unknown,unknown,counted,targetUnknown",
+      "noRecord,unknown,unknown,unknown,countUnknown",
+    ].sort(),
+  );
+}, 90000);
+
+test.each([
+  ["支払いの直後", beforeReward],
+  ["結果の保存前", beforeResult],
+])(
+  "中断した前の実行が払った報酬は、候補が1件でも支払い元を不明にする（%s、ADR-243）",
+  async (_, sql) => {
+    for (const resume of ["再送", "手番の終了"])
+      for (const shifted of [false, true]) {
+        const t = await traceFixture(2);
+        const first = await t.plant(shifted ? 1 : 3, watering, await t.coins());
+        const command = t.water();
+        await cutBefore(sql, () => t.f.send(1, command));
+        expect(await t.read(command.requestId)).toMatchObject({
+          state: "running",
+          world: { request: "present" },
+          payment: { receipt: "present", from: null, unknown: "unrecorded" },
+        });
+        // 依頼主の行動は払わずに段を終え、再送の対象を次の段へ変える。
+        if (shifted) await t.f.send(0, t.water());
+        if (resume === "再送") await t.f.send(1, command);
+        else await t.settle(1);
+        const label = `${resume} ${shifted}`;
+        const run = resume === "再送" ? "reused" : "none";
+        const record = await t.read(command.requestId);
+        expect(record, label).toMatchObject({
+          candidates: [{ reservationId: first, fit: "match" }],
+          payment: {
+            savedRun: run,
+            receipt: "present",
+            from: null,
+            unknown: run,
+          },
+        });
+        if (resume === "再送")
+          expect(record!.count, label).toMatchObject({
+            status: "counted",
+            asSelected: !shifted,
+            reservationId: shifted ? nextStage(first) : first,
+          });
+        else
+          expect(record, label).toMatchObject({
+            count: { status: "not_counted", asSelected: null },
+            end: "turn_ended",
+          });
+      }
+  },
+  120000,
+);
+
+test("支払いの前に対象が変わった再送は、受付時の対象と、加算して払った予約を別々に示す（ADR-243）", async () => {
+  const t = await traceFixture(2);
+  const first = await t.plant(1, watering, await t.coins());
+  const command = t.water();
+  await cutBefore(beforeCount, () => t.f.send(1, command));
+  await t.f.send(0, t.water());
+  await t.f.send(1, command);
+  const next = nextStage(first);
+  expect(await t.read(command.requestId)).toMatchObject({
+    candidates: [{ reservationId: first }],
+    count: { status: "counted", asSelected: false, reservationId: next },
+    payment: { savedRun: "created", receipt: "present", from: next },
+  });
+  // 依頼主の行動は数えるが、払わない。
+  const own = t.water();
+  await t.f.send(0, own);
+  expect(await t.read(own.requestId)).toMatchObject({
+    count: { asSelected: true, reservationId: next },
+    payment: { savedRun: "none", receipt: "absent", from: null },
+  });
+}, 60000);
+
+test.each(["確定の入口", "確定の中", "違う内容"])(
+  "支払いの確認の後に別の処理が払ったら、新たに払ったとしない（%s、ADR-243）",
+  async (route) => {
+    const t = await traceFixture(2);
+    const reward = await t.coins();
+    // 手前の予約を取り下げると、同じ番号が別の予約を指す。
+    const gone = await t.plant(3, "畝の草を抜いて束ねる");
+    const a = await t.plant(3, watering, reward);
+    const b = await t.plant(3, watering, reward);
+    t.say({ advance1: 1 });
+    const command = t.water();
+    const payment = derivedId(command.requestId + ":reward");
+    const { store } = t.f;
+    const commit = store.commit.bind(store);
+    let late: (() => Promise<unknown>) | undefined;
+    const lost = vi
+      .spyOn(store, "commit")
+      .mockImplementation(async (...args) => {
+        if (args[2].commitId !== payment) return commit(...args);
+        late = () => commit(...args);
+        throw new Error("支払いの確定中に接続を失う");
+      });
+    await expect(t.f.send(1, command)).rejects.toThrow("接続を失う");
+    lost.mockRestore();
+    const same = route === "確定の中";
+    if (!same) await t.f.send(0, { command: "withdraw", reservationId: gone });
+    const target = same ? a : b;
+    const rewards = async () =>
+      (
+        await t.db.query<{ id: string; reward: { remaining: number } }>(
+          "SELECT id,reward FROM bot_reservation WHERE id=ANY($1::uuid[])",
+          [[a, b]],
+        )
+      ).rows;
+    const before = await rewards();
+    // 前の処理の支払いが、控えの確認と確定の間に届く。
+    const receipt = store.receipt.bind(store);
+    const claim = store.claim.bind(store);
+    const spy =
+      route === "確定の入口"
+        ? vi.spyOn(store, "receipt").mockImplementation(async (...args) => {
+            const found = await receipt(...args);
+            if (args[1] === payment && late) {
+              const pay = late;
+              late = undefined;
+              await pay();
+            }
+            return found;
+          })
+        : vi.spyOn(store, "claim").mockImplementation(async (...args) => {
+            if (args[1] === payment && late) {
+              const pay = late;
+              late = undefined;
+              await pay();
+            }
+            return claim(...args);
+          });
+    const result = await t.f.send(1, command);
+    spy.mockRestore();
+    expect(late).toBeUndefined();
+    const after = await rewards();
+    const context = store.context(t.f.graph);
+    const held = await readBelongings(context, t.f.actors[1]!);
+    // 払うのは1回だけで、内容が違えば、加算した予約の残額を減らさない。
+    expect(held.items.map(({ label, count }) => [label, count])).toEqual([
+      ["銀貨", 2],
+    ]);
+    const { message } = result.advanced as { message: string };
+    if (route === "違う内容") {
+      expect(message).toContain("報酬は払われませんでした");
+      expect(after).toEqual(before);
+    } else {
+      expect(message).toContain("報酬の「銀貨」を2個受け取りました");
+      expect(
+        after.map(({ id, reward }) => [id, reward.remaining]).sort(),
+      ).toEqual(
+        before
+          .map(({ id, reward }) => [
+            id,
+            reward.remaining - (id === target ? 2 : 0),
+          ])
+          .sort(),
+      );
+    }
+    expect(await t.read(command.requestId)).toMatchObject({
+      candidates: [{}, { reservationId: a }, { reservationId: b }],
+      selection: { number: 2 },
+      count: { status: "counted", asSelected: same, reservationId: target },
+      payment: {
+        savedRun: route === "違う内容" ? "failed" : "reused",
+        receipt: "present",
+        from: null,
+      },
+    });
+  },
+  60000,
+);
 
 test("同じ申請がHTTPで同時に届き、照合の回答が失われていても、一度だけ確定して同じ結果を返す（#1736、ADR-242）", async () => {
   const g = await growthFixture();

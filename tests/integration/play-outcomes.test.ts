@@ -201,7 +201,7 @@ test("1週間の申請を手集計どおりに分類し、どの分類の合計�
     result: saved({ ...won, ...to(a, 1) }),
     trace: { ...one(true), chosen: 1, end: "counted" },
   });
-  // 4 対象の記録がない旧記録。 5 版をまたいだ部分記録。
+  // 4 対象の記録がない旧記録。 5 候補の記録だけがない申請も、旧記録と同じに数える。
   await u({ sp: 1, result: saved({ ...won, ...to(a) }) });
   await u({
     sp: 1,
@@ -279,6 +279,8 @@ test("1週間の申請を手集計どおりに分類し、どの分類の合計�
     rolls: [{ roll: 9, success: true }],
     trace: { ...one(true), chosen: 1 },
   });
+  // 再送を待つ間は、判定の計画が残る。
+  await db.query("INSERT INTO bot_plan(id) VALUES($1)", [committed]);
   const processing = await u({ trace: { ...one() } });
   await db.query(
     `INSERT INTO bot_adjudication(world_id,actor_id,request_id,owner,expires_at,sp_user,sp_amount)
@@ -323,6 +325,9 @@ test("1週間の申請を手集計どおりに分類し、どの分類の合計�
     outcome: emptied,
     trace: { create: {} },
   });
+  // 34 判定に入る前に断られ、結果も計画もない。 35 結果を保存した版が、終わり方を記録していない。
+  await u({ trace: one() });
+  await u({ sp: 1, result: saved(won), trace: { ...one(true), chosen: 1 } });
   // 29 開始ちょうどは含む。終了ちょうど・開始の直前・別の世界は含まない。
   await u({ command: "say", at: week.from, result: saved() });
   await u({ command: "say", at: week.to, result: saved() });
@@ -352,48 +357,47 @@ test("1週間の申請を手集計どおりに分類し、どの分類の合計�
     ),
   });
   expect(counted(report.totals)).toEqual({
-    requests: 33,
+    requests: 35,
     command: {
-      update: 26,
+      update: 28,
       "create-batch": 2,
       say: 2,
       draw: 1,
       oppose: 1,
       unknown: 1,
     },
-    result: { saved: 30, committed: 1, processing: 1, unsaved: 1 },
-    cancelled: { yes: 3, no: 27, undecided: 3 },
+    result: { saved: 31, committed: 1, processing: 1, unsaved: 2 },
+    cancelled: { yes: 3, no: 28, undecided: 4 },
     judgment: {
-      succeeded: 19,
+      succeeded: 20,
       partial: 1,
       failed: 3,
-      unknown: 7,
+      unknown: 8,
       notApplicable: 3,
     },
     sp: {
-      spent: 21,
+      spent: 22,
       none: 5,
       returned: 2,
-      unknown: 3,
+      unknown: 4,
       unsettled: 1,
       reserved: 1,
     },
     candidates: {
-      present: 14,
+      present: 16,
       none: 2,
       notApplicable: 10,
-      partialRecord: 1,
-      noRecord: 6,
+      noRecord: 7,
     },
     fit: {
-      match: 8,
-      notAsked: 3,
+      match: 9,
+      notAsked: 4,
       mismatch: 2,
       undecided: 1,
       notApplicable: 12,
       unknown: 7,
     },
-    chosen: { chosen: 8, none: 3, notAsked: 3, notApplicable: 12, unknown: 7 },
+    chosen: { chosen: 9, none: 3, notAsked: 4, notApplicable: 12, unknown: 7 },
     count: {
       counted: 8,
       turnEnded: 1,
@@ -403,8 +407,9 @@ test("1週間の申請を手集計どおりに分類し、どの分類の合計�
       cancelled: 3,
       pending: 2,
       discarded: 1,
+      notCounted: 1,
       notApplicable: 11,
-      unknown: 3,
+      unknown: 4,
     },
     // 比較できる母数は4件で、不一致は2件。加算を確認できたが対象が不明な2件と、対象を選んでいない2件は別に数える。
     target: {
@@ -412,8 +417,8 @@ test("1週間の申請を手集計どおりに分類し、どの分類の合計�
       different: 2,
       noSelection: 2,
       targetUnknown: 2,
-      notCounted: 9,
-      countUnknown: 5,
+      notCounted: 10,
+      countUnknown: 6,
       notApplicable: 11,
     },
   });
@@ -435,8 +440,8 @@ test("1週間の申請を手集計どおりに分類し、どの分類の合計�
     ["spent", "unsettled", "reserved", "returned", "none", "unknown"].map(
       spent,
     ),
-  ).toEqual([22, 1, 2, 0, 0, 0]);
-  // 成否不明の7件について、取消・SP・記録不足の重なりを確かめる。
+  ).toEqual([23, 1, 2, 0, 0, 0]);
+  // 成否不明の8件について、取消・SP・記録不足の重なりを確かめる。
   expect(
     report
       .rows!.filter((row) => row.judgment === "unknown")
@@ -452,15 +457,16 @@ test("1週間の申請を手集計どおりに分類し、どの分類の合計�
       "update,saved,no,spent,1",
       "update,processing,undecided,reserved,1",
       "update,unsaved,undecided,unknown,1",
+      "update,unsaved,undecided,unknown,1",
       ",saved,no,none,1",
     ].sort(),
   );
-  // #424 の集計は変えていない。母数は抽選かSP消費があった申請と生成系だけの25件で、取消も完了に入る。
+  // #424 の集計は変えていない。母数は抽選かSP消費があった申請と生成系だけの26件で、取消も完了に入る。
   const usage = await readPlayUsage(db, store(), { worldId: world, ...week });
   const all = (key: "requests" | "completed" | "spentSp") =>
     usage.rows.reduce((n, row) => n + row[key], 0);
   expect([all("requests"), all("completed"), all("spentSp")]).toEqual([
-    25, 24, 23,
+    26, 25, 24,
   ]);
   expect(usage.missing).toEqual({ timeOfDay: 1 });
 });

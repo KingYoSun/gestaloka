@@ -8,6 +8,7 @@ import {
 import { AccessError } from "../http/access-error.js";
 import { digest } from "./choices.js";
 import { readSnapshot, type ReadWithin } from "./observation.js";
+import type { ReservationTrace } from "./reservation-trace.js";
 import type { WorldStore } from "../world/store.js";
 
 type Dimensions = typeof PlayOutcomeDimensions;
@@ -16,21 +17,13 @@ type Report = z.infer<typeof PlayOutcomesReport>;
 type Query = z.infer<typeof PlayOutcomesQuery>;
 const iso = (column: string) =>
   `to_char(${column} AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
-type Trace = {
-  candidates?: { id: string; index: number }[];
-  explicit?: true;
-  chosen?: number | null;
-  fits?: (boolean | null)[];
-  create?: unknown;
-  // 候補を探さない申請の印。
-  unsearched?: true;
-  end?: string;
-};
 type Row = {
   id: string;
   command: string | null;
   saved: boolean;
   processing: boolean;
+  // 判定の計画がある。再送か、手番終了の精算を待っている。
+  planned: boolean;
   state: string | null;
   charged: boolean;
   sp: number;
@@ -45,12 +38,14 @@ type Row = {
     reservationId?: string;
     requirement?: number;
   } | null;
-  trace: Trace | null;
+  trace: ReservationTrace | null;
 };
 
 const names = Object.keys(PlayOutcomeDimensions) as (keyof Dimensions)[];
 // 加算は応答の記録だけで確かめ、ここには含めない。
-const ends: Record<string, Cell["count"]> = {
+const ends: Partial<
+  Record<NonNullable<ReservationTrace["end"]>, Cell["count"]>
+> = {
   no_match: "noMatch",
   not_rolled: "notRolled",
   refused: "refused",
@@ -114,11 +109,11 @@ function reservation(
   const count: Cell["count"] = counted
     ? "counted"
     : (r.state === "cancelled" ? "cancelled" : t?.end && ends[t.end]) ||
-      (counted === false
+      (counted === false || (r.saved && found)
         ? "notCounted"
-        : r.saved || !found
-          ? "unknown"
-          : "pending");
+        : found && (r.planned || r.processing)
+          ? "pending"
+          : "unknown");
   // 照合の番号がなくても、申請者が指定した予約は候補1を対象にする。
   const number = t?.chosen === undefined && t?.explicit ? 1 : t?.chosen,
     aimed = number ? found?.[number - 1] : undefined;
@@ -137,7 +132,7 @@ function reservation(
               : "different";
   if (!found)
     return {
-      candidates: t ? "partialRecord" : "noRecord",
+      candidates: "noRecord",
       fit: "unknown",
       chosen: "unknown",
       count,
@@ -272,7 +267,7 @@ async function readRows(
     rest = keys[limit];
   const { rows } = await db.query<Row>(
     `SELECT r.id,COALESCE(r.command,r.result->'action'->>'command') AS command,
-      r.result IS NOT NULL AS saved,a.request_id IS NOT NULL AS processing,r.result->>'state' AS state,
+      r.result IS NOT NULL AS saved,a.request_id IS NOT NULL AS processing,p.id IS NOT NULL AS planned,r.result->>'state' AS state,
       r.sp_user IS NOT NULL AS charged,r.sp_amount AS sp,
       CASE WHEN a.sp_user IS NULL THEN 0 ELSE a.sp_amount END AS reserved,
       CASE WHEN jsonb_typeof(r.creation_rolls)='array' THEN jsonb_path_query_array(r.creation_rolls,'$[*].success') END AS verdicts,
@@ -283,6 +278,7 @@ async function readRows(
      FROM bot_request r
      LEFT JOIN bot_adjudication a ON r.result IS NULL AND a.world_id=r.world_id AND a.actor_id=r.actor_id
        AND a.request_id=r.id AND a.expires_at>clock_timestamp()
+     LEFT JOIN bot_plan p ON p.id=r.id
      CROSS JOIN LATERAL (SELECT COALESCE(r.result->'outcome',r.outcome#>'{creationPlan,outcome}',r.outcome->'outcome',r.outcome) AS v) o
      WHERE r.id=ANY($1::uuid[])`,
     [page.map((r) => r.id)],
@@ -440,7 +436,6 @@ export async function readPlayOutcomes(
   for (const [item, name, value] of [
     ["judgment", "judgment", "unknown"],
     ["sp", "sp", "unknown"],
-    ["reservation", "candidates", "partialRecord"],
     ["reservation", "candidates", "noRecord"],
     ["target", "target", "targetUnknown"],
   ] as const)

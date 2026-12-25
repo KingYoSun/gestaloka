@@ -803,6 +803,8 @@ export async function judgeCraft(
   requestId: string,
   pool: WorldDice,
   input: CraftInput,
+  // 照合の後に断る申請でも、照合した結果を残せるようにする。
+  judged?: (decision: Awaited<ReturnType<typeof evaluate>>) => Promise<void>,
 ) {
   const { fumble, increase, groundSources = [] } = input;
   const {
@@ -888,6 +890,7 @@ export async function judgeCraft(
       }),
     bonuses,
   );
+  await judged?.(decision);
   const { issue, reservation, apply: supply, omitProduct } = decision;
   const pickupHint = groundSources.length
     ? `その場にある「${label}」を手に取るときは、製作ではなくmoveを使ってください。`

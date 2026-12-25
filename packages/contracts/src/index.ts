@@ -1277,15 +1277,10 @@ export const PlayOutcomeDimensions = {
   ]),
   sp: z.enum(["none", "reserved", "unsettled", "spent", "returned", "unknown"]),
   // 予約の候補。none は探して0件、notApplicable は候補を探さない申請。
-  // partialRecord は版をまたいだ部分記録、noRecord は旧記録で、どちらも候補の有無は不明。
-  candidates: z.enum([
-    "present",
-    "none",
-    "notApplicable",
-    "partialRecord",
-    "noRecord",
-  ]),
+  // noRecord は旧記録と、版の切り替えをまたいだ申請で、候補の有無は不明。
+  candidates: z.enum(["present", "none", "notApplicable", "noRecord"]),
   // 要件との一致と、照合で選んだ番号は別の記録から読む。
+  // chosen の notAsked は、照合していないか、照合しても選ぶ前に断られた申請。
   fit: z.enum([
     "match",
     "undecided",
@@ -1295,8 +1290,9 @@ export const PlayOutcomeDimensions = {
     "unknown",
   ]),
   chosen: z.enum(["chosen", "none", "notAsked", "notApplicable", "unknown"]),
-  // 予約の回数への加算。notCounted は、理由の記録がない旧記録。
-  // pending は、結果を保存した時に相手の承認待ちだった申請を含み、その後の承認や拒否は反映しない。
+  // 予約の回数への加算。notCounted は、加算していないが理由の記録がない申請。
+  // pending は、判定中か、中断して再送か精算を待つ申請。結果を保存した時に相手の承認待ちだった申請も含み、
+  // その後の承認や拒否は反映しない。結果も計画もなく、判定の前に断られた可能性がある申請は unknown。
   count: z.enum([
     "counted",
     "noMatch",
