@@ -472,6 +472,18 @@ test("付与と予約の照会は、状態・技能の件数を展開し、確�
   });
   expect(results.textContent).not.toContain("[object Object]");
   const titles = [...results.querySelectorAll("dt")].map((v) => v.textContent);
+  // 同じ item でも、照合の「品」と、確かめられなかった「項目」を出し分ける。
+  const under = (title: string) =>
+    [
+      ...[...results.querySelectorAll("dt")]
+        .find((v) => v.textContent === title)!
+        .nextElementSibling!.querySelectorAll("dt"),
+    ].map((v) => v.textContent);
+  expect(under("確かめられなかった項目")).toEqual([
+    "項目",
+    "確かめられない理由",
+  ]);
+  expect(under("付与・解除と予約・通知の照合")[0]).toBe("品");
   expect(titles).toEqual(
     expect.arrayContaining([
       "確かめられなかった項目",

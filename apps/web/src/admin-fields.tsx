@@ -245,13 +245,14 @@ export const labels: Record<string, string> = {
   credentials: "APIキーの設定情報",
 };
 export const label = (key: string) => labels[key] ?? key;
-/** 取得結果の見出しのうち、入力欄や他の操作と意味が違うもの。 */
+/** 取得結果の見出しのうち、入力欄や他の操作と意味が違うもの。「親.項目」は、その中だけで優先する。 */
 export const resultLabels: Record<string, Record<string, string>> = {
   "reservationOutcomes.read": {
     observedAt: "観測した時刻",
     completeness: "読み取りの状態（complete=上限と失敗なし）",
     missing: "確かめられなかった項目",
-    item: "項目",
+    "missing.item": "項目",
+    item: "品",
     reason: "確かめられない理由",
     scope: "対象（open=残る予約、received=期間内の受付）",
     scanned: "調べた予約または申請の数",

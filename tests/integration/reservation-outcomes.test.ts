@@ -492,8 +492,29 @@ test("予約を作らない操作の申請でも、予約の行か通知があ�
     cancelled: 1,
     unknown: { removed: 1 },
   });
-  // 控えを読めなくても、予約があった事実は残し、付与の判定だけを不明にする。
   vi.spyOn(console, "error").mockImplementation(() => {});
+  // 取り置きだけを読めなければ、付与の判定も、痕跡のない申請の数も変えない。
+  const traceless = await request(w, at(-hour), null);
+  await sql("UPDATE bot_reservation SET reward=$2 WHERE world_id=$1", [
+    w.id,
+    { label: "銅貨", count: 1, remaining: 1, escrowId: randomUUID() },
+  ]);
+  const holds = vi
+    .spyOn(runtime.agent.store, "holds")
+    .mockRejectedValue(new Error("ServiceUnavailable"));
+  const unheld = await read(w, at(day), period);
+  expect(unheld).toMatchObject({
+    completeness: "partial",
+    missing: [{ item: "rewardRelease", reason: "read-failed" }],
+    untraced: { ...untraced, notCreated: 1 },
+  });
+  const { rewardRelease, ...grants } = unheld.effects;
+  expect({ ...grants, rewardRelease: effects.rewardRelease }).toEqual(effects);
+  expect(rewardRelease.unknown).toEqual({ "read-failed": 2 });
+  holds.mockRestore();
+  await sql("DELETE FROM bot_request WHERE id=$1", [traceless]);
+  await sql("UPDATE bot_reservation SET reward=NULL WHERE world_id=$1", [w.id]);
+  // 控えを読めなくても、予約があった事実は残し、付与の判定だけを不明にする。
   vi.spyOn(runtime.agent.store, "receipts").mockRejectedValue(
     new Error("ServiceUnavailable"),
   );
@@ -651,16 +672,111 @@ test("読めなかった記録と、照会の途中で変わった予約を、�
   expect((await run()).completeness).toBe("partial");
   await expect(run()).rejects.toMatchObject({ code: "READ_BUSY" });
   finish();
-  await vi.waitFor(async () => {
-    receipts.mockRejectedValueOnce(new Error("秘密の接続先"));
-    expect((await run()).completeness).toBe("partial");
-  });
+  // 裏の読み取りが終われば、枠を使い直せる。
+  await vi.waitFor(() => slots.run(async () => {}));
+  receipts.mockRejectedValueOnce(new Error("秘密の接続先"));
+  expect((await run()).completeness).toBe("partial");
   expect(holds).not.toHaveBeenCalled();
+  await vi.waitFor(() => slots.run(async () => {}));
+  // 取り置きだけを読めなければ、控えで確かめた付与と解除は残し、取り置きの有無だけを不明にする。
+  const released = await reserve(w, at(-1));
+  await sql("UPDATE bot_reservation SET reward=$2 WHERE id=$1", [
+    released,
+    { label: "銅貨", count: 1, remaining: 1, escrowId: randomUUID() },
+  ]);
+  await w.commit(derivedId(released + ":release"));
+  const bare = await reserve(w, at(-1));
+  await sql("UPDATE bot_reservation SET reward=$2 WHERE id=$1", [
+    bare,
+    { label: "銅貨", count: 1, remaining: 1, escrowId: randomUUID() },
+  ]);
+  const unheld = async () => {
+    const report = await read(w, now);
+    expect(report).toMatchObject({
+      completeness: "partial",
+      missing: [{ item: "rewardRelease", reason: "read-failed" }],
+      unconfirmed: { notDue: 0, due: 0, unknown: 0 },
+      effects: {
+        item: {
+          before: { ...none, due: 1 },
+          unrecorded: { count: 1 },
+          releaseOnly: { count: 1 },
+          changing: 0,
+          unknown: {},
+        },
+        rewardRelease: {
+          unrecorded: { count: 1 },
+          holdMissing: 0,
+          changing: 0,
+          unknown: { "read-failed": 2 },
+        },
+      },
+    });
+  };
   holds.mockRejectedValueOnce(new Error("秘密の接続先"));
-  expect((await read(w, now)).effects.rewardRelease.unknown).toEqual({
-    "read-failed": 1,
+  await unheld();
+  holds
+    .mockImplementationOnce(async () => new Map())
+    .mockRejectedValueOnce(new Error("秘密の接続先"));
+  await unheld();
+  // すべて読めれば、解いた記録も取り置きもない予約だけを holdMissing に入れる。
+  expect((await read(w, now)).effects.rewardRelease).toMatchObject({
+    unrecorded: { count: 1 },
+    holdMissing: 1,
+    unknown: { "not-recorded": 1 },
+  });
+  // 取り置きを読む直前に支払いが進めば、古い残額や古い取り置きとの不一致にしない。付与の判定は残す。
+  const pay = (reward: object) =>
+    sql("UPDATE bot_reservation SET reward=reward||$2::jsonb WHERE id=$1", [
+      bare,
+      reward,
+    ]);
+  const gone = async () => new Map<string, number>();
+  for (const [reward, reread] of [
+    [{ remaining: 0 }, "成功"],
+    [{ remaining: 0 }, "失敗"],
+    // 残額と取り置きのIDがともに変わり、新しい取り置きも次の再読までに減る。
+    [{ remaining: 2, escrowId: randomUUID() }, "成功"],
+    [{ remaining: 2, escrowId: randomUUID() }, "失敗"],
+    [{ remaining: 1 }, "成功"],
+  ] as const) {
+    await pay({ remaining: 3, escrowId: randomUUID() });
+    holds.mockImplementationOnce(async () => {
+      await pay(reward);
+      return gone();
+    });
+    if (reread === "成功") holds.mockImplementationOnce(gone);
+    else holds.mockRejectedValueOnce(new Error("秘密の接続先"));
+    const { effects } = await read(w, now);
+    expect(effects.rewardRelease).toMatchObject({
+      unrecorded: { count: 1 },
+      holdMissing: 0,
+      changing: 1,
+    });
+    expect(effects.item).toMatchObject({
+      before: { ...none, due: 1 },
+      unrecorded: { count: 1 },
+      releaseOnly: { count: 1 },
+      changing: 0,
+      unknown: {},
+    });
+  }
+  // 残額が0になれば取り置きは読まないので、使わなかった失敗を残さない。
+  holds.mockReset().mockImplementation(gone);
+  // 取り置きを読めなくても、控えと予約の再読は済ませ、変わったものを分ける。
+  receipts.mockImplementationOnce(async (...args) => {
+    const found = await original(...args);
+    await sql("DELETE FROM bot_reservation WHERE id=$1", [released]);
+    return found;
+  });
+  holds.mockRejectedValueOnce(new Error("秘密の接続先"));
+  expect((await read(w, now)).effects.item).toMatchObject({
+    unrecorded: { count: 1 },
+    releaseOnly: { count: 0 },
+    changing: 1,
   });
   await sql("UPDATE bot_reservation SET reward=NULL WHERE id=$1", [ids[1]]);
+  await sql("DELETE FROM bot_reservation WHERE id=$1", [bare]);
   // 再確認だけを読めなかったときも、食い違いと決めない。
   receipts
     .mockImplementationOnce(original)

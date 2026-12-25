@@ -61172,7 +61172,25 @@ test.each([
     const db = isolated.databases.postgres;
     const unpaid = reward === "残額あり";
     // 頼んだ本人の行動には払わない。
-    await work(unpaid ? 0 : 1);
+    if (unpaid) await work(0);
+    else {
+      // 控えの再読の後、取り置きを読む前に支払いが終わって次の段へ進んでも、古い残額との不一致にしない。
+      const holds = vi.spyOn(f.store, "holds"),
+        read = f.store.holds.bind(f.store);
+      holds.mockImplementationOnce(async (...args) => {
+        expect(await held()).toBe(2);
+        await work(1);
+        expect(await held()).toBe(0);
+        return read(...args);
+      });
+      const { report, effects } = await outcomes(f, "open", 0);
+      expect(effects).toEqual({
+        state: { changing: 1 },
+        rewardRelease: { changing: 1 },
+      });
+      expect(report).toMatchObject({ completeness: "complete", missing: [] });
+      holds.mockRestore();
+    }
     expect(await held()).toBe(unpaid ? 2 : 0);
     expect((await outcomes(f, "open", 0)).effects).toEqual({
       state: { before: { notDue: 1 } },
@@ -61212,8 +61230,36 @@ test.each([
       ...(unpaid && { rewardRelease: { settled: { notRecorded: 1 } } }),
     });
     if (!(unpaid && end === "成立")) return;
-    // 終えた関係を読めなければ、同じ品の別の変更を除けない。
     vi.spyOn(console, "error").mockImplementation(() => {});
+    // 別の予約の取り置きを読めなくても、終えた関係は先に確かめ、最後の段の返却を残す。
+    const other = randomUUID();
+    await db.query(
+      "INSERT INTO bot_request(id,actor_id,world_id,hash,received_at,command) SELECT $1,actor_id,world_id,'試験',now(),'update' FROM bot_request WHERE id=$2",
+      [other, id],
+    );
+    await db.query(
+      "INSERT INTO bot_reservation(id,world_id,actor_id,due,text,missing,reward) SELECT $1,world_id,actor_id,now()+interval '1 day','別の予約',0,$3 FROM bot_request WHERE id=$2",
+      [
+        other,
+        id,
+        { label: "銀貨", count: 1, remaining: 1, escrowId: randomUUID() },
+      ],
+    );
+    const holds = vi
+      .spyOn(f.store, "holds")
+      .mockRejectedValue(new Error("ServiceUnavailable"));
+    expect((await outcomes(f, "received", 0)).effects).toEqual({
+      state: { ...old.state, before: { notDue: 1 } },
+      rewardRelease: {
+        settled: { notRecorded: 1 },
+        unknown: { "read-failed": 1 },
+      },
+    });
+    expect(holds).toHaveBeenCalledOnce();
+    holds.mockRestore();
+    await db.query("DELETE FROM bot_reservation WHERE id=$1", [other]);
+    await db.query("DELETE FROM bot_request WHERE id=$1", [other]);
+    // 終えた関係を読めなければ、同じ品の別の変更を除けない。
     const edges = vi
       .spyOn(f.store, "edges")
       .mockRejectedValue(new Error("ServiceUnavailable"));
@@ -61224,10 +61270,7 @@ test.each([
     });
     expect(unread.report).toMatchObject({
       completeness: "partial",
-      missing: [
-        { item: "world", reason: "read-failed" },
-        { item: "rewardRelease", reason: "read-failed" },
-      ],
+      missing: [{ item: "rewardRelease", reason: "read-failed" }],
     });
     edges.mockRestore();
     // 版の記録がない確定からは、解いたとも払い終えたとも決めない。

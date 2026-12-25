@@ -84,22 +84,24 @@ const mask = (v: unknown): unknown =>
         )
       : v;
 
-function Expanded({ value }: { value: unknown }) {
+function Expanded({ value, parent = "" }: { value: unknown; parent?: string }) {
   const [open, setOpen] = useState(false);
   return (
     <details onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>詳細を表示</summary>
-      {open && <Data value={value} />}
+      {open && <Data value={value} parent={parent} />}
     </details>
   );
 }
 const ResultLabels = createContext<Record<string, string>>({});
 function Data({
   value,
+  parent = "",
   onUse,
   rowAction,
 }: {
   value: unknown;
+  parent?: string;
   onUse?: (v: Values) => void;
   rowAction?: ((v: Values) => ReactNode) | undefined;
 }) {
@@ -110,7 +112,7 @@ function Data({
         {value.length ? (
           value.map((v, i) => (
             <article className="admin-record" key={String(object(v).id ?? i)}>
-              <Data value={v} />
+              <Data value={v} parent={parent} />
               {onUse && (
                 <Button variant="outline" onClick={() => onUse(object(v))}>
                   この記録を入力に使う
@@ -142,7 +144,7 @@ function Data({
         .filter(([k]) => k !== "next")
         .map(([k, v]) => (
           <div key={k}>
-            <dt>{titles[k] ?? label(k)}</dt>
+            <dt>{titles[`${parent}.${k}`] ?? titles[k] ?? label(k)}</dt>
             <dd>
               {k.endsWith("NanoUsd") && v !== null ? (
                 money(v)
@@ -152,7 +154,7 @@ function Data({
               ) : k.endsWith("At") && typeof v === "string" ? (
                 new Date(v).toLocaleString()
               ) : v !== null && typeof v === "object" ? (
-                <Expanded value={v} />
+                <Expanded value={v} parent={k} />
               ) : (
                 <Data value={v} />
               )}

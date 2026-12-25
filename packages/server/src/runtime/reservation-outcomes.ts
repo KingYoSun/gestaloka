@@ -29,7 +29,13 @@ type Report = z.infer<typeof ReservationOutcomesReport>;
 type Effect = keyof Report["effects"];
 type Reason = z.infer<typeof MissingReason>;
 type Phase = "notDue" | "waiting" | "due" | "unknown";
-type Judgment = { key: string; effect: Effect; at?: number } & (
+// target は、取り置きと比べた予約の残額と取り置きのID。読み直したときに、別の組を比べていないかを確かめる。
+type Judgment = {
+  key: string;
+  effect: Effect;
+  at?: number;
+  target?: string | undefined;
+} & (
   | { state: "before" | "unrecorded" | "releaseOnly"; phase: Phase }
   | { state: "settled"; history: "retried" | "direct" | "notRecorded" }
   | {
@@ -53,6 +59,7 @@ type Row = {
   kind: DeliveryRecord["kind"] | null;
   more: boolean;
   escrow: string | null;
+  remaining: number | null;
   itemId: string | null;
   phase: Phase;
   noticed: boolean;
@@ -64,7 +71,8 @@ type Row = {
 type Evidence = Row & {
   arrival?: { at: number; kind: DeliveryRecord["kind"] };
   release?: { at: number };
-  held: boolean;
+  // 取り置きを読めなければ undefined。
+  held: boolean | undefined;
   freed: Freed;
 };
 type Freed = boolean | Reason;
@@ -154,7 +162,11 @@ function judgeGrant(e: Evidence, world: boolean): Judgment {
  * 報酬つきの予約に納めた品は取り置かれないので、解除の控えは報酬の取り置きだけを示す（ADR-190）。
  */
 function judgeRelease(e: Evidence, world: boolean): Judgment | undefined {
-  const base = { key: e.id + ":reward", effect: "rewardRelease" as const };
+  const base = {
+    key: e.id + ":reward",
+    effect: "rewardRelease" as const,
+    target: e.escrow ? `${e.escrow}:${e.remaining}` : undefined,
+  };
   const unknown = (reason: Reason): Judgment => ({
     ...base,
     state: "unknown",
@@ -165,13 +177,15 @@ function judgeRelease(e: Evidence, world: boolean): Judgment | undefined {
   if (e.open) {
     if (!e.escrow) return;
     if (!world) return unknown("read-failed");
-    if (e.held) return { ...base, state: "before", phase: e.phase };
-    if (!e.release && last && typeof e.freed === "string")
-      return unknown(e.freed);
+    // 解いた控えがあれば、取り置きを読まなくても決まる。
     const at = e.release?.at ?? (e.freed === true ? last?.at : undefined);
-    return at === undefined
-      ? { ...base, state: "holdMissing" }
-      : { ...base, state: "unrecorded", phase: e.phase, at };
+    if (at !== undefined)
+      return { ...base, state: "unrecorded", phase: e.phase, at };
+    if (e.held === undefined) return unknown("read-failed");
+    if (e.held) return { ...base, state: "before", phase: e.phase };
+    return last && typeof e.freed === "string"
+      ? unknown(e.freed)
+      : { ...base, state: "holdMissing" };
   }
   if (!e.noticed) return unknown("removed");
   const { before, reward } = e.delivery ?? {};
@@ -221,6 +235,9 @@ function judge(
   return found;
 }
 
+/** 必要な記録を読んでいないか、読めなかったもの。 */
+const unread = (j: Judgment | undefined) =>
+  j?.state === "unknown" && j.reason === "read-failed";
 const doubted = ({ state }: Judgment) =>
   !["before", "settled", "cancelled", "changing"].includes(state);
 
@@ -298,7 +315,8 @@ export async function readReservationOutcomes(
       item: "before.unknown",
       reason: ready ? "truncated" : "read-failed",
     });
-  const load = async (units: Unit[]) => {
+  // 控えの後に、控えだけで決まらない報酬のための記録（終えた関係と取り置き）を読む。extra でなければ読まず、不明のまま返す。
+  const load = async (units: Unit[], extra: boolean) => {
     const ids = units.flatMap((unit) => unit.ids);
     const { rows } = await readSnapshot(pool, (db) =>
       db.query<Row>(
@@ -306,7 +324,7 @@ export async function readReservationOutcomes(
           CASE WHEN r.id IS NULL THEN n.delivery->>'kind' WHEN r.operations IS NULL THEN 'state' ELSE 'item' END AS kind,
           coalesce(jsonb_array_length(r.stages),0)>0 AS more,
           CASE WHEN (r.reward->>'remaining')::int>0 THEN r.reward->>'escrowId' END AS escrow,
-          r.reward->>'itemId' AS "itemId",
+          (r.reward->>'remaining')::float8 AS remaining,r.reward->>'itemId' AS "itemId",
           CASE WHEN r.due>$4 THEN 'notDue'
             WHEN r.due<=$4::timestamptz-interval '7 days' OR r.missing=0 AND (r.condition IS NULL OR r.id=ANY($5::uuid[])) THEN 'due'
             WHEN r.missing>0 OR $6 THEN 'waiting' ELSE 'unknown' END AS phase,
@@ -339,12 +357,6 @@ export async function readReservationOutcomes(
           ),
         )
       : [];
-    // 並べて読むと、片方が失敗した時点で、残りが動いたまま照会の枠が空く。
-    const escrows = rows.flatMap((row) => row.escrow ?? []);
-    const holds =
-      graph && escrows.length
-        ? await within((config) => store.holds(graph, escrows, config))
-        : new Map<string, number>();
     const receipts = new Map(committed?.map((r) => [r.commitId, r]));
     // 報酬の品が分かる予約だけ、付与と同時に取り置きを解いたかを確かめる。
     const items = new Map(
@@ -353,11 +365,11 @@ export async function readReservationOutcomes(
       ),
     );
     for (const row of rows) if (row.itemId) items.set(row.id, row.itemId);
-    const { ended, failure } = await endedEdges(
-      (ids) =>
-        within(async (config) =>
-          graph ? store.edges(graph, ids, config) : new Map(),
-        ),
+    const edges = await endedEdges(
+      async (ids) =>
+        extra && graph
+          ? within((config) => store.edges(graph, ids, config))
+          : undefined,
       rows.flatMap(({ id }) => {
         const arrival = receipts.get(arrivalId(id)),
           itemId = items.get(id);
@@ -366,14 +378,23 @@ export async function readReservationOutcomes(
           : [];
       }),
     );
+    // 並べて読むと、片方が失敗した時点で、残りが動いたまま照会の枠が空く。
+    const escrows = rows.flatMap((row) => row.escrow ?? []);
+    const holds =
+      !graph || !escrows.length
+        ? new Map<string, number>()
+        : extra
+          ? await within((config) => store.holds(graph, escrows, config))
+          : undefined;
     const evidence = new Map<string, Evidence>();
     for (const row of rows) {
       const arrival = receipts.get(arrivalId(row.id)),
         release = receipts.get(releaseId(row.id));
       evidence.set(row.id, {
         ...row,
-        freed: !!arrival && rewardFreed(arrival, items.get(row.id), ended),
-        held: !!row.escrow && !!holds?.has(row.escrow),
+        freed:
+          !!arrival && rewardFreed(arrival, items.get(row.id), edges.ended),
+        held: row.escrow ? holds?.has(row.escrow) : false,
         ...(arrival && {
           arrival: {
             at: Date.parse(arrival.committedAt),
@@ -388,7 +409,16 @@ export async function readReservationOutcomes(
         ...(release && { release: { at: Date.parse(release.committedAt) } }),
       });
     }
-    return { world: !!committed && !!holds, evidence, failure };
+    return {
+      world: !!committed,
+      evidence,
+      failure:
+        extra && committed
+          ? holds
+            ? edges.failure
+            : ("read-failed" as const)
+          : undefined,
+    };
   };
   const report = (
     completeness: Report["completeness"],
@@ -412,7 +442,7 @@ export async function readReservationOutcomes(
         : receivedRequests(db, q, now),
     );
     if (undated) missing.push({ item: "receivedAt", reason: "not-recorded" });
-    const first = await load(units);
+    const first = await load(units, false);
     const judged = units.map((unit): Judgment[] => {
       const e = first.evidence.get(unit.ids[0]!);
       // 残る予約として選んだ後に終わったものは、完了の件数に入れない。
@@ -426,50 +456,78 @@ export async function readReservationOutcomes(
           ]
         : judge(unit, first);
     });
-    // 二つの保存先は同じ時点で読めない。食い違いと不明だけをもう一度読み、変わったものを分ける。
-    const doubtful = first.world
-      ? units.filter((_, i) => judged[i]!.some(doubted))
-      : [];
-    const again = doubtful.length ? await load(doubtful) : undefined;
-    const reread = new Map(
-      again &&
-        doubtful.map((unit) => [
-          unit,
-          new Map(judge(unit, again).map((j) => [j.key, JSON.stringify(j)])),
-        ]),
-    );
-    const judgments = units.flatMap((unit, i) =>
-      judged[i]!.map((j): Judgment => {
-        const { key, effect } = j,
-          second = reread.get(unit);
-        if (!second) return j;
-        if (!again!.world)
-          return doubted(j)
-            ? {
-                key,
-                effect,
-                state: "unknown",
-                reason: "read-failed",
-                // 報酬の取り置きは同じ予約なので、付与の側だけで数える。
-                phase:
-                  effect !== "rewardRelease" && "phase" in j
-                    ? j.phase
-                    : undefined,
-              }
-            : j;
-        return second.get(key) === JSON.stringify(j)
-          ? j
-          : { key, effect, state: "changing" };
-      }),
-    );
-    const failed = !first.world || again?.world === false;
+    const reads = [first];
+    // 読み直した記録と比べる。open は、控えだけでは決まらず、今回の記録で決めるもの。
+    const compare = async (
+      targets: number[],
+      open: (j: Judgment) => boolean,
+      doubtful: (j: Judgment) => boolean,
+    ) => {
+      if (!targets.length) return;
+      const read = await load(
+        targets.map((i) => units[i]!),
+        true,
+      );
+      reads.push(read);
+      for (const i of targets) {
+        const next = new Map(judge(units[i]!, read).map((j) => [j.key, j]));
+        const same = (j: Judgment) =>
+          JSON.stringify(next.get(j.key)) === JSON.stringify(j);
+        const changed =
+          read.world &&
+          judged[i]!.some(
+            (j) => !unread(j) && !same(j) && !unread(next.get(j.key)),
+          );
+        judged[i] = judged[i]!.map((j): Judgment => {
+          const { key, effect } = j,
+            found = next.get(key);
+          if (!read.world)
+            return doubtful(j)
+              ? {
+                  key,
+                  effect,
+                  state: "unknown",
+                  reason: "read-failed",
+                  // 報酬の取り置きは同じ予約なので、付与の側だけで数える。
+                  phase:
+                    effect !== "rewardRelease" && "phase" in j
+                      ? j.phase
+                      : undefined,
+                }
+              : j;
+          if (same(j)) return j;
+          const pending = open(j);
+          if (pending && found && !changed && !unread(found)) return found;
+          // 今回読めなかっただけのものを、変わったとは数えない。比べる残額か取り置きが変わっていれば、変化とする。
+          if (found && unread(found) && found.target === j.target)
+            return pending || doubtful(j) ? found : j;
+          return { key, effect, state: "changing" };
+        });
+      }
+    };
+    if (first.world) {
+      // 二つの保存先は同じ時点で読めない。食い違いと不明だけをもう一度読み、変わったものを分ける。
+      // 控えの再読を先に済ませるので、取り置きを読めなくても、付与の判定は変わらない。
+      // 取り置きなどを見て決めた報酬は、もう一度同じ順に読んで確かめる。
+      const rewards = new Set(
+        judged.flat().flatMap((j) => (unread(j) ? j.key : [])),
+      );
+      const pick = (some: (j: Judgment) => boolean) =>
+        units.flatMap((_, i) => (judged[i]!.some(some) ? i : []));
+      await compare(pick(doubted), unread, (j) => doubted(j) && !unread(j));
+      const again = (j: Judgment) =>
+        rewards.has(j.key) && doubted(j) && !unread(j);
+      if (reads.at(-1)!.world) await compare(pick(again), () => false, again);
+    }
+    const judgments = judged.flat();
+    const failed = reads.some((read) => !read.world);
     if (failed) missing.push({ item: "world", reason: "read-failed" });
-    const unread = again?.failure ?? first.failure;
-    if (unread) missing.push({ item: "rewardRelease", reason: unread });
+    const incomplete = reads.findLast((read) => read.failure)?.failure;
+    if (incomplete) missing.push({ item: "rewardRelease", reason: incomplete });
     if (found.next) missing.push({ item: "next", reason: "truncated" });
     const traceless = units.filter((_, i) => !judged[i]!.length);
     return report(
-      failed || unread || found.next || !marked ? "partial" : "complete",
+      failed || incomplete || found.next || !marked ? "partial" : "complete",
       judgments,
       {
         ...found,
@@ -502,8 +560,11 @@ async function endedEdges(
   if (!ids.length) return { ended, failure: undefined };
   const read = await load(ids.slice(0, endedLimit));
   for (const [index, id] of ids.entries()) {
-    const edge =
-      index >= endedLimit ? "truncated" : read ? read.get(id) : "read-failed";
+    const edge = !read
+      ? "read-failed"
+      : index >= endedLimit
+        ? "truncated"
+        : read.get(id);
     if (edge) ended.set(id, edge);
   }
   const failure = !read
