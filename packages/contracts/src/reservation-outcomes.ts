@@ -38,9 +38,12 @@ const Tally = z
       })
       .strict()
       .describe("世界に反映済みで、予約の完了と本人への通知が未反映"),
-    releaseOnly: count.describe(
-      "取り置きの解除だけが世界で確定し、予約が残っている。付与の記録ではない",
-    ),
+    releaseOnly: z
+      .object({ count, notDue: count })
+      .strict()
+      .describe(
+        "取り置きの解除だけが世界で確定し、予約が残っている。付与の記録ではない。notDueは期日前の内数",
+      ),
     holdMissing: count.describe(
       "予約に払っていない報酬があるのに、世界に取り置きがなく、解除の記録も確かめられない。原因は示さない",
     ),
@@ -74,6 +77,12 @@ export const ReservationOutcomesReport = Observation.extend({
     .strict()
     .describe(
       "予約の痕跡がない申請（receivedだけ）。notCreatedは予約の作成が記録されていない。undeterminedは承認されたが、予約を伴ったかの記録がない。unreadは世界の記録を読めず確かめられない",
+    ),
+  unconfirmed: z
+    .object({ notDue: count, due: count, unknown: count })
+    .strict()
+    .describe(
+      "残る予約のうち、世界の記録を読めず、付与と解除を確かめられなかった予約の数。予約の行だけで分かる期日前と巡回の対象に分け、残りはunknown。effectsではunknownのread-failedに入る",
     ),
   effects: z
     .object({

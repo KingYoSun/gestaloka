@@ -272,6 +272,7 @@ test("残る予約を、期日と7日の境界、印、材料で分け、どの�
   const report = await read(w, now);
   expect(report).toMatchObject({
     completeness: "complete",
+    unconfirmed: { notDue: 0, due: 0, unknown: 0 },
     scanned: 23,
     excluded: { commission: 1, blueprint: 1 },
   });
@@ -282,7 +283,7 @@ test("残る予約を、期日と7日の境界、印、材料で分け、どの�
       notDue: 1,
       oldestAt: expect.any(String),
     },
-    releaseOnly: 7,
+    releaseOnly: { count: 7, notDue: 1 },
     changing: 0,
   });
   // 確定からの経過時間では、件数を変えない。
@@ -291,7 +292,7 @@ test("残る予約を、期日と7日の境界、印、材料で分け、どの�
     const { effects } = await read(w, new Date(committed + seconds * 1000));
     expect(effects.item).toMatchObject({
       unrecorded: { count: 7 },
-      releaseOnly: 7,
+      releaseOnly: { count: 7 },
       changing: 0,
     });
   }
@@ -313,7 +314,28 @@ test("残る予約を、期日と7日の境界、印、材料で分け、どの�
     unrecorded: { count: 0 },
     unknown: { "read-failed": 21 },
   });
-  marks.mockResolvedValue(Array.from({ length: 200 }, () => randomUUID()));
+  // 付与を確かめられなくても、期日前と、条件・材料を待たない予約と、7日経過は分かる。残りは待ちとしない。
+  expect(unmarked.unconfirmed).toEqual({ notDue: 3, due: 9, unknown: 9 });
+  marks.mockRestore();
+  // 控えだけを読めなければ、印で条件の成立が分かる予約も巡回の対象に入る。報酬の取り置きは重ねて数えない。
+  const receipts = vi
+    .spyOn(runtime.agent.store, "receipts")
+    .mockRejectedValue(new Error("ServiceUnavailable"));
+  const rewarded = await reserve(w, at(-day));
+  await sql("UPDATE bot_reservation SET reward=$2 WHERE id=$1", [
+    rewarded,
+    { label: "銅貨", count: 1, remaining: 1, escrowId: randomUUID() },
+  ]);
+  const unread = await read(w, now);
+  expect(unread.missing).toEqual([{ item: "world", reason: "read-failed" }]);
+  expect(unread.unconfirmed).toEqual({ notDue: 3, due: 13, unknown: 6 });
+  expect(unread.effects.item.unknown).toEqual({ "read-failed": 22 });
+  expect(unread.effects.rewardRelease.unknown).toEqual({ "read-failed": 1 });
+  await sql("DELETE FROM bot_reservation WHERE id=$1", [rewarded]);
+  receipts.mockRestore();
+  vi.spyOn(runtime.agent.store, "readyReservations").mockResolvedValue(
+    Array.from({ length: 200 }, () => randomUUID()),
+  );
   const full = await read(w, now);
   expect(full).toMatchObject({
     completeness: "partial",
@@ -599,9 +621,11 @@ test("読めなかった記録と、照会の途中で変わった予約を、�
   receipts
     .mockImplementationOnce(original)
     .mockRejectedValueOnce(new Error("秘密の接続先"));
-  expect((await read(w, now)).effects.item).toMatchObject({
-    unrecorded: { count: 0 },
-    unknown: { "read-failed": 1 },
+  expect(await read(w, now)).toMatchObject({
+    unconfirmed: { notDue: 0, due: 1, unknown: 0 },
+    effects: {
+      item: { unrecorded: { count: 0 }, unknown: { "read-failed": 1 } },
+    },
   });
   // 再確認が時間内に終わらなければ、件数を確かめたことにしない。
   receipts

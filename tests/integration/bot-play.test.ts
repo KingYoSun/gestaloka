@@ -61260,7 +61260,7 @@ test.each(["同じ取り下げの再送", "期限の巡回", "別の行動での
     // 取り置きの解除だけが確定した。付与には数えない。
     const { report, effects } = await outcomes(f, "open");
     expect(effects).toEqual({
-      state: { releaseOnly: 1 },
+      state: { releaseOnly: { count: 1 } },
       rewardRelease: { unrecorded: { count: 1 } },
     });
     expect(report.effects.rewardRelease.unrecorded.oldestAt).not.toBeNull();

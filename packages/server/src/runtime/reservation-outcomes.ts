@@ -30,17 +30,13 @@ type Effect = keyof Report["effects"];
 type Reason = z.infer<typeof MissingReason>;
 type Phase = "notDue" | "waiting" | "due" | "unknown";
 type Judgment = { key: string; effect: Effect; at?: number } & (
-  | { state: "before" | "unrecorded"; phase: Phase }
+  | { state: "before" | "unrecorded" | "releaseOnly"; phase: Phase }
   | { state: "settled"; history: "retried" | "direct" | "notRecorded" }
   | {
-      state:
-        | "releaseOnly"
-        | "holdMissing"
-        | "cancelled"
-        | "contradicted"
-        | "changing";
+      state: "holdMissing" | "cancelled" | "contradicted" | "changing";
     }
-  | { state: "unknown"; reason: Reason }
+  // phase は、世界の記録を読めなかった残る予約の付与だけに付ける。
+  | { state: "unknown"; reason: Reason; phase?: Phase | undefined }
 );
 // 1つの申請から順に作られる予約のID。certain は、予約を作ったと応答に残っているもの。
 // reward は、報酬を取り置いて作ったと確かめられる予約だけに付ける。申請時の指定では決めない。
@@ -117,7 +113,13 @@ function judgeGrant(e: Evidence, world: boolean): Judgment {
     state: "unknown",
     reason,
   });
-  if (!world) return unknown("read-failed");
+  if (!world)
+    return {
+      ...base,
+      state: "unknown",
+      reason: "read-failed",
+      phase: e.open ? e.phase : undefined,
+    };
   if (e.open) {
     if (e.arrival)
       return {
@@ -127,7 +129,7 @@ function judgeGrant(e: Evidence, world: boolean): Judgment {
         at: e.arrival.at,
       };
     return e.release
-      ? { ...base, state: "releaseOnly", at: e.release.at }
+      ? { ...base, state: "releaseOnly", phase: e.phase }
       : { ...base, state: "before", phase: e.phase };
   }
   // 行の削除と通知の保存は同じ取引なので、行も通知もなければ後から消えている。
@@ -226,7 +228,7 @@ function tally(judgments: Judgment[]): Report["effects"] {
   const empty = (): Report["effects"][Effect] => ({
     before: { notDue: 0, waiting: 0, due: 0, unknown: 0 },
     unrecorded: { count: 0, notDue: 0, oldestAt: null },
-    releaseOnly: 0,
+    releaseOnly: { count: 0, notDue: 0 },
     holdMissing: 0,
     settled: { retried: 0, direct: 0, notRecorded: 0 },
     cancelled: 0,
@@ -250,12 +252,24 @@ function tally(judgments: Judgment[]): Report["effects"] {
       if (j.phase === "notDue") unrecorded.notDue++;
       if (!unrecorded.oldestAt || at < unrecorded.oldestAt)
         unrecorded.oldestAt = at;
+    } else if (j.state === "releaseOnly") {
+      to.releaseOnly.count++;
+      if (j.phase === "notDue") to.releaseOnly.notDue++;
     } else if (j.state === "settled") to.settled[j.history]++;
     else if (j.state === "unknown")
       to.unknown[j.reason] = (to.unknown[j.reason] ?? 0) + 1;
     else to[j.state]++;
   }
   return effects;
+}
+
+/** 世界の記録を読めなかった残る予約を、予約の行だけで分かる範囲で分ける。反映済みかもしれないので、正当な待ちとはしない。 */
+function unconfirmed(judgments: Judgment[]): Report["unconfirmed"] {
+  const found = { notDue: 0, due: 0, unknown: 0 };
+  for (const j of judgments)
+    if (j.state === "unknown" && j.phase)
+      found[j.phase === "waiting" ? "unknown" : j.phase]++;
+  return found;
 }
 
 /**
@@ -389,6 +403,7 @@ export async function readReservationOutcomes(
       worldId: q.worldId,
       scope: q.scope,
       ...found,
+      unconfirmed: unconfirmed(judgments),
       effects: tally(judgments),
     });
   try {
@@ -431,7 +446,17 @@ export async function readReservationOutcomes(
         if (!second) return j;
         if (!again!.world)
           return doubted(j)
-            ? { key, effect, state: "unknown", reason: "read-failed" }
+            ? {
+                key,
+                effect,
+                state: "unknown",
+                reason: "read-failed",
+                // 報酬の取り置きは同じ予約なので、付与の側だけで数える。
+                phase:
+                  effect !== "rewardRelease" && "phase" in j
+                    ? j.phase
+                    : undefined,
+              }
             : j;
         return second.get(key) === JSON.stringify(j)
           ? j
