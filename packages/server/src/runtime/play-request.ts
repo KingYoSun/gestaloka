@@ -327,7 +327,7 @@ export function comparePlayRequest(
             target.requirement === counted.requirement
           ? "match"
           : "mismatch",
-      `数えたのは${place(counted)}。判定の対象は${target ? place(target) : "記録がありません"}`,
+      `${place(counted)}に加算しました。${target ? `判定の対象は${place(target)}` : "この判定に使った候補を確認できず、判定の対象と一致するかは不明です"}`,
       counted.reservationId,
     );
   else if (unclear) add("counted", "not-recorded", unclearText);
@@ -457,7 +457,7 @@ export function comparePlayRequest(
         ? `${ledger}。同じ要求の別の実行が払っていますが、どの予約から払ったかの記録はありません`
         : unclear
           ? `${ledger}。${unclearText}`
-          : `${ledger}。${counted ? "回数も数えています" : "回数は数えていません"}`,
+          : `${ledger}。${counted ? "回数も数えています" : "回数は数えていません"}${payer ? "" : "。どの予約から払ったかは不明です"}`,
     );
   } else if (!counted && !provision)
     add(
@@ -508,7 +508,7 @@ export function comparePlayRequest(
         : payer === target.reservationId
           ? "match"
           : "mismatch",
-      `支払い元は${payer ? `予約${payer}` : "直接の記録がなく、分かりません"}。判定の対象は${target ? `予約${target.reservationId}` : "記録がありません"}`,
+      `支払い元は${payer ? `予約${payer}` : "直接の記録がなく、分かりません"}。判定の対象は${target ? `予約${target.reservationId}` : "確認できません"}`,
     );
   else
     add(
@@ -601,7 +601,7 @@ export function comparePlayRequest(
           ? "match"
           : "mismatch",
       holds
-        ? `予約の残額は${reward!.remaining}個、世界の取り置きは${held}個${settled ? "。世界では予約の成立か解除が確定済みで、予約の行が残っています" : ""}`
+        ? `予約の残額は${reward!.remaining}個、世界の取り置きは${held}個${settled ? "。世界では予約の成立か解除が確定済みで、予約の行が残っています" : ""}${at !== id && paid === "present" && !payer ? "。この申請の報酬をこの予約から払ったかは不明です" : ""}`
         : unread,
       at,
     );

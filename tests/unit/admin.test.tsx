@@ -463,7 +463,7 @@ test.each(["missing", "none"])(
         fireEvent(details, new Event("toggle"));
       }
       const title = screen.getByText(
-        "予約の候補の記録（none=探して0件、missing=記録がなく不明）",
+        "予約の候補の記録（none=探して0件、missing=この判定に使った候補を確認できない）",
       );
       expect(title.nextElementSibling!.textContent).toBe(trace);
     });

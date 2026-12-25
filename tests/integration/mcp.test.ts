@@ -787,7 +787,7 @@ test("要求IDの照会は、対象世界の権限を確かめ、別の世界の
     const { tools } = await client.listTools();
     expect(
       tools.find(({ name }) => name === "playRequests_read")!.description,
-    ).toContain("noneは探して0件、missingは記録がなく候補があったか分からない");
+    ).toContain("noneは探して0件、missingはこの判定に使った候補を確認できない");
     for (const [id, trace] of [
       [own, "missing"],
       [zero, "none"],

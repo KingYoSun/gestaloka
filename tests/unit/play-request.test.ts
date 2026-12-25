@@ -129,6 +129,24 @@ describe("要求IDの照合（#1750）", () => {
       counted: "not-recorded",
       payer: "not-recorded",
     });
+    // 加算先・一致の不明・支払い元の不明を、根拠の文で読み分けられる。加算も不明な申請とは分かれる。
+    const known = compare({ trace: traced("missing") });
+    expect(known.verdicts.payment).toBe("match");
+    expect(known.basis).toMatchObject({
+      counted: `予約${b}の要件0に加算しました。この判定に使った候補を確認できず、判定の対象と一致するかは不明です`,
+      payment: expect.stringContaining(
+        "世界の控えはあり。回数も数えています。どの予約から払ったかは不明です",
+      ),
+      payer:
+        "支払い元は直接の記録がなく、分かりません。判定の対象は確認できません",
+      escrow: expect.stringContaining("この予約から払ったかは不明です"),
+    });
+    const unclear = compare(
+      { trace: traced("missing"), reservations: [] },
+      { recovered: true, advanced: null },
+    );
+    expect(unclear.verdicts.payment).toBe("not-recorded");
+    expect(unclear.basis.counted).toBe("回数を数えたかの記録がありません");
     // 同じ予約でも、要件の番号が違えば不一致とする。
     expect(
       compare(
