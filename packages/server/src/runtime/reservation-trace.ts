@@ -100,6 +100,7 @@ type Judged = {
 // 保存する結果から、予約に反映したかと理由を決める。
 export function reservationEnd(
   result: Record<string, unknown>,
+  searched = false,
 ): NonNullable<ReservationTrace["end"]> {
   const judged = result.outcome as Judged | undefined;
   const advanced = result.advanced as
@@ -110,7 +111,7 @@ export function reservationEnd(
   if (judged?.roll === undefined)
     return judged?.success ? "not_rolled" : "refused";
   const [number] = [judged.setting?.advances].flat();
-  if (number === null || (advanced && !advanced.reservationId && !number))
+  if (number === null || (searched && !number && !advanced?.reservationId))
     return "no_match";
   return judged.success ? "closed" : "failed";
 }
@@ -121,7 +122,7 @@ export type ReservationRecord = {
   requestId: string;
   command: string | null;
   // none は候補0件、unsearched は候補を探さない申請。
-  // missing は旧記録と、版の切り替えをまたいだ申請で、推定で補わない。
+  // missing は、旧記録と、この列を知らない版が判定か結果の保存をした申請。推定で補わない。
   kind: "candidates" | "none" | "create" | "unsearched" | "missing";
   // 保存した結果の状態。結果がなければ、running は処理中か再送待ち、ending は手番終了の精算待ち、
   // absent は判定に至らないか断られた申請。
@@ -181,6 +182,22 @@ const fitNames = new Map<
 ]);
 
 /**
+ * 判定に使った記録を読む式。r は bot_request、p は bot_plan。
+ * 結果の保存前は、判定の計画と共にある記録だけを使う。計画の行がなければ、受け付けたときの記録を返す。
+ */
+export const traceColumn = `CASE WHEN r.result IS NULL AND p.id IS NOT NULL AND NOT r.reservation ? 'unsearched'
+  THEN CASE WHEN p.plan IS NULL THEN p.checkpoint->'trace' ELSE p.plan->'trace' END ELSE r.reservation END`;
+
+/**
+ * 根拠に使える記録を返す。null は欠測で、候補なしや加算なしとは扱わない。
+ * 結果と同じSQL文で end を残すので、結果があって end がない記録は、その結果の判定に使ったと言えない。
+ */
+export const usableTrace = (trace: ReservationTrace | null, saved: boolean) =>
+  saved && !trace?.unsearched && (!trace?.end || trace.end === "discarded")
+    ? null
+    : trace;
+
+/**
  * 対象世界の申請について、予約との対応を読む。権限は、呼ぶ側が読む前に確かめる。
  * 別の世界の要求と、ない要求は、どちらも結果に含めない。
  */
@@ -204,7 +221,7 @@ export async function readReservationTraces(
       | null;
     graph: string | null;
   }>(
-    `SELECT r.id,r.command,r.reservation AS trace,p.ended,
+    `SELECT r.id,r.command,${traceColumn} AS trace,p.ended,
       CASE WHEN r.result IS NOT NULL THEN coalesce(r.result->>'state','saved') END AS state,
       CASE WHEN jsonb_typeof(r.result#>'{outcome,success}')='boolean' THEN (r.result#>>'{outcome,success}')::boolean END AS success,
       r.result->'advanced' AS advanced,c.world_id AS graph
@@ -232,9 +249,9 @@ export async function readReservationTraces(
     : undefined;
   const describe = (row: (typeof rows)[number]): ReservationRecord => {
     const { id, command, advanced } = row;
-    const trace = row.trace ?? {};
-    const { candidates, create, chosen, end } = trace;
     const saved = row.state !== null;
+    const trace = usableTrace(row.trace, saved) ?? {};
+    const { candidates, create, chosen, end } = trace;
     const waiting = !saved && row.ended !== null;
     const ids = commits(id);
     const world = (commit: string): Receipted =>

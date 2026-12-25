@@ -232,7 +232,11 @@ test("1週間の申請を手集計どおりに分類し、どの分類の合計�
     trace: { ...one(true), chosen: 1, end: "closed" },
   });
   // 11 探して候補0件。 12 候補を探さない申請。 13 予約を作る申請。
-  await u({ sp: 1, result: saved(won), trace: { candidates: [] } });
+  await u({
+    sp: 1,
+    result: saved(won),
+    trace: { candidates: [], end: "no_match" },
+  });
   await u({ result: saved(won), trace: { unsearched: true } });
   await u({
     sp: 1,
@@ -279,8 +283,11 @@ test("1週間の申請を手集計どおりに分類し、どの分類の合計�
     rolls: [{ roll: 9, success: true }],
     trace: { ...one(true), chosen: 1 },
   });
-  // 再送を待つ間は、判定の計画が残る。
-  await db.query("INSERT INTO bot_plan(id) VALUES($1)", [committed]);
+  // 再送を待つ間は判定の計画が残り、候補はその中の記録から読む。
+  await db.query("INSERT INTO bot_plan(id,plan) VALUES($1,$2)", [
+    committed,
+    { trace: { ...one(true), chosen: 1 } },
+  ]);
   const processing = await u({ trace: { ...one() } });
   await db.query(
     `INSERT INTO bot_adjudication(world_id,actor_id,request_id,owner,expires_at,sp_user,sp_amount)
@@ -318,14 +325,14 @@ test("1週間の申請を手集計どおりに分類し、どの分類の合計�
   await u({
     rolls: [{ roll: 9, success: true }],
     result: saved({ outcome: emptied }),
-    trace: { create: {} },
+    trace: { create: {}, end: "refused" },
   });
   await u({
     result: saved({ outcome: { success: false } }),
     outcome: emptied,
-    trace: { create: {} },
+    trace: { create: {}, end: "refused" },
   });
-  // 34 判定に入る前に断られ、結果も計画もない。 35 結果を保存した版が、終わり方を記録していない。
+  // 34 判定に入る前に断られ、結果も計画もない。 35 結果があるのに終わり方の記録がなく、残った候補は根拠にならない。
   await u({ trace: one() });
   await u({ sp: 1, result: saved(won), trace: { ...one(true), chosen: 1 } });
   // 29 開始ちょうどは含む。終了ちょうど・開始の直前・別の世界は含まない。
@@ -384,20 +391,20 @@ test("1週間の申請を手集計どおりに分類し、どの分類の合計�
       reserved: 1,
     },
     candidates: {
-      present: 16,
+      present: 15,
       none: 2,
       notApplicable: 10,
-      noRecord: 7,
+      noRecord: 8,
     },
     fit: {
-      match: 9,
+      match: 8,
       notAsked: 4,
       mismatch: 2,
       undecided: 1,
       notApplicable: 12,
-      unknown: 7,
+      unknown: 8,
     },
-    chosen: { chosen: 9, none: 3, notAsked: 4, notApplicable: 12, unknown: 7 },
+    chosen: { chosen: 8, none: 3, notAsked: 4, notApplicable: 12, unknown: 8 },
     count: {
       counted: 8,
       turnEnded: 1,
@@ -407,9 +414,8 @@ test("1週間の申請を手集計どおりに分類し、どの分類の合計�
       cancelled: 3,
       pending: 2,
       discarded: 1,
-      notCounted: 1,
       notApplicable: 11,
-      unknown: 4,
+      unknown: 5,
     },
     // 比較できる母数は4件で、不一致は2件。加算を確認できたが対象が不明な2件と、対象を選んでいない2件は別に数える。
     target: {
@@ -417,8 +423,8 @@ test("1週間の申請を手集計どおりに分類し、どの分類の合計�
       different: 2,
       noSelection: 2,
       targetUnknown: 2,
-      notCounted: 10,
-      countUnknown: 6,
+      notCounted: 9,
+      countUnknown: 7,
       notApplicable: 11,
     },
   });
@@ -469,6 +475,76 @@ test("1週間の申請を手集計どおりに分類し、どの分類の合計�
     26, 25, 24,
   ]);
   expect(usage.missing).toEqual({ timeOfDay: 1 });
+});
+
+test("加算の記載がない申請を、加算しなかった申請と分け、残った古い候補を根拠にしない", async () => {
+  const world = await newWorld(),
+    id = randomUUID(),
+    stale = { candidates: [{ id, index: 0 }], fits: [true], chosen: 1 },
+    advanced = { counted: false, reservationId: id, requirement: 0 };
+  const rows = async () =>
+    (await read(world))
+      .rows!.flatMap((r) =>
+        Array<string>(r.requests).fill(
+          [r.candidates, r.fit, r.chosen, r.count, r.target].join(),
+        ),
+      )
+      .sort();
+  const unknown = "noRecord,unknown,unknown,unknown,countUnknown";
+  // 記録を知らない版が、判定して手番の終了で精算した申請と、新版が候補0件を残して中断した後に精算した申請。
+  await add(world, { sp: 1, result: saved(won) });
+  await add(world, { sp: 1, result: saved(won), trace: { candidates: [] } });
+  // 応答に、加算しなかったと書かれている申請。
+  await add(world, { sp: 1, result: saved({ ...won, advanced }) });
+  expect(await rows()).toEqual([
+    "noRecord,unknown,unknown,notCounted,notCounted",
+    unknown,
+    unknown,
+  ]);
+  // 前の候補が残っていても、加算だけを数え、対象が同じか違うかは決めない。
+  await add(world, {
+    sp: 1,
+    result: saved({ ...won, advanced: { ...advanced, counted: true } }),
+    trace: stale,
+  });
+  // 計画に記録がない途中の申請も、受け付けたときの候補を選んだとは示さない。
+  const waiting = await add(world, { trace: stale });
+  await db.query("INSERT INTO bot_plan(id) VALUES($1)", [waiting]);
+  expect(await rows()).toEqual(
+    [
+      "noRecord,unknown,unknown,counted,targetUnknown",
+      "noRecord,unknown,unknown,notCounted,notCounted",
+      unknown,
+      unknown,
+      unknown,
+    ].sort(),
+  );
+});
+
+test("予約を作りながら別の予約を進めた申請は、進めた側を候補の記録に従って数える", async () => {
+  const world = await newWorld(),
+    id = randomUUID(),
+    advanced = { counted: true, reservationId: id, requirement: 0 },
+    made = { create: {}, end: "reserved" },
+    result = saved({ ...won, arrival: {} });
+  const chosen = { ...made, fits: [true], chosen: 1 };
+  for (const [trace, more] of [
+    [made, {}],
+    [{ ...chosen, candidates: [{ id, index: 0 }] }, { advanced }],
+    // 番号だけが残り、どの予約を選んだか分からない。
+    [chosen, { advanced }],
+  ] as const)
+    await add(world, { sp: 1, result: { ...result, ...more }, trace });
+  const { rows } = await read(world);
+  expect(
+    rows!
+      .map((r) => [r.candidates, r.fit, r.chosen, r.count, r.target].join())
+      .sort(),
+  ).toEqual([
+    "noRecord,unknown,unknown,counted,targetUnknown",
+    "notApplicable,notApplicable,notApplicable,notApplicable,notApplicable",
+    "present,match,chosen,counted,same",
+  ]);
 });
 
 // 続きをすべて読み、件数を足し合わせる。

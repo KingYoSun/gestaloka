@@ -8,7 +8,11 @@ import {
 import { AccessError } from "../http/access-error.js";
 import { digest } from "./choices.js";
 import { readSnapshot, type ReadWithin } from "./observation.js";
-import type { ReservationTrace } from "./reservation-trace.js";
+import {
+  traceColumn,
+  usableTrace,
+  type ReservationTrace,
+} from "./reservation-trace.js";
 import type { WorldStore } from "../world/store.js";
 
 type Dimensions = typeof PlayOutcomeDimensions;
@@ -93,11 +97,14 @@ function sp(r: Row): Cell["sp"] {
 function reservation(
   r: Row,
 ): Pick<Cell, "candidates" | "fit" | "chosen" | "count" | "target"> {
-  const t = r.trace,
+  const t = usableTrace(r.trace, r.saved),
     found = t?.candidates,
     counted = r.advanced?.counted,
+    // 予約を作りながら別の予約を進める申請もあるので、作る記録だけの申請に限る。
     unsought =
-      (r.command && r.command !== "update") || t?.unsearched || t?.create;
+      (r.command && r.command !== "update") ||
+      t?.unsearched ||
+      (t?.create && !found && t.chosen === undefined);
   if (unsought || (found && !found.length))
     return {
       candidates: unsought ? "notApplicable" : "none",
@@ -109,7 +116,7 @@ function reservation(
   const count: Cell["count"] = counted
     ? "counted"
     : (r.state === "cancelled" ? "cancelled" : t?.end && ends[t.end]) ||
-      (counted === false || (r.saved && found)
+      (counted === false
         ? "notCounted"
         : found && (r.planned || r.processing)
           ? "pending"
@@ -274,7 +281,7 @@ async function readRows(
       COALESCE(jsonb_path_exists(r.creation_rolls,'$[*] ? (exists(@.roll) && !(@.repeated==true))'),false) AS rolled,
       COALESCE('RESERVATION_EMPTY' IN (o.v->>'reason',r.outcome->>'reason'),false) AS emptied,
       (SELECT v::boolean FROM unnest(ARRAY[o.v->'success',o.v->'accepted']) v WHERE jsonb_typeof(v)='boolean' LIMIT 1) AS success,
-      COALESCE(o.v ? 'table',false) AS drawn,r.result->'advanced' AS advanced,r.reservation AS trace
+      COALESCE(o.v ? 'table',false) AS drawn,r.result->'advanced' AS advanced,${traceColumn} AS trace
      FROM bot_request r
      LEFT JOIN bot_adjudication a ON r.result IS NULL AND a.world_id=r.world_id AND a.actor_id=r.actor_id
        AND a.request_id=r.id AND a.expires_at>clock_timestamp()
