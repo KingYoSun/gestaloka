@@ -360,6 +360,7 @@ function defaults(name: Name, seed: Values) {
   if (
     name === "costs.read" ||
     name === "playUsage.read" ||
+    name === "playOutcomes.read" ||
     name === "inspection.history"
   ) {
     const from = new Date();
