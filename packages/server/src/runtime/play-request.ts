@@ -33,6 +33,8 @@ type RequestRow = {
   spent: number | null;
   charged: number;
   success: boolean | null;
+  /** 応答か保存した判定に出目がある。抽選なしの成立は、回数を数えない。 */
+  rolled: boolean;
   // 照合で選んだ番号。null は該当なし、-1 は記録なし。
   selected: number | null;
   arrival: boolean | null;
@@ -146,7 +148,10 @@ export function comparePlayRequest(
       ...(reservationId && { reservationId }),
       verdict: reason ? "unknown" : (verdict as Check["verdict"]),
       ...(reason && { reason }),
-      basis,
+      basis:
+        reason === "changing"
+          ? `読み取った時点では、${basis}。処理中または照会中に記録が変わったため、この項目が不一致かどうかは判断できません`
+          : basis,
     });
   };
   const saved = request.state !== null;
@@ -339,17 +344,30 @@ export function comparePlayRequest(
     (trace && !trace.candidates.length && trace.selection.number === null)
   )
     add("counted", "not-applicable", "この申請で進んだ予約の回数はありません");
-  else if (target || request.selected > 0)
+  else if (!request.rolled)
     add(
       "counted",
-      "mismatch",
-      `${target ? place(target) : `候補${request.selected}番`}を対象に判定が成功し、世界にも確定しましたが、手番の終了後の回収では回数を数えていません`,
+      "not-applicable",
+      "ダイスで判定せずに成立した申請で、回数を数える対象ではありません",
+    );
+  // 指定や作る判定だけでは、数えるはずだったとしない。照合で一致した番号が応答に要る。
+  else if (request.selected < 1)
+    add(
+      "counted",
+      "not-recorded",
+      "手番の終了後に回収した申請で、照合で一致した候補の番号が応答にありません",
+    );
+  else if (world !== "present")
+    add(
+      "counted",
+      receipts ? unsaved : "read-failed",
+      `応答には判定の成功と確定結果の回収が残っていますが、今の世界の確定記録は${receipts ? "確かめられません" : "読めませんでした"}`,
     );
   else
     add(
       "counted",
-      "not-recorded",
-      "手番の終了後に回収した申請で、どの予約を対象にしたかの記録がありません",
+      "mismatch",
+      `応答に、照合で候補${request.selected}番${target ? `（${place(target)}）` : ""}に一致し、ダイス判定に成功した記録があります。世界の確定記録もありますが、手番の終了後の回収では回数を数えていません`,
     );
 
   // 応答の回数と、予約に残る回数。
@@ -558,7 +576,9 @@ export function comparePlayRequest(
         "not-applicable",
         planned
           ? "予約を作る申請ですが、応答に作った予約はありません"
-          : "予約を作らない申請です",
+          : trace && trace.kind !== "missing"
+            ? "予約を作らない申請です"
+            : "応答に作った予約はありません。予約を作る申請だったかの記録もありません",
       );
   else if (made.state !== "unknown")
     add(
@@ -570,6 +590,13 @@ export function comparePlayRequest(
       id,
     );
   else if (!receipts) add("reservation", "read-failed", unread, id);
+  else if (lost && !escrowed && world !== "present")
+    add(
+      "reservation",
+      unsaved,
+      "応答には予約を作る判定の成功と確定結果の回収が残っていますが、今の世界の確定記録と、作った予約の記録は確かめられません",
+      id,
+    );
   else if (lost)
     add(
       "reservation",
@@ -752,7 +779,7 @@ export async function readPlayRequest(
             CASE WHEN r.result IS NOT NULL THEN coalesce(r.result->>'state','saved') END AS state,
             starts_with(r.result#>>'{action,message}',$3) AS recovered,r.result->>'commitId' AS commit_id,
             (r.result->>'spentSp')::int AS spent,CASE WHEN r.sp_user IS NULL THEN 0 ELSE r.sp_amount END AS charged,
-            CASE WHEN jsonb_typeof(o.v->'success')='boolean' THEN (o.v->>'success')::boolean END AS success,
+            CASE WHEN jsonb_typeof(o.v->'success')='boolean' THEN (o.v->>'success')::boolean END AS success,coalesce(o.v ? 'roll',false) AS rolled,
             CASE jsonb_typeof(o.a) WHEN 'number' THEN (o.a#>>'{}')::int WHEN 'null' THEN NULL ELSE -1 END AS selected,
             r.result->'arrival' IS NOT NULL AS arrival,r.result->'advanced' AS advanced,
             CASE WHEN r.command='withdraw' THEN r.result->>'reservationId' END AS withdrawn,

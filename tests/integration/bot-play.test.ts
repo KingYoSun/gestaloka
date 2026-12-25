@@ -57831,12 +57831,18 @@ async function auditFixture() {
     count,
     by: "action" as const,
   });
-  const plant = (count: number, requestId = randomUUID(), rewarded = true) =>
+  const plant = (
+    count: number,
+    requestId = randomUUID(),
+    rewarded = true,
+    advances?: { reservationId: string; requirement: number },
+  ) =>
     f.send(0, {
       command: "apply",
       requestId,
       expectedSp: 1,
       dependencies: [],
+      ...(advances && { advances }),
       action: {
         type: "state",
         targetId: f.place,
@@ -58196,6 +58202,81 @@ test("再送で対象が変わった申請は、判定の対象と、数えて�
     ],
   });
 }, 60000);
+
+test("予約を作りながら別の予約も進める申請は、作った予約と、対象にして数えた予約を別々に示す（#1750、#1754）", async () => {
+  const s = await auditFixture();
+  const [target, made, lost] = [
+    randomUUID(),
+    randomUUID(),
+    randomUUID(),
+  ] as const;
+  const advances = { reservationId: target, requirement: 0 };
+  await s.plant(3, target);
+  await s.plant(3, made, true, advances);
+  const report = await s.audit(made);
+  expect(report).toMatchObject({
+    request: { trace: "candidates" },
+    reservations: expect.arrayContaining([
+      expect.objectContaining({ reservationId: made, roles: ["created"] }),
+      expect.objectContaining({
+        reservationId: target,
+        roles: ["target", "counted"],
+      }),
+    ]) as unknown,
+  });
+  expect(report.reservations).toHaveLength(2);
+  expect(s.verdicts(report)).toMatchObject({
+    counted: "match",
+    reservation: "match",
+  });
+  // 確定の後で止まり、手番の終了で回収すると、作れなかった予約と、数えなかった回数の両方が残る。
+  await s.cut("UPDATE bot_request SET result=$2", () =>
+    s.plant(3, lost, true, advances),
+  );
+  await s.f.send(0, { command: "end-turn" });
+  await access.botPlay.expire(s.f.world);
+  const settled = await s.audit(lost);
+  expect(settled.reservations).toMatchObject([
+    { reservationId: target, roles: ["target"] },
+  ]);
+  expect(s.verdicts(settled)).toMatchObject({
+    counted: "mismatch",
+    reservation: "mismatch",
+  });
+  // 抽選なしの成立は回数を数えないので、同じように回収しても数え漏れとしない。
+  const unrolled = randomUUID();
+  mockCraft({ advance0: 1, supplyLimit: 0 });
+  await s.cut("UPDATE bot_request SET result=$2", () =>
+    s.f.send(0, {
+      command: "apply",
+      requestId: unrolled,
+      expectedSp: 1,
+      dependencies: [],
+      advances,
+      action: {
+        type: "generate",
+        plans: [
+          {
+            text: "泉の水をくむ",
+            operation: {
+              type: "create",
+              label: "泉の水",
+              holder: s.f.actors[0]!,
+              basis: "水をくんだ",
+            },
+          },
+        ],
+      },
+    }),
+  );
+  await s.f.send(0, { command: "end-turn" });
+  await access.botPlay.expire(s.f.world);
+  const free = await s.audit(unrolled);
+  expect(free).toMatchObject({
+    request: { state: "recovered", trace: "candidates", judgment: "success" },
+  });
+  expect(s.verdicts(free).counted).toBe("not-applicable");
+}, 90000);
 
 test("支払いが競合で失敗しても控えがある申請は、失敗と控えを両方示し、支払い元を決めない（#1750、#1754）", async () => {
   const s = await auditFixture();

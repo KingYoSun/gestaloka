@@ -27,6 +27,7 @@ const base: PlayRequestFacts = {
     spent: 1,
     charged: 1,
     success: true,
+    rolled: true,
     selected: 1,
     arrival: false,
     advanced: { counted: true, reservationId: b, requirement: 0, provided: 1 },
@@ -216,6 +217,24 @@ describe("要求IDの照合（#1750）", () => {
     expect(counted({ selected: 1 })).toBe("mismatch");
     expect(counted({ selected: null })).toBe("not-applicable");
     expect(counted({ success: false })).toBe("not-applicable");
+    // 候補の記録があっても、一致した番号・出目・世界の確定記録がそろわなければ、数え漏れとしない。
+    expect(counted({ selected: -1 })).toBe("not-recorded");
+    expect(counted({ rolled: false })).toBe("not-applicable");
+    for (const [receipts, changing, reason] of [
+      [new Set<string>(), false, "not-recorded"],
+      [new Set<string>(), true, "changing"],
+      [undefined, false, "read-failed"],
+    ] as const) {
+      const { verdicts, basis } = compare(
+        { ...judged, receipts, changing },
+        recovered,
+      );
+      expect(verdicts.counted).toBe(reason);
+      expect(basis.counted).not.toContain("世界の確定記録もあります");
+      expect(basis.counted!.includes("不一致かどうかは判断できません")).toBe(
+        changing,
+      );
+    }
     // 支払いの控えがあれば、払ったのに数えていないことを別に示す。
     expect(compare(judged, recovered).verdicts.payment).toBe("mismatch");
     // 加算の有無も記録にない申請は、番号や控えがあっても、数えていないとは示さない。
@@ -266,7 +285,7 @@ describe("要求IDの照合（#1750）", () => {
   });
 
   test("候補や作る判定の記録だけでは、新しい予約を作ったとも、作っていないとも示さない", () => {
-    const recovered = { recovered: true, advanced: null, selected: -1 };
+    const recovered = { recovered: true, advanced: null, selected: 2 };
     const seen = (
       judged: JudgedTrace | undefined,
       change: Partial<PlayRequestFacts> = {},
@@ -321,8 +340,24 @@ describe("要求IDの照合（#1750）", () => {
         reservation: "match",
         roles: [[id, "created"]],
       });
+    // 世界の控えがなければ、作る判定が世界に確定したとは示さない。
+    const none = new Set<string>();
+    expect(seen(planned, { receipts: none }).reservation).toBe("not-recorded");
+    expect(seen(planned, { receipts: none, changing: true }).reservation).toBe(
+      "changing",
+    );
+    expect(seen(planned, { receipts: undefined }).reservation).toBe(
+      "read-failed",
+    );
     const waiting = { recovered: false, state: "receiving" };
     expect(seen(planned, {}, waiting)).toMatchObject(unknown);
+    // 対応の記録がなければ、予約を作らない申請だったとも示さない。
+    for (const [judged, told] of [
+      [traced("unsearched"), "予約を作らない申請です"],
+      [traced("missing"), "予約を作る申請だったかの記録もありません"],
+      [undefined, "予約を作る申請だったかの記録もありません"],
+    ] as const)
+      expect(compare({ trace: judged }).basis.reservation).toContain(told);
     // 判定に失敗した申請は、予約を作らない。
     expect(seen(planned, {}, { success: false })).toMatchObject({
       reservation: "not-applicable",
@@ -345,11 +380,11 @@ describe("要求IDの照合（#1750）", () => {
           [id, "created"],
         ]) as unknown,
       });
-      // 選んだ番号だけが残り、その予約が分からなければ、対象外とも数えたとも示さない。
-      expect(seen({ ...both, candidates: [] })).toMatchObject({
+      // 照合で一致した番号が応答になければ、指定や作る判定だけで数え漏れとしない。
+      expect(seen(both, {}, { selected: -1 })).toMatchObject({
         reservation: "mismatch",
         counted: "not-recorded",
-        roles: [],
+        roles: [[a, "target"]],
       });
     }
   });

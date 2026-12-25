@@ -52,7 +52,7 @@ export const PlayRequestReport = Observation.extend({
     trace: z
       .enum(["candidates", "none", "create", "unsearched", "missing"])
       .describe(
-        "予約の候補の記録。candidates=候補あり、none=探して0件、create=予約を作る申請、unsearched=探さない申請、missing=この判定に使った候補を確認できない（0件とは限らない）",
+        "予約の候補の記録。candidates=候補あり、none=探して0件、create=候補を探さずに予約を作る申請（別の予約も進める申請は candidates）、unsearched=探さない申請、missing=この判定に使った候補を確認できない（0件とは限らない）",
       ),
     selected: count
       .nullable()
