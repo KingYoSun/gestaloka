@@ -16,6 +16,7 @@ import {
 } from "./play.js";
 import { StoryDates, StoryListQuery, StoryReadQuery } from "./stories.js";
 import { WorldLaws } from "./laws.js";
+import { Observation } from "./observation.js";
 import {
   NpcGuidelines,
   NpcMemoryChange,
@@ -1261,6 +1262,89 @@ export const PlayUsageReport = z.object({
   ),
   missing: z.object({ timeOfDay: count }),
 });
+const wholeMinute = z.iso
+  .datetime({ offset: true })
+  .refine((v) => Date.parse(v) % 60000 === 0, {
+    message: "期間は分の境目で指定してください",
+  });
+export const ReservationPatrolQuery = z
+  .object({ worldId: z.uuid(), from: wholeMinute, to: wholeMinute })
+  .strict()
+  .refine(
+    (v) => {
+      const span = Date.parse(v.to) - Date.parse(v.from);
+      return span > 0 && span <= 31 * 86400000;
+    },
+    { message: "期間の終了は開始より後の31日以内にしてください" },
+  );
+const appliedCounts = z.object({ arrival: count, releaseOnly: count });
+const patrolTimes = {
+  startedAt: z.iso.datetime(),
+  endedAt: z.iso.datetime(),
+  ageSeconds: count,
+};
+export const ReservationPatrolReport = Observation.extend({
+  worldId: z.uuid(),
+  readAt: z.object({
+    conditions: z.iso.datetime().nullable(),
+    reservations: z.iso.datetime(),
+    applied: z.iso.datetime().nullable(),
+  }),
+  from: z.iso.datetime({ offset: true }),
+  to: z.iso.datetime({ offset: true }),
+  paused: z.boolean(),
+  waiting: z.object({
+    count,
+    ready: count,
+    graceExpired: count,
+    commission: count,
+    heldAtLastListing: count,
+    oldest: z
+      .object({
+        notBefore: z.iso.datetime(),
+        notAfter: z.iso.datetime().nullable(),
+      })
+      .nullable(),
+  }),
+  applied: z
+    .object({ waiting: appliedCounts, notWaiting: appliedCounts })
+    .nullable(),
+  excluded: z.object({
+    condition: count,
+    requirements: count,
+    blueprint: count,
+  }),
+  unknown: count,
+  lastPatrol: z
+    .object({
+      ...patrolTimes,
+      list: z.enum(["read", "failed"]),
+      world: z.enum(["listed", "absent", "unknown"]),
+    })
+    .nullable(),
+  lastListed: z
+    .object({
+      ...patrolTimes,
+      complete: z.boolean(),
+      failed: z.boolean(),
+      unreached: count,
+      remaining: count,
+      held: count,
+    })
+    .nullable(),
+  period: z.object({
+    patrols: count,
+    cleared: count,
+    failures: count,
+    interrupted: count,
+    lastFailure: z
+      .object({ at: z.iso.datetime(), code: z.string() })
+      .nullable(),
+    others: z.enum(["stopped", "cleared", "remaining", "none", "unknown"]),
+    uncertainPatrols: count,
+    minutesWithoutRecord: count,
+  }),
+});
 export const RuntimeSettings = z
   .object({
     paused: z.boolean(),
@@ -1618,6 +1702,12 @@ export const Operation = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("costs.read"), query: CostQuery }).strict(),
   z
     .object({ operation: z.literal("playUsage.read"), query: PlayUsageQuery })
+    .strict(),
+  z
+    .object({
+      operation: z.literal("reservationPatrol.read"),
+      query: ReservationPatrolQuery,
+    })
     .strict(),
   z.object({ operation: z.literal("models.read") }).strict(),
   z

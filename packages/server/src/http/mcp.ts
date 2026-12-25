@@ -155,6 +155,7 @@ export class McpAuthorization {
       "blueprints.publish",
       "costs.read",
       "playUsage.read",
+      "reservationPatrol.read",
       "jobs.list",
       "jobs.read",
       "jobs.resume",
