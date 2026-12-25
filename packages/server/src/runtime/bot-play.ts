@@ -1152,6 +1152,8 @@ type Decided = {
     repeated?: boolean;
   };
   belongings?: Extract<SavedOp, { op: "create" }>[];
+  // この判定に使った予約の候補と照合（ADR-243）。
+  trace?: ReservationTrace;
   currencies?: Omit<InstantProfile["items"][number], "count">[];
   seeking?: { dependencies: Dependency[]; results: SeekResult[] };
 };
@@ -1160,6 +1162,7 @@ type CheckDecision = NonNullable<Awaited<ReturnType<typeof decideChecks>>>;
 type Checkpoint = {
   dependencies?: Dependency[];
   checks?: Record<string, CheckDecision>;
+  trace?: ReservationTrace;
 };
 const decidingRequest = new AsyncLocalStorage<{
   checks?: Record<string, CheckDecision>;
@@ -1173,6 +1176,11 @@ const decidingRequest = new AsyncLocalStorage<{
   id: string;
   extension?: LawUse | undefined;
   strict?: boolean;
+  // 予約の候補（received）と、この判定で照合した結果まで含めた記録（ADR-243）。
+  evidence?: {
+    received?: ReservationTrace | undefined;
+    trace?: ReservationTrace | undefined;
+  };
 }>();
 // 抽選を保存してから計画が揃うまでの間だけ、照合結果を出目と同じ取引に残す。
 async function judgeChecks(...args: Parameters<typeof decideChecks>) {
@@ -15106,8 +15114,7 @@ export class BotPlay {
   ) {
     await db.query(
       `UPDATE bot_request SET result=$2,creation_pending=NULL,
-        reservation=CASE WHEN reservation ? 'create' OR reservation->'candidates'->0 IS NOT NULL
-          THEN reservation||$3::jsonb ELSE reservation END WHERE id=$1`,
+        reservation=coalesce((SELECT CASE WHEN plan IS NULL THEN checkpoint->'trace' ELSE plan->'trace' END FROM bot_plan WHERE id=$1)||$3::jsonb,reservation) WHERE id=$1`,
       [id, result, trace],
     );
     await db.query("DELETE FROM bot_plan WHERE id=$1", [id]);
@@ -15236,18 +15243,6 @@ export class BotPlay {
     }
   }
 
-  // 判定で照合した一致を、抽選や却下の前に残す（ADR-243）。
-  async #traceMatch(
-    request: string,
-    { reservation, verdicts }: { reservation: object; verdicts: Verdicts },
-  ) {
-    const { advances } = reservation as { advances?: number | null };
-    await this.pool.query(
-      "UPDATE bot_request SET reservation=reservation||$2::jsonb WHERE id=$1 AND result IS NULL",
-      [request, matchTrace(advances, verdicts)],
-    );
-  }
-
   async #creation(
     world: string,
     actor: string,
@@ -15308,8 +15303,21 @@ export class BotPlay {
   ) {
     npcJudgmentTiming.getStore()?.("buildChangePlan");
     const traceMatch = reservation?.advances
-      ? (decision: { reservation: object; verdicts: Verdicts }) =>
-          this.#traceMatch(requestId, decision)
+      ? ({
+          reservation,
+          verdicts,
+        }: {
+          reservation: object;
+          verdicts: Verdicts;
+        }) => {
+          const { advances } = reservation as { advances?: number | null };
+          const evidence = decidingRequest.getStore()?.evidence;
+          if (evidence)
+            evidence.trace = {
+              ...evidence.received,
+              ...matchTrace(advances, verdicts),
+            };
+        }
       : undefined;
     const exploreFrom = exploration?.input.fromId;
     const explore = !!exploration;
@@ -17194,7 +17202,7 @@ export class BotPlay {
           // 矛盾するとはっきり言えなければ抽選に進む。抽選なしの成立は、矛盾がないと確かめられたときだけ。
           const conflict = decision.verdicts.stateConflict;
           const progress = decision.reservation;
-          await traceMatch?.(decision);
+          traceMatch?.(decision);
           if (progress.reason) {
             refusals.set(proposal.index, { success: false, ...progress });
             continue;
@@ -17772,7 +17780,10 @@ export class BotPlay {
       if (!persisted.rowCount) rejectAdjudication();
       await db.query("UPDATE bot_plan SET checkpoint=$2 WHERE id=$1", [
         requestId,
-        { dependencies: context.dependencies },
+        {
+          dependencies: context.dependencies,
+          trace: decidingRequest.getStore()?.evidence?.trace,
+        },
       ]);
       await db.query(
         "UPDATE bot_adjudication SET sp_amount=$2 WHERE request_id=$1 AND world_id=$3 AND actor_id=$4",
@@ -27993,6 +28004,16 @@ export class BotPlay {
     const decided = current || confirmed ? stored : undefined;
     // 保存済みの抽選と消費SPを保ち、未判定の途中状態だけを片付ける。
     const deciding = !decided && !confirmed && !pending;
+    const received = receivedTrace(input) ?? undefined;
+    // 保存済みの出目を使うときは、その出目と共に残した候補だけを根拠にする。
+    const evidence = {
+      received,
+      trace: pending?.rolls
+        ? pending.checkpoint?.trace
+        : received?.unsearched
+          ? undefined
+          : received,
+    };
     if (deciding) {
       if (adjudicationOwner)
         await this.#clearDecision(this.pool, input.requestId);
@@ -28020,10 +28041,10 @@ export class BotPlay {
         async (db) => {
           npcJudgmentTiming.getStore()?.("acquireWorldReadLock");
           const bound = await db.query(
-            // 決め始めるときだけ、判定に使う候補へ直す。保存した判定を使う再送では、受付時の候補を残す（ADR-243）。
+            // 決め始めるときだけ、判定に使う候補へ直す（ADR-243）。
             `UPDATE bot_request SET prepared_turn=$2,reservation=CASE WHEN $3 THEN $4::jsonb ELSE reservation END WHERE id=$1
            AND (prepared_turn IS NULL OR prepared_turn=$2)`,
-            [input.requestId, turnKey, deciding, receivedTrace(input)],
+            [input.requestId, turnKey, deciding, received],
           );
           const now = await this.current(world, actor, db);
           if (
@@ -28034,8 +28055,8 @@ export class BotPlay {
           )
             reject("TURN_REQUIRED", "申請した手番は終了しました");
           await db.query(
-            "INSERT INTO bot_plan(id) VALUES($1) ON CONFLICT DO NOTHING",
-            [input.requestId],
+            "INSERT INTO bot_plan(id,checkpoint) VALUES($1,$2) ON CONFLICT DO NOTHING",
+            [input.requestId, evidence.trace && { trace: evidence.trace }],
           );
         },
         "bind-adjudication",
@@ -28105,6 +28126,7 @@ export class BotPlay {
             extension,
             pending,
             checks: { ...pending?.checkpoint?.checks },
+            evidence,
           },
           () =>
             ExecutionBudget.run(
@@ -28224,7 +28246,10 @@ export class BotPlay {
         await this.pool.query(
           `INSERT INTO bot_plan(id,plan) VALUES($1,$2)
            ON CONFLICT(id) DO UPDATE SET plan=EXCLUDED.plan,checkpoint=NULL WHERE bot_plan.plan IS NULL`,
-          [input.requestId, { ...saved, format: planFormat }],
+          [
+            input.requestId,
+            { ...saved, trace: evidence.trace, format: planFormat },
+          ],
         );
       }
     }
@@ -28526,7 +28551,10 @@ export class BotPlay {
         worldLockPhase("persist-response");
         await this.#saveResult(db, input.requestId, result, {
           ...payment,
-          end: reservationEnd(result),
+          end: reservationEnd(
+            result,
+            input.command === "update" && input.advances !== undefined,
+          ),
         });
         if (choice?.orchestration)
           await this.npcWork.complete(
