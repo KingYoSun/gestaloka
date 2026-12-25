@@ -32,7 +32,7 @@ const CommandObject = z.record(z.string(), z.unknown());
 const Action = z.object({ message: z.string() });
 
 type Command = z.infer<typeof PlayerPlayCommand>;
-const templates = {
+export const templates = {
   craft: "品を作る・買う・取り分ける",
   consume: "品や現在地のものを使う",
   "increase-count": "個数を増やす",

@@ -1,7 +1,11 @@
-import { memo, useState, useRef } from "react";
+import { memo, useEffect, useEffectEvent, useState, useRef } from "react";
 import { Check, Copy, Inbox, PenLine } from "lucide-react";
 import { z } from "zod";
-import { keepPreviousData } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   ChooseCommand,
   ItemOutcome,
@@ -18,7 +22,7 @@ import { usePending } from "./forms.js";
 import { Button } from "./components/ui/button.js";
 import { Textarea } from "./components/ui/textarea.js";
 import { Notice, Problem } from "./presentation.js";
-import { PlayCommandEditor } from "./PlayCommandEditor.js";
+import { PlayCommandEditor, templates } from "./PlayCommandEditor.js";
 import { PlayApplications } from "./PlayApplications.js";
 import { RichText } from "./RichText.js";
 import { History, type HistoryHandle } from "./History.js";
@@ -50,6 +54,79 @@ const PendingCommand = SessionCommand.or(
     expectedSp: z.number().int().nonnegative(),
   }),
 );
+// 判定中と断られた申請。unanswered は、まだ応答を受け取っていない送信。残っていれば、実行済みかもしれない。
+const Held = z.object({
+  body: SessionCommand,
+  expectedSp: z.number().int().nonnegative().optional(),
+  unanswered: z.array(z.string()),
+});
+type HeldItem = z.infer<typeof Held>;
+// 状態もSPも変えない照会。断られても、もう一度押せば済む。観察は人物などの出現を伴うので含めない。
+const reads = new Set([
+  "search",
+  "applications",
+  "companion-status",
+  "storage-list",
+  "storage-history",
+  "blueprint-list",
+  "blueprint-show",
+  "blueprint-templates",
+]);
+const commandNames: Record<string, string> = {
+  say: "発言する",
+  comment: "ターンコメントを付ける",
+  "end-turn": "手番を終える",
+  start: "プレイを始める",
+  leave: "セッションを離れて続ける",
+  finish: "自分のプレイを終了する",
+  contact: "相手に声をかける",
+  receive: "受領を判断する",
+  withdraw: "申し出を取り下げる",
+  exchange: "品を交換する",
+  offer: "品を渡す",
+  memo: "メモを書く",
+  "home-set": "現在地をHomeにする",
+  "companion-wait": "NPCをここに残す",
+  apply: "品や状態を動かす",
+};
+const commandName = (body: z.infer<typeof SessionCommand>): string => {
+  if (body.command === "choose" && body.direct) return commandName(body.direct);
+  if (body.command === "say" && body.mode === "nonverbal")
+    return "発声せずに行動する";
+  const key = body.command === "choose" ? body.template : body.command;
+  return { ...commandNames, ...templates }[key] ?? `プレイコマンド（${key}）`;
+};
+// 要求IDと見積もりの版を除いた、申請の内容。
+const contentOf = (body: z.infer<typeof SessionCommand>) =>
+  JSON.stringify(body, (key, value: unknown) =>
+    key === "requestId" || key === "revision"
+      ? undefined
+      : key === "evidence" && Array.isArray(value)
+        ? value.toSorted()
+        : value && typeof value === "object" && !Array.isArray(value)
+          ? Object.fromEntries(Object.entries(value).sort())
+          : value,
+  );
+const requestStatus = (
+  id: string,
+  actorId: string | undefined,
+  requestId: string,
+) =>
+  $api.queryOptions("get", "/api/worlds/{id}/session/requests/{requestId}", {
+    params: {
+      path: { id, requestId },
+      query: actorId ? { actorId } : {},
+    },
+  });
+// 結果が保存済みで、送り直しても新しく実行しない。
+const settled = (result?: { state: string }) =>
+  !!result && result.state !== "pending" && result.state !== "unresolved";
+// 受け付けたが実行しておらず、SPも動いていない。
+const untouched = (result?: {
+  state: string;
+  sp?: { reserved: number; spent: number };
+}) =>
+  result?.state === "unresolved" && !result.sp?.reserved && !result.sp?.spent;
 const Material = z.object({
   node: TextNode.optional(),
   states: z
@@ -430,6 +507,89 @@ function PersonalMaterial({
     </details>
   );
 }
+// 断られた申請を別に残し、サーバーでの状況と、再送すると何が起きるかを示す。ほかの操作は妨げない（ADR-242）。
+function HeldRequest({
+  id,
+  actorId,
+  held: { body, expectedSp, unanswered },
+  disabled,
+  resend,
+  close,
+}: {
+  id: string;
+  actorId?: string | undefined;
+  held: HeldItem;
+  disabled: boolean;
+  resend: () => void;
+  close: () => void;
+}) {
+  const { data, error } = useQuery({
+    ...requestStatus(id, actorId, body.requestId),
+    refetchInterval: 2000,
+  });
+  const result = error ? undefined : data;
+  const cost = expectedSp === undefined ? "" : `（最大 ${expectedSp} SP）`;
+  const run = `同じ申請を再送する${cost}`;
+  const state: { message: string; label?: string; closable?: true } = settled(
+    result,
+  )
+    ? {
+        message:
+          "サーバーに結果があります。表示しても、新しく実行せず、SPも使いません。",
+        label: "結果を表示する",
+      }
+    : result?.state === "pending"
+      ? result.phase === "judging"
+        ? {
+            message:
+              "サーバーで処理しています。状況を自動で確かめ、終わるとこの案内が変わります。",
+          }
+        : {
+            message: `サーバーで確定を待っています。状況を自動で確かめ、終わるとこの案内が変わります。長く変わらないときは、再送すると続きを確かめ、まだならここで実行します${cost}。`,
+            label: run,
+          }
+      : !unanswered.length && untouched(result)
+        ? {
+            message: `まだ実行していません。SPも使っていません。再送すると、ここで初めて実行します${cost}。閉じると画面から消えます。サーバーの処理を取り消す操作ではありません。`,
+            label: run,
+            closable: true,
+          }
+        : {
+            message: `実行したかどうかを確認できていません。再送すると、実行済みなら結果を表示し、まだならここで実行します${cost}。`,
+            label: run,
+          };
+  return (
+    <section
+      aria-label="保留した申請"
+      className="grid gap-2 rounded-lg border bg-secondary p-4"
+    >
+      <p>
+        保留した申請：
+        {[
+          commandName(body),
+          ...(body.command === "choose"
+            ? [body.picks.title, body.picks.property]
+            : ["text" in body && body.text]),
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+      </p>
+      <p role="status">{state.message}</p>
+      <div className="flex flex-wrap gap-2">
+        {state.label && (
+          <Button disabled={disabled} onClick={resend}>
+            {state.label}
+          </Button>
+        )}
+        {state.closable && (
+          <Button variant="outline" onClick={close}>
+            再送せずに閉じる
+          </Button>
+        )}
+      </div>
+    </section>
+  );
+}
 export function BotSession({
   id,
   actorId,
@@ -449,6 +609,37 @@ export function BotSession({
     pendingKey(`${id}:${actorId ?? "selected"}`, "bot-turn"),
     PendingCommand,
   );
+  const heldKey = pendingKey(`${id}:${actorId ?? "selected"}`, "bot-held");
+  const [held, hold, readHeld] = usePending(heldKey, z.array(Held));
+  const syncHeld = useEffectEvent((event: StorageEvent) => {
+    if (event.key === heldKey) readHeld();
+  });
+  useEffect(() => {
+    const listen = (event: StorageEvent) => syncHeld(event);
+    window.addEventListener("storage", listen);
+    return () => window.removeEventListener("storage", listen);
+  }, []);
+  const client = useQueryClient();
+  // ほかの画面と共有する保留。変える直前に読み直し、この要求の分だけを差し替える。
+  const kept = (requestId: string) =>
+    readHeld()?.find(({ body }) => body.requestId === requestId);
+  const holdOnly = (requestId: string, item?: HeldItem) =>
+    hold([
+      ...(readHeld() ?? []).filter(({ body }) => body.requestId !== requestId),
+      ...(item ? [item] : []),
+    ]);
+  const latest = (requestId: string) =>
+    client
+      .fetchQuery(requestStatus(id, actorId, requestId))
+      .catch(() => undefined);
+  const closeHeld = async (requestId: string) => {
+    // 閉じる申請が断られた理由だけを消し、別の操作の経過と結果は残す。
+    if (mutation.variables?.body.requestId === requestId) mutation.reset();
+    const status = await latest(requestId);
+    const item = kept(requestId);
+    if (!item || item.unanswered.length || !untouched(status)) return;
+    holdOnly(requestId);
+  };
   const query = $api.useQuery(
     "get",
     "/api/worlds/{id}/session",
@@ -482,8 +673,47 @@ export function BotSession({
   const submit = async (
     body: z.infer<typeof SessionCommand>,
     expectedSp?: number,
+    // 送り直し。応答を失った要求か、保留した要求。
+    from?: "lost" | "held",
   ) => {
-    save(expectedSp === undefined ? body : { body, expectedSp });
+    const { requestId } = body;
+    // 保留と同じ内容を新しい要求IDで送ると、二重に実行されることがある。結果が出た後の繰り返しは止めない。
+    if (
+      !from &&
+      readHeld()?.some(
+        (item) =>
+          contentOf(item.body) === contentOf(body) &&
+          !settled(
+            client.getQueryData(
+              requestStatus(id, actorId, item.body.requestId).queryKey,
+            ),
+          ),
+      )
+    ) {
+      setChoiceError(
+        new Error(
+          "同じ内容の申請を保留しています。新しくは申請していません。「保留した申請」から操作してください。",
+        ),
+      );
+      return false;
+    }
+    // 保留からの再送は、結果が分かるまで保留に残す。ほかの画面の操作で消えない。
+    const attempt = crypto.randomUUID();
+    if (from === "held") {
+      const item = kept(requestId);
+      if (!item) {
+        setChoiceError(
+          new Error(
+            "この保留は、ほかの画面で閉じたか、処理が終わっています。送っていません。",
+          ),
+        );
+        return false;
+      }
+      holdOnly(requestId, {
+        ...item,
+        unanswered: [...item.unanswered, attempt],
+      });
+    } else save(expectedSp === undefined ? body : { body, expectedSp });
     try {
       const result = await mutation.mutateAsync({
         params: {
@@ -495,7 +725,8 @@ export function BotSession({
         },
         body: body as paths["/api/worlds/{id}/session"]["post"]["requestBody"]["content"]["application/json"],
       });
-      save(null);
+      if (from === "held") holdOnly(requestId);
+      else save(null);
       if (
         (body.command === "search" &&
           (body.query.kind === "self" || body.query.kind === "surroundings")) ||
@@ -513,26 +744,48 @@ export function BotSession({
       history.current?.updated();
       return true;
     } catch (error) {
-      // 判定中と断られた申請は、確定したかがまだ分からない。同じ要求で確かめられるように残す。
       if (
         error instanceof ApiFailure &&
         error.status >= 400 &&
-        error.status < 500 &&
-        error.code !== "REQUEST_IN_PROGRESS"
-      )
-        save(null);
+        error.status < 500
+      ) {
+        const judging = error.code === "REQUEST_IN_PROGRESS";
+        if (from === "held") {
+          // ほかの画面の送信が残っていれば、未実行と確かめるまで消さない。
+          const status = judging ? undefined : await latest(requestId);
+          const item = kept(requestId);
+          const unanswered =
+            item?.unanswered.filter((sent) => sent !== attempt) ?? [];
+          if (item)
+            holdOnly(
+              requestId,
+              judging || (unanswered.length && !untouched(status))
+                ? { ...item, unanswered }
+                : undefined,
+            );
+        } else {
+          if (judging && !reads.has(body.command))
+            holdOnly(requestId, {
+              body,
+              expectedSp,
+              unanswered: from === "lost" ? [attempt] : [],
+            });
+          save(null);
+        }
+      }
       return false;
     }
   };
   const execute = async (
     command: z.infer<typeof SessionCommand>,
     expectedSp?: number,
+    from?: "lost" | "held",
   ) => {
     setChoiceError(undefined);
-    if (command.command === "choose") return submit(command, expectedSp);
+    if (command.command === "choose") return submit(command, expectedSp, from);
     const template = requiredTemplate(command);
     if (template !== "direct" && template !== "travel")
-      return submit(command, expectedSp);
+      return submit(command, expectedSp, from);
     const selection: PlaySelection = {
       template,
       requestId: command.requestId,
@@ -585,8 +838,8 @@ export function BotSession({
   const send = (raw?: Record<string, unknown>) => {
     if (pending)
       return "body" in pending
-        ? execute(pending.body, pending.expectedSp)
-        : execute(pending);
+        ? execute(pending.body, pending.expectedSp, "lost")
+        : execute(pending, undefined, "lost");
     return execute(
       PlayerPlayCommand.parse({ ...raw, requestId: crypto.randomUUID() }),
     );
@@ -693,6 +946,17 @@ export function BotSession({
       {pending && !mutation.isPending && (
         <Button onClick={() => void send()}>保存した同じ要求で確認する</Button>
       )}
+      {held?.map((item) => (
+        <HeldRequest
+          key={item.body.requestId}
+          id={id}
+          actorId={actorId}
+          held={item}
+          disabled={busy}
+          resend={() => void execute(item.body, item.expectedSp, "held")}
+          close={() => void closeHeld(item.body.requestId)}
+        />
+      ))}
       {typeof mutation.data?.message === "string" && (
         <Notice>{mutation.data.message}</Notice>
       )}

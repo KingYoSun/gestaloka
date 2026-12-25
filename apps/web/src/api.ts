@@ -87,7 +87,9 @@ export const api = createFetchClient<paths>({
             (failure?.code === "LEGAL_CONSENT_REQUIRED" ||
               (storyRequest && response.status !== 401) ||
               (response.status === 404 &&
-                (spectateRequest || path.endsWith("/inventory/contents"))))
+                (spectateRequest ||
+                  path.endsWith("/inventory/contents") ||
+                  path.includes("/session/requests/"))))
           )))
     ) {
       expireSession();
