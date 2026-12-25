@@ -139,6 +139,7 @@ export const operations = {
       "monitorWebhook.put": "通知先Webhookを設定",
       "monitor.samples": "監視の標本",
       "monitor.notifications": "通知の履歴",
+      "reservationPatrol.read": "予約の期限巡回の状況と処理待ち",
     },
   ],
   jobs: [

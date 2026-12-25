@@ -3428,6 +3428,20 @@ export class WorldStore {
     );
   }
 
+  // 確定したかだけを確かめ、内容を読まない。
+  async receiptIds(
+    worldId: string,
+    commitIds: string[],
+    config: QueryConfig = {},
+  ) {
+    const { records } = await this.driver.executeQuery(
+      "UNWIND $commitIds AS commitId MATCH (r:WorldReceipt {worldId: $worldId, commitId: commitId}) RETURN r.commitId AS id",
+      { worldId, commitIds },
+      config,
+    );
+    return records.map((row) => row.get("id") as string);
+  }
+
   // 取消と確定は同じ要求のロックで順序を決める。undefined は未確定、null は取消を示す。
   async creationResolution(worldId: string, commitId: string, cancel: boolean) {
     const session = this.driver.session();
@@ -3495,11 +3509,18 @@ export class WorldStore {
 
   // 成立の条件がそろった予約（ADR-144）。印は予約を終えるときに消す。
   async readyReservations(id?: string) {
+    return (await this.readyReservationMarks(id)).map((mark) => mark.id);
+  }
+  async readyReservationMarks(id?: string, config: QueryConfig = {}) {
     const { records } = await this.driver.executeQuery(
-      `MATCH (m:WorldReservationReady) ${id ? "WHERE m.id=$id " : ""}RETURN m.id AS id ORDER BY m.at DESC LIMIT 200`,
+      `MATCH (m:WorldReservationReady) ${id ? "WHERE m.id=$id " : ""}RETURN m.id AS id,m.at AS at ORDER BY m.at DESC LIMIT 200`,
       { id: id ?? null },
+      config,
     );
-    return records.map((row) => row.get("id") as string);
+    return records.map((row) => ({
+      id: row.get("id") as string,
+      at: Number(row.get("at")),
+    }));
   }
 
   async clearReservationReady(id: string) {

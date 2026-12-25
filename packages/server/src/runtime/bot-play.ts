@@ -185,6 +185,14 @@ import { AccessError } from "../http/access-error.js";
 import { setupBilling, dailySpUsage } from "../http/billing.js";
 import { requireMember } from "../http/operations.js";
 import { RuntimeControl, RuntimeStopped } from "./control.js";
+import {
+  commissionRow,
+  conditionWaitMs,
+  dueReservation,
+  patrolLimit,
+  recordReservationPatrol,
+  type ReservationPatrol,
+} from "./reservation-patrol.js";
 import { ExecutionBudget, ExecutionLimit } from "../execution-budget.js";
 import {
   WorldConflict,
@@ -1735,13 +1743,8 @@ const reservedStates = (changes: Change) =>
       ? [{ targetId: edge.source, text: node.text, ...(kind && { kind }) }]
       : [];
   });
-// 成立の条件を待つ予約は、期日から7日で取りやめる（ADR-144）。
-const conditionWaitMs = 7 * 86400000;
 // 本人・現在地・判定資料に出す、届く物品と成立を待つ状態の予約の上限。期日の近い順に出す。
 const pendingStateLimit = 20;
-// 掲示板の依頼（ADR-193）。成果を持たず、報酬を払うときに生む予約の行。期日に取りやめる。
-const commissionRow =
-  "reward IS NOT NULL AND changes IS NULL AND operations IS NULL AND stages IS NULL AND quest_id IS NULL";
 const commissionLimit = 20,
   commissionHours = 24;
 const aboutText = (edge: WorldEdge, text: string) =>
@@ -3101,6 +3104,7 @@ export class BotPlay {
       premises uuid[] NOT NULL DEFAULT '{}',place_id uuid,target_ids uuid[] NOT NULL DEFAULT '{}');
       CREATE INDEX IF NOT EXISTS bot_reservation_due ON bot_reservation(due,id);
       CREATE INDEX IF NOT EXISTS bot_reservation_actor ON bot_reservation(world_id,actor_id,due);
+      CREATE INDEX IF NOT EXISTS bot_reservation_world ON bot_reservation(world_id,due,id);
       CREATE INDEX IF NOT EXISTS bot_reservation_place ON bot_reservation(world_id,place_id,due) WHERE place_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS bot_reservation_targets ON bot_reservation USING gin(target_ids);
       -- 成立の条件（申請者が書いた式）。条件のある予約は期日から7日で取りやめる。
@@ -10922,24 +10926,42 @@ export class BotPlay {
   // 一度の巡回では期日の古い順に200件まで読み、残りは次の巡回で確定する。
   async deliverReservations(world?: string) {
     if (await RuntimeControl.isPaused(this.pool)) return;
-    const due = (
-      await this.pool.query<{ id: string }>(
-        `SELECT id FROM bot_reservation WHERE ($1::uuid IS NULL OR world_id=$1) AND due<=$2 AND quest_id IS NULL
-           AND (missing=0 AND (condition IS NULL OR id=ANY($3::uuid[])) OR due<=$2::timestamptz-interval '7 days' OR ${commissionRow}) ORDER BY due,id LIMIT 200`,
-        [world ?? null, this.now(), await this.store.readyReservations()],
-      )
-    ).rows;
-    for (const { id } of due) {
-      try {
-        if (
-          !(await RuntimeControl.runWhenActive(this.pool, (db) =>
-            this.#deliverReservation(db, id),
-          ))
+    const patrol: ReservationPatrol = {
+      startedAt: this.now(),
+      complete: false,
+      reached: 0,
+      held: [],
+    };
+    try {
+      const ready = await this.store.readyReservations();
+      const due = (
+        await this.pool.query<{ id: string; world_id: string }>(
+          `SELECT id,world_id FROM bot_reservation WHERE ($1::uuid IS NULL OR world_id=$1) AND ${dueReservation("$2", "$3")} ORDER BY due,id LIMIT ${patrolLimit}`,
+          [world ?? null, patrol.startedAt, ready],
         )
-          return;
-      } catch (error) {
-        if (!(error instanceof InventoryCapacityExceeded)) throw error;
+      ).rows;
+      patrol.due = due;
+      patrol.complete = due.length < patrolLimit && ready.length < patrolLimit;
+      for (const { id } of due) {
+        try {
+          if (
+            !(await RuntimeControl.runWhenActive(this.pool, (db) =>
+              this.#deliverReservation(db, id),
+            ))
+          )
+            return;
+        } catch (error) {
+          if (!(error instanceof InventoryCapacityExceeded)) throw error;
+          patrol.held.push(id);
+        }
+        patrol.reached++;
       }
+    } catch (error) {
+      patrol.error = error;
+      throw error;
+    } finally {
+      // 世界を指定した呼び出しは定期の巡回ではないので、記録に混ぜない。
+      if (!world) await recordReservationPatrol(this.pool, patrol, this.now());
     }
   }
   // 届く物品の計画。手に収まらなければ本人が登録した保管先へ、そこにも入らなければ本人のいる場所へ届ける（ADR-148）。
