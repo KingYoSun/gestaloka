@@ -91,6 +91,8 @@ export {
 type Direction = "in" | "out";
 type InventoryActors = (worldId: string, ids: string[]) => Promise<Set<string>>;
 export type Lease = { worldId: string; runId: string; generation: number };
+// 確定がこの呼び出しで新しい控えを作ったか。前からある控えを返したときは false のまま（ADR-243）。
+export type CommitWrite = { created: boolean };
 export type Dependency = { key: string; version: number };
 const storageBase = { storageId: z.uuid() };
 const StorageEffect = z.discriminatedUnion("type", [
@@ -3865,6 +3867,7 @@ export class WorldStore {
     },
     fromBelongingOperations = false,
     reservations?: ItemReservations,
+    write?: CommitWrite,
   ): Promise<Receipt> {
     const parsed = z
       .object({
@@ -4029,6 +4032,8 @@ export class WorldStore {
     const session = this.driver.session();
     try {
       return await session.executeWrite(async (tx) => {
+        // ドライバーが試し直すと、前の試行が控えを作っていることがある。
+        if (write) write.created = false;
         await lock(tx, worldId, `commit:${commitId}`);
         const prior = await tx.run(
           "MATCH (r:WorldReceipt {worldId: $worldId, commitId: $commitId}) RETURN r.hash AS hash, r.data AS data,r.placePolicy AS placePolicy",
@@ -5109,6 +5114,7 @@ export class WorldStore {
               }),
             },
           );
+        if (write) write.created = true;
         return receipt;
       });
     } finally {

@@ -243,7 +243,6 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
     apply := c.fromPlace && checkSupply && !pos "supplyLimit" && !pos "risk" &&
       !["personEffect", "overclaim", "materialConflict", "forbidden", "feasible", "excess"].any (fun k => questions.contains k && uncertain a k) && !used.any (·.payment)
     omitProduct := c.optionalProduct && questions.contains "productConflict" && uncertain a "productConflict"
-    verdicts := verdicts a questions
     fumbleMinutes := duration a
     fumbleThrough := if pos "risk" then some p.count else none
     methodSupported := pos "methodSupported" }
@@ -261,7 +260,8 @@ def evaluate (j : Json) : Except String Json := do
       if let some (reason, key) := authorize e answers then
         let review := if reason == "lawUnknown" && (score answers key).isNone then none else some key
         return toJson ({issue := some reason, review} : Result)
-  if let some c := proposal then return toJson (craft p policy answers questions c)
+  if let some c := proposal then return toJson { (craft p policy answers questions c) with
+    verdicts := verdicts answers questions }
   let prepared := if questions.contains "preparation" && yes answers "preparation" then
       checks.head?.map (·.actor) else none
   return toJson { (reservation answers questions) with

@@ -174,6 +174,13 @@ import {
   memoReceiptIds,
   receiptRecallSchema,
 } from "./receipt-recall.js";
+import {
+  matchTrace,
+  receivedTrace,
+  reservationEnd,
+  type ReservationTrace,
+  type Verdicts,
+} from "./reservation-trace.js";
 import { AccessError } from "../http/access-error.js";
 import { setupBilling, dailySpUsage } from "../http/billing.js";
 import { requireMember } from "../http/operations.js";
@@ -191,6 +198,7 @@ import {
   WorldContext,
   type Dependency,
   type ItemReservations,
+  type CommitWrite,
 } from "../world/store.js";
 import {
   atTime,
@@ -567,7 +575,8 @@ type Input = (
   // 成立した状態を、プロフィールの項目として記録する。
   profileState?: true;
   // この申請が進める予約の候補と、行動の回数で数える要件（ADR-144、ADR-190）。
-  advances?: Advance[];
+  // null は、探したが候補がない。省略は、探さない申請。
+  advances?: Advance[] | null;
   // 多段の予約では申請時に照合した段取りを使う。
   growth?: true;
   stages?: Stage[] | undefined;
@@ -1692,7 +1701,7 @@ const advanceFacts = ({
 }: Advance) => ({ reservation, target, label, state, count, provided });
 // null は対応する要件なし。番号を持たない旧判定は明示された要件を使う。
 const advanceChoice = (
-  advances: Advance[] | undefined,
+  advances: Advance[] | null | undefined,
   setting: { advances?: number | [number] | null | undefined } | undefined,
 ) =>
   setting?.advances !== undefined || advances?.[0]?.auto
@@ -3012,6 +3021,8 @@ export class BotPlay {
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS received_at timestamptz, ADD COLUMN IF NOT EXISTS user_id uuid, ADD COLUMN IF NOT EXISTS command text;
       ALTER TABLE bot_request ALTER COLUMN received_at SET DEFAULT now();
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS judgment jsonb;
+      -- 予約との対応（ADR-243）。IDと番号と区分だけを持ち、申請の行と同時に消える。
+      ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS reservation jsonb;
       DROP INDEX IF EXISTS bot_request_ended_creation;
       CREATE INDEX IF NOT EXISTS bot_request_received ON bot_request(world_id,received_at);
       CREATE INDEX IF NOT EXISTS bot_request_recent_creation ON bot_request(world_id,actor_id,received_at DESC,id DESC)
@@ -11255,7 +11266,8 @@ export class BotPlay {
       context = this.store.context(w.id),
       commitId = derivedId(request + ":reward");
     const plan = await rewardPayment(context, commitId, w.at, reward, 1, to);
-    if (!plan.amount) return "";
+    if (!plan.amount) return { paid: "empty" as const, message: "" };
+    const write = { created: false };
     try {
       if (!(await this.store.receipt(w.id, commitId)))
         await this.#commit(
@@ -11266,6 +11278,7 @@ export class BotPlay {
           undefined,
           false,
           plan.reservations,
+          write,
         );
     } catch (error) {
       if (!(
@@ -11273,13 +11286,19 @@ export class BotPlay {
         error instanceof InventoryCapacityExceeded
       ))
         throw error;
-      return `報酬は払われませんでした（${error.message}）。`;
+      return {
+        paid: "failed" as const,
+        message: `報酬は払われませんでした（${error.message}）。`,
+      };
     }
     await db.query("UPDATE bot_reservation SET reward=$2 WHERE id=$1", [
       id,
       JSON.stringify(plan.reward),
     ]);
-    return rewardMessage(reward, plan.amount);
+    return {
+      message: rewardMessage(reward, plan.amount),
+      paid: write.created ? ("now" as const) : ("earlier" as const),
+    };
   }
   // 立てた本人か対象の人物が、予約を取り下げる。取り置き中の品は戻り、成立済みの段は残る（ADR-190）。
   async #withdrawReservation(db: Db, world: string, actor: string, id: string) {
@@ -15079,10 +15098,17 @@ export class BotPlay {
     }
   }
 
-  async #saveResult(db: Db, id: string, result: Record<string, unknown>) {
+  async #saveResult(
+    db: Db,
+    id: string,
+    result: Record<string, unknown>,
+    trace: ReservationTrace = {},
+  ) {
     await db.query(
-      "UPDATE bot_request SET result=$2,creation_pending=NULL WHERE id=$1",
-      [id, result],
+      `UPDATE bot_request SET result=$2,creation_pending=NULL,
+        reservation=CASE WHEN reservation ? 'create' OR reservation->'candidates'->0 IS NOT NULL
+          THEN reservation||$3::jsonb ELSE reservation END WHERE id=$1`,
+      [id, result, trace],
     );
     await db.query("DELETE FROM bot_plan WHERE id=$1", [id]);
   }
@@ -15152,7 +15178,16 @@ export class BotPlay {
           : "申請した手番が終了したため、未確定の申請を取り消しました",
       },
     };
-    await this.#saveResult(db, row.id, result);
+    // 回数を数えずに精算する。成功していれば、進めなかった理由は手番の終了になる。
+    const end = reservationEnd({ outcome });
+    await this.#saveResult(db, row.id, result, {
+      end: !receipt
+        ? "cancelled"
+        : end === "closed" || end === "not_rolled"
+          ? "turn_ended"
+          : end,
+      ...(receipt && plan?.reward && { escrow: plan.reward.remaining }),
+    });
     return result;
   }
 
@@ -15199,6 +15234,18 @@ export class BotPlay {
     } finally {
       release();
     }
+  }
+
+  // 判定で照合した一致を、抽選や却下の前に残す（ADR-243）。
+  async #traceMatch(
+    request: string,
+    { reservation, verdicts }: { reservation: object; verdicts: Verdicts },
+  ) {
+    const { advances } = reservation as { advances?: number | null };
+    await this.pool.query(
+      "UPDATE bot_request SET reservation=reservation||$2::jsonb WHERE id=$1 AND result IS NULL",
+      [request, matchTrace(advances, verdicts)],
+    );
   }
 
   async #creation(
@@ -15260,6 +15307,10 @@ export class BotPlay {
     } = {},
   ) {
     npcJudgmentTiming.getStore()?.("buildChangePlan");
+    const traceMatch = reservation?.advances
+      ? (decision: { reservation: object; verdicts: Verdicts }) =>
+          this.#traceMatch(requestId, decision)
+      : undefined;
     const exploreFrom = exploration?.input.fromId;
     const explore = !!exploration;
     // 決まった呼び名から選んだ相手は、誰とも決まっていない。
@@ -17143,6 +17194,7 @@ export class BotPlay {
           // 矛盾するとはっきり言えなければ抽選に進む。抽選なしの成立は、矛盾がないと確かめられたときだけ。
           const conflict = decision.verdicts.stateConflict;
           const progress = decision.reservation;
+          await traceMatch?.(decision);
           if (progress.reason) {
             refusals.set(proposal.index, { success: false, ...progress });
             continue;
@@ -17301,6 +17353,7 @@ export class BotPlay {
             keys[proposal.index]!,
             pool,
             craftInput(i, selectedNodes),
+            traceMatch,
           );
           if (assessed.reason) {
             if (assessed.reason === "PERSON_REFERENCE_REQUIRED")
@@ -24124,6 +24177,7 @@ export class BotPlay {
     newFixedPlaces?: string[],
     instantProfileSnapshot = false,
     reservations?: ItemReservations,
+    write?: CommitWrite,
   ) {
     const prior = await this.store.receipt(world, requestId);
     return (
@@ -24151,6 +24205,7 @@ export class BotPlay {
         scope,
         true,
         reservations,
+        write,
       )
     );
   }
@@ -25250,7 +25305,7 @@ export class BotPlay {
     actor: string,
     target: string | undefined,
     thing: boolean,
-  ): Promise<Advance[] | undefined> {
+  ): Promise<Advance[] | null> {
     const found: Advance[] = [];
     const context = this.store.context((await this.world(world)).id);
     // 対象と本人に立つ予約に加え、本人が今いる場所に出された依頼も候補にする（ADR-190）。
@@ -25316,7 +25371,7 @@ export class BotPlay {
           .flat(),
       );
     }
-    return found.length ? found : undefined;
+    return found.length ? found : null;
   }
   // 多段の予約は、1つの対象に3件まで（ADR-190）。
   async #growthLimit(world: string, target: string) {
@@ -25581,7 +25636,7 @@ export class BotPlay {
             stages: action.stages,
           }),
           ...(action.reward && { reward: action.reward }),
-          ...(advances && { advances }),
+          ...(advances !== undefined && { advances }),
         };
       }
       return { ...common, command: "create-batch", proposals };
@@ -26022,7 +26077,7 @@ export class BotPlay {
         }),
       ...(action.growth && { growth: true as const, stages: action.stages }),
       ...(action.reward && { reward: action.reward }),
-      ...(advances && { advances }),
+      ...(advances !== undefined && { advances }),
       ...(profile && { profileState: true as const }),
       ...(!action.stateId && !item && { checkStateDescription: true as const }),
       ...(attach && { resolvedState: true }),
@@ -26919,11 +26974,12 @@ export class BotPlay {
         user,
       );
     let progress: AdvanceProgress | undefined;
+    let verdicts: Verdicts | undefined;
     // 同じ要求が重なったら、先の照合の回答を待って同じ結果を使う。
     const wait = Date.now() + advanceWait;
     while (!over && attempt && advances)
       try {
-        progress = await judge(advances);
+        ({ progress, verdicts } = (await judge(advances)) ?? {});
         break;
       } catch (error) {
         if (!(error instanceof ModelCallInProgress)) throw error;
@@ -26981,6 +27037,7 @@ export class BotPlay {
       stagesMaterials,
       advances,
       progress,
+      verdicts,
       calls,
     };
   }
@@ -27136,6 +27193,7 @@ export class BotPlay {
       stagesMaterials,
       advances,
       progress,
+      verdicts,
       calls = [],
     } = await this.#prepareChoice(world, actor, user, input);
     if (
@@ -27201,7 +27259,7 @@ export class BotPlay {
           picks: picks ?? input.picks,
           summary: preview.summary,
           fields: preview.fields,
-          advance: { key: digest(advances ?? []), progress },
+          advance: { key: digest(advances ?? []), progress, verdicts },
         },
         () =>
           this.submit(
@@ -27653,8 +27711,16 @@ export class BotPlay {
         ? submitted.action.plans
         : [];
     await this.pool.query(
-      "INSERT INTO bot_request(id,actor_id,world_id,hash,user_id,command) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
-      [input.requestId, actor, world, hash, user, input.command],
+      "INSERT INTO bot_request(id,actor_id,world_id,hash,user_id,command,reservation) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
+      [
+        input.requestId,
+        actor,
+        world,
+        hash,
+        user,
+        input.command,
+        receivedTrace(input),
+      ],
     );
     npcJudgmentTiming.getStore()?.("registerRequest");
     const saved = (
@@ -27849,7 +27915,8 @@ export class BotPlay {
          WHEN outcome ? 'drawnEntryId' THEN outcome
          WHEN outcome#>'{table,entryId}' IS NOT NULL THEN jsonb_build_object('drawnEntryId',outcome#>'{table,entryId}')
        END,sp_user=NULL,sp_reset=NULL,sp_opposed=false,
-       creation_rolls=NULL,creation_pending=NULL
+       creation_rolls=NULL,creation_pending=NULL,
+       reservation=reservation-'chosen'-'fits'||'{"end":"discarded"}'
        WHERE id=$1 AND result IS NULL`,
       [request],
     );
@@ -27925,7 +27992,8 @@ export class BotPlay {
       !!(await this.store.receipt(w.id, input.requestId));
     const decided = current || confirmed ? stored : undefined;
     // 保存済みの抽選と消費SPを保ち、未判定の途中状態だけを片付ける。
-    if (!decided && !confirmed && !pending) {
+    const deciding = !decided && !confirmed && !pending;
+    if (deciding) {
       if (adjudicationOwner)
         await this.#clearDecision(this.pool, input.requestId);
       else if (stored)
@@ -27952,9 +28020,10 @@ export class BotPlay {
         async (db) => {
           npcJudgmentTiming.getStore()?.("acquireWorldReadLock");
           const bound = await db.query(
-            `UPDATE bot_request SET prepared_turn=$2 WHERE id=$1
+            // 決め始めるときだけ、判定に使う候補へ直す。保存した判定を使う再送では、受付時の候補を残す（ADR-243）。
+            `UPDATE bot_request SET prepared_turn=$2,reservation=CASE WHEN $3 THEN $4::jsonb ELSE reservation END WHERE id=$1
            AND (prepared_turn IS NULL OR prepared_turn=$2)`,
-            [input.requestId, turnKey],
+            [input.requestId, turnKey, deciding, receivedTrace(input)],
           );
           const now = await this.current(world, actor, db);
           if (
@@ -28170,6 +28239,7 @@ export class BotPlay {
         : {}),
       directScope: directChangeScope(preparedPlan.changes),
     };
+    let payment: Pick<ReservationTrace, "paid"> = {};
     npcJudgmentTiming.getStore()?.("prepareConfirmation");
     const stealthCheckoutStarted = performance.now();
     let stealth = plan?.stealth?.stay
@@ -28454,7 +28524,10 @@ export class BotPlay {
           action.message += "。ほかの人物には届いていません";
         }
         worldLockPhase("persist-response");
-        await this.#saveResult(db, input.requestId, result);
+        await this.#saveResult(db, input.requestId, result, {
+          ...payment,
+          end: reservationEnd(result),
+        });
         if (choice?.orchestration)
           await this.npcWork.complete(
             db,
@@ -30352,7 +30425,7 @@ export class BotPlay {
                     const { count, provided } =
                       counted?.requirements[requirement] ?? chosen;
                     // 依頼主以外の行動には、成立や取りやめで取り置きを解く前に、1回分の報酬を払う（ADR-190）。
-                    const paid =
+                    const { message: paid = "", ...rest } =
                       counted?.reward && counted.actor_id !== actor
                         ? await this.#payReward(
                             db,
@@ -30362,7 +30435,8 @@ export class BotPlay {
                             actor,
                             input.requestId,
                           )
-                        : "";
+                        : {};
+                    payment = rest;
                     const settled =
                       counted && !counted.missing
                         ? await this.#deliverReservation(db, reservationId)
