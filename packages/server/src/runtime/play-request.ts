@@ -646,11 +646,18 @@ export function comparePlayRequest(
     );
   }
   if (!checks.some(({ item }) => item === "escrow"))
-    add(
-      "escrow",
-      receipts ? "not-applicable" : "read-failed",
-      receipts ? "取り置きのある予約がありません" : unread,
-    );
+    if (paid === "present" && !counted)
+      add(
+        "escrow",
+        saved ? "not-recorded" : unsaved,
+        "報酬は払われていますが、どの予約の取り置きから払ったかの記録がなく、比べられません",
+      );
+    else
+      add(
+        "escrow",
+        receipts ? "not-applicable" : "read-failed",
+        receipts ? "取り置きのある予約がありません" : unread,
+      );
 
   const roles = new Map<
     string,

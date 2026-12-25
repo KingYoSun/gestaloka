@@ -243,6 +243,7 @@ export const labels: Record<string, string> = {
   usage: "トークン使用量",
   ratesNanoUsdPerToken: "保存済みの算定単価",
   credentials: "APIキーの設定情報",
+  trace: "予約の候補の記録（none=探して0件、missing=記録がなく不明）",
 };
 export const label = (key: string) => labels[key] ?? key;
 export function NonCombatAreasField({

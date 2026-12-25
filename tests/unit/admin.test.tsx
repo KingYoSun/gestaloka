@@ -22,7 +22,11 @@ import { Operation } from "@gestaloka/contracts";
 import { App, createAppRouter } from "../../apps/web/src/App.js";
 import { resetSession, getSession } from "../../apps/web/src/api.js";
 import { userApp } from "../../apps/web/src/surface.js";
-import { catalog, userOperations } from "../../apps/web/src/admin-catalog.js";
+import {
+  catalog,
+  operations,
+  userOperations,
+} from "../../apps/web/src/admin-catalog.js";
 const A = "00000000-0000-4000-8000-000000000001";
 const json = (value: Record<string, unknown>, status = 200) =>
   HttpResponse.json(value, { status, headers: { "X-Gestaloka-Subject": A } });
@@ -424,3 +428,44 @@ test("世界差分は対象と理由を別に確認し、JSONから別操作へ�
     ...diff,
   });
 });
+
+test.each(["missing", "none"])(
+  "要求IDの照合結果は、候補の記録がない申請と、候補が0件の申請を見分けられる（%s）",
+  async (trace) => {
+    server.use(
+      http.post("*/api/operations", async ({ request }) => {
+        const { command } = (await request.json()) as {
+          command: { operation: string };
+        };
+        return json({
+          result:
+            command.operation === "playRequests.read"
+              ? { worldId: A, requestId: A, request: { trace } }
+              : { items: [], next: null },
+        });
+      }),
+    );
+    show(
+      Object.entries(operations).find(([, groups]) =>
+        JSON.stringify(groups).includes("playRequests.read"),
+      )![0],
+    );
+    await choose("playRequests.read");
+    fireEvent.change(screen.getByLabelText("世界ID"), { target: { value: A } });
+    fireEvent.change(screen.getByLabelText("ID"), { target: { value: A } });
+    fireEvent.click(screen.getByRole("button", { name: "取得する" }));
+    await waitFor(() => {
+      const details = screen
+        .getByRole("region", { name: "取得結果" })
+        .querySelector<HTMLDetailsElement>("details:not([open])");
+      if (details) {
+        details.open = true;
+        fireEvent(details, new Event("toggle"));
+      }
+      const title = screen.getByText(
+        "予約の候補の記録（none=探して0件、missing=記録がなく不明）",
+      );
+      expect(title.nextElementSibling!.textContent).toBe(trace);
+    });
+  },
+);

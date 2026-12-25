@@ -762,6 +762,48 @@ test("要求IDの照会は、対象世界の権限を確かめ、別の世界の
     payment: { savedRun: "unrecorded", from: null },
     reservations: [],
   });
+  // 候補の記録がない申請と、探して0件の申請は、MCPの応答でも説明でも見分けられる。
+  const zero = randomUUID();
+  await db.query(
+    `INSERT INTO bot_request(id,actor_id,world_id,hash,command,result,reservation)
+     VALUES($1,$2,$3,'fixture','update','{"state":"accepted"}','{"candidates":[],"end":"no_match"}')`,
+    [zero, randomUUID(), worldId],
+  );
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  await app.listen({ host: "127.0.0.1", port: 18980 });
+  const { token } = await delegation(["playRequests.read"], [worldId]);
+  const client = new Client({ name: "試験クライアント", version: "1.0.0" });
+  try {
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(auth.operations.mcp.resource), {
+        requestInit: { headers: { Authorization: `Bearer ${token}` } },
+      }),
+    );
+    const { tools } = await client.listTools();
+    expect(
+      tools.find(({ name }) => name === "playRequests_read")!.description,
+    ).toContain("noneは探して0件、missingは記録がなく候補があったか分からない");
+    for (const [id, trace] of [
+      [own, "missing"],
+      [zero, "none"],
+    ]) {
+      const { content } = await client.callTool({
+        name: "playRequests_read",
+        arguments: { requestId: randomUUID(), worldId, id },
+      });
+      expect(
+        JSON.parse((content as { text: string }[])[0]!.text),
+      ).toMatchObject({ request: { trace } });
+    }
+  } finally {
+    await client.close();
+    await app.close();
+  }
   const refused = (work: Promise<unknown>) =>
     work.then(
       () => undefined,

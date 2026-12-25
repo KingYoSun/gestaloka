@@ -58133,6 +58133,12 @@ test("対応を記録しない版で中断した申請は、加算の不明と�
     payment: "not-recorded",
     payer: "not-recorded",
     reservation: "not-recorded",
+    escrow: "not-recorded",
+  });
+  // 残額と取り置きの食い違いは、予約を立てた申請の照会に残る。
+  const [row] = await s.rows();
+  expect(s.verdicts(await s.audit(row!.id))).toMatchObject({
+    escrow: "mismatch",
   });
   // 候補0件で止まり、予約ができた後に再送する。応答は加算なしと示すが、候補の記録があるかで分ける。
   for (const old of [true, false]) {
@@ -58865,7 +58871,11 @@ test("要求IDの照会は、処理中の食い違いとグラフの読み取り
     const broken = vi
       .spyOn(access.botPlay.store, failing)
       .mockRejectedValue(new Error("切断"));
+    const later = vi.spyOn(access.botPlay.store, "receipts");
     const { report } = await escrow();
+    // 一度読めなければ、続くグラフの読み取りを始めない。
+    expect(later).toHaveBeenCalledTimes(failing === "holds" ? 0 : 1);
+    later.mockRestore();
     broken.mockRestore();
     expect(report).toMatchObject({
       completeness: "partial",
