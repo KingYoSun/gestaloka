@@ -316,19 +316,56 @@ test.each([
   async (mode) => {
     const w = await world(),
       names = new Map<string, string>(),
-      calls: string[] = [];
-    const { store } = runtime.agent,
-      receipt = store.receipt.bind(store);
-    // 予約ごとに最初に読む確定記録で、実際に呼び出した順を観測する。
-    vi.spyOn(store, "receipt").mockImplementation(async (graph, commitId) => {
-      const name = names.get(commitId);
-      if (name && calls.at(-1) !== name) calls.push(name);
-      return receipt(graph, commitId);
-    });
+      // 巡回が予約ごとの処理を呼んだ順と、そのうち行のロックを取れて処理に入った順。
+      called: string[] = [],
+      entered: string[] = [];
+    let failed: (() => Promise<unknown>) | undefined;
+    const run = RuntimeControl.runWhenActive.bind(RuntimeControl);
+    vi.spyOn(RuntimeControl, "runWhenActive").mockImplementation(
+      async (pool, work) => {
+        try {
+          return await run(pool, async (db) => {
+            const query = db.query.bind(db) as (
+              ...args: unknown[]
+            ) => Promise<{ rowCount: number }>;
+            Object.assign(db, {
+              query: async (...args: unknown[]) => {
+                const result = await query(...args);
+                if (
+                  /FROM bot_reservation .*SKIP LOCKED/.test(String(args[0]))
+                ) {
+                  const name = names.get((args[1] as string[])[0]!)!;
+                  called.push(name);
+                  if (result.rowCount) entered.push(name);
+                }
+                return result;
+              },
+            });
+            try {
+              return await work(db);
+            } finally {
+              delete (db as { query?: unknown }).query;
+            }
+          });
+        } catch (error) {
+          await failed?.();
+          throw error;
+        }
+      },
+    );
     const add = async (name: string, due: Date) => {
       const id = await reserve(w, due);
-      names.set(derivedId(id + ":arrival"), name);
+      names.set(id, name);
       return id;
+    };
+    // 巡回の処理が確定した予約だけに、本人への通知が残る。
+    const notified = async () => {
+      const { rows } = await sql("SELECT id FROM player_notice");
+      return [...names]
+        .filter(([id]) =>
+          rows.some((row) => row.id === derivedId(id + ":notice")),
+        )
+        .map(([, name]) => name);
     };
     const second = (seconds: number) => new Date(base + seconds * 1000);
     const a = await add("A", at(-3));
@@ -339,19 +376,11 @@ test.each([
     const remove = "DELETE FROM bot_reservation WHERE id=$1",
       locked = mode === "ロック中で飛ばしたAが別の処理で消える",
       gone = mode === "失敗の後、記録の前にCも消える",
-      other = await isolated.databases.postgres.connect(),
-      run = RuntimeControl.runWhenActive.bind(RuntimeControl);
-    const spy = vi
-      .spyOn(RuntimeControl, "runWhenActive")
-      .mockImplementation(async (...args) => {
-        try {
-          return await run(...args);
-        } catch (error) {
-          if (locked) await other.query("COMMIT");
-          if (gone) await sql(remove, [c]);
-          throw error;
-        }
-      });
+      other = await isolated.databases.postgres.connect();
+    failed = async () => {
+      if (locked) await other.query("COMMIT");
+      if (gone) await sql(remove, [c]);
+    };
     try {
       await other.query("BEGIN");
       if (locked) await other.query(remove, [a]);
@@ -359,14 +388,12 @@ test.each([
     } finally {
       await other.query("ROLLBACK");
       other.release();
-      spy.mockRestore();
+      failed = undefined;
     }
-    // 飛ばしたAは処理に入らず、通知も残らない。
-    const called = locked ? ["B"] : ["A", "B"];
-    expect(calls).toEqual(called);
-    expect((await sql("SELECT 1 FROM player_notice")).rowCount).toBe(
-      locked ? 0 : 1,
-    );
+    // 飛ばしたAも呼び出しには入るので、消えた件数に数える。処理には入らず、通知も残らない。
+    expect(called).toEqual(["A", "B"]);
+    expect(entered).toEqual(locked ? ["B"] : ["A", "B"]);
+    expect(await notified()).toEqual(locked ? [] : ["A"]);
     expect(await rows()).toEqual((gone ? [b] : [b, c]).sort());
     const report = await read(w, at(1)),
       same = mode !== "前の巡回";
@@ -386,7 +413,7 @@ test.each([
     // 後続が取り下げられ、Bが失敗し続けても、後続に届いたことにはしない。
     await sql("DELETE FROM bot_reservation WHERE id=$1", [c]);
     await expect(patrol(second(20))).rejects.toThrow("秘密の失敗");
-    expect(calls).toEqual(called);
+    expect(called).toEqual(["A", "B", "B"]);
     const later = await read(w, at(1));
     expect(later.lastListed).toMatchObject({ cleared: 0, unreached: 0 });
     expect(later.period).toMatchObject({
