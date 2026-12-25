@@ -346,7 +346,7 @@ export function comparePlayRequest(
       add(
         "progress",
         "removed",
-        "提供分の取り置きは、完成・成立・取り下げで終わるか、作られていません。加えた個数の記録は残っていません",
+        "提供分の取り置きは、完成・成立・取り下げ・中止で終わるか、作られていません。加えた個数の記録は残っていません",
         provision.reservationId,
       );
   } else if (!counted)

@@ -58258,23 +58258,27 @@ test("品の提供も要求IDで照合し、提供と同じ確定で払った報
     },
     { players: access.players },
   );
-  const { quest } = (await f.send(0, {
-    command: "blueprint-propose",
-    requestId: randomUUID(),
-    plan: {
-      templateId: template.id,
-      placeId: f.place,
-      keeperId: owner,
-      description: "薪から棚を作る",
-      product: { label: "棚" },
-    },
-  })) as unknown as { quest: { id: string } };
-  mockCraft({ valid: 1 });
-  await f.send(0, {
-    command: "blueprint-start",
-    requestId: randomUUID(),
-    questId: quest.id,
-  });
+  const start = async () => {
+    const { quest } = (await f.send(0, {
+      command: "blueprint-propose",
+      requestId: randomUUID(),
+      plan: {
+        templateId: template.id,
+        placeId: f.place,
+        keeperId: owner,
+        description: "薪から棚を作る",
+        product: { label: "棚" },
+      },
+    })) as unknown as { quest: { id: string } };
+    mockCraft({ valid: 1 });
+    await f.send(0, {
+      command: "blueprint-start",
+      requestId: randomUUID(),
+      questId: quest.id,
+    });
+    return quest;
+  };
+  const quest = await start();
   const [middle, final] = [offer(quest.id), offer(quest.id)];
   await f.send(1, middle);
   // 完成の提供が、世界の確定の後・予約の更新の前に止まる。
@@ -58325,6 +58329,73 @@ test("品の提供も要求IDで照合し、提供と同じ確定で払った報
   expect(basis(complete)).toContain("この提供で設計図の段階が完成し");
   expect(partial.reservations).toMatchObject([{ state: "unknown" }]);
   expect(complete.reservations).toMatchObject([{ state: "fulfilled" }]);
+
+  // 途中の提供がある設計図の中止。取り置きは解けるが、提供の確定は残る。
+  const dropped = await start();
+  const given = offer(dropped.id);
+  await f.send(1, given);
+  expect(s.verdicts(await s.audit(given.requestId))).toMatchObject({
+    result: "match",
+    progress: "match",
+    provision: "match",
+  });
+  const ids = [given.requestId, randomUUID()] as const;
+  const held = () => f.store.holds(f.graph, [given.requestId]);
+  expect([...(await held()).values()]).toEqual([1]);
+  const cancel = {
+    command: "blueprint-cancel" as const,
+    requestId: ids[1],
+    questId: dropped.id,
+  };
+  // 中止が、世界で取り置きを解いた後・予約を消す前に止まる。
+  await s.cut("UPDATE reservation_mutation SET mutation=NULL", () =>
+    f.send(0, cancel),
+  );
+  expect((await held()).size).toBe(0);
+  expect(s.verdicts(await s.audit(ids[0]))).toMatchObject({
+    result: "match",
+    provision: "changing",
+  });
+  expect(s.verdicts(await s.audit(ids[1]))).toMatchObject({
+    result: "changing",
+  });
+  await f.send(0, cancel);
+  const saved = await s.saved();
+  const [donated, cancelled] = [await s.audit(ids[0]), await s.audit(ids[1])];
+  expect(await s.saved()).toEqual(saved);
+  expect(s.verdicts(donated)).toMatchObject({
+    result: "match",
+    progress: "removed",
+    payment: "not-applicable",
+    provision: "match",
+  });
+  // どの申請が予約を終わらせたかは、中止の側にだけ示す。
+  expect(donated.reservations).toMatchObject([
+    { reservationId: dropped.id, roles: ["specified"], state: "unknown" },
+  ]);
+  expect(s.verdicts(cancelled)).toEqual({
+    result: "match",
+    sp: "match",
+    counted: "not-applicable",
+    progress: "not-applicable",
+    payment: "not-applicable",
+    payer: "not-applicable",
+    reservation: "not-applicable",
+    escrow: "not-applicable",
+  });
+  expect(cancelled).toMatchObject({
+    request: { command: "blueprint-cancel", state: "completed" },
+    reservations: [
+      { reservationId: dropped.id, roles: ["specified"], state: "released" },
+    ],
+  });
+  // 架空の世界から提供の確定だけを除くと、中止の確定では代用せず、提供だけが不一致になる。
+  await f.store.driver.executeQuery(
+    "MATCH (r:WorldReceipt {worldId:$w,commitId:$id}) DELETE r",
+    { w: f.graph, id: ids[0] },
+  );
+  expect(s.verdicts(await s.audit(ids[0])).result).toBe("mismatch");
+  expect(s.verdicts(await s.audit(ids[1])).result).toBe("match");
 }, 120000);
 
 test("要求IDの照会は、処理中の食い違いとグラフの読み取り失敗を、不一致や0件にしない（#1750）", async () => {
