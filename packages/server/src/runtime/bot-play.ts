@@ -1745,6 +1745,14 @@ const reservedStates = (changes: Change) =>
   });
 // 本人・現在地・判定資料に出す、届く物品と成立を待つ状態の予約の上限。期日の近い順に出す。
 const pendingStateLimit = 20;
+/** 予約を終えた処理の控え（#1756）。管理照会だけが読み、本人には出さない。before は、この処理より前に世界で確定していたもの。 */
+export type DeliveryRecord = {
+  kind: "item" | "state";
+  outcome: "accepted" | "cancelled";
+  /** 払っていない報酬の取り置き。carried=次の段へ引き継いだ、released=解いた、unknown=前の処理が解いたかをこの処理では決められない。 */
+  reward: "none" | "carried" | "released" | "unknown";
+  before: { arrival: boolean; release: boolean };
+};
 const commissionLimit = 20,
   commissionHours = 24;
 const aboutText = (edge: WorldEdge, text: string) =>
@@ -3138,6 +3146,7 @@ export class BotPlay {
       CREATE TABLE IF NOT EXISTS player_notice (
       id uuid PRIMARY KEY,world_id uuid NOT NULL,actor_id uuid NOT NULL,created_at timestamptz NOT NULL,
       text text NOT NULL,read boolean NOT NULL DEFAULT false);
+      ALTER TABLE player_notice ADD COLUMN IF NOT EXISTS delivery jsonb;
       CREATE INDEX IF NOT EXISTS player_notice_actor ON player_notice(world_id,actor_id,created_at);
       CREATE TABLE IF NOT EXISTS player_appointment (
       id uuid PRIMARY KEY,world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
@@ -10998,8 +11007,14 @@ export class BotPlay {
     }
     const w = await this.world(row.world_id, db),
       context = this.store.context(w.id),
-      commitId = derivedId(id + ":arrival");
-    let receipt = await this.store.receipt(w.id, commitId);
+      commitId = derivedId(id + ":arrival"),
+      releaseId = derivedId(id + ":release");
+    const receipts = await this.store.receipts(w.id, [commitId, releaseId]);
+    let receipt = receipts.find((r) => r.commitId === commitId);
+    const before = {
+      arrival: !!receipt,
+      release: receipts.some((r) => r.commitId === releaseId),
+    };
     const destinations = new Map<string, string>();
     // 状態・技能の予約と、多段の予約の物品の段は、期日・要件・条件・前提がそろったときに成立する。
     if (row.changes || row.stages || withdrawn) {
@@ -11117,7 +11132,7 @@ export class BotPlay {
       if (reason && release.release.length)
         await this.#commit(
           w.id,
-          derivedId(id + ":release"),
+          releaseId,
           { context, at: w.at, changes: empty() },
           directChangeScope(empty()),
           undefined,
@@ -11168,7 +11183,19 @@ export class BotPlay {
         db,
         id,
         text,
-        reason ? "cancelled" : "accepted",
+        {
+          kind: row.changes ? "state" : "item",
+          outcome: reason ? "cancelled" : "accepted",
+          reward:
+            !row.reward?.remaining || !("escrowId" in row.reward)
+              ? "none"
+              : next && !reason
+                ? "carried"
+                : reason || !before.arrival
+                  ? "released"
+                  : "unknown",
+          before,
+        },
         items,
       );
       if (row.condition) await this.store.clearReservationReady(id);
@@ -11184,7 +11211,7 @@ export class BotPlay {
           db,
           id,
           "到着予定の物品が申請時の内容と一致しないため、受け渡しを取りやめました。",
-          "cancelled",
+          { kind: "item", outcome: "cancelled", reward: "none", before },
         );
         return;
       }
@@ -11214,7 +11241,7 @@ export class BotPlay {
         "が届きました。" +
         (await itemOutcomeMessage(context, items, row.actor_id)) +
         "search --kind self の belongings で確かめられます",
-      "accepted",
+      { kind: "item", outcome: "accepted", reward: "none", before },
       items,
     );
   }
@@ -11422,14 +11449,20 @@ export class BotPlay {
     db: Db,
     id: string,
     text: string,
-    outcome: "accepted" | "cancelled",
+    delivery: DeliveryRecord,
     items?: ItemOutcome[],
   ) {
     const { rows } = await db.query<{ world_id: string; actor_id: string }>(
       `WITH done AS (DELETE FROM bot_reservation WHERE id=$1 RETURNING world_id,actor_id),
-        noticed AS (INSERT INTO player_notice(id,world_id,actor_id,created_at,text) SELECT $2,world_id,actor_id,$3,$4 FROM done RETURNING world_id,actor_id)
+        noticed AS (INSERT INTO player_notice(id,world_id,actor_id,created_at,text,delivery) SELECT $2,world_id,actor_id,$3,$4,$5 FROM done RETURNING world_id,actor_id)
         SELECT world_id,actor_id,pg_notify('gestaloka_turn',world_id::text||':'||actor_id::text) FROM noticed`,
-      [id, derivedId(id + ":notice"), this.now(), text],
+      [
+        id,
+        derivedId(id + ":notice"),
+        this.now(),
+        text,
+        JSON.stringify(delivery),
+      ],
     );
     for (const row of rows)
       await NpcOrchestrator.event(
@@ -11437,7 +11470,7 @@ export class BotPlay {
         row.world_id,
         "arrival",
         id,
-        { outcome, items },
+        { outcome: delivery.outcome, items },
         [row.actor_id],
       );
   }

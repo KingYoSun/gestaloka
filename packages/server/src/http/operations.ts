@@ -40,6 +40,7 @@ import { readPlayOutcomes } from "../runtime/play-outcomes.js";
 import { ReadSlots, type ReadWithin } from "../runtime/observation.js";
 import { readPlayRequest } from "../runtime/play-request.js";
 import { readReservationPatrol } from "../runtime/reservation-patrol.js";
+import { readReservationOutcomes } from "../runtime/reservation-outcomes.js";
 import { InspectionStore } from "../inspection/store.js";
 import {
   inspectionHistory,
@@ -141,7 +142,8 @@ type LiveRead<I> = (
 type LiveOperation =
   | "playRequests.read"
   | "playOutcomes.read"
-  | "reservationPatrol.read";
+  | "reservationPatrol.read"
+  | "reservationOutcomes.read";
 type Stored =
   | Exclude<Input, { operation: LiveOperation }>
   | { operation: "recovery.admin"; userId: string; reason: string };
@@ -193,6 +195,13 @@ export class Operations {
       ),
     "reservationPatrol.read": ({ query }, source) =>
       readReservationPatrol(
+        this.pool,
+        this.#access(source.context).botPlay.store,
+        source,
+        query,
+      ),
+    "reservationOutcomes.read": ({ query }, source) =>
+      readReservationOutcomes(
         this.pool,
         this.#access(source.context).botPlay.store,
         source,

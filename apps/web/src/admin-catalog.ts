@@ -140,6 +140,7 @@ export const operations = {
       "monitor.samples": "監視の標本",
       "monitor.notifications": "通知の履歴",
       "reservationPatrol.read": "予約の期限巡回の状況と処理待ち",
+      "reservationOutcomes.read": "予約の付与・報酬返却と通知の食い違い",
     },
   ],
   jobs: [

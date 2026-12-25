@@ -158,6 +158,7 @@ export class McpAuthorization {
       "playRequests.read",
       "playOutcomes.read",
       "reservationPatrol.read",
+      "reservationOutcomes.read",
       "jobs.list",
       "jobs.read",
       "jobs.resume",

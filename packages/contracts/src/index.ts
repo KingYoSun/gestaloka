@@ -17,6 +17,7 @@ import {
 import { StoryDates, StoryListQuery, StoryReadQuery } from "./stories.js";
 import { WorldLaws } from "./laws.js";
 import { Observation } from "./observation.js";
+import { ReservationOutcomesQuery } from "./reservation-outcomes.js";
 import {
   NpcGuidelines,
   NpcMemoryChange,
@@ -29,6 +30,7 @@ export * from "./stories.js";
 export * from "./laws.js";
 export * from "./npc-work.js";
 export * from "./observation.js";
+export * from "./reservation-outcomes.js";
 
 export const WorldDice = z
   .strictObject({
@@ -1868,6 +1870,12 @@ export const Operation = z.discriminatedUnion("operation", [
     .object({
       operation: z.literal("reservationPatrol.read"),
       query: ReservationPatrolQuery,
+    })
+    .strict(),
+  z
+    .object({
+      operation: z.literal("reservationOutcomes.read"),
+      query: ReservationOutcomesQuery,
     })
     .strict(),
   z.object({ operation: z.literal("models.read") }).strict(),

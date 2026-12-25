@@ -252,8 +252,11 @@ function parseJudgmentRecord<T extends object>(
   );
   return complete === preview ? value : { ...value, judgmentTruncated: true };
 }
-const relationKey = (id: string, kind: RelationKind, direction: Direction) =>
-  `relations:${id}:${kind}:${direction}`;
+export const relationKey = (
+  id: string,
+  kind: RelationKind,
+  direction: Direction,
+) => `relations:${id}:${kind}:${direction}`;
 const routeKey = (id: string) => `routes:${id}`;
 type CountChange = { countBefore: number; countAfter: number };
 const experienceToken = (text: string) =>
@@ -3442,6 +3445,21 @@ export class WorldStore {
     return records.map((row) => row.get("id") as string);
   }
 
+  /** 終わったものを含む関係を、IDでまとめて読む。 */
+  async edges(worldId: string, ids: string[], config: QueryConfig = {}) {
+    const { records } = await this.driver.executeQuery(
+      edgesById,
+      { worldId, ids },
+      config,
+    );
+    return new Map(
+      records.map((r) => {
+        const edge = WorldEdge.parse(JSON.parse(r.get("data")));
+        return [edge.id, edge];
+      }),
+    );
+  }
+
   // 取消と確定は同じ要求のロックで順序を決める。undefined は未確定、null は取消を示す。
   async creationResolution(worldId: string, commitId: string, cancel: boolean) {
     const session = this.driver.session();
@@ -3508,8 +3526,10 @@ export class WorldStore {
   }
 
   // 成立の条件がそろった予約（ADR-144）。印は予約を終えるときに消す。
-  async readyReservations(id?: string) {
-    return (await this.readyReservationMarks(id)).map((mark) => mark.id);
+  async readyReservations(id?: string, config: QueryConfig = {}) {
+    return (await this.readyReservationMarks(id, config)).map(
+      (mark) => mark.id,
+    );
   }
   async readyReservationMarks(id?: string, config: QueryConfig = {}) {
     const { records } = await this.driver.executeQuery(
