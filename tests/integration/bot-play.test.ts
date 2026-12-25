@@ -63051,8 +63051,11 @@ async function outcomes(
       : value;
   return { report, effects: counted(report.effects) };
 }
-const deliverAfter = (ms: number) =>
-  new BotPlay(runtime, () => new Date(Date.now() + ms)).deliverReservations();
+// 世界を絞り、ほかの試験が中断のまま残した予約を巡回しない。
+const deliverAfter = (world: string, ms: number) =>
+  new BotPlay(runtime, () => new Date(Date.now() + ms)).deliverReservations(
+    world,
+  );
 // 本人への通知の保存だけを失敗させる。世界には確定し、予約が残る。
 async function withoutNotices(work: () => Promise<unknown>) {
   const db = isolated.databases.postgres;
@@ -63172,7 +63175,7 @@ test.each([
       ...(unpaid && { rewardRelease: { before: { notDue: 1 } } }),
     });
     if (end === "取り下げ") await withdraw(last);
-    else await deliverAfter(hour);
+    else await deliverAfter(f.world, hour);
     expect(await held()).toBe(0);
     const records = async () =>
       (
@@ -63296,7 +63299,7 @@ test.each(["同じ取り下げの再送", "期限の巡回", "別の行動での
       );
       return;
     }
-    if (next === "期限の巡回") await deliverAfter(9 * 24 * hour);
+    if (next === "期限の巡回") await deliverAfter(f.world, 9 * 24 * hour);
     else await withdraw(id, request);
     const done = {
       state: { cancelled: 1 },
@@ -63308,7 +63311,7 @@ test.each(["同じ取り下げの再送", "期限の巡回", "別の行動での
     if (next === "期限の巡回")
       await expect(withdraw(id, request)).rejects.toThrow();
     else await withdraw(id, request);
-    await deliverAfter(10 * 24 * hour);
+    await deliverAfter(f.world, 10 * 24 * hour);
     expect((await outcomes(f)).effects).toEqual(done);
   },
 );
@@ -63324,7 +63327,7 @@ test("最後の支払いと成立が確定し保存だけ失敗した予約は�
     state: { unrecorded: { count: 1 } },
     rewardRelease: { holdMissing: 1 },
   });
-  await deliverAfter(9 * 24 * hour);
+  await deliverAfter(f.world, 9 * 24 * hour);
   const notice = (
     await db.query("SELECT text FROM player_notice WHERE id=$1", [
       derivedId(last + ":notice"),
@@ -63366,9 +63369,9 @@ test("世界に確定した状態の予約は、巡回での完了を解消、�
     return requestId;
   };
   const first = await reserve("広場に露店が並んでいる。");
-  await deliverAfter(hour);
+  await deliverAfter(f.world, hour);
   const second = await reserve("広場に旗が立っている。");
-  await withoutNotices(() => deliverAfter(hour));
+  await withoutNotices(() => deliverAfter(f.world, hour));
   expect((await outcomes(f)).effects).toEqual({
     state: { settled: { direct: 1 }, unrecorded: { count: 1 } },
   });
@@ -63376,12 +63379,12 @@ test("世界に確定した状態の予約は、巡回での完了を解消、�
   expect((await outcomes(f, "open", 2 * 60000)).effects).toEqual({
     state: { unrecorded: { count: 1, notDue: 1 } },
   });
-  await deliverAfter(hour);
+  await deliverAfter(f.world, hour);
   expect((await outcomes(f)).effects).toEqual({
     state: { settled: { direct: 1, retried: 1 } },
   });
   const third = await reserve("広場に灯りがともっている。");
-  await withoutNotices(() => deliverAfter(hour));
+  await withoutNotices(() => deliverAfter(f.world, hour));
   await f.send(0, { command: "withdraw", reservationId: third });
   expect((await outcomes(f)).effects).toEqual({
     state: { settled: { direct: 1, retried: 1 }, contradicted: 1 },
