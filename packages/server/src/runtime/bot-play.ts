@@ -20,6 +20,7 @@ import {
   packetLimit,
   limitError,
   selectedBasis,
+  type AdvanceProgress,
   type DecisionCall,
 } from "../llm/selection.js";
 import { Unproven } from "../llm/eligibility.js";
@@ -90,6 +91,7 @@ import {
   unavailableReview,
   failureEffect,
   failureProposal,
+  judgeAdvance,
   judgeChecks as decideChecks,
   riskQuestions,
   withWorldLaws,
@@ -1129,6 +1131,8 @@ type StoredPlan = Omit<Plan, "context"> & {
 const planFormat = 2;
 type Decided = {
   format?: number;
+  // 選択式の申請で確定した内容。結果を保存する前に止まった申請は、これで結果を復元する（ADR-242）。
+  input?: Input;
   plan?: StoredPlan;
   blueprint?: BlueprintJudgement;
   fit?: MaterialFit;
@@ -1674,7 +1678,18 @@ type Advance = {
   thing?: true;
   // 候補の予約で、次に成立するもの。
   state?: string;
+  // 予約の対象の呼称。別の対象への行動と見分ける。
+  target?: string;
 };
+// 一致の照合に渡す、予約の内容。
+const advanceFacts = ({
+  reservation,
+  target,
+  label,
+  state,
+  count,
+  provided,
+}: Advance) => ({ reservation, target, label, state, count, provided });
 // null は対応する要件なし。番号を持たない旧判定は明示された要件を使う。
 const advanceChoice = (
   advances: Advance[] | undefined,
@@ -1844,6 +1859,8 @@ const turnLimitMs = {
 };
 const creationTextLimit = 1_500;
 const adjudicationLease = "interval '30 seconds'";
+// 同じ要求の照合を待つ長さ。判断モデルを2つ続けて待つ場合（30秒ずつ）まで含める。
+const advanceWait = 60_000;
 function reject(code: string, message: string): never {
   throw new AccessError(409, code, message);
 }
@@ -22143,15 +22160,10 @@ export class BotPlay {
             stages,
             growth,
             requirements: needs,
-            advances: input.advances?.map(
-              ({ reservation, label, state, count, provided }) => ({
-                reservation,
-                label,
-                state,
-                count,
-                provided,
-              }),
-            ),
+            // 見積もりで照合した一致は、もう一度尋ねない（ADR-242）。
+            advances: selection.getStore()?.advance
+              ? undefined
+              : input.advances?.map(advanceFacts),
           }
         : undefined;
     // 時間・条件・材料を待って成立する状態と技能は、予約として確定する（ADR-144）。
@@ -25240,11 +25252,9 @@ export class BotPlay {
     thing: boolean,
   ): Promise<Advance[] | undefined> {
     const found: Advance[] = [];
+    const context = this.store.context((await this.world(world)).id);
     // 対象と本人に立つ予約に加え、本人が今いる場所に出された依頼も候補にする（ADR-190）。
-    const [here] = await directPlaces(
-      this.store.context((await this.world(world)).id),
-      actor,
-    );
+    const [here] = await directPlaces(context, actor);
     const scopes: { id?: string; where: string; key: unknown }[] = [
       ...new Set([target ?? actor, actor]),
     ].map((id) => ({ id, where: "target_ids && $2::uuid[]", key: [id] }));
@@ -25266,10 +25276,12 @@ export class BotPlay {
           usage: string;
           provided: number;
         }[];
+        target_ids: string[];
       }>(
-        `SELECT id,text,changes,operations,requirements FROM bot_reservation WHERE world_id=$1 AND ${where} AND quest_id IS NULL AND missing>0 ORDER BY due,id LIMIT $3`,
+        `SELECT id,text,changes,operations,requirements,target_ids FROM bot_reservation WHERE world_id=$1 AND ${where} AND quest_id IS NULL AND missing>0 ORDER BY due,id LIMIT $3`,
         [world, key, pendingStateLimit],
       );
+      const targets = await context.nodes(rows.flatMap((r) => r.target_ids));
       found.push(
         ...rows
           .filter((row) => !found.some((f) => f.reservationId === row.id))
@@ -25277,6 +25289,7 @@ export class BotPlay {
             const state = row.changes
               ? reservedStates(row.changes)[0]?.text
               : arrivingItems(row.operations ?? [])[0]?.label;
+            const about = targets.get(row.target_ids[0] ?? "")?.text;
             return row.requirements.flatMap((need, requirement): Advance[] =>
               need.usage === "action" && need.provided < need.count
                 ? [
@@ -25292,6 +25305,7 @@ export class BotPlay {
                         id &&
                         id !== actor && { thing: true as const }),
                       ...(state && { state }),
+                      ...(about && { target: about }),
                     },
                   ]
                 : [],
@@ -26736,8 +26750,9 @@ export class BotPlay {
             ),
           )
         : input.picks,
+      advance: { key: "" },
     };
-    let advances: Advance[] | undefined;
+    let attempt: Extract<Input, { command: "update" }> | undefined;
     try {
       // 直接操作はJevに照会する場合だけmeasurePacketで計量する。
       // 確定済みの受領や判定不要の抽選では送信する資料がない。
@@ -26851,7 +26866,7 @@ export class BotPlay {
               command.command === "apply" || command.command === "observe"
                 ? await this.#application(world, actor, command)
                 : command;
-            if ("advances" in action) advances = action.advances;
+            if (action.command === "update") attempt = action;
             await this.#plan(world, actor, user, action);
           },
         ),
@@ -26875,6 +26890,50 @@ export class BotPlay {
           : (preview.provision.reason?.message ?? "現在は提供できません。"));
       return { preview, selected, sources, placeId };
     }
+    const advances = attempt?.advances;
+    const calls: DecisionCall[] = [];
+    // 予約の要件との一致は、選択がそろった見積もりで照合する。送信時も同じ照合の結果を版に含め、違えば選び直す（ADR-242）。
+    const judge = (advances: Advance[]) =>
+      ExecutionBudget.run(
+        this.pool,
+        derivedId(input.requestId + ":advance"),
+        async () => {
+          const { text, stateProposal, operations } = attempt!;
+          const learn = operations?.find((op) => op.type === "learn");
+          const target = await this.store
+            .context(w.id)
+            .node(stateProposal?.targets[0] ?? learn?.person ?? actor);
+          return selection.run({ evidence: [], actor, picks: {}, calls }, () =>
+            judgeAdvance(
+              this.construction.agent.model,
+              derivedId(input.requestId + ":advance"),
+              {
+                text,
+                target: target?.text,
+                advances: advances.map(advanceFacts),
+              },
+            ),
+          );
+        },
+        w.id,
+        user,
+      );
+    let progress: AdvanceProgress | undefined;
+    // 同じ要求が重なったら、先の照合の回答を待って同じ結果を使う。
+    const wait = Date.now() + advanceWait;
+    while (!over && attempt && advances)
+      try {
+        progress = await judge(advances);
+        break;
+      } catch (error) {
+        if (!(error instanceof ModelCallInProgress)) throw error;
+        if (Date.now() > wait)
+          reject(
+            "REQUEST_IN_PROGRESS",
+            "同じ要求の照合がまだ終わっていません。時間を置いてやり直してください。",
+          );
+        await delay(100);
+      }
     if (!over) {
       preview.ready = true;
       preview.revision = digest([
@@ -26892,6 +26951,7 @@ export class BotPlay {
         strict,
         extension,
         preview.expectedSp,
+        ...(advances ? [advances, progress ?? null] : []),
       ]);
       preview.notes = await this.#submitNotes(
         world,
@@ -26901,7 +26961,8 @@ export class BotPlay {
         input,
         command,
         preview.expectedSp,
-        advances,
+        attempt,
+        progress,
       );
     } else
       preview.summary =
@@ -26918,10 +26979,13 @@ export class BotPlay {
       picks: sizing.picks,
       stock,
       stagesMaterials,
+      advances,
+      progress,
+      calls,
     };
   }
 
-  // 見積もりは照合を行わない。照合の時点と、送信すると規則で止まる理由を添える。
+  // 見積もりで照合するのは予約の要件との一致だけ。ほかの照合の時点と、送信すると規則で止まる理由を添える。
   async #submitNotes(
     world: string,
     context: WorldContext,
@@ -26930,10 +26994,12 @@ export class BotPlay {
     input: PlaySelection,
     command: { command: string; contributionId?: string | undefined },
     sp = 0,
-    advances: Advance[] = [],
+    attempt?: Extract<Input, { command: "update" }>,
+    progress?: AdvanceProgress,
   ) {
+    const advances = attempt?.advances ?? [];
     const notes = [
-      "見積もりは選択と容量だけを確かめています。記録との照合は送信後に行い、合わなければ抽選の前に差し戻します。差し戻しではSPを消費しません。",
+      `見積もりは選択と容量${advances.length ? "、予約の要件との一致" : ""}だけを確かめています。記録との照合は送信後に行い、合わなければ抽選の前に差し戻します。差し戻しではSPを消費しません。`,
     ];
     if (
       command.command !== "receive" &&
@@ -26947,6 +27013,7 @@ export class BotPlay {
       );
     const free =
       input.template === "state" &&
+      !progress?.advances &&
       !!input.picks.target &&
       (await this.#undescribed(context, actor, input.picks.target));
     if (free)
@@ -26969,19 +27036,67 @@ export class BotPlay {
           "失う元技能を選んでいないので、成功しても今までの技能は残ります。置き換えるときは「発展・統合で失う元技能」で選んでください。",
       );
     }
-    // 予約の行動の要件は、送信後の判定で照合する。見積もりでは候補だけを示す（#advanceCandidates と同じ件数）。
     const clip = (text: string) =>
       text.length > 40 ? text.slice(0, 40) + "…" : text;
-    if (advances.length)
+    const need = (
+      a: Pick<Advance, "reservation" | "label" | "count" | "provided">,
+    ) =>
+      `予約「${clip(a.reservation)}」の要件「${clip(a.label)}」（${a.provided}/${a.count}回）`;
+    // 一致・不一致・判断できない・照合できないを分け、一致しても加算は判定の成功まで決まらないことを示す（ADR-242）。
+    const chosen = advanceChoice(advances, progress);
+    if (chosen)
       notes.push(
-        "この行動が成功すると、次の予約の要件と一致するかを送信後に判定します。一致しなくても行動は成立し、SPを使います。",
-        ...new Set(
-          advances.map(
-            (a) =>
-              `予約「${clip(a.reservation)}」の要件「${clip(a.label)}」（${a.provided}/${a.count}回）`,
-          ),
-        ),
+        "この行動は次の予約の要件に当たります。判定に成功すると1回進み、失敗すると進みません。",
+        need(chosen),
       );
+    else if (advances.length)
+      notes.push(
+        progress
+          ? `${progress.advancesBasis}このまま送信すると、${free ? "次の予約は進みません" : "行動に成功しても次の予約は進まず、SPを使います"}。方法や内容を変えると、送信の前にもう一度確かめられます。`
+          : "次の予約の要件との一致を照合できませんでした。時間を置いて見積もり直してください。",
+        ...new Set(advances.map(need)),
+      );
+    // 予約を立てる前に、最初の段で重ねる行動を示す。後の段の中身は、その段になるまで出さない（ADR-185）。
+    const first = attempt?.stages?.[0]?.needs.find((n) => n.by === "action");
+    if (first)
+      notes.push(
+        `予約が立つと、最初の段の要件は「${first.label}」（${first.count}回）です。この申請は回数に入りません。`,
+      );
+    // 本人が立てた予約でも、別の対象のものは照合しない。
+    if (
+      attempt?.stateProposal ||
+      attempt?.operations?.some((op) => ["learn", "create"].includes(op.type))
+    ) {
+      const { growth, waitMinutes, when, requirements } = attempt;
+      const { rows } =
+        growth || waitMinutes || when || requirements
+          ? { rows: [] }
+          : await this.pool.query<{
+              text: string;
+              target_ids: string[];
+              requirements: {
+                label: string;
+                count: number;
+                usage: string;
+                provided: number;
+              }[];
+            }>(
+              `SELECT text,target_ids,requirements FROM bot_reservation WHERE world_id=$1 AND actor_id=$2 AND quest_id IS NULL AND missing>0
+                AND requirements @> '[{"usage":"action"}]' AND NOT id=ANY($3::uuid[]) ORDER BY due,id LIMIT 3`,
+              [world, actor, advances.map((a) => a.reservationId)],
+            );
+      const targets = await context.nodes(rows.flatMap((r) => r.target_ids));
+      for (const { text, target_ids, requirements } of rows) {
+        const target = targets.get(target_ids[0] ?? "")?.text;
+        const label = requirements.find(
+          (r) => r.usage === "action" && r.provided < r.count,
+        );
+        if (target && label)
+          notes.push(
+            `${need({ ...label, reservation: text })}は、対象が「${clip(target)}」なので、この行動では照合していません。進めるには、その対象を選んで行動してください。`,
+          );
+      }
+    }
     return notes;
   }
 
@@ -27003,31 +27118,10 @@ export class BotPlay {
     expectedSp?: number,
   ) {
     const hash = digest({ ...input, evidence: input.evidence.toSorted() });
-    const saved = (
-      await this.pool.query<{
-        actor_id: string;
-        world_id: string;
-        hash: string;
-        result: Record<string, unknown> | null;
-      }>("SELECT actor_id,world_id,hash,result FROM bot_request WHERE id=$1", [
-        input.requestId,
-      ])
-    ).rows[0];
-    if (saved) {
-      if (
-        saved.actor_id !== actor ||
-        saved.world_id !== world ||
-        (saved.hash !== hash && saved.hash !== digest(input))
-      )
-        reject("REQUEST_CONFLICT", "同じ要求IDに異なる選択は使用できません。");
-      if (saved.result)
-        return this.#replay(
-          world,
-          actor,
-          { command: "applications", requestId: input.requestId },
-          saved.result,
-        );
-    }
+    const settled = () =>
+      this.#settledChoice(world, actor, user, input, hash, connectionId);
+    const earlier = await settled();
+    if (earlier) return earlier;
     const {
       preview,
       command,
@@ -27040,19 +27134,31 @@ export class BotPlay {
       picks,
       stock,
       stagesMaterials,
+      advances,
+      progress,
+      calls = [],
     } = await this.#prepareChoice(world, actor, user, input);
     if (
       preview.usedBytes > packetLimit ||
       preview.materialBytes > materialBudget
     )
       limitError(preview.usedBytes, preview.materialBytes);
-    if (!command || preview.revision !== input.revision)
+    if (
+      !command ||
+      preview.revision !== input.revision ||
+      (advances && !progress)
+    ) {
+      // 見積もり直す間に、同じ要求の先の実行が確定していれば、その結果を返す。
+      const settledMeanwhile = await settled();
+      if (settledMeanwhile) return settledMeanwhile;
+      if (advances && !progress)
+        reject("JUDGMENT_UNAVAILABLE", unavailableReview);
       reject(
         "CHOICE_CHANGED",
         "選んだ候補か手番が変わりました。現在の候補を確認してください。",
       );
+    }
     // 却下された申請は結果を保存しない。選択と使った照会、止まった理由だけを要求に残す。
-    const calls: DecisionCall[] = [];
     let stop: { code: string; message: string } | undefined;
     try {
       return await selection.run(
@@ -27095,6 +27201,7 @@ export class BotPlay {
           picks: picks ?? input.picks,
           summary: preview.summary,
           fields: preview.fields,
+          advance: { key: digest(advances ?? []), progress },
         },
         () =>
           this.submit(
@@ -27135,6 +27242,68 @@ export class BotPlay {
         ])
         .catch(() => undefined);
     }
+  }
+
+  // 保存した結果、手番の終了で精算を待つ申請、世界に確定した申請は、候補を見積もり直さずに結果を返す。
+  // 確定の後に予約や候補が変わっても、確定した時の内容で一度だけ後処理をする（ADR-114、ADR-242）。
+  async #settledChoice(
+    world: string,
+    actor: string,
+    user: string,
+    input: ChooseCommand,
+    hash: string,
+    connectionId?: string,
+  ) {
+    const saved = (
+      await this.pool.query<{
+        actor_id: string;
+        world_id: string;
+        hash: string;
+        result: Record<string, unknown> | null;
+        planned: boolean;
+        input: Input | null;
+      }>(
+        `SELECT r.actor_id,r.world_id,r.hash,r.result,p.id IS NOT NULL AS planned,p.plan->'input' AS input
+          FROM bot_request r LEFT JOIN bot_plan p ON p.id=r.id WHERE r.id=$1`,
+        [input.requestId],
+      )
+    ).rows[0];
+    if (!saved) return;
+    if (
+      saved.actor_id !== actor ||
+      saved.world_id !== world ||
+      (saved.hash !== hash && saved.hash !== digest(input))
+    )
+      reject("REQUEST_CONFLICT", "同じ要求IDに異なる選択は使用できません。");
+    if (saved.result)
+      return this.#replay(
+        world,
+        actor,
+        { command: "applications", requestId: input.requestId },
+        saved.result,
+      );
+    if (!saved.planned) return;
+    const resumed = await this.#resumeCreation(world, actor, input.requestId);
+    if (resumed) return resumed;
+    if (
+      !saved.input ||
+      !(await this.store.receipt((await this.world(world)).id, input.requestId))
+    )
+      return;
+    const { template, picks, evidence } = input;
+    return selection.run(
+      { hash, template, picks, selected: evidence, evidence: [], actor },
+      () =>
+        this.submit(
+          world,
+          actor,
+          // 受付で組み立て済みの内容。申請の形には戻さず、そのまま使う。
+          saved.input as z.infer<typeof PlayerPlayCommand>,
+          user,
+          undefined,
+          connectionId,
+        ),
+    );
   }
 
   // 登録済みの人物（プレイヤーとユニークNPC）。idsを渡すと、その中だけを調べる。
@@ -27461,6 +27630,17 @@ export class BotPlay {
             throw playError(error);
           })
         : submitted;
+    // 見積もりの後に、予約の候補・段・回数が変わっていないか。
+    const agreed = selection.getStore()?.advance;
+    if (
+      agreed &&
+      agreed.key !==
+        digest((input.command === "update" && input.advances) || [])
+    )
+      reject(
+        "CHOICE_CHANGED",
+        "予約の候補か進み具合が変わりました。もう一度見積もってください。",
+      );
     if (submitted.command === "apply" && submitted.advances)
       input = {
         ...input,
@@ -27970,12 +28150,14 @@ export class BotPlay {
             }
           : {}),
       };
-      if (Object.keys(saved).length)
+      if (Object.keys(saved).length) {
+        if (selection.getStore()?.hash) saved.input = input;
         await this.pool.query(
           `INSERT INTO bot_plan(id,plan) VALUES($1,$2)
            ON CONFLICT(id) DO UPDATE SET plan=EXCLUDED.plan,checkpoint=NULL WHERE bot_plan.plan IS NULL`,
           [input.requestId, { ...saved, format: planFormat }],
         );
+      }
     }
     const plan = preparedPlan && {
       ...preparedPlan,
@@ -30143,7 +30325,10 @@ export class BotPlay {
                   if (!chosen)
                     result.advanced = {
                       counted: false,
-                      message: `この行動で進んだ予約はありません。${unrolled}${why}`,
+                      message:
+                        `この行動で進んだ予約はありません。${unrolled}${why}` +
+                        (why &&
+                          `照合した要件は「${recordNames([...new Set(input.advances.map((a) => a.label))])}」です。`),
                     };
                   else {
                     const { reservationId, requirement, label } = chosen;

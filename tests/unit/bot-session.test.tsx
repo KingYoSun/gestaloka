@@ -1249,6 +1249,59 @@ test("応答喪失後は保存した同じ要求を再送し、入力を重ね�
   expect(entries).toHaveLength(1);
 });
 
+test("判定中と断られた申請は同じ要求ID・内容・見積もりで再送でき、ほかの理由で断られた申請は残さない", async () => {
+  const sent: { url: string; body: ChooseCommand }[] = [];
+  let refusal: string | undefined = "REQUEST_IN_PROGRESS";
+  server.use(
+    http.post("*/api/worlds/:id/session", async ({ request }) => {
+      sent.push({
+        url: request.url,
+        body: ChooseCommand.parse(await request.json()),
+      });
+      return refusal
+        ? json({ code: refusal, message: `断った理由 ${refusal}` }, 409)
+        : json({ ...view, message: "申請を確定しました" });
+    }),
+  );
+  const shown = show();
+  const apply = async () => {
+    await open("操作");
+    fireEvent.click(screen.getByText("プレイコマンド", { exact: true }));
+    fireEvent.change(await screen.findByLabelText("判定を受ける操作"), {
+      target: { value: "state" },
+    });
+    await open("選択した内容で申請する");
+  };
+  const retry = "保存した同じ要求で確認する";
+  await apply();
+  await screen.findByText("断った理由 REQUEST_IN_PROGRESS");
+  // 続けて断られても、画面を開き直しても、同じ要求を残す。
+  await open(retry);
+  await waitFor(() => expect(sent).toHaveLength(2));
+  shown.unmount();
+  show();
+  await open("操作");
+  refusal = undefined;
+  await open(retry);
+  await screen.findByText("申請を確定しました");
+  expect(screen.queryByRole("button", { name: retry })).toBeNull();
+  expect(previews).toHaveLength(1);
+  expect(sent).toEqual([sent[0], sent[0], sent[0]]);
+  expect(sent[0]!.body).toMatchObject({
+    requestId: previews[0]!.requestId,
+    revision: previews[0]!.requestId,
+  });
+  cleanup();
+  for (refusal of ["CHOICE_CHANGED", "WORLD_CHANGED", "JUDGMENT_UNAVAILABLE"]) {
+    show();
+    await apply();
+    await screen.findByText(`断った理由 ${refusal}`);
+    expect(screen.queryByRole("button", { name: retry })).toBeNull();
+    cleanup();
+  }
+  expect(new Set(sent.map(({ body }) => body.requestId)).size).toBe(4);
+}, 30000);
+
 test("満枠から消費する技能を選び、成功後の使用枠を確かめて統合を申請できる", async () => {
   view.belongings = {
     items: [],

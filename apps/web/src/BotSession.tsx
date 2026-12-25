@@ -513,10 +513,12 @@ export function BotSession({
       history.current?.updated();
       return true;
     } catch (error) {
+      // 判定中と断られた申請は、確定したかがまだ分からない。同じ要求で確かめられるように残す。
       if (
         error instanceof ApiFailure &&
         error.status >= 400 &&
-        error.status < 500
+        error.status < 500 &&
+        error.code !== "REQUEST_IN_PROGRESS"
       )
         save(null);
       return false;

@@ -4,8 +4,10 @@ import {
   packetLimit,
   sizeOf,
   selection,
+  type AdvanceProgress,
   type Evidence as Selected,
 } from "./selection.js";
+import { defaultDice } from "@gestaloka/contracts";
 import type {
   Change,
   WorldDice,
@@ -339,7 +341,7 @@ export function reservationQuestions(
   // 本文の行為が要件の行動に当たるかを尋ねる。申告を疑う一文があると、要件どおりの行為も0.8に届かない。
   for (const i of plan.advances?.keys() ?? [])
     questions["advance" + i] = q(
-      `今回の行為（${action}）は、advances[${i}]の予約（reservation）でlabelが指す行動を1回行うものか。成否は抽選で決めるので、成功の見込みは問わない。時刻や頻度の表現は除く。`,
+      `今回の行為（${action}）は、advances[${i}]の予約（reservation、対象はtarget）でlabelが指す行動を1回行うものか。成否は抽選で決めるので、成功の見込みは問わない。時刻や頻度の表現は除く。`,
       "その予約の label に当たる行動を今回行う。言い回しや細部、場所が違ってもよい",
       "別の予約・別の対象の行動か、行為がなく数えてほしいという申告だけ",
     );
@@ -1010,7 +1012,40 @@ type Decision = {
   verdicts: Record<string, boolean | null>;
 };
 
-function reservation({ issue, advance }: Decision) {
+// 予約の要件との一致だけを尋ねる。見積もりと送信で同じ文字列を送るので、
+// 予約が続く間は保存済みの回答を使い、結果が揺れない（ADR-242）。
+export async function judgeAdvance(
+  model: Judge,
+  id: string,
+  state: { text: string; target?: string | undefined; advances: object[] },
+): Promise<AdvanceProgress | undefined> {
+  const questions = reservationQuestions(state, "text");
+  try {
+    const answers = await askBounded(
+      model,
+      id,
+      "reservation-progress",
+      state,
+      questions,
+      7 * 24 * 60,
+    );
+    if (!answers) return;
+    const progress = (
+      await evaluate(defaultDice, questions, answers, { checks: [] })
+    ).reservation;
+    if (progress.reason || progress.advancesBasis === undefined) return;
+    return {
+      advances: progress.advances ?? null,
+      advancesBasis: progress.advancesBasis,
+    };
+  } catch (e) {
+    if (e instanceof ModelCallInProgress || e instanceof RuntimeStopped)
+      throw e;
+    return;
+  }
+}
+
+function reservation({ issue, advance, verdicts }: Decision) {
   if (issue === "reservationUnknown")
     return {
       reason: "JUDGMENT_UNAVAILABLE" as const,
@@ -1022,12 +1057,21 @@ function reservation({ issue, advance }: Decision) {
       message:
         "予約の条件と式、行動・材料の要件、各段の成果を申請の内容に合わせてください。",
     };
-  if (advance === null) return {};
+  if (advance === null) {
+    const checked: Partial<AdvanceProgress> | undefined =
+      selection.getStore()?.advance?.progress;
+    return checked ?? {};
+  }
+  const unsure = Object.entries(verdicts).some(
+    ([key, verdict]) => key.startsWith("advance") && verdict === null,
+  );
   return {
     advances: advance || null,
     advancesBasis: advance
       ? "今回の行動と要件が一致しました。"
-      : "今回の行動と一致する要件がありません。",
+      : unsure
+        ? "今回の行動が予約の要件に当たるか、判断できませんでした。"
+        : "今回の行動と一致する要件がありません。",
   };
 }
 

@@ -1147,6 +1147,15 @@ test("予約の進行には明確な肯定のうち最高点の候補を使い�
   expect(await progress(0.2, 0)).toMatchObject({ advances: null });
   expect(await progress(0.20000000000000004, 1)).toMatchObject({ advances: 2 });
   expect(await progress(0.5, 0.79)).toMatchObject({ advances: null });
+  // 合わない場合と、曖昧で決められない場合の理由を分ける（#1736）。
+  expect(await progress(0, 0.2)).toMatchObject({
+    advances: null,
+    advancesBasis: "今回の行動と一致する要件がありません。",
+  });
+  expect(await progress(0, 0.21)).toMatchObject({
+    advances: null,
+    advancesBasis: "今回の行動が予約の要件に当たるか、判断できませんでした。",
+  });
 });
 
 test("選択式の到着条件は同じ選択から文と式を作るので、条件文と式の食い違いをJevに尋ねない", () => {

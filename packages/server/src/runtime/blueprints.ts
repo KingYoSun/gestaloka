@@ -1727,7 +1727,7 @@ export class Blueprints {
         maxCount: 0,
         reason: reason(
           "ACTION_REQUIREMENT",
-          "行動の回数で数える要件は品では満たせません。予約した本人が、apply に advances を付けた申請で数えます",
+          "行動の回数で数える要件は品では満たせません。予約の対象を選び、要件に合う行動を申請すると数えます",
         ),
       };
     const remaining = requirement.count - requirement.provided;
