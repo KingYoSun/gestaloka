@@ -53,14 +53,31 @@ const base: PlayRequestFacts = {
   holds: new Map([[escrow, 6]]),
   changing: false,
 };
+type SavedRun = JudgedTrace["payment"]["savedRun"];
+const traced = (
+  kind: JudgedTrace["kind"],
+  savedRun: SavedRun = "unrecorded",
+  from: string | null = null,
+): JudgedTrace => ({
+  kind,
+  candidates: [],
+  selection: { by: "none", number: null },
+  payment: { savedRun, receipt: "absent", from },
+});
+// 候補は2件で、照合で2番を選んだ。
 const trace = (
   target: string,
-  savedRun: JudgedTrace["savedRun"] = "created",
-  payer: string | null = savedRun === "created" ? b : null,
+  savedRun: SavedRun = "created",
+  from: string | null = savedRun === "created" ? b : null,
 ): JudgedTrace => ({
-  target: { reservationId: target, requirement: 0 },
-  savedRun,
-  payer,
+  ...traced("candidates", savedRun, from),
+  candidates: [escrow, target].map((reservationId, index) => ({
+    number: index + 1,
+    reservationId,
+    requirement: 0,
+    fit: "match",
+  })),
+  selection: { by: "judgment", number: 2 },
 });
 const compare = (
   change: Partial<PlayRequestFacts> = {},
@@ -120,6 +137,7 @@ describe("要求IDの照合（#1750）", () => {
     // 保存した回, 控え, 支払いの判定, 支払い元の判定
     ["failed", "present", "not-recorded", "not-recorded"],
     ["empty", "present", "not-recorded", "not-recorded"],
+    ["none", "present", "not-recorded", "not-recorded"],
     ["reused", "present", "match", "not-recorded"],
     ["failed", "absent", "mismatch", "not-applicable"],
     ["empty", "absent", "not-applicable", "not-applicable"],
@@ -191,11 +209,81 @@ describe("要求IDの照合（#1750）", () => {
       compare(
         {
           ...quiet,
-          trace: { creates: true, savedRun: "unrecorded", payer: null },
+          trace: traced("create"),
         },
         { ...recovered, selected: -1 },
       ).verdicts,
     ).toMatchObject({ reservation: "mismatch", counted: "not-applicable" });
+  });
+
+  test("候補や作る判定の記録だけでは、新しい予約を作ったとも、作っていないとも示さない", () => {
+    const recovered = { recovered: true, advanced: null, selected: -1 };
+    const seen = (
+      judged: JudgedTrace | undefined,
+      change: Partial<PlayRequestFacts> = {},
+      request: Partial<PlayRequestFacts["request"]> = {},
+    ) => {
+      const { report, verdicts } = compare(
+        {
+          receipts: new Set([id]),
+          reservations: [],
+          holds: new Map(),
+          trace: judged,
+          ...change,
+        },
+        { ...recovered, ...request },
+      );
+      return {
+        counted: verdicts.counted,
+        reservation: verdicts.reservation,
+        savedRun: report.payment.savedRun,
+        roles: report.reservations.map((r) => [r.reservationId, ...r.roles]),
+      };
+    };
+    const unknown = { reservation: "not-recorded", roles: [] };
+    // 候補0件と探していない申請は、数える対象がないと分かる。支払いの記録がないとは示さない。
+    for (const kind of ["none", "unsearched"] as const)
+      expect(seen(traced(kind))).toEqual({
+        ...unknown,
+        counted: "not-applicable",
+        savedRun: "none",
+      });
+    expect(seen(trace(a, "none"))).toEqual({
+      reservation: "not-recorded",
+      counted: "mismatch",
+      savedRun: "none",
+      roles: [[a, "target"]],
+    });
+    for (const judged of [undefined, traced("missing")])
+      expect(seen(judged)).toEqual({
+        ...unknown,
+        counted: "not-recorded",
+        savedRun: "unrecorded",
+      });
+    // 候補がないと記録した申請でも、再送で数えていれば、支払いの記録がないことを残す。
+    expect(
+      seen(traced("none"), {}, { advanced: base.request.advanced }).savedRun,
+    ).toBe("unrecorded");
+    // 作る判定だけでは、作った予約として示さない。行・終了通知・成立か解除の控えのどれかで示す。
+    const planned = traced("create", "none");
+    expect(seen(planned)).toMatchObject({ reservation: "mismatch", roles: [] });
+    for (const change of [
+      { reservations: [{ ...base.reservations[0]!, id }] },
+      { notices: [derivedId(id + ":notice")] },
+      { receipts: new Set([id, derivedId(id + ":arrival")]) },
+      { receipts: new Set([id, derivedId(id + ":release")]) },
+    ])
+      expect(seen(planned, change)).toMatchObject({
+        reservation: "match",
+        roles: [[id, "created"]],
+      });
+    const waiting = { recovered: false, state: "receiving" };
+    expect(seen(planned, {}, waiting)).toMatchObject(unknown);
+    // 判定に失敗した申請は、予約を作らない。
+    expect(seen(planned, {}, { success: false })).toMatchObject({
+      reservation: "not-applicable",
+      roles: [],
+    });
   });
 
   test("作った予約と取り置きは、終わり方の記録があるときだけ正常とし、残っていないだけでは異常としない", () => {

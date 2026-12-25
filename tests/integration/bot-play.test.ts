@@ -57961,22 +57961,21 @@ test("要求IDの照会は、結果・予約・進捗・SP・報酬の記録を�
   expect(s.verdicts(report)).toEqual({
     result: "match",
     sp: "match",
-    // 判定の対象と支払い元は、記録がなければ加算先で代用しない。
-    counted: "not-recorded",
+    counted: "match",
     progress: "match",
     payment: "match",
-    payer: "not-recorded",
+    payer: "match",
     reservation: "not-applicable",
     escrow: "match",
   });
   expect(report).toMatchObject({
     completeness: "complete",
     request: { command: "update", state: "completed", world: "present" },
-    payment: { savedRun: "unrecorded", receipt: "present", from: null },
+    payment: { savedRun: "created", receipt: "present", from: planted!.id },
     reservations: [
       {
         reservationId: planted!.id,
-        roles: ["counted"],
+        roles: ["target", "counted"],
         state: "active",
         requirements: [{ count: 2, provided: 1 }],
         reward: { each: 2, remaining: 4, held: 4 },
@@ -58009,6 +58008,22 @@ test("要求IDの照会は、結果・予約・進捗・SP・報酬の記録を�
     }
     reads.mockRestore();
   }
+
+  // 対応を記録する前の申請。判定の対象と支払い元を、加算先で代用しない。
+  await isolated.databases.postgres.query(
+    "UPDATE bot_request SET reservation=NULL WHERE id=$1",
+    [command.requestId],
+  );
+  const old = await s.audit(command.requestId);
+  expect(s.verdicts(old)).toMatchObject({
+    counted: "not-recorded",
+    payment: "match",
+    payer: "not-recorded",
+  });
+  expect(old).toMatchObject({
+    payment: { savedRun: "unrecorded", receipt: "present", from: null },
+    reservations: [{ reservationId: planted!.id, roles: ["counted"] }],
+  });
 
   // 予約を立てた申請。最初の段が残り、次の段へ進み、成立して終わるまで。
   expect(s.verdicts(await s.audit(planted!.id))).toMatchObject({
@@ -58074,21 +58089,117 @@ test("手番の終了後に回収した申請で、加算されなかった回�
   expect(s.verdicts(unpaid)).toMatchObject({
     result: "match",
     sp: "match",
+    counted: "mismatch",
     payment: "mismatch",
     payer: "not-recorded",
+    escrow: "mismatch",
   });
+  // 予約の残額は巻き戻り、世界の取り置きだけが減っている。判定の対象は示し、支払い元とはしない。
+  const [row] = await s.rows();
   expect(unpaid).toMatchObject({
     request: { state: "recovered", judgment: "success" },
-    payment: { receipt: "present", from: null },
+    payment: { savedRun: "none", receipt: "present", from: null },
+    reservations: [{ reservationId: row!.id, roles: ["target"] }],
   });
-  // 予約の残額は巻き戻り、世界の取り置きだけが減っている。加算の記録がないので、どの予約かは示さない。
-  expect(unpaid.reservations).toEqual([]);
-  const [row] = await s.rows();
   expect(s.verdicts(await s.audit(row!.id))).toMatchObject({
     reservation: "match",
     escrow: "mismatch",
   });
 }, 90000);
+
+test("再送で対象が変わった申請は、判定の対象と、数えて払った予約を別々に示す（#1750、#1754）", async () => {
+  const s = await auditFixture();
+  const target = randomUUID();
+  await s.plant(1, target);
+  const command = s.water();
+  await s.cut("UPDATE bot_reservation SET requirements=jsonb_set", () =>
+    s.f.send(1, command),
+  );
+  // 止まっている間に依頼主が段を終え、再送は次の段を数えて払う。
+  await s.f.send(0, s.water());
+  const paid = derivedId(target + ":next");
+  expect(await s.f.send(1, command)).toMatchObject({
+    advanced: { counted: true, reservationId: paid },
+  });
+  const report = await s.audit(command.requestId);
+  expect(s.verdicts(report)).toMatchObject({
+    result: "match",
+    counted: "mismatch",
+    payment: "match",
+    payer: "mismatch",
+  });
+  expect(report).toMatchObject({
+    payment: { savedRun: "created", receipt: "present", from: paid },
+    reservations: [
+      { reservationId: target, roles: ["target"] },
+      { reservationId: paid, roles: ["counted"] },
+    ],
+  });
+}, 60000);
+
+test("支払いが競合で失敗しても控えがある申請は、失敗と控えを両方示し、支払い元を決めない（#1750、#1754）", async () => {
+  const s = await auditFixture();
+  const [gone, a, b] = [randomUUID(), randomUUID(), randomUUID()] as const;
+  await s.plant(3, gone, false);
+  await s.plant(3, a);
+  await s.plant(3, b);
+  mockCraft({ advance1: 1 });
+  const command = s.water();
+  const payment = derivedId(command.requestId + ":reward");
+  const { store } = access.botPlay;
+  const commit = store.commit.bind(store);
+  let late: (() => Promise<unknown>) | undefined;
+  const lost = vi.spyOn(store, "commit").mockImplementation(async (...args) => {
+    if (args[2].commitId !== payment) return commit(...args);
+    late = () => commit(...args);
+    throw new Error("支払いの確定中に接続を失う");
+  });
+  await expect(s.f.send(1, command)).rejects.toThrow("接続を失う");
+  lost.mockRestore();
+  // 手前の予約が消え、同じ番号が別の予約を指す。前の支払いは、再送の控えの確認と確定の間に届く。
+  await s.f.send(0, { command: "withdraw", reservationId: gone });
+  const claim = store.claim.bind(store);
+  const claimed = vi
+    .spyOn(store, "claim")
+    .mockImplementation(async (...args) => {
+      const pay = args[1] === payment ? late : undefined;
+      if (pay) {
+        late = undefined;
+        await pay();
+      }
+      return claim(...args);
+    });
+  const { advanced } = await s.f.send(1, command);
+  claimed.mockRestore();
+  expect(late).toBeUndefined();
+  expect(advanced).toMatchObject({
+    counted: true,
+    reservationId: b,
+    message: expect.stringContaining("報酬は払われませんでした"),
+  });
+  const report = await s.audit(command.requestId);
+  expect(report).toMatchObject({
+    payment: { savedRun: "failed", receipt: "present", from: null },
+    reservations: [
+      { reservationId: a, roles: ["target"] },
+      { reservationId: b, roles: ["counted"] },
+    ],
+  });
+  const check = (item: string, reservationId?: string) =>
+    report.checks.find(
+      (found) =>
+        found.item === item &&
+        (!reservationId || found.reservationId === reservationId),
+    )!;
+  expect(check("counted").verdict).toBe("mismatch");
+  for (const item of ["payment", "payer"])
+    expect(check(item).reason).toBe("not-recorded");
+  // Aの取り置きは世界で減っているが、支払い元とは示さない。
+  expect(check("payment").basis).not.toMatch(new RegExp(`${a}|${b}`));
+  expect(check("payer").basis).toContain("支払い元は直接の記録がなく");
+  expect(check("escrow", a).verdict).toBe("mismatch");
+  expect(check("escrow", b).verdict).toBe("match");
+}, 60000);
 
 test("品の提供も要求IDで照合し、提供と同じ確定で払った報酬の支払い元と、途中・完成の提供の違いを示す（#1750）", async () => {
   const s = await auditFixture();

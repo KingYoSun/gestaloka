@@ -7,19 +7,22 @@ import type { WorldStore } from "../world/store.js";
 import type { Reward } from "./blueprints.js";
 import { recoveredMessage } from "./bot-play.js";
 import { readSnapshot, type ReadWithin } from "./observation.js";
+import {
+  readReservationTraces,
+  type ReservationRecord,
+} from "./reservation-trace.js";
 
 type Report = z.infer<typeof PlayRequestReport>;
 type Check = Report["checks"][number];
 type Reason = z.infer<typeof MissingReason>;
 
-/** 判定に使った対象と、結果を保存した回の支払い。記録する前の申請では省く。 */
-export type JudgedTrace = {
-  target?: { reservationId: string; requirement: number } | undefined;
-  creates?: boolean;
-  unsearched?: boolean;
-  savedRun: Report["payment"]["savedRun"];
-  payer: string | null;
-};
+/** 判定に使った対象と、結果を保存した回の支払い（ADR-243）。 */
+export type JudgedTrace = Pick<
+  ReservationRecord,
+  "kind" | "candidates" | "selection" | "payment"
+>;
+const judgedTarget = (trace: JudgedTrace | undefined) =>
+  trace?.candidates.find(({ number }) => number === trace.selection.number);
 type RequestRow = {
   command: string | null;
   actor_id: string;
@@ -169,12 +172,18 @@ export function comparePlayRequest(
   const paid = provision
     ? "not-separate"
     : receipted(derivedId(id + ":reward"));
-  const savedRun = provision?.paid
-    ? "same-commit"
-    : (trace?.savedRun ?? "unrecorded");
+  // 候補のない申請には支払いの記録がない。払うのは回数を数えるときだけなので、数えていなければ払っていない。
+  const unsought = trace?.kind === "none" || trace?.kind === "unsearched";
+  const savedRun = provision
+    ? provision.paid
+      ? "same-commit"
+      : "unrecorded"
+    : unsought && saved && !advanced?.counted
+      ? "none"
+      : (trace?.payment.savedRun ?? "unrecorded");
   const payer = provision?.paid
     ? provision.reservationId
-    : (trace?.payer ?? null);
+    : (trace?.payment.from ?? null);
 
   const row = new Map(facts.reservations.map((r) => [r.id, r]));
   const follow = (root: string) => {
@@ -294,7 +303,7 @@ export function comparePlayRequest(
     );
 
   // 判定の対象と、実際に数えた予約。
-  const target = trace?.target;
+  const target = judgedTarget(trace);
   const counted =
     advanced?.counted && advanced.reservationId
       ? {
@@ -327,8 +336,8 @@ export function comparePlayRequest(
     !recovered ||
     !request.success ||
     request.selected === null ||
-    trace?.unsearched ||
-    trace?.creates
+    unsought ||
+    trace?.kind === "create"
   )
     add("counted", "not-applicable", "この申請で進んだ予約の回数はありません");
   else if (target || request.selected > 0)
@@ -341,7 +350,7 @@ export function comparePlayRequest(
     add(
       "counted",
       "not-recorded",
-      "手番の終了後に回収した申請で、予約の候補があったかの記録がありません",
+      "手番の終了後に回収した申請で、どの予約を対象にしたかの記録がありません",
     );
 
   // 応答の回数と、予約に残る回数。
@@ -441,19 +450,16 @@ export function comparePlayRequest(
     );
   else if (paid === "unavailable") add("payment", "read-failed", ledger);
   else if (paid === "pending") add("payment", "changing", ledger);
-  else if (paid === "present")
+  else if (paid === "present") {
+    const elsewhere = counted && ["failed", "empty", "none"].includes(savedRun);
     add(
       "payment",
-      savedRun === "failed" || savedRun === "empty"
-        ? "not-recorded"
-        : counted
-          ? "match"
-          : "mismatch",
-      savedRun === "failed" || savedRun === "empty"
+      elsewhere ? "not-recorded" : counted ? "match" : "mismatch",
+      elsewhere
         ? `${ledger}。同じ要求の別の実行が払っていますが、どの予約から払ったかの記録はありません`
         : `${ledger}。${counted ? "回数も数えています" : "回数は数えていません"}`,
     );
-  else if (!counted && !provision)
+  } else if (!counted && !provision)
     add("payment", "not-applicable", `${ledger}。数えた予約がありません`);
   else if (savedRun === "none" || savedRun === "empty")
     add("payment", "not-applicable", ledger);
@@ -513,21 +519,21 @@ export function comparePlayRequest(
 
   // この申請が作った予約。
   const made = follow(id);
+  const planned = trace?.kind === "create";
   const creates =
     request.arrival ||
-    // 承認で作った予約は応答に残らない。世界の確定だけでは予約を伴ったか分からないので、予約の記録で見る。
-    (waiting && made.state !== "unknown") ||
-    (recovered && request.success && trace?.creates) ||
-    (recovered && escrowed);
+    // 承認か回収で終わった申請の応答には、作った予約が残らない。作る判定や世界の確定だけでは作ったとせず、予約の記録で見る。
+    ((waiting || recovered) && made.state !== "unknown");
+  const lost = recovered && ((request.success && planned) || escrowed);
   if (!saved) add("reservation", unsaved, unsavedText);
-  else if (!creates)
+  else if (!creates && !lost)
     if ((recovered || waiting) && !receipts)
       add("reservation", "read-failed", unread);
-    else if (recovered && request.success && !trace)
+    else if (recovered && request.success)
       add(
         "reservation",
         "not-recorded",
-        "手番の終了後に回収した申請で、予約を作る申請だったかの記録がありません",
+        "手番の終了後に回収した申請で、予約を作る申請だったという記録も、作った予約の記録もありません",
       );
     else if (waiting && world === "absent")
       add(
@@ -539,9 +545,16 @@ export function comparePlayRequest(
       add(
         "reservation",
         unsaved,
-        "この申請が作った予約の記録はありません。予約を伴う申請だったかの記録もありません",
+        `この申請が作った予約の記録はありません。${planned ? "予約を作る申請として受け付けています" : "予約を伴う申請だったかの記録もありません"}`,
       );
-    else add("reservation", "not-applicable", "予約を作らない申請です");
+    else
+      add(
+        "reservation",
+        "not-applicable",
+        planned
+          ? "予約を作る申請ですが、応答に作った予約はありません"
+          : "予約を作らない申請です",
+      );
   else if (made.state !== "unknown")
     add(
       "reservation",
@@ -552,7 +565,7 @@ export function comparePlayRequest(
       id,
     );
   else if (!receipts) add("reservation", "read-failed", unread, id);
-  else if (recovered)
+  else if (lost)
     add(
       "reservation",
       "mismatch",
@@ -717,7 +730,8 @@ export async function readPlayRequest(
   id: string,
   source: { observedAt: string; graph: string | null; within: ReadWithin },
 ): Promise<Report> {
-  const read = () =>
+  // 対応の記録に添える世界の控えは、取引の外で先に読んだものを渡す。
+  const read = (receipts: Awaited<ReturnType<WorldStore["receipts"]>> = []) =>
     readSnapshot(pool, async (db) => {
       const request = (
         await db.query<RequestRow>(
@@ -746,8 +760,17 @@ export async function readPlayRequest(
           "PLAY_REQUEST_NOT_FOUND",
           "この世界に申請の記録がありません",
         );
+      const trace = (
+        await readReservationTraces(
+          db,
+          { receipts: async () => receipts },
+          worldId,
+          [id],
+        )
+      ).get(id);
       const roots = [
         id,
+        judgedTarget(trace)?.reservationId,
         request.advanced?.reservationId,
         request.provision?.reservationId,
         request.withdrawn,
@@ -758,6 +781,7 @@ export async function readPlayRequest(
       return {
         ids,
         request,
+        trace,
         reservations: (
           await db.query<ReservationRow>(
             "SELECT id,actor_id,requirements,reward FROM bot_reservation WHERE world_id=$1 AND id=ANY($2::uuid[]) ORDER BY id",
@@ -819,7 +843,9 @@ export async function readPlayRequest(
             config,
           ),
         );
-  const after = await read();
+  const after = await read(receipts);
+  const unchanged = (facts: typeof before) =>
+    JSON.stringify({ ...facts, trace: undefined });
   return PlayRequestReport.parse({
     observedAt: source.observedAt,
     ...comparePlayRequest({
@@ -831,9 +857,8 @@ export async function readPlayRequest(
       receipts: receipts && new Set(receipts.map((r) => r.commitId)),
       holds,
       changing:
-        before.locked ||
-        after.locked ||
-        JSON.stringify(before) !== JSON.stringify(after),
+        before.locked || after.locked || unchanged(before) !== unchanged(after),
+      trace: after.trace,
     }),
   });
 }
