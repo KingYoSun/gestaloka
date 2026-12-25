@@ -17825,6 +17825,64 @@ export interface paths {
                             id: string;
                         } | {
                             /** @enum {string} */
+                            operation: "playOutcomes.read";
+                            query: {
+                                /** Format: uuid */
+                                worldId: string;
+                                /** Format: date-time */
+                                from: string;
+                                /** Format: date-time */
+                                to: string;
+                                /**
+                                 * @default admin
+                                 * @enum {string}
+                                 */
+                                view?: "admin" | "shared";
+                                after?: string;
+                            };
+                        } | {
+                            /** @enum {string} */
+                            operation: "reservationPatrol.read";
+                            query: {
+                                /** Format: uuid */
+                                worldId: string;
+                                /** Format: date-time */
+                                from: string;
+                                /** Format: date-time */
+                                to: string;
+                            };
+                        } | {
+                            /** @enum {string} */
+                            operation: "reservationOutcomes.read";
+                            query: {
+                                /** @enum {string} */
+                                scope: "open";
+                                /** Format: uuid */
+                                worldId: string;
+                                after?: {
+                                    /** Format: date-time */
+                                    at: string;
+                                    /** Format: uuid */
+                                    id: string;
+                                };
+                            } | {
+                                /** @enum {string} */
+                                scope: "received";
+                                /** Format: uuid */
+                                worldId: string;
+                                /** Format: date-time */
+                                from: string;
+                                /** Format: date-time */
+                                to: string;
+                                after?: {
+                                    /** Format: date-time */
+                                    at: string;
+                                    /** Format: uuid */
+                                    id: string;
+                                };
+                            };
+                        } | {
+                            /** @enum {string} */
                             operation: "models.read";
                         } | {
                             /** @enum {string} */

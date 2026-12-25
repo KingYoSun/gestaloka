@@ -256,15 +256,40 @@ export const labels: Record<string, string> = {
     "予約の候補の記録（none=探して0件、missing=この判定に使った候補を確認できない）",
 };
 export const label = (key: string) => labels[key] ?? key;
+const unread = {
+  missing: "確認できなかった項目",
+  "missing.reason": "確認できなかった理由",
+};
 /** 取得結果の見出しのうち、入力欄や他の操作と意味が違うもの。「親.項目」は、その中だけで優先する。 */
 export const resultLabels: Record<string, Record<string, string>> = {
+  "playRequests.read": {
+    ...unread,
+    judgment: "判定の成否",
+    from: "支払い元の予約",
+    requirements: "予約の要件",
+    "checks.reason": "判定できない理由",
+  },
+  "playOutcomes.read": {
+    ...unread,
+    judgment: "判定の成否",
+    count: "予約の回数への加算",
+    target: "判定の対象と加算先の一致",
+    // 操作名は、ほかの操作と同じくそのまま示す。
+    "command.update": "update",
+  },
+  "reservationPatrol.read": {
+    ...unread,
+    "excluded.condition": "条件待ちの件数",
+    "excluded.requirements": "要件待ちの件数",
+    "lastFailure.at": "最後の失敗時刻",
+    "lastFailure.code": "最後の失敗コード",
+  },
   "reservationOutcomes.read": {
     observedAt: "観測した時刻",
     completeness: "読み取りの状態（complete=上限と失敗なし）",
-    missing: "確かめられなかった項目",
+    ...unread,
     "missing.item": "項目",
     item: "品",
-    reason: "確かめられない理由",
     scope: "対象（open=残る予約、received=期間内の受付）",
     scanned: "調べた予約または申請の数",
     excluded: "照合の対象にしない予約",

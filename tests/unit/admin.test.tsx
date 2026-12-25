@@ -575,15 +575,15 @@ test("付与と予約の照会は、状態・技能の件数を展開し、確�
         .find((v) => v.textContent === title)!
         .nextElementSibling!.querySelectorAll("dt"),
     ].map((v) => v.textContent);
-  expect(under("確かめられなかった項目")).toEqual([
+  expect(under("確認できなかった項目")).toEqual([
     "項目",
-    "確かめられない理由",
+    "確認できなかった理由",
   ]);
   expect(under("付与・解除と予約・通知の照合")[0]).toBe("品");
   expect(titles).toEqual(
     expect.arrayContaining([
-      "確かめられなかった項目",
-      "確かめられない理由",
+      "確認できなかった項目",
+      "確認できなかった理由",
       "付与・解除の有無が不明な、残る予約の内訳",
       "巡回の対象",
       "状態・技能",
@@ -597,3 +597,113 @@ test("付与と予約の照会は、状態・技能の件数を展開し、確�
   ])
     expect(titles).not.toContain(other);
 });
+
+const missing = [{ item: "world", reason: "read-failed" }];
+test.each<[string, object, [string, string][], string[]]>([
+  [
+    "playRequests.read",
+    {
+      missing,
+      request: { judgment: "success" },
+      payment: { from: "予約A" },
+      reservations: [{ requirements: [{ count: 3, provided: 1 }] }],
+      checks: [{ item: "sp", reason: "not-recorded" }],
+    },
+    [
+      ["判定の成否", "success"],
+      ["支払い元の予約", "予約A"],
+      ["判定できない理由", "not-recorded"],
+    ],
+    ["予約の要件"],
+  ],
+  [
+    "playOutcomes.read",
+    {
+      missing,
+      totals: { command: { update: 7 } },
+      rows: [{ judgment: "succeeded", count: "noMatch", target: "notCounted" }],
+    },
+    [
+      ["update", "7"],
+      ["判定の成否", "succeeded"],
+      ["予約の回数への加算", "noMatch"],
+      ["判定の対象と加算先の一致", "notCounted"],
+    ],
+    [],
+  ],
+  [
+    "reservationPatrol.read",
+    {
+      missing,
+      excluded: { condition: 4, requirements: 5 },
+      period: { lastFailure: { at: "2026-12-26T00:00:00Z", code: "ECONN" } },
+    },
+    [
+      ["条件待ちの件数", "4"],
+      ["要件待ちの件数", "5"],
+      ["最後の失敗時刻", "2026-12-26T00:00:00Z"],
+      ["最後の失敗コード", "ECONN"],
+    ],
+    [],
+  ],
+])(
+  "%s の見出しは、同じ項目名の設定画面の見出しと混同しない",
+  async (operation, result, values, titles) => {
+    server.use(
+      http.post("*/api/operations", async ({ request }) => {
+        const { command } = (await request.json()) as {
+          command: { operation: string };
+        };
+        return json({
+          result:
+            command.operation === operation
+              ? { worldId: A, ...result }
+              : { items: [], next: null },
+        });
+      }),
+    );
+    show(
+      Object.entries(operations).find(([, groups]) =>
+        JSON.stringify(groups).includes(operation),
+      )![0],
+    );
+    await choose(operation);
+    fireEvent.change(screen.getByLabelText("世界ID"), { target: { value: A } });
+    if (operation === "playRequests.read")
+      fireEvent.change(screen.getByLabelText("ID"), { target: { value: A } });
+    fireEvent.click(screen.getByRole("button", { name: "取得する" }));
+    const results = await screen.findByRole("region", { name: "取得結果" });
+    const shown = () =>
+      [...results.querySelectorAll("dt")].map((term) => [
+        term.textContent,
+        term.nextElementSibling!.textContent,
+      ]);
+    await waitFor(() => {
+      for (const details of results.querySelectorAll("details:not([open])")) {
+        (details as HTMLDetailsElement).open = true;
+        fireEvent(details, new Event("toggle"));
+      }
+      expect(shown()).toEqual(
+        expect.arrayContaining([
+          ["確認できなかった理由", "read-failed"],
+          ...values,
+        ]),
+      );
+    });
+    const names = shown().map(([name]) => name);
+    expect(names).toEqual(
+      expect.arrayContaining(["確認できなかった項目", ...titles]),
+    );
+    for (const other of [
+      "受付に足りない設定",
+      "操作の理由",
+      "提案と確定の呼び出し方式",
+      "参加条件・動作環境",
+      "評価担当の設定",
+      "更新提示",
+      "開始",
+      "保留・拒否の理由コード",
+    ])
+      expect(names).not.toContain(other);
+  },
+);
