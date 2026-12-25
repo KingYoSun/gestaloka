@@ -30,6 +30,7 @@ const base: PlayRequestFacts = {
     selected: 1,
     arrival: false,
     advanced: { counted: true, reservationId: b, requirement: 0, provided: 1 },
+    provision: null,
   },
   reservations: [
     {
@@ -320,4 +321,190 @@ describe("要求IDの照合（#1750）", () => {
       compare({ receipts: new Set() }, { ...cancelled, spent: 0 }).verdicts.sp,
     ).toBe("mismatch");
   });
+});
+
+describe("品の提供", () => {
+  type Provision = NonNullable<PlayRequestFacts["request"]["provision"]>;
+  const stage = derivedId(`blueprint:${b}:craft`);
+  const provide = (
+    provision: Partial<Provision> = {},
+    change: Partial<PlayRequestFacts> = {},
+    request: Partial<PlayRequestFacts["request"]> = {},
+  ) =>
+    compare(
+      { receipts: new Set([id]), ...change },
+      {
+        command: "provide",
+        state: "saved",
+        commit_id: null,
+        success: null,
+        selected: -1,
+        advanced: null,
+        provision: {
+          reservationId: b,
+          commit: null,
+          conflict: false,
+          paid: true,
+          requirements: [{ count: 3, provided: 1 }],
+          mode: null,
+          added: null,
+          ...provision,
+        },
+        ...request,
+      },
+    );
+
+  test("提供と同じ確定で払った報酬は、控えがなくても支払い済みで、支払い元を示す", () => {
+    const { report, verdicts } = provide();
+    expect(verdicts).toEqual({
+      result: "match",
+      sp: "match",
+      counted: "not-applicable",
+      progress: "match",
+      payment: "match",
+      payer: "not-applicable",
+      reservation: "not-applicable",
+      escrow: "match",
+      provision: "match",
+    });
+    expect(report).toMatchObject({
+      request: { judgment: "none", world: "present" },
+      payment: { savedRun: "same-commit", receipt: "not-separate", from: b },
+      reservations: [{ reservationId: b, roles: ["specified"] }],
+    });
+    // 予約が終わった後も、支払いは提供の処理記録で分かる。
+    expect(
+      provide({ requirements: null }, { reservations: [] }).verdicts,
+    ).toMatchObject({ payment: "match", progress: "removed" });
+    expect(provide({}, { receipts: new Set() }).verdicts).toMatchObject({
+      result: "mismatch",
+      payment: "mismatch",
+    });
+    expect(provide({}, { receipts: undefined }).verdicts).toMatchObject({
+      result: "read-failed",
+      payment: "read-failed",
+    });
+  });
+
+  test("支払いの記録がない提供は、控えがないことではなく、提供先の予約から理由を分ける", () => {
+    const row = base.reservations[0]!;
+    const unpaid = (reservations: PlayRequestFacts["reservations"]) =>
+      provide({ paid: false }, { reservations });
+    expect(unpaid([{ ...row, reward: null }]).verdicts.payment).toBe(
+      "not-applicable",
+    );
+    expect(unpaid([{ ...row, actor_id: actor }]).verdicts.payment).toBe(
+      "not-applicable",
+    );
+    expect(
+      unpaid([{ ...row, reward: { ...row.reward!, remaining: 0 } }]).verdicts
+        .payment,
+    ).toBe("not-recorded");
+    expect(unpaid([row]).verdicts.payment).toBe("mismatch");
+    const gone = unpaid([]);
+    expect(gone.verdicts.payment).toBe("removed");
+    expect(gone.report.payment).toEqual({
+      savedRun: "unrecorded",
+      receipt: "not-separate",
+      from: null,
+    });
+  });
+
+  test("段階の確定は、完成させた提供にだけ結び付ける", () => {
+    const quest = { mode: "craft", paid: false };
+    const done = { reservations: [], receipts: new Set([id, stage]) };
+    const middle = provide(quest, done);
+    expect(middle.report.request.world).toBe("present");
+    expect(middle.basis.result).not.toContain("段階");
+    expect(middle.report.reservations).toMatchObject([{ state: "unknown" }]);
+    // 途中の提供の確定がなければ、段階の確定があっても一致としない。
+    expect(
+      provide(quest, { ...done, receipts: new Set([stage]) }).verdicts.result,
+    ).toBe("mismatch");
+
+    const last = { ...quest, requirements: null };
+    const completed = provide(last, { ...done, receipts: new Set([stage]) });
+    expect(completed.verdicts.result).toBe("match");
+    expect(completed.basis.result).toContain("段階");
+    expect(completed.report.reservations).toMatchObject([
+      { state: "fulfilled" },
+    ]);
+    expect(
+      provide(last, { ...done, receipts: new Set([id]) }).verdicts.result,
+    ).toBe("mismatch");
+    // 建築の完成で、同じ予約が次の段階の要件へ替わる。
+    expect(
+      provide(
+        {
+          mode: "build-and-open",
+          paid: false,
+          requirements: [{ count: 2, provided: 0 }],
+        },
+        { receipts: new Set([derivedId(`blueprint:${b}:build`)]) },
+      ).verdicts.result,
+    ).toBe("match");
+  });
+
+  test("提供分の取り置き、競合、処理の途中を分ける", () => {
+    const added = { requirement: 0, count: 1 };
+    const plain = { paid: false, added };
+    const held = (count?: number) => ({
+      holds: new Map([[escrow, 6], ...(count ? [[id, count] as const] : [])]),
+    });
+    expect(provide(plain, held(1)).verdicts).toMatchObject({
+      progress: "match",
+      provision: "match",
+    });
+    expect(provide(plain, held()).verdicts.provision).toBe("mismatch");
+    expect(provide({ ...plain, added: null }, held(1)).verdicts).toMatchObject({
+      provision: "mismatch",
+    });
+    expect(
+      provide({ added: { requirement: 0, count: 2 } }, held(2)).verdicts
+        .progress,
+    ).toBe("mismatch");
+
+    const conflict = provide(
+      { conflict: true, paid: false, requirements: null, mode: "craft" },
+      { receipts: new Set() },
+      { state: "conflict" },
+    );
+    expect(conflict.report.request.state).toBe("conflict");
+    expect(conflict.verdicts).toMatchObject({
+      result: "match",
+      progress: "not-applicable",
+      payment: "not-applicable",
+      provision: "match",
+    });
+
+    const halfway = provide(
+      { commit: stage, paid: false, requirements: null, mode: null },
+      { receipts: new Set([stage]) },
+      { state: null, spent: null },
+    );
+    expect(halfway.report.request).toMatchObject({
+      state: "unfinished",
+      world: "present",
+    });
+    expect(halfway.verdicts).toMatchObject({
+      result: "changing",
+      payment: "changing",
+      provision: "changing",
+    });
+  });
+});
+
+test("あとで受け取る申し出は承認待ちで終わり、確定IDのない申請も世界の控えがあれば示す", () => {
+  const receipts = new Set([id]);
+  const late = compare({ receipts }, { state: "pending", commit_id: null });
+  expect(late.report.request).toMatchObject({
+    state: "receiving",
+    world: "present",
+  });
+  expect(late.basis.result).toContain("相手が承認し");
+  const unnamed = { state: "saved", commit_id: null };
+  expect(compare({ receipts }, unnamed).verdicts.result).toBe("match");
+  expect(compare({ receipts: new Set() }, unnamed).verdicts.result).toBe(
+    "not-applicable",
+  );
 });

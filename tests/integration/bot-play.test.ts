@@ -58072,6 +58072,261 @@ test("手番の終了後に回収した申請で、加算されなかった回�
   });
 }, 90000);
 
+test("品の提供も要求IDで照合し、提供と同じ確定で払った報酬の支払い元と、途中・完成の提供の違いを示す（#1750）", async () => {
+  const s = await auditFixture();
+  const { f } = s;
+  const [owner, helper] = f.actors as [string, string];
+  const [mine, wood] = (
+    await f.apply(
+      [owner, helper].map((holder) => ({
+        type: "create" as const,
+        label: "薪",
+        holder,
+        count: 9,
+        basis: "初期設定",
+      })),
+    )
+  ).changes.nodes
+    .filter((node) => node.kind === "existence")
+    .map((node) => node.id) as [string, string];
+  const coins = async () =>
+    (await readBelongings(f.store.context(f.graph), helper)).items.find(
+      (item) => item.label === "銀貨",
+    )?.count ?? 0;
+  const offer = (reservationId: string, itemId = wood) => ({
+    command: "provide" as const,
+    requestId: randomUUID(),
+    reservationId,
+    requirement: 0,
+    itemId,
+    count: 1,
+  });
+  const reserve = (requestId: string, extra: object) =>
+    f.send(0, {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "state",
+        targetId: f.place,
+        text: "薪を積む手伝いを頼む",
+        description: "店の裏に薪が積まれている。",
+        ...extra,
+      },
+    });
+
+  // 報酬のない提供。取り置きがある間と、取り下げた後。
+  const plainId = randomUUID();
+  await reserve(plainId, {
+    minutes: 30,
+    performed: "薪を積む場所を片付けた。",
+    requirements: [{ label: "薪", count: 4 }],
+  });
+  const plain = offer(plainId);
+  await f.send(1, plain);
+  const before = await s.saved();
+  const kept = await s.audit(plain.requestId);
+  expect(await s.saved()).toEqual(before);
+  expect(s.verdicts(kept)).toEqual({
+    result: "match",
+    sp: "match",
+    counted: "not-applicable",
+    progress: "match",
+    payment: "not-applicable",
+    payer: "not-applicable",
+    reservation: "not-applicable",
+    escrow: "not-applicable",
+    provision: "match",
+  });
+  expect(kept).toMatchObject({
+    completeness: "complete",
+    request: {
+      command: "provide",
+      state: "completed",
+      judgment: "none",
+      world: "present",
+    },
+    payment: { savedRun: "unrecorded", receipt: "not-separate", from: null },
+    reservations: [
+      {
+        reservationId: plainId,
+        roles: ["specified"],
+        state: "active",
+        requirements: [{ count: 4, provided: 1 }],
+      },
+    ],
+  });
+  const body = JSON.stringify(kept);
+  for (const hidden of [...f.actors, "薪", wood])
+    expect(body).not.toContain(hidden);
+  const undo = randomUUID();
+  await f.send(1, {
+    command: "withdraw",
+    requestId: undo,
+    contributionId: plain.requestId,
+  });
+  expect(s.verdicts(await s.audit(plain.requestId))).toMatchObject({
+    result: "match",
+    progress: "removed",
+    provision: "match",
+  });
+  expect(s.verdicts(await s.audit(undo))).toMatchObject({
+    result: "match",
+    progress: "not-applicable",
+    payment: "not-applicable",
+  });
+
+  // 報酬のある提供。ほかの人には払い、依頼した本人には払わない。
+  const rewardedId = randomUUID();
+  await reserve(rewardedId, {
+    growth: true,
+    reward: { itemId: s.coin, count: 2 },
+    stages: [
+      {
+        outcome: { kind: "state", text: "薪が少し積まれている。" },
+        needs: [{ label: "薪", count: 3 }],
+      },
+      {
+        outcome: { kind: "state", text: "店の裏に薪が積まれている。" },
+        needs: [{ label: "薪", count: 1 }],
+      },
+    ],
+  });
+  const paid = offer(rewardedId);
+  await f.send(1, paid);
+  expect(await coins()).toBe(2);
+  const own = offer(rewardedId, mine);
+  await f.send(0, own);
+  const receipt = {
+    savedRun: "same-commit",
+    receipt: "not-separate",
+    from: rewardedId,
+  };
+  const first = await s.audit(paid.requestId);
+  expect(first.payment).toEqual(receipt);
+  expect(s.verdicts(first)).toMatchObject({
+    result: "match",
+    progress: "match",
+    payment: "match",
+    escrow: "match",
+    provision: "match",
+  });
+  const self = await s.audit(own.requestId);
+  expect(self.payment).toMatchObject({ savedRun: "unrecorded", from: null });
+  expect(s.verdicts(self)).toMatchObject({
+    result: "match",
+    progress: "match",
+    payment: "not-applicable",
+    escrow: "match",
+  });
+  // 段が終わり、予約の行が消えた後。
+  const last = offer(rewardedId);
+  expect(await f.send(1, last)).toMatchObject({ settled: expect.any(String) });
+  expect(await coins()).toBe(4);
+  for (const { requestId } of [paid, last]) {
+    const report = await s.audit(requestId);
+    expect(report.payment).toEqual(receipt);
+    expect(report.reservations).toMatchObject([{ state: "advanced" }]);
+    expect(s.verdicts(report)).toMatchObject({
+      result: "match",
+      progress: "removed",
+      payment: "match",
+    });
+  }
+  expect(s.verdicts(await s.audit(own.requestId))).toMatchObject({
+    payment: "removed",
+  });
+
+  // 設計図の同じ段階への、途中の提供と完成させた提供。
+  const template = await auth.operations.execute(
+    (await auth.person()).id,
+    randomUUID(),
+    {
+      operation: "blueprints.create",
+      worldId: f.world,
+      reason: "隔離試遊",
+      template: {
+        mode: "craft",
+        name: "棚の製作",
+        version: 1,
+        authorId: owner,
+        instructions: "薪から棚を作る",
+        materials: [{ label: "薪", count: 2, usage: "consume" }],
+        testerIds: [helper],
+      },
+    },
+    { players: access.players },
+  );
+  const { quest } = (await f.send(0, {
+    command: "blueprint-propose",
+    requestId: randomUUID(),
+    plan: {
+      templateId: template.id,
+      placeId: f.place,
+      keeperId: owner,
+      description: "薪から棚を作る",
+      product: { label: "棚" },
+    },
+  })) as unknown as { quest: { id: string } };
+  mockCraft({ valid: 1 });
+  await f.send(0, {
+    command: "blueprint-start",
+    requestId: randomUUID(),
+    questId: quest.id,
+  });
+  const [middle, final] = [offer(quest.id), offer(quest.id)];
+  await f.send(1, middle);
+  // 完成の提供が、世界の確定の後・予約の更新の前に止まる。
+  await s.cut("UPDATE reservation_mutation SET mutation=NULL", () =>
+    f.send(1, final),
+  );
+  const halted = await s.audit(final.requestId);
+  expect(halted.request).toMatchObject({
+    state: "unfinished",
+    world: "present",
+  });
+  expect(s.verdicts(halted)).toMatchObject({
+    result: "changing",
+    provision: "changing",
+  });
+  expect(s.verdicts(await s.audit(middle.requestId))).toMatchObject({
+    result: "match",
+    provision: "changing",
+  });
+  await f.send(1, final);
+  const [partial, complete] = [
+    await s.audit(middle.requestId),
+    await s.audit(final.requestId),
+  ];
+  for (const report of [partial, complete])
+    expect(s.verdicts(report)).toMatchObject({
+      result: "match",
+      progress: "removed",
+      payment: "not-applicable",
+      provision: "match",
+    });
+  // 段階の確定は、完成させた提供にだけ結び付く。途中の提供は自分の確定だけを見る。
+  const stage = derivedId(`blueprint:${quest.id}:craft`);
+  expect(
+    (
+      await f.store.receipts(f.graph, [
+        middle.requestId,
+        final.requestId,
+        stage,
+      ])
+    )
+      .map(({ commitId }) => commitId)
+      .sort(),
+  ).toEqual([middle.requestId, stage].sort());
+  const basis = (report: typeof partial) =>
+    report.checks.find(({ item }) => item === "result")!.basis;
+  expect(basis(partial)).not.toContain("段階");
+  expect(basis(complete)).toContain("この提供で設計図の段階が完成し");
+  expect(partial.reservations).toMatchObject([{ state: "unknown" }]);
+  expect(complete.reservations).toMatchObject([{ state: "fulfilled" }]);
+}, 120000);
+
 test("要求IDの照会は、処理中の食い違いとグラフの読み取り失敗を、不一致や0件にしない（#1750）", async () => {
   const s = await auditFixture();
   await s.plant(2);

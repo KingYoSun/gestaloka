@@ -35,23 +35,48 @@ export const PlayRequestReport = Observation.extend({
     command: z.string().nullable(),
     receivedAt: z.iso.datetime().nullable(),
     state: z
-      .enum(["completed", "receiving", "cancelled", "recovered", "unfinished"])
+      .enum([
+        "completed",
+        "receiving",
+        "cancelled",
+        "conflict",
+        "recovered",
+        "unfinished",
+      ])
       .describe(
-        "recovered=手番の終了後に確定結果だけを回収した、unfinished=結果をまだ保存していない",
+        "receiving=相手の承認待ちで結果を保存した、conflict=記録の競合で確定しなかった、recovered=手番の終了後に確定結果だけを回収した、unfinished=結果をまだ保存していない",
       ),
-    judgment: z.enum(["success", "failure", "unknown"]),
+    judgment: z
+      .enum(["success", "failure", "none", "unknown"])
+      .describe("none=品の提供など、判定のない申請"),
     selected: count
       .nullable()
       .optional()
       .describe("照合で選んだ候補の番号。nullは該当なし、省略は記録なし"),
-    world: receipted.describe("要求IDの世界の確定記録"),
+    world: receipted.describe(
+      "この申請の世界の確定記録。設計図の段階を完成させた提供では、段階の確定記録",
+    ),
   }),
   payment: z
     .object({
       savedRun: z
-        .enum(["created", "reused", "failed", "empty", "none", "unrecorded"])
-        .describe("申請結果を保存した回の支払い処理"),
-      receipt: receipted.describe("同じ要求の世界側の支払いの控え"),
+        .enum([
+          "created",
+          "reused",
+          "failed",
+          "empty",
+          "none",
+          "same-commit",
+          "unrecorded",
+        ])
+        .describe(
+          "申請結果を保存した回の支払い処理。same-commit=品の提供と同じ確定で払った",
+        ),
+      receipt: z
+        .enum([...receipted.options, "not-separate"])
+        .describe(
+          "同じ要求の世界側の支払いの控え。not-separate=品の提供など、別の控えを作らない申請で、未払いを意味しない",
+        ),
       from: z.uuid().nullable().describe("直接の記録がある支払い元の予約"),
     })
     .describe(
@@ -60,7 +85,9 @@ export const PlayRequestReport = Observation.extend({
   reservations: z.array(
     z.object({
       reservationId: z.uuid(),
-      roles: z.array(z.enum(["created", "target", "counted"])),
+      roles: z
+        .array(z.enum(["created", "target", "counted", "specified"]))
+        .describe("specified=提供先など、申請で指定した予約"),
       state: z
         .enum([
           "active",
@@ -89,6 +116,7 @@ export const PlayRequestReport = Observation.extend({
         "payer",
         "reservation",
         "escrow",
+        "provision",
       ]),
       reservationId: z.uuid().optional(),
       verdict: Verdict,

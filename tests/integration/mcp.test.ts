@@ -736,6 +736,11 @@ test("要求IDの照会は、対象世界の権限を確かめ、別の世界の
       "INSERT INTO bot_request(id,actor_id,world_id,hash,command) VALUES($1,$2,$3,'fixture','update')",
       [id, randomUUID(), world],
     );
+  // 別の世界に残る、同じ要求IDの提供の記録は使わない。
+  await db.query(
+    "INSERT INTO reservation_mutation(request,world,reservation,result) VALUES($1,$2,$3,$4)",
+    [own, otherWorld, randomUUID(), { requirements: null, paid: "架空" }],
+  );
   const { principal } = await delegation(["playRequests.read"], [worldId]);
   const read = (
     id: string,
@@ -754,6 +759,8 @@ test("要求IDの照会は、対象世界の権限を確かめ、別の世界の
   expect(await read(own, worldId, admin, principal, requestId)).toMatchObject({
     requestId: own,
     request: { state: "unfinished", world: "pending" },
+    payment: { savedRun: "unrecorded", from: null },
+    reservations: [],
   });
   const refused = (work: Promise<unknown>) =>
     work.then(
