@@ -36,6 +36,7 @@ import { ExecutionBudget } from "../execution-budget.js";
 import { ModelSettings, ModelCheckFailed } from "../llm/settings.js";
 import { readCosts } from "../llm/costs.js";
 import { readPlayUsage } from "../runtime/play-usage.js";
+import { ReadSlots, type ReadWithin } from "../runtime/observation.js";
 import { InspectionStore } from "../inspection/store.js";
 import {
   inspectionHistory,
@@ -127,6 +128,7 @@ type LiveSource = {
   observedAt: string;
   graph: string | null;
   context: Context;
+  within: ReadWithin;
 };
 type LiveRead<I> = (
   input: I,
@@ -168,6 +170,7 @@ export class Operations {
   readonly liveReads: {
     [K in LiveOperation]: LiveRead<Extract<Input, { operation: K }>>;
   } = {};
+  readonly readSlots = new ReadSlots();
   clock = () => new Date();
   constructor(
     readonly pool: pg.Pool,
@@ -582,11 +585,14 @@ export class Operations {
         ).rows[0];
         if (!world)
           throw new AccessError(404, "WORLD_NOT_FOUND", "世界が見つかりません");
-        observed = await live(input, {
-          observedAt: this.clock().toISOString(),
-          graph: world.world_id,
-          context,
-        });
+        observed = await this.readSlots.run((within) =>
+          live(input, {
+            observedAt: this.clock().toISOString(),
+            graph: world.world_id,
+            context,
+            within,
+          }),
+        );
       } catch (error) {
         if (!(error instanceof AccessError))
           console.error("照会の読み取りに失敗", input.operation, error);

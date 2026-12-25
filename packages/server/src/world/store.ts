@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { int, type Driver, type ManagedTransaction } from "neo4j-driver";
+import {
+  int,
+  type Driver,
+  type ManagedTransaction,
+  type QueryConfig,
+} from "neo4j-driver";
 import { z } from "zod";
 import {
   InstallationPolicy,
@@ -3396,10 +3401,15 @@ export class WorldStore {
     return (await this.receipts(worldId, [commitId]))[0];
   }
 
-  async receipts(worldId: string, commitIds: string[]): Promise<Receipt[]> {
+  async receipts(
+    worldId: string,
+    commitIds: string[],
+    config: QueryConfig = {},
+  ): Promise<Receipt[]> {
     const result = await this.driver.executeQuery(
       "UNWIND $commitIds AS commitId MATCH (r:WorldReceipt {worldId: $worldId, commitId: commitId}) RETURN r.data AS data",
       { worldId, commitIds },
+      config,
     );
     return result.records.map((r) => JSON.parse(r.get("data")) as Receipt);
   }

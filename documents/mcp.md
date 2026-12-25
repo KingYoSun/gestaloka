@@ -112,6 +112,7 @@ MCP要求ごとにHydraのトークンの有効性、対象リソース、クラ
 
 - 読めた照会は`state`が`accepted`、`result`が空の`{}`。0件だったという意味ではない。
 - 読めなかった照会は、権限不足や存在しない世界を含めて`state`が`pending`、`outcome`が`denied`となり、理由を`code`に示す。
+- 同時に進める照会はAPIのプロセスごとに2件まで。超えると`READ_BUSY`（HTTP 503）を返す。時間切れになった読み取りも、裏で終わるまで1件に数える。
 
 応答の`observedAt`は読み取りを始めた時刻、`completeness`は読み取りが終わったかを示す。`complete`でも記録のない項目の判定は`unknown`となり、理由を`missing`に示す。
 
