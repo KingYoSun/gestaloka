@@ -37,6 +37,7 @@ import { ModelSettings, ModelCheckFailed } from "../llm/settings.js";
 import { readCosts } from "../llm/costs.js";
 import { readPlayUsage } from "../runtime/play-usage.js";
 import { readPlayOutcomes } from "../runtime/play-outcomes.js";
+import { ReadSlots, type ReadWithin } from "../runtime/observation.js";
 import { InspectionStore } from "../inspection/store.js";
 import {
   inspectionHistory,
@@ -128,6 +129,7 @@ type LiveSource = {
   observedAt: string;
   graph: string | null;
   context: Context;
+  within: ReadWithin;
 };
 type LiveRead<I> = (
   input: I,
@@ -177,6 +179,7 @@ export class Operations {
         source,
       ),
   };
+  readonly readSlots = new ReadSlots();
   clock = () => new Date();
   constructor(
     readonly pool: pg.Pool,
@@ -579,7 +582,16 @@ export class Operations {
       input.operation
     ];
     let observed: Record<string, unknown> = {};
-    if (live && actor)
+    if (
+      live &&
+      actor &&
+      (
+        await this.pool.query(
+          "SELECT 1 FROM operation_request WHERE id=$1 AND actor_id=$2 AND input_hash=$3",
+          [requestId, actor, digest],
+        )
+      ).rowCount
+    )
       try {
         await this.authorize(actor, true);
         await this.#mcpCheck(this.pool, actor, input, context);
@@ -591,11 +603,14 @@ export class Operations {
         ).rows[0];
         if (!world)
           throw new AccessError(404, "WORLD_NOT_FOUND", "世界が見つかりません");
-        observed = await live(input, {
-          observedAt: this.clock().toISOString(),
-          graph: world.world_id,
-          context,
-        });
+        observed = await this.readSlots.run((within) =>
+          live(input, {
+            observedAt: this.clock().toISOString(),
+            graph: world.world_id,
+            context,
+            within,
+          }),
+        );
       } catch (error) {
         if (!(error instanceof AccessError))
           console.error("照会の読み取りに失敗", input.operation, error);
@@ -761,6 +776,7 @@ export class Operations {
           ...(failure
             ? { code: failure.code }
             : completed ||
+                live ||
                 input.operation.endsWith(".list") ||
                 input.operation === "invites.uses" ||
                 input.operation.endsWith(".read") ||

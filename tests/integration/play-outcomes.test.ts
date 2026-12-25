@@ -4,6 +4,7 @@ import { WorldAccess } from "@gestaloka/server/access";
 import type { PlayOutcomesReport } from "@gestaloka/contracts";
 import type { z } from "zod";
 import { readPlayOutcomes } from "../../packages/server/src/runtime/play-outcomes.js";
+import { ReadSlots } from "../../packages/server/src/runtime/observation.js";
 import { readPlayUsage } from "../../packages/server/src/runtime/play-usage.js";
 import { fixtureAuth } from "../support/auth.js";
 import { fixtureRuntime } from "../support/provider.js";
@@ -67,6 +68,26 @@ type Fixture = {
   spReset?: string;
   trace?: Saved;
   user?: string | null;
+  actor?: string;
+};
+// 世界に参加したプレイヤー。NPCの担当と違い、本人のIDで参加の記録が残る。
+const join = async (world: string, n: number) => {
+  const people = Array.from({ length: n }, () => ({
+    user: randomUUID(),
+    actor: randomUUID(),
+  }));
+  await db.query(
+    `WITH s AS (INSERT INTO world_subject(id) SELECT (p->>'user')::uuid FROM jsonb_array_elements($2) p RETURNING id)
+     INSERT INTO world_access(subject_id,construction_id,role,actor_id)
+     SELECT (p->>'user')::uuid,$1,'player',(p->>'actor')::uuid FROM jsonb_array_elements($2) p`,
+    [world, JSON.stringify(people)],
+  );
+  return people;
+};
+// 退会処理（infra/production/withdrawal.mjs）のうち、この集計が読む行の削除。
+const withdraw = async (user: string) => {
+  await db.query("DELETE FROM world_access WHERE subject_id=$1", [user]);
+  await db.query("DELETE FROM bot_request WHERE user_id=$1", [user]);
 };
 const add = async (world: string, f: Fixture) => {
   const id = randomUUID(),
@@ -76,7 +97,7 @@ const add = async (world: string, f: Fixture) => {
      VALUES($1,$2,$3,'架空',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
     [
       id,
-      randomUUID(),
+      f.actor ?? randomUUID(),
       world,
       user,
       f.command === undefined ? "update" : f.command,
@@ -110,22 +131,27 @@ const read = (
   {
     query = {},
     receipts = store(),
+    pool = db,
     observedAt = source.observedAt,
     ...options
   }: {
     query?: object;
     receipts?: ReturnType<typeof store>;
+    pool?: Parameters<typeof readPlayOutcomes>[0];
     observedAt?: string;
     limit?: number;
+    oldLimit?: number;
     timeoutMs?: number;
   } = {},
 ) =>
-  readPlayOutcomes(
-    db,
-    receipts,
-    { worldId, ...week, ...query },
-    { ...source, observedAt },
-    options,
+  new ReadSlots().run((within) =>
+    readPlayOutcomes(
+      pool,
+      receipts,
+      { worldId, ...week, ...query },
+      { ...source, observedAt, within },
+      options,
+    ),
   );
 const counted = (totals: Report["totals"]) =>
   Object.fromEntries(
@@ -274,6 +300,29 @@ test("1週間の申請を手集計どおりに分類し、どの分類の合計�
     spReset: "2026-01-08T09:00:00+09:00",
     result: saved(won),
   });
+  // 30 照合が「該当なし」なのに加算。 31 候補0件なのに加算。どちらも比べる対象がない。
+  await u({
+    sp: 1,
+    result: saved({ ...won, ...to(a) }),
+    trace: { ...one(false), chosen: null, end: "counted" },
+  });
+  await u({
+    sp: 1,
+    result: saved({ ...won, ...to(a) }),
+    trace: { candidates: [], end: "counted" },
+  });
+  // 32 判定後に予約が空になり、記帳したSPが戻った。 33 同じく空になったが、出目の記録がない。
+  const emptied = { success: false, reason: "RESERVATION_EMPTY" };
+  await u({
+    rolls: [{ roll: 9, success: true }],
+    result: saved({ outcome: emptied }),
+    trace: { create: {} },
+  });
+  await u({
+    result: saved({ outcome: { success: false } }),
+    outcome: emptied,
+    trace: { create: {} },
+  });
   // 29 開始ちょうどは含む。終了ちょうど・開始の直前・別の世界は含まない。
   await u({ command: "say", at: week.from, result: saved() });
   await u({ command: "say", at: week.to, result: saved() });
@@ -295,57 +344,58 @@ test("1週間の申請を手集計どおりに分類し、どの分類の合計�
   const report = await read(world, { receipts: store(committed) });
   expect(report).toMatchObject({
     completeness: "complete",
-    coveredTo: week.to,
+    uncounted: null,
+    dateOnly: 1,
     unplaced: { timeOfDay: 1, undated: 1 },
     missing: ["judgment", "sp", "reservation", "target", "receivedAt"].map(
       (item) => ({ item, reason: "not-recorded" }),
     ),
   });
   expect(counted(report.totals)).toEqual({
-    requests: 29,
+    requests: 33,
     command: {
-      update: 22,
+      update: 26,
       "create-batch": 2,
       say: 2,
       draw: 1,
       oppose: 1,
       unknown: 1,
     },
-    result: { saved: 26, committed: 1, processing: 1, unsaved: 1 },
-    cancelled: { yes: 3, no: 23, undecided: 3 },
+    result: { saved: 30, committed: 1, processing: 1, unsaved: 1 },
+    cancelled: { yes: 3, no: 27, undecided: 3 },
     judgment: {
-      succeeded: 16,
+      succeeded: 19,
       partial: 1,
-      failed: 2,
+      failed: 3,
       unknown: 7,
       notApplicable: 3,
     },
     sp: {
-      spent: 19,
+      spent: 21,
       none: 5,
-      returned: 1,
-      unknown: 2,
+      returned: 2,
+      unknown: 3,
       unsettled: 1,
       reserved: 1,
     },
     candidates: {
-      present: 13,
-      none: 1,
-      notApplicable: 8,
+      present: 14,
+      none: 2,
+      notApplicable: 10,
       partialRecord: 1,
       noRecord: 6,
     },
     fit: {
       match: 8,
       notAsked: 3,
-      mismatch: 1,
+      mismatch: 2,
       undecided: 1,
-      notApplicable: 9,
+      notApplicable: 12,
       unknown: 7,
     },
-    chosen: { chosen: 8, none: 2, notAsked: 3, notApplicable: 9, unknown: 7 },
+    chosen: { chosen: 8, none: 3, notAsked: 3, notApplicable: 12, unknown: 7 },
     count: {
-      counted: 6,
+      counted: 8,
       turnEnded: 1,
       failed: 1,
       noMatch: 2,
@@ -353,17 +403,18 @@ test("1週間の申請を手集計どおりに分類し、どの分類の合計�
       cancelled: 3,
       pending: 2,
       discarded: 1,
-      notApplicable: 9,
+      notApplicable: 11,
       unknown: 3,
     },
-    // 比較できる母数は4件で、不一致は2件。加算を確認できたが対象が不明な2件は別に数える。
+    // 比較できる母数は4件で、不一致は2件。加算を確認できたが対象が不明な2件と、対象を選んでいない2件は別に数える。
     target: {
       same: 2,
       different: 2,
+      noSelection: 2,
       targetUnknown: 2,
       notCounted: 9,
       countUnknown: 5,
-      notApplicable: 9,
+      notApplicable: 11,
     },
   });
   // 分類ごとの合計と、重なりの表の合計は、どれも母数に一致する。
@@ -384,7 +435,7 @@ test("1週間の申請を手集計どおりに分類し、どの分類の合計�
     ["spent", "unsettled", "reserved", "returned", "none", "unknown"].map(
       spent,
     ),
-  ).toEqual([20, 1, 2, 0, 0, 0]);
+  ).toEqual([22, 1, 2, 0, 0, 0]);
   // 成否不明の7件について、取消・SP・記録不足の重なりを確かめる。
   expect(
     report
@@ -404,52 +455,171 @@ test("1週間の申請を手集計どおりに分類し、どの分類の合計�
       ",saved,no,none,1",
     ].sort(),
   );
-  // #424 の集計は変えていない。母数は抽選かSP消費があった申請と生成系だけの22件で、取消も完了に入る。
+  // #424 の集計は変えていない。母数は抽選かSP消費があった申請と生成系だけの25件で、取消も完了に入る。
   const usage = await readPlayUsage(db, store(), { worldId: world, ...week });
   const all = (key: "requests" | "completed" | "spentSp") =>
     usage.rows.reduce((n, row) => n + row[key], 0);
   expect([all("requests"), all("completed"), all("spentSp")]).toEqual([
-    22, 21, 21,
+    25, 24, 23,
   ]);
   expect(usage.missing).toEqual({ timeOfDay: 1 });
 });
 
-test("上限で区切った続きを読むと、重複も漏れもなく全件になる", async () => {
-  const world = await newWorld();
-  for (const minute of [1, 2, 3, 3, 4, 5, 6])
-    await add(world, {
-      command: "say",
-      at: `2026-01-06T12:0${minute}:00+09:00`,
-      result: saved(),
+// 続きをすべて読み、件数を足し合わせる。
+const readAll = async (world: string, limit?: number) => {
+  const pages: Report[] = [];
+  for (let after: string | undefined; ;) {
+    const page = await read(world, {
+      query: after === undefined ? {} : { after },
+      ...(limit && { limit }),
     });
-  const pages = [];
-  let from = week.from;
-  for (;;) {
-    const page = await read(world, { query: { from }, limit: 3 });
-    pages.push([page.completeness, page.totals!.requests]);
-    if (page.coveredTo === week.to) break;
-    expect(page.missing).toContainEqual({
-      item: "requests",
-      reason: "truncated",
+    pages.push(page);
+    if (!page.uncounted) break;
+    expect(page).toMatchObject({
+      completeness: "partial",
+      missing: expect.arrayContaining([
+        { item: "requests", reason: "truncated" },
+      ]),
+      uncounted: { to: week.to },
     });
-    from = page.coveredTo!;
+    after = page.uncounted.after!;
   }
-  // 同じ時刻の2件は、同じページに入る。
-  expect(pages).toEqual([
-    ["partial", 2],
-    ["partial", 3],
-    ["complete", 2],
-  ]);
+  const totals: Record<string, number> = {},
+    rows: Record<string, [number, number]> = {};
+  for (const page of pages) {
+    for (const [name, value] of Object.entries(page.totals!))
+      for (const [key, n] of Object.entries(
+        typeof value === "number" ? { "": value } : value,
+      ))
+        if (n) totals[`${name}.${key}`] = (totals[`${name}.${key}`] ?? 0) + n;
+    for (const { requests, spAmount, ...cell } of page.rows!) {
+      const sum = (rows[JSON.stringify(cell)] ??= [0, 0]);
+      sum[0] += requests;
+      sum[1] += spAmount;
+    }
+  }
+  return {
+    sizes: pages.map((page) => page.totals!.requests),
+    unplaced: pages.map((page) => page.unplaced),
+    sum: {
+      totals,
+      rows,
+      dateOnly: pages.reduce((n, page) => n + page.dateOnly, 0),
+    },
+  };
+};
+
+test("続きに分けて読んでも、日だけ分かる旧記録を含めて一括と内訳まで一致する", async () => {
+  const world = await newWorld();
+  // 1月8日の途中で区切れる6件と、同じ日と分かる旧記録2件。
+  for (const [i, command] of [
+    "say",
+    "memo",
+    "say",
+    "say",
+    "memo",
+    "say",
+  ].entries())
+    await add(world, {
+      command,
+      // 後の3件は、ミリ秒まで同じでマイクロ秒だけが違う。
+      at:
+        i < 3
+          ? `2026-01-08T1${i}:00:00+09:00`
+          : `2026-01-08T13:00:00.00000${i}+09:00`,
+      result: saved(i % 2 ? won : {}),
+      sp: i,
+    });
+  const old = { at: null, sp: 1, result: saved(won) };
+  for (let i = 0; i < 2; i++)
+    await add(world, { ...old, spReset: "2026-01-09T00:00:00+09:00" });
+  // 元の期間に日の一部だけが入る旧記録は、どの続きでも時刻不明のまま。
+  for (const spReset of [
+    "2026-01-05T09:00:00+09:00",
+    "2026-01-12T09:00:00+09:00",
+  ])
+    await add(world, { ...old, spReset });
+  const whole = await readAll(world);
+  expect(whole).toMatchObject({
+    sizes: [8],
+    sum: { dateOnly: 2, totals: { "requests.": 8, "command.update": 2 } },
+  });
+  for (const [limit, sizes] of [
+    [1, Array(8).fill(1)],
+    [3, [3, 3, 2]],
+    [4, [4, 4]],
+    [8, [8]],
+  ] as const) {
+    const parts = await readAll(world, limit);
+    expect(parts.sizes).toEqual(sizes);
+    expect(parts.sum).toEqual(whole.sum);
+    expect(parts.unplaced).toEqual(
+      sizes.map(() => ({ timeOfDay: 2, undated: 0 })),
+    );
+  }
+});
+
+test("同じ時刻の5,001件でも先へ進み、全件を1度ずつ読む", async () => {
+  const world = await newWorld();
+  // 操作名を1件ずつ変え、重複と脱落を件数の相殺で見逃さないようにする。
+  await db.query(
+    `INSERT INTO bot_request(id,actor_id,world_id,hash,user_id,command,received_at,result)
+     SELECT gen_random_uuid(),gen_random_uuid(),$1,'架空',gen_random_uuid(),'c'||i,$2,'{"state":"accepted"}' FROM generate_series(1,5001) i`,
+    [world, inWeek],
+  );
+  const { sizes, sum } = await readAll(world);
+  expect(sizes).toEqual([5000, 1]);
+  expect(Object.values(sum.rows)).toEqual(Array(5001).fill([1, 0]));
+});
+
+test("続きの位置は、同じ世界と期間の管理用の集計だけに使える", async () => {
+  const world = await newWorld();
+  for (let i = 0; i < 2; i++) await add(world, { result: saved() });
+  const { after } = (await read(world, { limit: 1 })).uncounted!;
+  const [at, id, scope] = after!.split("/");
+  for (const [target, query] of [
+    [await newWorld(), { after }],
+    [world, { after, to: "2026-01-11T00:00:00+09:00" }],
+    [world, { after, from: "2026-01-04T00:00:00+09:00" }],
+    [world, { after: "" }],
+    [world, { after: `${at}/${id}` }],
+    [world, { after: `x/${id}/${scope}` }],
+    [world, { after: `${at}/x/${scope}` }],
+  ] as const)
+    await expect(read(target, { query })).rejects.toMatchObject({
+      status: 409,
+      code: "POSITION_MISMATCH",
+    });
+  await expect(
+    read(world, { query: { view: "shared", after } }),
+  ).rejects.toThrow("共有用の集計は分けて読めません");
+  // 時差の書き方だけが違う同じ期間では使える。
+  expect(
+    await read(world, {
+      query: {
+        after,
+        from: "2026-01-04T15:00:00Z",
+        to: "2026-01-11T15:00:00Z",
+      },
+    }),
+  ).toMatchObject({ totals: { requests: 1 }, uncounted: null });
 });
 
 test("旧記録が上限を超えたら0件とせず、読めていないと示す", async () => {
   const world = await newWorld();
   for (let i = 0; i < 4; i++)
-    await add(world, { at: null, result: saved(won) });
-  expect(await read(world, { limit: 3 })).toMatchObject({
+    await add(world, {
+      at: null,
+      sp: 1,
+      spReset: "2026-01-09T00:00:00+09:00",
+      result: saved(won),
+    });
+  expect(await read(world, { oldLimit: 3 })).toMatchObject({
     completeness: "partial",
     missing: [{ item: "unplaced", reason: "truncated" }],
+    dateOnly: 0,
     unplaced: null,
+    totals: { requests: 0 },
   });
 });
 
@@ -478,69 +648,213 @@ test("読み取りの失敗と時間切れを0件と区別する", async () => {
       completeness: "unavailable",
       missing: [{ item: "requests", reason: "read-failed" }],
       totals: null,
-      coveredTo: null,
+      // 読めなかった範囲は、渡した位置から終わりまで。
+      uncounted: { ...week, after: null },
     });
     expect(report.rows).toBeUndefined();
+    expect(
+      await read(world, { query: { view: "shared" }, timeoutMs: 300 }),
+    ).toMatchObject({
+      completeness: "unavailable",
+      missing: [{ item: "requests", reason: "read-failed" }],
+    });
   } finally {
     await blocker.query("ROLLBACK");
     blocker.release();
   }
+  // 1文ずつは制限内でも、取引全体が時間切れになった場合。
+  const slow = {
+    connect: async () => {
+      const client = await db.connect(),
+        query = client.query.bind(client);
+      return Object.assign(Object.create(client) as typeof client, {
+        query: async (text: string, values?: unknown[]) => {
+          if (text.includes("bot_request"))
+            await query("SELECT pg_sleep(0.25)");
+          return query(text, values);
+        },
+      });
+    },
+  } as unknown as typeof db;
+  expect(await read(world, { pool: slow, timeoutMs: 300 })).toMatchObject({
+    completeness: "unavailable",
+    missing: [{ item: "requests", reason: "read-failed" }],
+    totals: null,
+  });
 });
 
-test("共有用は少数の内訳を伏せ、重なる期間・途中までの期間・識別子を出さない", async () => {
+const shared = (
+  world: string,
+  query: object = {},
+  options: Parameters<typeof read>[1] = {},
+) => read(world, { query: { view: "shared", ...query }, ...options });
+
+test("共有用の操作別の件数は互いに独立で、省いた操作は0件とも少数とも決まらない", async () => {
   const world = await newWorld(),
-    people = Array.from({ length: 12 }, () => randomUUID());
-  const many = async (n: number, f: Fixture, who = people.length) => {
-    for (let i = 0; i < n; i++)
-      await add(world, { user: people[i % who]!, ...f });
-  };
-  await many(21, { sp: 1, result: saved(won) });
-  await many(8, { sp: 1, result: saved(lost) });
-  await many(2, { result: { state: "cancelled" } });
-  // 件数が多くても、2人だけの操作は伏せる。
-  await many(9, { command: "say", result: saved() }, 2);
-  await many(7, { command: "memo", result: saved() });
-  const shared = (query: object = {}, options: object = {}) =>
-    read(world, { query: { view: "shared", ...query }, ...options });
-  const report = await shared();
-  expect(report.totals!.requests).toBeNull();
-  // 2人だけのsayを伏せ、1つだけでは引き算で分かるので、次に人数の少ないmemoも伏せる。
-  expect(report.totals!.command).toEqual({ update: 30 });
-  // 取消は2人だけなので、残りの区分も伏せる。
-  expect(report.totals!.cancelled).toEqual({
-    yes: null,
-    no: null,
-    undecided: null,
-  });
-  expect(report.totals!.judgment).toEqual({
-    succeeded: 20,
-    partial: null,
-    failed: 10,
-    unknown: null,
-    notApplicable: null,
-  });
-  // 判定とSPが不明な2件があることは、欠測理由にも出さない。
-  expect(report.missing).toEqual([
-    { item: "reservation", reason: "not-recorded" },
-  ]);
-  expect(report).not.toHaveProperty("rows");
-  expect(report.unplaced).toBeNull();
-  expect(JSON.stringify(report)).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/);
+    monday = Date.parse("2024-01-01T00:00:00+09:00"),
+    sizes = [0, 1, 4, 5, 6];
+  // 週ごとに、2つの操作の人数と1人あたりの件数を変えた全ての組み合わせ。利用者不明の申請はない。
+  const people = await join(world, 6);
+  const cases = [1, 9].flatMap((each) =>
+    sizes.flatMap((say) => sizes.map((memo) => ({ each, say, memo }))),
+  );
+  await db.query(
+    `INSERT INTO bot_request(id,actor_id,world_id,hash,user_id,command,received_at)
+     SELECT gen_random_uuid(),(p->>'actor')::uuid,$1,'架空',(p->>'user')::uuid,command,$2::timestamptz+week*interval '7 days'
+     FROM jsonb_to_recordset($3) AS c(week int,command text,people int,"each" int),
+       jsonb_array_elements($4) WITH ORDINALITY AS person(p,i),generate_series(1,"each") n WHERE person.i<=people`,
+    [
+      world,
+      new Date(monday).toISOString(),
+      JSON.stringify(
+        cases.flatMap(({ each, ...people }, week) =>
+          Object.entries(people).map(([command, people]) => ({
+            week,
+            command,
+            people,
+            each,
+          })),
+        ),
+      ),
+      JSON.stringify(people),
+    ],
+  );
+  const outputs = [];
+  for (const [i] of cases.entries()) {
+    const from = monday + i * 604800000;
+    const { shared: commands, ...rest } = await shared(world, {
+      from: new Date(from).toISOString(),
+      to: new Date(from + 604800000).toISOString(),
+    });
+    // 省いた操作があることや全体の件数を、ほかの項目からも示さない。
+    expect(rest).toMatchObject({
+      completeness: "complete",
+      missing: [],
+      uncounted: null,
+      dateOnly: 0,
+      unplaced: null,
+      totals: null,
+    });
+    expect(rest).not.toHaveProperty("rows");
+    outputs.push(commands);
+  }
+  // 5人なら5件と45件、6人なら6件と54件を、5件きざみにする。もう一方の操作には左右されない。
+  const visible = (command: string, people: number, each: number) =>
+    people < 5 ? {} : { [command]: each === 1 ? 5 : people === 5 ? 45 : 55 };
+  expect(outputs).toEqual(
+    cases.map(({ each, say, memo }) => ({
+      ...visible("say", say, each),
+      ...visible("memo", memo, each),
+    })),
+  );
+});
+
+test("共有用は、後から結果や取消が保存された同じ週を読み直しても変わらない", async () => {
+  const world = await newWorld();
+  const ids = [];
+  for (const [i, person] of (await join(world, 12)).entries())
+    ids.push(
+      await add(world, {
+        sp: 1,
+        command: i < 8 ? "update" : "say",
+        ...person,
+      }),
+    );
+  const before = await shared(world);
+  expect(before.shared).toEqual({ update: 10 });
+  await db.query(
+    `UPDATE bot_request SET result='{"state":"cancelled","action":{"command":"say"}}',outcome='{"success":true}',
+       sp_user=NULL,creation_rolls='[{"roll":1,"success":false}]',reservation='{"candidates":[]}' WHERE id=ANY($1::uuid[])`,
+    [ids],
+  );
+  // 操作や受付時刻の記録がない申請も、後から内容が補われ得るので数えない。
+  for (const f of [{ command: null }, { at: null }])
+    for (const person of await join(world, 6))
+      await add(world, {
+        ...f,
+        ...person,
+        spReset: "2026-01-08T09:00:00+09:00",
+        result: saved({ action: { command: "say" } }),
+      });
+  expect(await shared(world)).toEqual(before);
+
   // 1日ずらした期間や、長さの違う期間は受け付けない。
   for (const query of [
     { to: "2026-01-11T00:00:00+09:00" },
     { from: "2026-01-06T00:00:00+09:00", to: "2026-01-13T00:00:00+09:00" },
   ])
-    await expect(shared(query)).rejects.toThrow("共有用の期間");
-  // 途中の集計は、後の集計との差から少数の申請が分かるので返さない。
+    await expect(shared(world, query)).rejects.toThrow("共有用の期間");
   await expect(
-    shared({}, { observedAt: "2026-01-11T14:59:59.999Z" }),
+    shared(world, {}, { observedAt: "2026-01-11T15:59:59.999Z" }),
   ).rejects.toMatchObject({ code: "SHARED_PERIOD_OPEN" });
-  expect(await shared({}, { limit: 40 })).toMatchObject({
-    completeness: "partial",
-    coveredTo: null,
+  expect(
+    await shared(world, {}, { observedAt: "2026-01-11T16:00:00.000Z" }),
+  ).toMatchObject({ completeness: "complete" });
+  // 上限を超えたら、途中までの件数も続きの位置も返さない。
+  const over = await shared(world, {}, { limit: 17 });
+  expect(over).toMatchObject({
+    completeness: "unavailable",
+    missing: [{ item: "requests", reason: "truncated" }],
+    uncounted: null,
     totals: null,
   });
+  expect(over).not.toHaveProperty("shared");
+});
+
+test("共有用の人数に、NPCの申請・同じ人の複数の申請・参加を確かめられない申請を入れない", async () => {
+  const world = await newWorld(),
+    people = await join(world, 5),
+    [owner] = await join(world, 1),
+    npc = randomUUID();
+  const say = (f: Fixture) => add(world, { command: "say", ...f });
+  // プレイヤー4人の8件と、管理者名義のNPC・参加の記録がない人・利用者の記録がない申請。
+  for (const person of people.slice(0, 4))
+    for (let i = 0; i < 2; i++) await say(person);
+  await db.query(
+    "INSERT INTO bot_npc(world_id,actor_id,controller,user_id,assignment_id) VALUES($1,$2,'server',$3,gen_random_uuid())",
+    [world, npc, owner!.user],
+  );
+  for (let i = 0; i < 6; i++) await say({ user: owner!.user, actor: npc });
+  await say({});
+  await say({ user: null, actor: people[4]!.actor });
+  // 別の世界に参加している人も、この世界の人数にはしない。
+  await say((await join(await newWorld(), 1))[0]!);
+  expect((await shared(world)).shared).toEqual({});
+  // 5人目が加わると、プレイヤーの9件だけを丸めて載せる。
+  await say(people[4]!);
+  const five = await shared(world);
+  expect(five.shared).toEqual({ say: 10 });
+  // 担当を解除しても、もとプレイヤーの人物に後から担当を付けても、同じ週の結果は変わらない。
+  await db.query(
+    "UPDATE bot_npc SET controller=NULL,user_id=NULL WHERE actor_id=$1",
+    [npc],
+  );
+  await db.query(
+    "INSERT INTO bot_npc(world_id,actor_id,controller,user_id,assignment_id) VALUES($1,$2,'server',$3,gen_random_uuid())",
+    [world, people[0]!.actor, owner!.user],
+  );
+  expect(await shared(world)).toEqual(five);
+  // 管理用は、NPCを含む全申請を数える。
+  expect((await read(world)).totals!.command).toEqual({ say: 18 });
+});
+
+test("締めた週の申請が退会で消えると、その人が使った操作だけが変わる", async () => {
+  const world = await newWorld(),
+    people = await join(world, 7);
+  const send = async (command: string, who: typeof people, each: number) => {
+    for (const person of who)
+      for (let i = 0; i < each; i++) await add(world, { command, ...person });
+  };
+  // memo は6人で23件、うち退会者が3件。say は5人で5件、うち退会者が1件。search は退会者以外の6人で6件。
+  const [leaver, ...rest] = people;
+  await send("memo", rest.slice(0, 5), 4);
+  await send("memo", [leaver!], 3);
+  await send("say", [leaver!, ...rest.slice(0, 4)], 1);
+  await send("search", rest, 1);
+  expect((await shared(world)).shared).toEqual({ memo: 25, say: 5, search: 5 });
+  await withdraw(leaver!.user);
+  // 6人から5人の memo は差が出る。4人になった say は消え、search は変わらない。
+  expect((await shared(world)).shared).toEqual({ memo: 20, search: 5 });
 });
 
 test("操作として読んでも応答を残さず、管理者だけが対象の世界を読める", async () => {
@@ -548,13 +862,18 @@ test("操作として読んでも応答を残さず、管理者だけが対象�
     user = randomUUID(),
     id = randomUUID();
   await add(world, { user, command: "say", result: saved() });
-  const run = (actor: string, requestId: string, worldId = world) =>
+  const run = (
+    actor: string,
+    requestId: string,
+    worldId = world,
+    after?: string,
+  ) =>
     auth.operations.execute(
       actor,
       requestId,
       {
         operation: "playOutcomes.read",
-        query: { worldId, ...week, view: "admin" },
+        query: { worldId, ...week, view: "admin", after },
       },
       { players: access.players },
     );
@@ -571,6 +890,13 @@ test("操作として読んでも応答を残さず、管理者だけが対象�
     (await db.query("SELECT result FROM operation_request WHERE id=$1", [id]))
       .rows,
   ).toEqual([{ result: {} }]);
+  // 続きの位置を渡しても、権限と世界をページごとに確かめる。
+  await expect(
+    run((await auth.person("user")).id, randomUUID(), world, "x"),
+  ).rejects.toMatchObject({ status: 403 });
+  await expect(
+    run(admin, randomUUID(), randomUUID(), "x"),
+  ).rejects.toMatchObject({ code: "WORLD_NOT_FOUND" });
   await expect(
     run((await auth.person("user")).id, randomUUID()),
   ).rejects.toMatchObject({ status: 403 });

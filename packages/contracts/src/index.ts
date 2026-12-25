@@ -1296,6 +1296,7 @@ export const PlayOutcomeDimensions = {
   ]),
   chosen: z.enum(["chosen", "none", "notAsked", "notApplicable", "unknown"]),
   // 予約の回数への加算。notCounted は、理由の記録がない旧記録。
+  // pending は、結果を保存した時に相手の承認待ちだった申請を含み、その後の承認や拒否は反映しない。
   count: z.enum([
     "counted",
     "noMatch",
@@ -1312,9 +1313,11 @@ export const PlayOutcomeDimensions = {
     "unknown",
   ]),
   // 判定した時の対象と、実際に加算した予約・要件。比較できる母数は same + different。
+  // noSelection は、対象を選ばなかったのに加算した申請。targetUnknown は、対象の記録が欠けた申請。
   target: z.enum([
     "same",
     "different",
+    "noSelection",
     "targetUnknown",
     "notCounted",
     "countUnknown",
@@ -1326,12 +1329,17 @@ export const PlayOutcomesQuery = z
     worldId: z.uuid(),
     from: z.iso.datetime({ offset: true }),
     to: z.iso.datetime({ offset: true }),
-    // shared は、共有用に少数の内訳を伏せた合計だけを返す。
+    // shared は、共有用に5人以上の操作の件数だけを返す。
     view: z.enum(["admin", "shared"]).default("admin"),
+    // 前の応答の uncounted.after。from と to は変えずに渡す。
+    after: z.string().max(200).optional(),
   })
   .strict()
   .refine((v) => Date.parse(v.from) < Date.parse(v.to), {
     message: "期間の終了は開始より後にしてください",
+  })
+  .refine((v) => v.view === "admin" || v.after === undefined, {
+    message: "共有用の集計は分けて読めません",
   })
   // 期間を少しずつずらした差から少数の申請が分かるため、共有用は重ならない週だけにする。
   .refine(
@@ -1346,32 +1354,41 @@ export const PlayOutcomesQuery = z
         "共有用の期間は、日本時間の月曜0時から次の月曜0時までの1週間にしてください",
     },
   );
-const value = count.nullable();
-const outcomeTotals = z.object({
-  requests: value,
-  command: z.record(z.string(), value),
-  result: z.record(PlayOutcomeDimensions.result, value),
-  cancelled: z.record(PlayOutcomeDimensions.cancelled, value),
-  judgment: z.record(PlayOutcomeDimensions.judgment, value),
-  sp: z.record(PlayOutcomeDimensions.sp, value),
-  candidates: z.record(PlayOutcomeDimensions.candidates, value),
-  fit: z.record(PlayOutcomeDimensions.fit, value),
-  chosen: z.record(PlayOutcomeDimensions.chosen, value),
-  count: z.record(PlayOutcomeDimensions.count, value),
-  target: z.record(PlayOutcomeDimensions.target, value),
-});
 export const PlayOutcomesReport = Observation.extend({
   from: z.iso.datetime({ offset: true }),
   to: z.iso.datetime({ offset: true }),
-  // 数え終えた範囲の終わり（含まない）。to より前なら、ここを次の from にして続きを読む。
-  coveredTo: z.iso.datetime({ offset: true }).nullable(),
-  // 受付時刻のない旧記録のうち、期間に入るか決められない申請。母数に含めない。
-  unplaced: z
-    .object({ timeOfDay: count.nullable(), undated: count.nullable() })
+  // まだ数えていない範囲。after を渡すと続きを読む。null は、期間の終わりまで数えたことを示す。
+  // from と同じ時刻の申請は、一部を数え終えている場合がある。日だけ分かる旧記録は日の始まりに並べる。
+  uncounted: z
+    .object({
+      from: z.iso.datetime({ offset: true }),
+      to: z.iso.datetime({ offset: true }),
+      after: z.string().nullable(),
+    })
     .nullable(),
-  // 読めなかったときは null。shared で伏せた値も null で、requests は常に伏せる。
-  totals: outcomeTotals.nullable(),
-  // 分類の重なり。同じ組み合わせの申請をまとめた件数で、shared では返さない。
+  // この応答で数えた申請のうち、日だけ分かる旧記録。
+  dateOnly: count,
+  // 受付時刻のない旧記録のうち、期間に入るか決められない申請。どの続きでも同じ値で、母数に含めない。
+  unplaced: z.object({ timeOfDay: count, undated: count }).nullable(),
+  // 読めなかったときと shared では null。
+  totals: z
+    .object({
+      requests: count,
+      command: z.record(z.string(), count),
+      result: z.record(PlayOutcomeDimensions.result, count),
+      cancelled: z.record(PlayOutcomeDimensions.cancelled, count),
+      judgment: z.record(PlayOutcomeDimensions.judgment, count),
+      sp: z.record(PlayOutcomeDimensions.sp, count),
+      candidates: z.record(PlayOutcomeDimensions.candidates, count),
+      fit: z.record(PlayOutcomeDimensions.fit, count),
+      chosen: z.record(PlayOutcomeDimensions.chosen, count),
+      count: z.record(PlayOutcomeDimensions.count, count),
+      target: z.record(PlayOutcomeDimensions.target, count),
+    })
+    .nullable(),
+  // shared だけで返す、操作別の件数（5件きざみ）。5人未満の操作は、0件の操作と区別せずに省く。
+  shared: z.record(z.string(), count).optional(),
+  // 分類の重なり。同じ組み合わせの申請をまとめた件数。
   rows: z
     .array(
       z.object({

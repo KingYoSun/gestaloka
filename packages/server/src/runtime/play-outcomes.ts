@@ -1,17 +1,21 @@
 import pg from "pg";
-import type { z } from "zod";
+import { z } from "zod";
 import {
   PlayOutcomeDimensions,
   PlayOutcomesQuery,
   PlayOutcomesReport,
 } from "@gestaloka/contracts";
 import { AccessError } from "../http/access-error.js";
-import { readSnapshot, readWithin } from "./observation.js";
+import { digest } from "./choices.js";
+import { readSnapshot, type ReadWithin } from "./observation.js";
 import type { WorldStore } from "../world/store.js";
 
 type Dimensions = typeof PlayOutcomeDimensions;
 type Cell = { [K in keyof Dimensions]: z.infer<Dimensions[K]> };
 type Report = z.infer<typeof PlayOutcomesReport>;
+type Query = z.infer<typeof PlayOutcomesQuery>;
+const iso = (column: string) =>
+  `to_char(${column} AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 type Trace = {
   candidates?: { id: string; index: number }[];
   explicit?: true;
@@ -25,7 +29,6 @@ type Trace = {
 type Row = {
   id: string;
   command: string | null;
-  person: string | null;
   saved: boolean;
   processing: boolean;
   state: string | null;
@@ -34,6 +37,7 @@ type Row = {
   reserved: number;
   verdicts: boolean[] | null;
   rolled: boolean;
+  emptied: boolean;
   success: boolean | null;
   drawn: boolean;
   advanced: {
@@ -85,28 +89,28 @@ function judgment(r: Row): Cell["judgment"] {
 function sp(r: Row): Cell["sp"] {
   if (r.charged) return r.saved ? "spent" : "unsettled";
   if (!r.saved && r.reserved) return "reserved";
-  if (r.saved && r.state !== "cancelled") return "none";
-  // 出目とSPは同時に記帳するので、取消後も新しい出目が残っていれば、記帳した分を戻している。
-  // ほかの取消と却下は、確保したことがあるかの記録が残らない。
-  return r.saved && r.rolled ? "returned" : "unknown";
+  // 出目とSPは同時に記帳するので、保存した結果に新しい出目があってSPがなければ、記帳した分を戻している。
+  if (r.saved && r.rolled) return "returned";
+  // SPを戻すのは、取消・却下と、判定後に予約が空になった申請。出目がなければ、確保したことがあるか分からない。
+  return r.saved && r.state !== "cancelled" && !r.emptied ? "none" : "unknown";
 }
 
 function reservation(
   r: Row,
 ): Pick<Cell, "candidates" | "fit" | "chosen" | "count" | "target"> {
   const t = r.trace,
-    skipped = {
-      candidates: "notApplicable",
+    found = t?.candidates,
+    counted = r.advanced?.counted,
+    unsought =
+      (r.command && r.command !== "update") || t?.unsearched || t?.create;
+  if (unsought || (found && !found.length))
+    return {
+      candidates: unsought ? "notApplicable" : "none",
       fit: "notApplicable",
       chosen: "notApplicable",
-      count: "notApplicable",
-      target: "notApplicable",
-    } as const;
-  if ((r.command && r.command !== "update") || t?.unsearched || t?.create)
-    return skipped;
-  const found = t?.candidates,
-    counted = r.advanced?.counted;
-  if (found && !found.length) return { ...skipped, candidates: "none" };
+      count: counted ? "counted" : "notApplicable",
+      target: counted ? "noSelection" : "notApplicable",
+    };
   const count: Cell["count"] = counted
     ? "counted"
     : (r.state === "cancelled" ? "cancelled" : t?.end && ends[t.end]) ||
@@ -123,15 +127,14 @@ function reservation(
       ? "countUnknown"
       : count !== "counted"
         ? "notCounted"
-        : !found ||
-            number === undefined ||
-            (number && !aimed) ||
-            !r.advanced?.reservationId
-          ? "targetUnknown"
-          : aimed?.id === r.advanced.reservationId &&
-              aimed.index === r.advanced.requirement
-            ? "same"
-            : "different";
+        : number === null
+          ? "noSelection"
+          : !aimed || !r.advanced?.reservationId
+            ? "targetUnknown"
+            : aimed.id === r.advanced.reservationId &&
+                aimed.index === r.advanced.requirement
+              ? "same"
+              : "different";
   if (!found)
     return {
       candidates: t ? "partialRecord" : "noRecord",
@@ -162,93 +165,134 @@ function reservation(
 }
 
 /**
- * 共有用に件数を5件きざみで丸め、伏せる区分を null にする。
- * 受付者が5人未満の区分を伏せ、伏せた区分が1つか合わせて5人未満なら、人数の少ない順に続けて伏せる。
- * 伏せるかを人数だけで決め、どの表にも伏せた区分を残すので、ほかの区分や表から件数の上限は決まらない。
+ * 共有用に、5人以上のプレイヤーが申請した操作の件数だけを5件きざみで返す。ほかは0件かどうかも区別せず、名前ごと省く。
+ * 操作ごとに独立して決め、ほかの分類は出さないので、突き合わせて省いた件数を絞ることができない。
+ * 受付時に決まる列と本人の参加記録だけを読む。後から結果やNPCの担当が変わっても同じで、退会で行が消えたときだけ変わる。
  */
-export function maskCounts(
-  counts: Record<string, { n: number; people: ReadonlySet<string> }>,
-): Record<string, number | null> {
-  const cells = Object.entries(counts).sort(
-    ([, a], [, b]) => a.people.size - b.people.size,
+async function readShared(
+  db: Pick<pg.PoolClient, "query">,
+  q: Query,
+  limit: number,
+) {
+  // 管理者名義のNPCの申請は、その管理者がその人物で参加した記録がないので、player にならない。
+  const { rows } = await db.query<{
+    command: string | null;
+    player: boolean;
+    n: number;
+    people: number;
+  }>(
+    `SELECT command,player,count(*)::int AS n,count(DISTINCT user_id)::int AS people
+     FROM (SELECT r.command,r.user_id,EXISTS(SELECT 1 FROM world_access a WHERE a.construction_id=r.world_id
+         AND a.role='player' AND a.actor_id=r.actor_id AND a.subject_id=r.user_id) AS player
+       FROM bot_request r WHERE r.world_id=$1 AND r.received_at>=$2 AND r.received_at<$3 LIMIT $4) r
+     GROUP BY command,player ORDER BY command`,
+    [q.worldId, q.from, q.to, limit + 1],
   );
-  const hidden = cells.filter(([, c]) => c.people.size < 5);
-  const enough = () => {
-    const some = hidden.filter(([, c]) => c.people.size);
-    return some.length
-      ? some.length > 1 &&
-          new Set(some.flatMap(([, c]) => [...c.people])).size >= 5
-      : hidden.length > 0;
-  };
-  for (const cell of cells.slice(hidden.length)) {
-    if (enough()) break;
-    hidden.push(cell);
-  }
-  const names = new Set(hidden.map(([key]) => key));
-  // 並び順から大小が分からないように、元の順で返す。
+  if (rows.reduce((sum, { n }) => sum + n, 0) > limit) return null;
   return Object.fromEntries(
-    Object.entries(counts).map(([key, { n }]) => [
-      key,
-      names.has(key) ? null : Math.round(n / 5) * 5,
-    ]),
+    rows
+      .filter(({ command, player, people }) => command && player && people >= 5)
+      .map(({ command, n }) => [command, Math.round(n / 5) * 5]),
   );
+}
+
+// 並び順は受付時刻と申請IDで決める。日だけ分かる旧記録は、並べるためだけに日の始まりを使う。
+type Key = { at: string; id: string };
+const later = (a: Key, b: Key) => a.at > b.at || (a.at === b.at && a.id > b.id);
+const scope = (q: Query) =>
+  digest([
+    "playOutcomes.read",
+    q.worldId,
+    Date.parse(q.from),
+    Date.parse(q.to),
+  ]);
+function position(q: Query): Key | undefined {
+  if (q.after === undefined) return undefined;
+  const [at, id, of] = q.after.split("/");
+  if (
+    of !== scope(q) ||
+    !z.iso.datetime().safeParse(at).success ||
+    !z.uuid().safeParse(id).success
+  )
+    throw new AccessError(
+      409,
+      "POSITION_MISMATCH",
+      "続きの位置は、同じ世界と期間の集計だけに使えます",
+    );
+  return { at: at!, id: id! };
 }
 
 async function readRows(
   db: Pick<pg.PoolClient, "query">,
-  q: z.infer<typeof PlayOutcomesQuery>,
+  q: Query,
+  after: Key | undefined,
   limit: number,
+  oldLimit: number,
 ) {
-  // 上限を超える分は、その受付時刻の手前で区切る。同じ時刻の申請は分けない。
-  const cut = (
-    await db.query<{ at: Date }>(
-      `SELECT date_trunc('milliseconds',received_at) AS at FROM bot_request
-         WHERE world_id=$1 AND received_at>=$2 AND received_at<$3 ORDER BY received_at OFFSET $4 LIMIT 1`,
-      [q.worldId, q.from, q.to, limit],
-    )
-  ).rows[0]?.at.toISOString();
-  const end = cut ?? q.to;
-  // 受付時刻のない旧記録は、#424 と同じ規則で日だけを決める。
+  // 受付時刻のない旧記録は、#424 と同じ規則で日だけを決める。期間に丸ごと入る日だけを数える。
   const dated = (
-    await db.query<{ id: string; place: string }>(
-      `SELECT id,CASE WHEN at IS NULL THEN 'undated' WHEN at>=$3 OR at+interval '1 day'<=$2 THEN 'out'
-           WHEN at>=$2 AND at+interval '1 day'<=$3 THEN 'in' ELSE 'timeOfDay' END AS place
-         FROM (SELECT id,COALESCE(sp_reset,(result->'dailySp'->>'resetsAt')::timestamptz)-interval '1 day' AS at
-           FROM bot_request WHERE world_id=$1 AND received_at IS NULL LIMIT $4) r`,
-      [q.worldId, q.from, end, limit + 1],
+    await db.query<Key & { place: string }>(
+      `SELECT id,${iso("at")} AS at,CASE WHEN at IS NULL THEN 'undated' WHEN at>=$3 OR at+interval '1 day'<=$2 THEN 'out'
+         WHEN at>=$2 AND at+interval '1 day'<=$3 THEN 'in' ELSE 'timeOfDay' END AS place
+       FROM (SELECT id,COALESCE(sp_reset,(result->'dailySp'->>'resetsAt')::timestamptz)-interval '1 day' AS at
+         FROM bot_request WHERE world_id=$1 AND received_at IS NULL LIMIT $4) r`,
+      [q.worldId, q.from, q.to, oldLimit + 1],
     )
   ).rows;
+  // 旧記録を読み切れなければ、どの続きでも旧記録を母数に入れず、読めていないと示す。
   const old =
-    dated.length > limit
+    dated.length > oldLimit
       ? null
       : {
           timeOfDay: dated.filter((r) => r.place === "timeOfDay").length,
           undated: dated.filter((r) => r.place === "undated").length,
         };
-  const rows = (
-    await db.query<Row>(
-      `SELECT r.id,COALESCE(r.command,r.result->'action'->>'command') AS command,COALESCE(r.user_id,r.sp_user) AS person,
-          r.result IS NOT NULL AS saved,a.request_id IS NOT NULL AS processing,r.result->>'state' AS state,
-          r.sp_user IS NOT NULL AS charged,r.sp_amount AS sp,
-          CASE WHEN a.sp_user IS NULL THEN 0 ELSE a.sp_amount END AS reserved,
-          CASE WHEN jsonb_typeof(r.creation_rolls)='array' THEN jsonb_path_query_array(r.creation_rolls,'$[*].success') END AS verdicts,
-          COALESCE(jsonb_path_exists(r.creation_rolls,'$[*] ? (exists(@.roll) && !(@.repeated==true))'),false) AS rolled,
-          (SELECT v::boolean FROM unnest(ARRAY[o.v->'success',o.v->'accepted']) v WHERE jsonb_typeof(v)='boolean' LIMIT 1) AS success,
-          COALESCE(o.v ? 'table',false) AS drawn,r.result->'advanced' AS advanced,r.reservation AS trace
-         FROM bot_request r
-         LEFT JOIN bot_adjudication a ON r.result IS NULL AND a.world_id=r.world_id AND a.actor_id=r.actor_id
-           AND a.request_id=r.id AND a.expires_at>clock_timestamp()
-         CROSS JOIN LATERAL (SELECT COALESCE(r.result->'outcome',r.outcome#>'{creationPlan,outcome}',r.outcome->'outcome',r.outcome) AS v) o
-         WHERE r.world_id=$1 AND ((r.received_at>=$2 AND r.received_at<$3) OR r.id=ANY($4::uuid[]))`,
-      [
-        q.worldId,
-        q.from,
-        end,
-        old ? dated.filter((r) => r.place === "in").map((r) => r.id) : [],
-      ],
+  const days = old
+    ? dated.filter((r) => r.place === "in" && (!after || later(r, after)))
+    : [];
+  const timed = (
+    await db.query<Key>(
+      `SELECT id,${iso("received_at")} AS at FROM bot_request
+       WHERE world_id=$1 AND received_at>=greatest($2,$4::timestamptz) AND received_at<$3
+         AND ($4::timestamptz IS NULL OR (received_at,id)>($4,$5::uuid))
+       ORDER BY received_at,id LIMIT $6`,
+      [q.worldId, q.from, q.to, after?.at, after?.id, limit + 1],
     )
   ).rows;
-  return { rows, old, cut };
+  const keys = [...timed, ...days].sort((a, b) => (later(a, b) ? 1 : -1));
+  const page = keys.slice(0, limit),
+    last = page.at(-1),
+    rest = keys[limit];
+  const { rows } = await db.query<Row>(
+    `SELECT r.id,COALESCE(r.command,r.result->'action'->>'command') AS command,
+      r.result IS NOT NULL AS saved,a.request_id IS NOT NULL AS processing,r.result->>'state' AS state,
+      r.sp_user IS NOT NULL AS charged,r.sp_amount AS sp,
+      CASE WHEN a.sp_user IS NULL THEN 0 ELSE a.sp_amount END AS reserved,
+      CASE WHEN jsonb_typeof(r.creation_rolls)='array' THEN jsonb_path_query_array(r.creation_rolls,'$[*].success') END AS verdicts,
+      COALESCE(jsonb_path_exists(r.creation_rolls,'$[*] ? (exists(@.roll) && !(@.repeated==true))'),false) AS rolled,
+      COALESCE('RESERVATION_EMPTY' IN (o.v->>'reason',r.outcome->>'reason'),false) AS emptied,
+      (SELECT v::boolean FROM unnest(ARRAY[o.v->'success',o.v->'accepted']) v WHERE jsonb_typeof(v)='boolean' LIMIT 1) AS success,
+      COALESCE(o.v ? 'table',false) AS drawn,r.result->'advanced' AS advanced,r.reservation AS trace
+     FROM bot_request r
+     LEFT JOIN bot_adjudication a ON r.result IS NULL AND a.world_id=r.world_id AND a.actor_id=r.actor_id
+       AND a.request_id=r.id AND a.expires_at>clock_timestamp()
+     CROSS JOIN LATERAL (SELECT COALESCE(r.result->'outcome',r.outcome#>'{creationPlan,outcome}',r.outcome->'outcome',r.outcome) AS v) o
+     WHERE r.id=ANY($1::uuid[])`,
+    [page.map((r) => r.id)],
+  );
+  return {
+    rows,
+    old,
+    dateOnly: page.filter((r) => days.includes(r as (typeof days)[number]))
+      .length,
+    uncounted: rest
+      ? {
+          from: rest.at,
+          to: q.to,
+          after: `${last!.at}/${last!.id}/${scope(q)}`,
+        }
+      : null,
+  };
 }
 
 /**
@@ -259,70 +303,100 @@ export async function readPlayOutcomes(
   pool: Pick<pg.Pool, "connect">,
   store: Pick<WorldStore, "receipts">,
   input: z.input<typeof PlayOutcomesQuery>,
-  { observedAt, graph }: { observedAt: string; graph: string | null },
-  // 1回に数える申請の上限と、SQLの1文・世界の読み取りごとの時間の上限。
-  { limit = 5000, timeoutMs = 5000 } = {},
+  {
+    observedAt,
+    graph,
+    within,
+  }: { observedAt: string; graph: string | null; within: ReadWithin },
+  // 1回に数える申請と、受付時刻のない旧記録の上限。SQLの1文・世界の読み取りごとの時間の上限。
+  { limit = 5000, oldLimit = 20000, timeoutMs = 5000 } = {},
 ): Promise<Report> {
   const q = PlayOutcomesQuery.parse(input),
-    shared = q.view === "shared";
+    shared = q.view === "shared",
+    after = position(q);
   const report: Report = {
     observedAt,
     completeness: "unavailable",
     missing: [],
     from: q.from,
     to: q.to,
-    coveredTo: null,
+    // 読めなかったときは、同じ位置から読み直す。共有用には位置を出さない。
+    uncounted: shared
+      ? null
+      : { from: after?.at ?? q.from, to: q.to, after: q.after ?? null },
+    dateOnly: 0,
     unplaced: null,
     totals: null,
   };
-  if (shared && Date.parse(q.to) > Date.parse(observedAt))
+  // 受け付けた時刻より保存が遅れた申請で差が出ないように、終了から1時間待つ。
+  if (shared && Date.parse(q.to) + 3600000 > Date.parse(observedAt))
     throw new AccessError(
       409,
       "SHARED_PERIOD_OPEN",
-      "共有用の集計は、期間が終わってから読んでください",
+      "共有用の集計は、期間が終わって1時間たってから読んでください",
     );
-  let rows: Row[],
-    old: { timeOfDay: number; undated: number } | null,
-    cut: string | undefined;
+  let page: Awaited<ReturnType<typeof readRows>>;
   try {
-    ({ rows, old, cut } = await readSnapshot(
+    if (shared) {
+      const commands = await readSnapshot(
+        pool,
+        (db) => readShared(db, q, limit),
+        timeoutMs,
+      );
+      return PlayOutcomesReport.parse(
+        commands
+          ? {
+              ...report,
+              completeness: "complete",
+              shared: commands,
+            }
+          : {
+              ...report,
+              missing: [{ item: "requests", reason: "truncated" }],
+            },
+      );
+    }
+    page = await readSnapshot(
       pool,
-      (db) => readRows(db, q, limit),
+      (db) => readRows(db, q, after, limit, oldLimit),
       timeoutMs,
-    ));
-    report.coveredTo = cut ?? q.to;
-    if (cut) report.missing.push({ item: "requests", reason: "truncated" });
-    if (!old) report.missing.push({ item: "unplaced", reason: "truncated" });
+    );
   } catch (error) {
-    if (!(error instanceof pg.DatabaseError && error.code === "57014"))
+    // 文か取引の時間切れでは、途中までの件数を返さない。
+    if (!(
+      error instanceof pg.DatabaseError &&
+      ["57014", "25P04"].includes(error.code!)
+    ))
       throw error;
-    // 時間切れでは、途中までの件数を返さない。
     report.missing.push({ item: "requests", reason: "read-failed" });
     return PlayOutcomesReport.parse(report);
   }
+  const { rows, old, dateOnly, uncounted } = page;
+  if (uncounted) report.missing.push({ item: "requests", reason: "truncated" });
+  if (!old) report.missing.push({ item: "unplaced", reason: "truncated" });
   // 世界の確定記録は別のデータベースにあり、上の読み取りと同じ時点にはならない。
   const open = rows.filter((r) => !r.saved).map((r) => r.id);
   const committed = new Set<string>();
   if (graph && open.length) {
-    const receipts = await readWithin(store.receipts(graph, open), timeoutMs);
+    const receipts = await within(
+      (config) => store.receipts(graph, open, config),
+      timeoutMs,
+    );
     for (const { commitId } of receipts ?? []) committed.add(commitId);
     if (!receipts)
       report.missing.push({ item: "result.committed", reason: "read-failed" });
   }
   report.completeness = report.missing.length ? "partial" : "complete";
   const groups = new Map<string, NonNullable<Report["rows"]>[number]>();
-  const tally = () => ({ n: 0, people: new Set<string>() });
-  type Tally = Record<string, ReturnType<typeof tally>>;
   const totals = Object.fromEntries([
-    ["requests", { all: tally() }],
-    ["command", { unknown: tally() }],
+    ["command", {}],
     ...names.map((name) => [
       name,
       Object.fromEntries(
-        PlayOutcomeDimensions[name].options.map((o) => [o, tally()]),
+        PlayOutcomeDimensions[name].options.map((o) => [o, 0]),
       ),
     ]),
-  ]) as Record<keyof Cell | "requests" | "command", Tally>;
+  ]) as Record<keyof Cell | "command", Record<string, number>>;
   for (const r of rows) {
     const cell: Cell = {
       result: r.saved
@@ -352,37 +426,11 @@ export async function readPlayOutcomes(
     group.spAmount +=
       cell.sp === "reserved" ? r.reserved : r.charged ? r.sp : 0;
     for (const [name, value] of [
-      ["requests", "all"],
       ["command", r.command ?? "unknown"],
       ...names.map((name) => [name, cell[name]] as const),
-    ] as const) {
-      const one = (totals[name][value] ??= tally());
-      one.n++;
-      if (r.person) one.people.add(r.person);
-    }
+    ] as const)
+      totals[name][value] = (totals[name][value] ?? 0) + 1;
   }
-  // 途中までの範囲を共有すると、続きとの差から少数の申請が分かる。
-  if (shared && report.completeness !== "complete")
-    return PlayOutcomesReport.parse({ ...report, coveredTo: null });
-  totals.command = Object.fromEntries(
-    Object.entries(totals.command).sort(([a], [b]) => a.localeCompare(b)),
-  );
-  const { requests, ...rest } = Object.fromEntries(
-    Object.entries(totals).map(([name, counts]) => [
-      name,
-      shared
-        ? maskCounts(counts)
-        : Object.fromEntries(
-            Object.entries(counts).map(([key, { n }]) => [key, n]),
-          ),
-    ]),
-  );
-  // 伏せた操作は名前も出さない。少数の操作があったこと自体が分かるため。
-  if (shared)
-    rest.command = Object.fromEntries(
-      Object.entries(rest.command!).filter(([, n]) => n !== null),
-    );
-  // 共有用では、件数を伏せた区分に欠測があることも示さない。
   for (const [item, name, value] of [
     ["judgment", "judgment", "unknown"],
     ["sp", "sp", "unknown"],
@@ -390,20 +438,18 @@ export async function readPlayOutcomes(
     ["reservation", "candidates", "noRecord"],
     ["target", "target", "targetUnknown"],
   ] as const)
-    if (rest[name]![value] && !report.missing.some((m) => m.item === item))
+    if (totals[name][value] && !report.missing.some((m) => m.item === item))
       report.missing.push({ item, reason: "not-recorded" });
-  if (!shared && old && old.timeOfDay + old.undated)
+  if (dateOnly || (old && old.timeOfDay + old.undated))
     report.missing.push({ item: "receivedAt", reason: "not-recorded" });
   return PlayOutcomesReport.parse({
     ...report,
-    totals: { requests: shared ? null : requests!.all, ...rest },
-    ...(shared
-      ? {}
-      : {
-          unplaced: old,
-          rows: [...groups.values()].sort((a, b) =>
-            JSON.stringify(a).localeCompare(JSON.stringify(b)),
-          ),
-        }),
+    uncounted,
+    dateOnly,
+    unplaced: old,
+    totals: { requests: rows.length, ...totals },
+    rows: [...groups.values()].sort((a, b) =>
+      JSON.stringify(a).localeCompare(JSON.stringify(b)),
+    ),
   });
 }
