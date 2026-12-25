@@ -62,6 +62,11 @@ const traced = (
   kind,
   candidates: [],
   selection: { by: "none", number: null },
+  // 版をまたいだ記録だけは、加算の有無も分からない。
+  count: {
+    status: kind === "missing" ? "unknown" : "not_counted",
+    asSelected: null,
+  },
   payment: { savedRun, receipt: "absent", from },
 });
 // 候補は2件で、照合で2番を選んだ。
@@ -185,19 +190,43 @@ describe("要求IDの照合（#1750）", () => {
 
   test("手番の終了後に回収した申請は、選んだ候補があるときだけ未加算を不一致とする", () => {
     const recovered = { recovered: true, advanced: null };
-    const counted = (
-      request: Partial<PlayRequestFacts["request"]>,
-      change: Partial<PlayRequestFacts> = {},
-    ) => compare(change, { ...recovered, ...request }).verdicts.counted;
+    const judged = { trace: trace(a, "none") };
+    const counted = (request: Partial<PlayRequestFacts["request"]>) =>
+      compare(judged, { ...recovered, ...request }).verdicts.counted;
     expect(counted({ selected: 1 })).toBe("mismatch");
     expect(counted({ selected: null })).toBe("not-applicable");
     expect(counted({ success: false })).toBe("not-applicable");
-    expect(counted({ selected: -1 })).toBe("not-recorded");
-    expect(
-      counted({ selected: -1 }, { trace: trace(a, "unrecorded", null) }),
-    ).toBe("mismatch");
     // 支払いの控えがあれば、払ったのに数えていないことを別に示す。
-    expect(compare({}, recovered).verdicts.payment).toBe("mismatch");
+    expect(compare(judged, recovered).verdicts.payment).toBe("mismatch");
+    // 加算の有無も記録にない申請は、番号や控えがあっても、数えていないとは示さない。
+    for (const old of [{}, { trace: traced("missing") }])
+      for (const receipts of [new Set([id, reward]), new Set([id])]) {
+        const { report, verdicts } = compare({ ...old, receipts }, recovered);
+        expect(verdicts).toMatchObject({
+          counted: "not-recorded",
+          progress: "not-recorded",
+          payment: "not-recorded",
+        });
+        expect(report.request).toMatchObject({ trace: "missing", selected: 1 });
+        expect(report.payment).toEqual({
+          savedRun: "unrecorded",
+          receipt: receipts.has(reward) ? "present" : "absent",
+          from: null,
+        });
+      }
+    // 応答に加算なしとあれば数えていないと分かるが、候補の有無は不明のまま残す。
+    const uncounted = compare(
+      { trace: traced("missing", "none"), receipts: new Set([id]) },
+      { advanced: { counted: false } },
+    );
+    expect(uncounted.verdicts).toMatchObject({
+      counted: "not-applicable",
+      payment: "not-applicable",
+    });
+    expect(uncounted.report).toMatchObject({
+      request: { trace: "missing" },
+      payment: { savedRun: "none" },
+    });
     // 予約を作る申請だったかは、記録か取り置きの確定がなければ決めつけない。
     const quiet = {
       receipts: new Set([id]),
@@ -236,34 +265,29 @@ describe("要求IDの照合（#1750）", () => {
       return {
         counted: verdicts.counted,
         reservation: verdicts.reservation,
-        savedRun: report.payment.savedRun,
+        trace: report.request.trace,
         roles: report.reservations.map((r) => [r.reservationId, ...r.roles]),
       };
     };
     const unknown = { reservation: "not-recorded", roles: [] };
-    // 候補0件と探していない申請は、数える対象がないと分かる。支払いの記録がないとは示さない。
     for (const kind of ["none", "unsearched"] as const)
       expect(seen(traced(kind))).toEqual({
         ...unknown,
         counted: "not-applicable",
-        savedRun: "none",
+        trace: kind,
       });
     expect(seen(trace(a, "none"))).toEqual({
       reservation: "not-recorded",
       counted: "mismatch",
-      savedRun: "none",
+      trace: "candidates",
       roles: [[a, "target"]],
     });
     for (const judged of [undefined, traced("missing")])
       expect(seen(judged)).toEqual({
         ...unknown,
         counted: "not-recorded",
-        savedRun: "unrecorded",
+        trace: "missing",
       });
-    // 候補がないと記録した申請でも、再送で数えていれば、支払いの記録がないことを残す。
-    expect(
-      seen(traced("none"), {}, { advanced: base.request.advanced }).savedRun,
-    ).toBe("unrecorded");
     // 作る判定だけでは、作った予約として示さない。行・終了通知・成立か解除の控えのどれかで示す。
     const planned = traced("create", "none");
     expect(seen(planned)).toMatchObject({ reservation: "mismatch", roles: [] });

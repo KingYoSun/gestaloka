@@ -19,7 +19,7 @@ type Reason = z.infer<typeof MissingReason>;
 /** 判定に使った対象と、結果を保存した回の支払い（ADR-243）。 */
 export type JudgedTrace = Pick<
   ReservationRecord,
-  "kind" | "candidates" | "selection" | "payment"
+  "kind" | "candidates" | "selection" | "count" | "payment"
 >;
 const judgedTarget = (trace: JudgedTrace | undefined) =>
   trace?.candidates.find(({ number }) => number === trace.selection.number);
@@ -172,15 +172,9 @@ export function comparePlayRequest(
   const paid = provision
     ? "not-separate"
     : receipted(derivedId(id + ":reward"));
-  // 候補のない申請には支払いの記録がない。払うのは回数を数えるときだけなので、数えていなければ払っていない。
-  const unsought = trace?.kind === "none" || trace?.kind === "unsearched";
-  const savedRun = provision
-    ? provision.paid
-      ? "same-commit"
-      : "unrecorded"
-    : unsought && saved && !advanced?.counted
-      ? "none"
-      : (trace?.payment.savedRun ?? "unrecorded");
+  const savedRun = provision?.paid
+    ? "same-commit"
+    : (trace?.payment.savedRun ?? "unrecorded");
   const payer = provision?.paid
     ? provision.reservationId
     : (trace?.payment.from ?? null);
@@ -313,6 +307,10 @@ export function comparePlayRequest(
       : undefined;
   const place = (at: { reservationId: string; requirement: number }) =>
     `予約${at.reservationId}の要件${at.requirement}`;
+  // 応答にも対応の記録にも加算の有無がなければ、数えていないとは示さない。
+  const unclear =
+    !advanced && !provision && trace?.count.status !== "not_counted";
+  const unclearText = "回数を数えたかの記録がありません";
   if (!saved) add("counted", unsaved, unsavedText);
   else if (provision)
     add(
@@ -332,12 +330,12 @@ export function comparePlayRequest(
       `数えたのは${place(counted)}。判定の対象は${target ? place(target) : "記録がありません"}`,
       counted.reservationId,
     );
+  else if (unclear) add("counted", "not-recorded", unclearText);
   else if (
     !recovered ||
     !request.success ||
     request.selected === null ||
-    unsought ||
-    trace?.kind === "create"
+    (trace && trace.kind !== "candidates")
   )
     add("counted", "not-applicable", "この申請で進んだ予約の回数はありません");
   else if (target || request.selected > 0)
@@ -391,8 +389,8 @@ export function comparePlayRequest(
   } else if (!counted)
     add(
       "progress",
-      saved ? "not-applicable" : unsaved,
-      saved ? "数えた予約がありません" : unsavedText,
+      !saved ? unsaved : unclear ? "not-recorded" : "not-applicable",
+      !saved ? unsavedText : unclear ? unclearText : "数えた予約がありません",
     );
   else {
     const now = row.get(counted.reservationId)?.requirements?.[
@@ -454,13 +452,19 @@ export function comparePlayRequest(
     const elsewhere = counted && ["failed", "empty", "none"].includes(savedRun);
     add(
       "payment",
-      elsewhere ? "not-recorded" : counted ? "match" : "mismatch",
+      elsewhere || unclear ? "not-recorded" : counted ? "match" : "mismatch",
       elsewhere
         ? `${ledger}。同じ要求の別の実行が払っていますが、どの予約から払ったかの記録はありません`
-        : `${ledger}。${counted ? "回数も数えています" : "回数は数えていません"}`,
+        : unclear
+          ? `${ledger}。${unclearText}`
+          : `${ledger}。${counted ? "回数も数えています" : "回数は数えていません"}`,
     );
   } else if (!counted && !provision)
-    add("payment", "not-applicable", `${ledger}。数えた予約がありません`);
+    add(
+      "payment",
+      unclear ? "not-recorded" : "not-applicable",
+      `${ledger}。${unclear ? unclearText : "数えた予約がありません"}`,
+    );
   else if (savedRun === "none" || savedRun === "empty")
     add("payment", "not-applicable", ledger);
   else if (savedRun !== "unrecorded") add("payment", "mismatch", ledger);
@@ -691,6 +695,7 @@ export function comparePlayRequest(
             : request.success
               ? "success"
               : "failure",
+      trace: trace?.kind ?? "missing",
       ...(request.selected !== -1 && { selected: request.selected }),
       world,
     },

@@ -58107,6 +58107,54 @@ test("手番の終了後に回収した申請で、加算されなかった回�
   });
 }, 90000);
 
+test("対応を記録しない版で中断した申請は、加算の不明と加算なし、候補の不明と0件を分け、支払いの控えを残す（#1750、#1754）", async () => {
+  const forget = (id: string) =>
+    isolated.databases.postgres.query(
+      "UPDATE bot_request SET reservation=NULL WHERE id=$1",
+      [id],
+    );
+  // 支払いの後・結果の保存前に止まり、手番の終了で精算する。
+  const s = await auditFixture();
+  await s.plant(3);
+  const paid = await s.interrupted(1);
+  await forget(paid.requestId);
+  await s.f.send(1, { command: "end-turn" });
+  await access.botPlay.expire(s.f.world);
+  const settled = await s.audit(paid.requestId);
+  expect(settled).toMatchObject({
+    request: { state: "recovered", world: "present", trace: "missing" },
+    payment: { savedRun: "unrecorded", receipt: "present", from: null },
+    reservations: [],
+  });
+  expect(s.verdicts(settled)).toMatchObject({
+    result: "match",
+    counted: "not-recorded",
+    progress: "not-recorded",
+    payment: "not-recorded",
+    payer: "not-recorded",
+    reservation: "not-recorded",
+  });
+  // 候補0件で止まり、予約ができた後に再送する。応答は加算なしと示すが、候補の記録があるかで分ける。
+  for (const old of [true, false]) {
+    const t = await auditFixture();
+    const command = await t.interrupted(1);
+    if (old) await forget(command.requestId);
+    await t.plant(3);
+    const { advanced } = await t.f.send(1, command);
+    if (old) expect(advanced).toMatchObject({ counted: false });
+    const report = await t.audit(command.requestId);
+    expect(report).toMatchObject({
+      request: { state: "completed", trace: old ? "missing" : "none" },
+      payment: { receipt: "absent", from: null },
+      reservations: [],
+    });
+    expect(t.verdicts(report)).toMatchObject({
+      counted: "not-applicable",
+      payment: "not-applicable",
+    });
+  }
+}, 90000);
+
 test("再送で対象が変わった申請は、判定の対象と、数えて払った予約を別々に示す（#1750、#1754）", async () => {
   const s = await auditFixture();
   const target = randomUUID();
@@ -58177,7 +58225,29 @@ test("支払いが競合で失敗しても控えがある申請は、失敗と�
     reservationId: b,
     message: expect.stringContaining("報酬は払われませんでした"),
   });
+  const receipts = vi.spyOn(store, "receipts");
   const report = await s.audit(command.requestId);
+  // 対象と加算先が別の予約なら、控えの指定が最も多い。どちらも4段目まで、成立と解除の控えを読む。
+  const asked = receipts.mock.calls[0]![1];
+  receipts.mockRestore();
+  const stages = [command.requestId, a, b].flatMap((root) =>
+    [":next", ":next", ":next"].reduce<string[]>(
+      (ids, step) => [...ids, derivedId(ids.at(-1)! + step)],
+      [root],
+    ),
+  );
+  expect(asked).toHaveLength(28);
+  expect(new Set(asked)).toEqual(
+    new Set([
+      command.requestId,
+      payment,
+      derivedId(command.requestId + ":escrow-commit"),
+      ...stages.flatMap((stage) => [
+        derivedId(stage + ":arrival"),
+        derivedId(stage + ":release"),
+      ]),
+    ]),
+  );
   expect(report).toMatchObject({
     payment: { savedRun: "failed", receipt: "present", from: null },
     reservations: [

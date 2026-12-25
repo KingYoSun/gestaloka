@@ -49,6 +49,11 @@ export const PlayRequestReport = Observation.extend({
     judgment: z
       .enum(["success", "failure", "none", "unknown"])
       .describe("none=品の提供など、判定のない申請"),
+    trace: z
+      .enum(["candidates", "none", "create", "unsearched", "missing"])
+      .describe(
+        "予約の候補の記録。candidates=候補あり、none=探して0件、create=予約を作る申請、unsearched=探さない申請、missing=記録がなく、候補があったか分からない",
+      ),
     selected: count
       .nullable()
       .optional()
