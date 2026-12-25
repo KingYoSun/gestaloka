@@ -240,25 +240,28 @@ export function comparePlayRequest(
   else if (withdrawn && !provision) {
     const left = row.get(withdrawn);
     const released = receipts.has(commits(withdrawn).release);
-    const [verdict, basis] = left
-      ? !released && left.reward && "minted" in left.reward
-        ? (["not-applicable", "依頼の辞退で、予約は残ります"] as const)
-        : (["mismatch", "予約の行が残っています"] as const)
-      : released
-        ? ([
-            "match",
-            "予約の解除は世界に確定済みです。どの申請が解除したかの記録はありません",
-          ] as const)
-        : facts.notices.includes(derivedId(withdrawn + ":notice"))
+    // 成立した予約は行が消え、取り下げられない。成立の確定があれば、保存できずに残った予約を取り下げている。
+    const [verdict, basis] = receipts.has(commits(withdrawn).arrival)
+      ? (["mismatch", "世界では予約の成立が確定済みです"] as const)
+      : left
+        ? !released && left.reward && "minted" in left.reward
+          ? (["not-applicable", "依頼の辞退で、予約は残ります"] as const)
+          : (["mismatch", "予約の行が残っています"] as const)
+        : released
           ? ([
-              "not-applicable",
-              "予約は終わり、世界に解除の確定はありません。解く取り置きがなければ、確定は作られません",
+              "match",
+              "予約の解除は世界に確定済みです。どの申請が解除したかの記録はありません",
             ] as const)
-          : ([
-              "removed",
-              "予約の行も、終了や解除の記録も残っていません",
-            ] as const);
-    add("result", verdict, `応答は取り下げ済み。${basis}`, withdrawn);
+          : facts.notices.includes(derivedId(withdrawn + ":notice"))
+            ? ([
+                "not-applicable",
+                "予約は終わり、世界に解除の確定はありません。解く取り置きがなければ、確定は作られません",
+              ] as const)
+            : ([
+                "removed",
+                "予約の行も、終了や解除の記録も残っていません",
+              ] as const);
+    add("result", verdict, `応答は取り下げ済みです。${basis}`, withdrawn);
   } else if (request.commit_id || provision)
     add(
       "result",

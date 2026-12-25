@@ -546,6 +546,22 @@ test("予約の取り下げは、応答にある予約と、世界の解除の�
       { reservationId: b, roles: ["specified"], state: "released" },
     ],
   });
+  // 世界で成立が確定していれば、解除の確定や予約の行の有無によらず、取り下げ済みの応答と矛盾する。
+  const arrival = derivedId(b + ":arrival");
+  for (const change of [
+    { ...gone, receipts: new Set([arrival]) },
+    { ...gone, receipts: new Set([arrival, release]) },
+    {
+      ...gone,
+      receipts: new Set([arrival]),
+      notices: [derivedId(b + ":notice")],
+    },
+    { receipts: new Set([arrival]) },
+  ]) {
+    const { verdicts, basis } = withdraw(change);
+    expect(verdicts.result).toBe("mismatch");
+    expect(basis.result).toContain("成立が確定済み");
+  }
   // 解く取り置きがない取り下げは、世界に確定しない。
   const ended = { ...gone, receipts: new Set<string>() };
   expect(

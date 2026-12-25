@@ -57813,7 +57813,7 @@ async function auditFixture() {
     count,
     by: "action" as const,
   });
-  const plant = (count: number, requestId = randomUUID()) =>
+  const plant = (count: number, requestId = randomUUID(), rewarded = true) =>
     f.send(0, {
       command: "apply",
       requestId,
@@ -57825,7 +57825,7 @@ async function auditFixture() {
         text: "畝に藍を育てる",
         description: indigo,
         growth: true,
-        reward: { itemId: coin, count: 2 },
+        ...(rewarded && { reward: { itemId: coin, count: 2 } }),
         stages: [
           {
             outcome: { kind: "state", text: "藍の苗が根付いている。" },
@@ -58469,6 +58469,48 @@ test("予約の取り下げが解除の確定の後で止まると、作った�
     world: "absent",
   });
   expect(s.verdicts(rejected).result).toBe("not-recorded");
+}, 90000);
+
+test("成立だけが世界に確定して残った予約を取り下げると、取り下げの申請に矛盾を示す（#1750）", async () => {
+  const s = await auditFixture();
+  const made = randomUUID();
+  await s.plant(1, made, false);
+  await s.f.send(1, s.water());
+  const [last] = await s.rows();
+  expect(last!.id).toBe(derivedId(made + ":next"));
+  // 最後の段の成立が世界に確定した後、予約の行の削除と通知の保存に失敗する。
+  await s.cut("WITH done AS (DELETE FROM bot_reservation", () =>
+    s.f.send(1, s.water()),
+  );
+  const [arrival, release] = [":arrival", ":release"].map((step) =>
+    derivedId(last!.id + step),
+  ) as [string, string];
+  const receipts = async () =>
+    (await s.f.store.receipts(s.f.graph, [arrival, release])).map(
+      ({ commitId }) => commitId,
+    );
+  expect(await receipts()).toEqual([arrival]);
+  expect(await s.rows()).toEqual([last]);
+  const command = {
+    command: "withdraw" as const,
+    requestId: randomUUID(),
+    reservationId: last!.id,
+  };
+  expect(await s.f.send(0, command)).toMatchObject({
+    state: "withdrawn",
+    message: expect.stringContaining("成立しませんでした"),
+  });
+  expect(await s.rows()).toEqual([]);
+  expect(await receipts()).toEqual([arrival]);
+  const report = await s.audit(command.requestId);
+  expect(report.reservations).toMatchObject([
+    { reservationId: last!.id, roles: ["specified"], state: "fulfilled" },
+  ]);
+  expect(report.checks.find(({ item }) => item === "result")).toMatchObject({
+    verdict: "mismatch",
+    reservationId: last!.id,
+    basis: "応答は取り下げ済みです。世界では予約の成立が確定済みです",
+  });
 }, 90000);
 
 test("要求IDの照会は、処理中の食い違いとグラフの読み取り失敗を、不一致や0件にしない（#1750）", async () => {
