@@ -521,18 +521,57 @@ test("加算の記載がない申請を、加算しなかった申請と分け�
   );
 });
 
+test("結果を保存した申請は、計画の行が後から残っても、処理中に戻さない", async () => {
+  const id = randomUUID(),
+    stale = { candidates: [{ id, index: 0 }] },
+    full = { ...stale, fits: [true], chosen: 1 },
+    advanced = { counted: true, reservationId: id, requirement: 0 };
+  // 占有を失った処理が、別の版の完了後に自分の計画を書いた形と、加算の記載も理由もない形。
+  for (const [f, expected] of [
+    [
+      { result: saved({ ...won, advanced }), trace: stale },
+      "noRecord,unknown,unknown,counted,targetUnknown",
+    ],
+    [
+      { result: saved({ ...won, advanced }) },
+      "noRecord,unknown,unknown,counted,targetUnknown",
+    ],
+    [
+      { result: saved(won), trace: { ...full, create: {}, end: "reserved" } },
+      "present,match,chosen,unknown,countUnknown",
+    ],
+    // 結果がまだなければ、同じ計画の行でも処理中になる。
+    [{ trace: full }, "present,match,chosen,pending,countUnknown"],
+  ] as [Fixture, string][]) {
+    const world = await newWorld(),
+      request = await add(world, { sp: 1, ...f });
+    await db.query("INSERT INTO bot_plan(id,plan) VALUES($1,$2)", [
+      request,
+      { trace: full },
+    ]);
+    const { rows } = await read(world);
+    expect(
+      rows!.map((r) =>
+        [r.candidates, r.fit, r.chosen, r.count, r.target, r.requests].join(),
+      ),
+    ).toEqual([expected + ",1"]);
+  }
+});
+
 test("予約を作りながら別の予約を進めた申請は、進めた側を候補の記録に従って数える", async () => {
   const world = await newWorld(),
     id = randomUUID(),
     advanced = { counted: true, reservationId: id, requirement: 0 },
     made = { create: {}, end: "reserved" },
     result = saved({ ...won, arrival: {} });
-  const chosen = { ...made, fits: [true], chosen: 1 };
+  const both = { ...made, candidates: [{ id, index: 0 }] };
   for (const [trace, more] of [
     [made, {}],
-    [{ ...chosen, candidates: [{ id, index: 0 }] }, { advanced }],
-    // 番号だけが残り、どの予約を選んだか分からない。
-    [chosen, { advanced }],
+    [{ ...both, fits: [true], chosen: 1 }, { advanced }],
+    [
+      { ...both, fits: [false], chosen: null },
+      { advanced: { counted: false } },
+    ],
   ] as const)
     await add(world, { sp: 1, result: { ...result, ...more }, trace });
   const { rows } = await read(world);
@@ -541,9 +580,9 @@ test("予約を作りながら別の予約を進めた申請は、進めた側�
       .map((r) => [r.candidates, r.fit, r.chosen, r.count, r.target].join())
       .sort(),
   ).toEqual([
-    "noRecord,unknown,unknown,counted,targetUnknown",
     "notApplicable,notApplicable,notApplicable,notApplicable,notApplicable",
     "present,match,chosen,counted,same",
+    "present,mismatch,none,notCounted,notCounted",
   ]);
 });
 

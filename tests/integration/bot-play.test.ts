@@ -57869,21 +57869,29 @@ async function traceFixture(players = 1) {
     action,
   });
   // 二段の予約を立てる。最初の段の予約IDは、立てた要求のIDになる。
-  const plant = async (first: number, label = watering, more: object = {}) => {
+  const plant = async (
+    first: number,
+    label = watering,
+    more: object = {},
+    advances?: { reservationId: string; requirement: number },
+  ) => {
     const stage = (text: string, count: number) => ({
       outcome: { kind: "state", text },
       needs: [{ label, count, by: "action" }],
     });
-    const command = apply({
-      type: "state",
-      targetId: f.place,
-      text: "畝に藍を育てる",
-      description: indigo,
-      growth: true,
-      stages: [stage("藍の苗が根付いている。", first), stage(indigo, 2)],
-      ...more,
-    });
-    say({});
+    const command = {
+      ...apply({
+        type: "state",
+        targetId: f.place,
+        text: "畝に藍を育てる",
+        description: indigo,
+        growth: true,
+        stages: [stage("藍の苗が根付いている。", first), stage(indigo, 2)],
+        ...more,
+      }),
+      ...(advances && { advances }),
+    };
+    say(advances ? { advance0: 1 } : {});
     await f.send(0, command);
     say({ advance0: 1 });
     return command.requestId;
@@ -58110,6 +58118,18 @@ test("予約の指定・候補なし・候補を探さない申請・作成・�
     candidates: [{ number: 1, reservationId: plain, fit: "match" }],
     selection: { by: "applicant", number: 1 },
     count: { status: "counted", asSelected: true },
+  });
+  // 予約を作りながら別の予約も進める申請は、作った予約と、進めた予約の両方を示す。
+  const both = await t.plant(2, watering, {}, explicit.advances);
+  expect(await t.read(both)).toMatchObject({
+    kind: "candidates",
+    create: { reservationId: both, reward: 0 },
+    candidates: [
+      { number: 1, reservationId: plain, requirement: 0, fit: "match" },
+    ],
+    selection: { by: "applicant", number: 1 },
+    count: { status: "counted", asSelected: true, reservationId: plain },
+    end: "reserved",
   });
   const { requestId } = explicit;
   // 列のない版で受け付けた申請は、結果から分かることだけを返す。

@@ -26,7 +26,7 @@ type Row = {
   command: string | null;
   saved: boolean;
   processing: boolean;
-  // 判定の計画がある。再送か、手番終了の精算を待っている。
+  // 判定の計画がある。結果の保存前なら、再送か手番終了の精算を待っている。
   planned: boolean;
   state: string | null;
   charged: boolean;
@@ -100,11 +100,11 @@ function reservation(
   const t = usableTrace(r.trace, r.saved),
     found = t?.candidates,
     counted = r.advanced?.counted,
-    // 予約を作りながら別の予約を進める申請もあるので、作る記録だけの申請に限る。
+    // 予約を作りながら別の予約も進める申請には、候補の記録もある。
     unsought =
       (r.command && r.command !== "update") ||
       t?.unsearched ||
-      (t?.create && !found && t.chosen === undefined);
+      (t?.create && !found);
   if (unsought || (found && !found.length))
     return {
       candidates: unsought ? "notApplicable" : "none",
@@ -118,7 +118,7 @@ function reservation(
     : (r.state === "cancelled" ? "cancelled" : t?.end && ends[t.end]) ||
       (counted === false
         ? "notCounted"
-        : found && (r.planned || r.processing)
+        : !r.saved && found && (r.planned || r.processing)
           ? "pending"
           : "unknown");
   // 照合の番号がなくても、申請者が指定した予約は候補1を対象にする。
