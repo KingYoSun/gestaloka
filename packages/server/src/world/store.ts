@@ -250,8 +250,11 @@ function parseJudgmentRecord<T extends object>(
   );
   return complete === preview ? value : { ...value, judgmentTruncated: true };
 }
-const relationKey = (id: string, kind: RelationKind, direction: Direction) =>
-  `relations:${id}:${kind}:${direction}`;
+export const relationKey = (
+  id: string,
+  kind: RelationKind,
+  direction: Direction,
+) => `relations:${id}:${kind}:${direction}`;
 const routeKey = (id: string) => `routes:${id}`;
 type CountChange = { countBefore: number; countAfter: number };
 const experienceToken = (text: string) =>
@@ -3414,6 +3417,33 @@ export class WorldStore {
     return result.records.map((r) => JSON.parse(r.get("data")) as Receipt);
   }
 
+  /** 取り置きのIDごとの個数。解いたか、ない取り置きは含めない。 */
+  async holds(worldId: string, ids: string[], config: QueryConfig = {}) {
+    const { records } = await this.driver.executeQuery(
+      "UNWIND $ids AS id MATCH (r:WorldItemReservation {worldId:$worldId,id:id}) RETURN r.id AS id,toFloat(r.quantity) AS quantity",
+      { worldId, ids },
+      config,
+    );
+    return new Map(
+      records.map((r) => [r.get("id") as string, r.get("quantity") as number]),
+    );
+  }
+
+  /** 終わったものを含む関係を、IDでまとめて読む。 */
+  async edges(worldId: string, ids: string[], config: QueryConfig = {}) {
+    const { records } = await this.driver.executeQuery(
+      edgesById,
+      { worldId, ids },
+      config,
+    );
+    return new Map(
+      records.map((r) => {
+        const edge = WorldEdge.parse(JSON.parse(r.get("data")));
+        return [edge.id, edge];
+      }),
+    );
+  }
+
   // 取消と確定は同じ要求のロックで順序を決める。undefined は未確定、null は取消を示す。
   async creationResolution(worldId: string, commitId: string, cancel: boolean) {
     const session = this.driver.session();
@@ -3480,10 +3510,11 @@ export class WorldStore {
   }
 
   // 成立の条件がそろった予約（ADR-144）。印は予約を終えるときに消す。
-  async readyReservations(id?: string) {
+  async readyReservations(id?: string, config: QueryConfig = {}) {
     const { records } = await this.driver.executeQuery(
       `MATCH (m:WorldReservationReady) ${id ? "WHERE m.id=$id " : ""}RETURN m.id AS id ORDER BY m.at DESC LIMIT 200`,
       { id: id ?? null },
+      config,
     );
     return records.map((row) => row.get("id") as string);
   }

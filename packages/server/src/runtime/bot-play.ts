@@ -1721,7 +1721,7 @@ const conditionWaitMs = 7 * 86400000;
 // 本人・現在地・判定資料に出す、届く物品と成立を待つ状態の予約の上限。期日の近い順に出す。
 const pendingStateLimit = 20;
 // 掲示板の依頼（ADR-193）。成果を持たず、報酬を払うときに生む予約の行。期日に取りやめる。
-const commissionRow =
+export const commissionRow =
   "reward IS NOT NULL AND changes IS NULL AND operations IS NULL AND stages IS NULL AND quest_id IS NULL";
 /** 予約を終えた処理の控え（#1756）。管理照会だけが読み、本人には出さない。before は、この処理より前に世界で確定していたもの。 */
 export type DeliveryRecord = {

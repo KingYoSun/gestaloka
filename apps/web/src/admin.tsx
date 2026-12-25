@@ -383,7 +383,8 @@ function nextCommand(command: Command, next: unknown): Command {
     command.operation === "costs.read" ||
     command.operation === "worlds.graph" ||
     command.operation === "inspection.read" ||
-    command.operation === "inspection.history"
+    command.operation === "inspection.history" ||
+    command.operation === "reservationOutcomes.read"
       ? "after"
       : "before";
   if (cursor === undefined) delete parent[key];

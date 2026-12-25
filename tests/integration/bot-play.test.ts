@@ -68,6 +68,8 @@ import { orderStatus } from "../../packages/server/src/runtime/npc-work.js";
 import { unrolledReasons } from "../../packages/server/src/runtime/play-dice-messages.js";
 import { recordActionExperience } from "../../packages/server/src/runtime/play-applications.js";
 import { readPlayUsage } from "../../packages/server/src/runtime/play-usage.js";
+import { ReadSlots } from "../../packages/server/src/runtime/observation.js";
+import { readReservationOutcomes } from "../../packages/server/src/runtime/reservation-outcomes.js";
 import {
   backfillNeedPlaces,
   hasActiveNeed,
@@ -61031,3 +61033,341 @@ test.each([
     });
   },
 );
+
+// 付与・報酬返却と予約・通知の照合（#1756）。申請から巡回までを実際に処理し、残った記録を照会する。
+const hour = 3600000;
+async function outcomes(
+  f: Pick<Awaited<ReturnType<typeof fixture>>, "world" | "graph" | "store">,
+  scope: "open" | "received" = "received",
+  later = 2 * hour,
+) {
+  const now = Date.now();
+  const report = await new ReadSlots().run((within) =>
+    readReservationOutcomes(
+      isolated.databases.postgres,
+      f.store,
+      {
+        observedAt: new Date(now + later).toISOString(),
+        graph: f.graph,
+        within,
+      },
+      scope === "open"
+        ? { scope, worldId: f.world }
+        : {
+            scope,
+            worldId: f.world,
+            from: new Date(now - hour).toISOString(),
+            to: new Date(now + hour).toISOString(),
+          },
+    ),
+  );
+  // 0件の項目を除き、数えた項目だけを比べる。
+  const counted = (value: unknown): unknown =>
+    value && typeof value === "object"
+      ? Object.fromEntries(
+          Object.entries(value).flatMap(([key, v]) => {
+            const kept = key === "oldestAt" ? 0 : counted(v);
+            return kept === 0 ||
+              (typeof kept === "object" && !Object.keys(kept!).length)
+              ? []
+              : [[key, kept]];
+          }),
+        )
+      : value;
+  return { report, effects: counted(report.effects) };
+}
+const deliverAfter = (ms: number) =>
+  new BotPlay(runtime, () => new Date(Date.now() + ms)).deliverReservations();
+// 本人への通知の保存だけを失敗させる。世界には確定し、予約が残る。
+async function withoutNotices(work: () => Promise<unknown>) {
+  const db = isolated.databases.postgres;
+  await db.query(
+    "CREATE OR REPLACE FUNCTION refuse_notice() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION '通知の保存に失敗'; END $f$",
+  );
+  await db.query(
+    "CREATE TRIGGER refuse_notice BEFORE INSERT ON player_notice FOR EACH ROW EXECUTE FUNCTION refuse_notice()",
+  );
+  try {
+    await expect(work()).rejects.toThrow();
+  } finally {
+    await db.query("DROP TRIGGER refuse_notice ON player_notice");
+  }
+}
+async function rewardedStages(lastByAction = true) {
+  const f = await fixture(2),
+    [issuer, helper] = [f.actors[0]!, f.actors[1]!];
+  const coin = (
+    await f.apply([
+      {
+        type: "create",
+        label: "銀貨",
+        holder: issuer,
+        count: 10,
+        basis: "初期設定",
+      },
+    ])
+  ).changes.nodes.find((node) => node.kind === "existence")!.id;
+  mockCraft({ advance0: 1 });
+  const id = randomUUID(),
+    last = derivedId(id + ":next");
+  const needs = [{ label: "薪の運搬", count: 1, by: "action" }];
+  const apply = (i: number, action: object, requestId = randomUUID()) =>
+    f.send(i, {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action,
+    });
+  await apply(
+    0,
+    {
+      type: "state",
+      targetId: f.place,
+      text: "店の裏に薪を運び込む手伝いを頼む",
+      description: "店の裏に薪が積まれている。",
+      growth: true,
+      reward: { itemId: coin, count: 2 },
+      stages: [
+        {
+          outcome: { kind: "state", text: "店の裏に薪が少し積まれている。" },
+          needs,
+        },
+        {
+          outcome: { kind: "state", text: "店の裏に薪が積まれている。" },
+          ...(lastByAction ? { needs } : { needs: [], waitMinutes: 30 }),
+        },
+      ],
+    },
+    id,
+  );
+  return {
+    f,
+    coin,
+    id,
+    last,
+    work: (i: number) =>
+      apply(i, {
+        type: "state",
+        targetId: i ? helper : issuer,
+        text: "薪の束を担いで店の裏へ運ぶ",
+        description: "肩に木くずが付いている。",
+      }),
+    withdraw: (reservationId: string, requestId = randomUUID()) =>
+      f.send(0, { command: "withdraw", requestId, reservationId }),
+    held: () => f.store.context(f.graph).reserved(coin),
+  };
+}
+
+test.each([
+  ["払い切り", "取り下げ"],
+  ["払い切り", "成立"],
+  ["残額あり", "取り下げ"],
+  ["残額あり", "成立"],
+])(
+  "多段の予約の最後の段で、%s・%sの報酬の取り置きを解いたかを確定記録で数える",
+  async (reward, end) => {
+    const { f, coin, id, last, work, withdraw, held } =
+      await rewardedStages(false);
+    const db = isolated.databases.postgres;
+    const unpaid = reward === "残額あり";
+    // 頼んだ本人の行動には払わない。
+    await work(unpaid ? 0 : 1);
+    expect(await held()).toBe(unpaid ? 2 : 0);
+    expect((await outcomes(f, "open", 0)).effects).toEqual({
+      state: { before: { notDue: 1 } },
+      ...(unpaid && { rewardRelease: { before: { notDue: 1 } } }),
+    });
+    if (end === "取り下げ") await withdraw(last);
+    else await deliverAfter(hour);
+    expect(await held()).toBe(0);
+    const records = async () =>
+      (
+        await db.query(
+          "SELECT to_jsonb(n) AS row FROM player_notice n UNION ALL SELECT to_jsonb(r) FROM bot_request r UNION ALL SELECT to_jsonb(b) FROM bot_reservation b ORDER BY 1",
+        )
+      ).rows;
+    const before = await records();
+    const { report, effects } = await outcomes(f);
+    expect(effects).toEqual({
+      state:
+        end === "成立"
+          ? { settled: { direct: 2 } }
+          : { settled: { direct: 1 }, cancelled: 1 },
+      ...(unpaid && { rewardRelease: { settled: { direct: 1 } } }),
+    });
+    expect(report).toMatchObject({ completeness: "complete", missing: [] });
+    expect(await records()).toEqual(before);
+    // 応答に、本文、品名、内部のIDとキーを出さない。
+    for (const hidden of [coin, id, last, f.graph, "銀貨", "薪", "relations:"])
+      expect(JSON.stringify(report)).not.toContain(hidden);
+    // 処理の控えがない旧記録は、解いた事実だけを確定記録で裏付け、経緯を推定しない。
+    await db.query("UPDATE player_notice SET delivery=NULL");
+    const old = {
+      state: { settled: { notRecorded: end === "成立" ? 2 : 1 } },
+      ...(end === "取り下げ" && { unidentified: { cancelled: 1 } }),
+    };
+    expect((await outcomes(f)).effects).toEqual({
+      ...old,
+      ...(unpaid && { rewardRelease: { settled: { notRecorded: 1 } } }),
+    });
+    if (!(unpaid && end === "成立")) return;
+    // 終えた関係を読めなければ、同じ品の別の変更を除けない。
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const edges = vi
+      .spyOn(f.store, "edges")
+      .mockRejectedValue(new Error("ServiceUnavailable"));
+    const unread = await outcomes(f);
+    expect(unread.effects).toEqual({
+      ...old,
+      rewardRelease: { unknown: { "read-failed": 1 } },
+    });
+    expect(unread.report).toMatchObject({
+      completeness: "partial",
+      missing: [
+        { item: "world", reason: "read-failed" },
+        { item: "rewardRelease", reason: "read-failed" },
+      ],
+    });
+    edges.mockRestore();
+    // 版の記録がない確定からは、解いたとも払い終えたとも決めない。
+    const receipt = (await f.store.receipt(
+      f.graph,
+      derivedId(last + ":arrival"),
+    ))!;
+    await isolated.databases.graph.executeQuery(
+      "MATCH (r:WorldReceipt {worldId:$graph,commitId:$id}) SET r.data=$data",
+      {
+        graph: f.graph,
+        id: receipt.commitId,
+        data: JSON.stringify({ ...receipt, versions: undefined }),
+      },
+    );
+    expect((await outcomes(f)).effects).toEqual({
+      ...old,
+      rewardRelease: { unknown: { "not-recorded": 1 } },
+    });
+  },
+);
+
+test.each(["同じ取り下げの再送", "期限の巡回", "別の行動での成立"])(
+  "取り下げの通知の保存だけが失敗した予約を、復旧後の%sの前後で数え分ける",
+  async (next) => {
+    const { f, id, work, withdraw, held } = await rewardedStages();
+    const request = randomUUID();
+    await withoutNotices(() => withdraw(id, request));
+    expect(await held()).toBe(0);
+    // 取り置きの解除だけが確定した。付与には数えない。
+    const { report, effects } = await outcomes(f, "open");
+    expect(effects).toEqual({
+      state: { releaseOnly: 1 },
+      rewardRelease: { unrecorded: { count: 1 } },
+    });
+    expect(report.effects.rewardRelease.unrecorded.oldestAt).not.toBeNull();
+    if (next === "別の行動での成立") {
+      await work(1);
+      // 解いた後に成立した段は解消に入れず、残額だけが次の段に残る。
+      expect((await outcomes(f)).effects).toEqual({
+        state: { contradicted: 1, before: { waiting: 1 } },
+        rewardRelease: { holdMissing: 1 },
+      });
+      return;
+    }
+    if (next === "期限の巡回") await deliverAfter(9 * 24 * hour);
+    else await withdraw(id, request);
+    const done = {
+      state: { cancelled: 1 },
+      rewardRelease: { settled: { retried: 1 } },
+    };
+    expect((await outcomes(f)).effects).toEqual(done);
+    expect((await outcomes(f, "open")).effects).toEqual({});
+    // 再送と再巡回で、解消の件数を増やさない。
+    if (next === "期限の巡回")
+      await expect(withdraw(id, request)).rejects.toThrow();
+    else await withdraw(id, request);
+    await deliverAfter(10 * 24 * hour);
+    expect((await outcomes(f)).effects).toEqual(done);
+  },
+);
+
+test("最後の支払いと成立が確定し保存だけ失敗した予約は、付与を解消に数え、払い済みの報酬を返却に数えない", async () => {
+  const { f, last, work, held } = await rewardedStages();
+  const db = isolated.databases.postgres;
+  await work(1);
+  expect(await held()).toBe(2);
+  await withoutNotices(() => work(1));
+  expect(await held()).toBe(0);
+  expect((await outcomes(f, "open")).effects).toEqual({
+    state: { unrecorded: { count: 1 } },
+    rewardRelease: { holdMissing: 1 },
+  });
+  await deliverAfter(9 * 24 * hour);
+  const notice = (
+    await db.query("SELECT text FROM player_notice WHERE id=$1", [
+      derivedId(last + ":notice"),
+    ])
+  ).rows[0].text;
+  // 通知の文は、残っていた予約の行から取り置きを解いたと伝える。
+  expect(notice).toContain("2個の取り置きを解きました");
+  expect(await held()).toBe(0);
+  const effects = {
+    state: { settled: { direct: 1, retried: 1 } },
+    rewardRelease: { unknown: { "not-recorded": 1 } },
+  };
+  expect((await outcomes(f)).effects).toEqual(effects);
+  await db.query("UPDATE player_notice SET delivery=NULL");
+  expect((await outcomes(f)).effects).toEqual({
+    ...effects,
+    state: { settled: { notRecorded: 2 } },
+  });
+});
+
+test("世界に確定した状態の予約は、巡回での完了を解消、取り下げでの完了を矛盾に数える", async () => {
+  const f = await fixture(1);
+  mockCraft();
+  const reserve = async (text: string) => {
+    const requestId = randomUUID();
+    await f.send(0, {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "state",
+        targetId: f.place,
+        text,
+        description: text,
+        waitMinutes: 5,
+      },
+    });
+    return requestId;
+  };
+  const first = await reserve("広場に露店が並んでいる。");
+  await deliverAfter(hour);
+  const second = await reserve("広場に旗が立っている。");
+  await withoutNotices(() => deliverAfter(hour));
+  expect((await outcomes(f)).effects).toEqual({
+    state: { settled: { direct: 1 }, unrecorded: { count: 1 } },
+  });
+  // 期日の前に照会すると、反映済みの内数に期日前を示す。
+  expect((await outcomes(f, "open", 2 * 60000)).effects).toEqual({
+    state: { unrecorded: { count: 1, notDue: 1 } },
+  });
+  await deliverAfter(hour);
+  expect((await outcomes(f)).effects).toEqual({
+    state: { settled: { direct: 1, retried: 1 } },
+  });
+  const third = await reserve("広場に灯りがともっている。");
+  await withoutNotices(() => deliverAfter(hour));
+  await f.send(0, { command: "withdraw", reservationId: third });
+  expect((await outcomes(f)).effects).toEqual({
+    state: { settled: { direct: 1, retried: 1 }, contradicted: 1 },
+  });
+  // 本人が読む通知に、処理の控えを出さない。
+  const notices = JSON.stringify(
+    await access.notices(f.people[0]!.id, f.world, f.actors[0]),
+  );
+  expect(notices).toContain("広場に露店");
+  for (const hidden of ["delivery", "outcome", "before", first, second])
+    expect(notices).not.toContain(hidden);
+});

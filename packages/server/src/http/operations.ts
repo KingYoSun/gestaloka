@@ -37,6 +37,7 @@ import { ModelSettings, ModelCheckFailed } from "../llm/settings.js";
 import { readCosts } from "../llm/costs.js";
 import { readPlayUsage } from "../runtime/play-usage.js";
 import { ReadSlots, type ReadWithin } from "../runtime/observation.js";
+import { readReservationOutcomes } from "../runtime/reservation-outcomes.js";
 import { InspectionStore } from "../inspection/store.js";
 import {
   inspectionHistory,
@@ -135,7 +136,7 @@ type LiveRead<I> = (
   source: LiveSource,
 ) => Promise<Record<string, unknown>>;
 /** 応答を保存しない照会の操作名。ここへ足すと、liveReads への登録が型で必須になる。 */
-type LiveOperation = never;
+type LiveOperation = "reservationOutcomes.read";
 type Stored =
   | Exclude<Input, { operation: LiveOperation }>
   | { operation: "recovery.admin"; userId: string; reason: string };
@@ -169,7 +170,15 @@ export class Operations {
   /** 応答を保存せず、再送でも権限を確かめて読み直す照会。全体の操作ロックの外で読む。 */
   readonly liveReads: {
     [K in LiveOperation]: LiveRead<Extract<Input, { operation: K }>>;
-  } = {};
+  } = {
+    "reservationOutcomes.read": ({ query }, source) =>
+      readReservationOutcomes(
+        this.pool,
+        this.#access(source.context).botPlay.store,
+        source,
+        query,
+      ),
+  };
   readonly readSlots = new ReadSlots();
   clock = () => new Date();
   constructor(
