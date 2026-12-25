@@ -298,6 +298,11 @@ function Results({
             </>
           ) : (
             <>
+              {operation === "reservationPatrol.read" && (
+                <p>
+                  「この世界の予約が最後に載った巡回」の件数は、同じ1回の巡回のものです。periodの件数は期間内の合計なので、消えた予約と届かない予約が同じ巡回で出たかや、順番は分かりません。消えた時点や原因も記録になく、処理の成功や後続に届いたことは示しません。waitingは照会時点の集計で、届かなかった予約がいまも残るかは個別に照合できません。
+                </p>
+              )}
               <Data value={data.job ?? data} />
               {operation === "billing.read" && onUse && (
                 <Button

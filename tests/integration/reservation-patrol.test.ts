@@ -206,6 +206,7 @@ test.each(["停止", "処理", "対象なし"] as const)(
       minutesWithoutRecord: 0,
       uncertainPatrols: 0,
       cleared: mode === "処理" ? 2 : 0,
+      failedCleared: mode === "処理" ? 2 : 0,
       interrupted: mode === "停止" ? 3 : 0,
       others: { 停止: "stopped", 処理: "cleared", 対象なし: "none" }[mode],
     });
@@ -223,7 +224,8 @@ test.each(["停止", "処理", "対象なし"] as const)(
       failures: 0,
       lastFailure: null,
       patrols: { 停止: 3, 処理: 1, 対象なし: 0 }[mode],
-      others: { 停止: "stopped", 処理: "cleared", 対象なし: "none" }[mode],
+      cleared: mode === "処理" ? 2 : 0,
+      others: mode === "停止" ? "stopped" : "none",
     });
     expect(other.waiting.count).toBe(mode === "停止" ? 2 : 0);
     expect(other.lastPatrol).toMatchObject({
@@ -239,9 +241,189 @@ test.each(["停止", "処理", "対象なし"] as const)(
     const later = await read(a, at(4.5));
     expect(later.waiting).toMatchObject({ count: 0, oldest: null });
     expect(later.lastListed).toMatchObject({ failed: false, unreached: 0 });
-    expect(later.period).toMatchObject({ failures: 3, others: "cleared" });
+    expect(later.period).toMatchObject({
+      failures: 3,
+      cleared: { 停止: 3, 処理: 3, 対象なし: 1 }[mode],
+      others: { 停止: "stopped-earlier", 処理: "cleared", 対象なし: "none" }[
+        mode
+      ],
+    });
+    expect((await read(b, at(4.5))).period.others).toBe(
+      mode === "停止" ? "stopped-earlier" : "none",
+    );
   },
 );
+
+test.each([
+  ["失敗の前に終わった", "none", 1],
+  ["失敗の前に終わった", "none", 1 / 6],
+  ["失敗の間に手前で消えた", "cleared", 1],
+  ["失敗の間に手前で消えた", "cleared", 1 / 6],
+] as const)(
+  "失敗回数と消えた件数が同じでも、%s予約を見分け、復旧した予約そのものを含めない（%s、%f分間隔）",
+  async (_mode, others, step) => {
+    const w = await world(),
+      during = others === "cleared";
+    const failing = await reserve(w, during ? at(-30) : at(step / 2));
+    await breakNotice(failing);
+    await reserve(w, at(-40));
+    if (!during) {
+      await reserve(w, at(-40));
+      await patrol(at(0));
+    }
+    const first = during ? 0 : 1;
+    for (const i of [0, 1, 2]) {
+      if (during && i === 1) await reserve(w, at(-40));
+      await expect(patrol(at((first + i) * step))).rejects.toThrow(
+        "秘密の失敗",
+      );
+    }
+    const last = (first + 2) * step;
+    const report = await read(w, at(last + 0.5));
+    expect(report.period).toMatchObject({
+      failures: 3,
+      cleared: 2,
+      failedCleared: during ? 2 : 0,
+      interrupted: 0,
+      others,
+    });
+    expect(report.lastListed).toMatchObject({
+      startedAt: at(last).toISOString(),
+      failed: true,
+      cleared: 0,
+      unreached: 0,
+    });
+    await repair();
+    await patrol(at(last + step));
+    const later = await read(w, at(last + step + 0.5));
+    expect(later.period).toMatchObject({
+      failures: 3,
+      cleared: 3,
+      failedCleared: during ? 2 : 0,
+      others,
+    });
+    expect(later.lastListed).toMatchObject({ failed: false, cleared: 1 });
+  },
+);
+
+test.each([
+  "同じ巡回",
+  "前の巡回",
+  "失敗の後、記録の前にCも消える",
+  "ロック中で飛ばしたAが別の処理で消える",
+] as const)(
+  "手前のAが消えBで失敗してもCの未到達を隠さず、消えた件数を起きた巡回ごとに示す（%s）",
+  async (mode) => {
+    const w = await world(),
+      names = new Map<string, string>(),
+      calls: string[] = [];
+    const { store } = runtime.agent,
+      receipt = store.receipt.bind(store);
+    // 予約ごとに最初に読む確定記録で、実際に呼び出した順を観測する。
+    vi.spyOn(store, "receipt").mockImplementation(async (graph, commitId) => {
+      const name = names.get(commitId);
+      if (name && calls.at(-1) !== name) calls.push(name);
+      return receipt(graph, commitId);
+    });
+    const add = async (name: string, due: Date) => {
+      const id = await reserve(w, due);
+      names.set(derivedId(id + ":arrival"), name);
+      return id;
+    };
+    const second = (seconds: number) => new Date(base + seconds * 1000);
+    const a = await add("A", at(-3));
+    if (mode === "前の巡回") await patrol(second(0));
+    const b = await add("B", at(-2)),
+      c = await add("C", at(-1));
+    await breakNotice(b);
+    const remove = "DELETE FROM bot_reservation WHERE id=$1",
+      locked = mode === "ロック中で飛ばしたAが別の処理で消える",
+      gone = mode === "失敗の後、記録の前にCも消える",
+      other = await isolated.databases.postgres.connect(),
+      run = RuntimeControl.runWhenActive.bind(RuntimeControl);
+    const spy = vi
+      .spyOn(RuntimeControl, "runWhenActive")
+      .mockImplementation(async (...args) => {
+        try {
+          return await run(...args);
+        } catch (error) {
+          if (locked) await other.query("COMMIT");
+          if (gone) await sql(remove, [c]);
+          throw error;
+        }
+      });
+    try {
+      await other.query("BEGIN");
+      if (locked) await other.query(remove, [a]);
+      await expect(patrol(second(10))).rejects.toThrow("秘密の失敗");
+    } finally {
+      await other.query("ROLLBACK");
+      other.release();
+      spy.mockRestore();
+    }
+    // 飛ばしたAは処理に入らず、通知も残らない。
+    const called = locked ? ["B"] : ["A", "B"];
+    expect(calls).toEqual(called);
+    expect((await sql("SELECT 1 FROM player_notice")).rowCount).toBe(
+      locked ? 0 : 1,
+    );
+    expect(await rows()).toEqual((gone ? [b] : [b, c]).sort());
+    const report = await read(w, at(1)),
+      same = mode !== "前の巡回";
+    expect(report.lastListed).toMatchObject({
+      failed: true,
+      cleared: same ? 1 : 0,
+      unreached: 1,
+    });
+    expect(report.period).toMatchObject({
+      patrols: same ? 1 : 2,
+      cleared: 1,
+      failures: 1,
+      failedCleared: same ? 1 : 0,
+      interrupted: 1,
+      others: "stopped",
+    });
+    // 後続が取り下げられ、Bが失敗し続けても、後続に届いたことにはしない。
+    await sql("DELETE FROM bot_reservation WHERE id=$1", [c]);
+    await expect(patrol(second(20))).rejects.toThrow("秘密の失敗");
+    expect(calls).toEqual(called);
+    const later = await read(w, at(1));
+    expect(later.lastListed).toMatchObject({ cleared: 0, unreached: 0 });
+    expect(later.period).toMatchObject({
+      cleared: 1,
+      failures: 2,
+      failedCleared: same ? 1 : 0,
+      interrupted: 1,
+      others: "stopped-earlier",
+    });
+  },
+);
+
+test("失敗した巡回で残った予約を、失敗のない巡回で残った予約と分ける", async () => {
+  const w = await world(),
+    item = { id: await reserve(w, at(-1)), world_id: w.id };
+  const record = (minutes: number, error?: Error) =>
+    recordReservationPatrol(
+      isolated.databases.postgres,
+      {
+        startedAt: at(minutes),
+        complete: true,
+        due: error ? [item, { ...item, id: randomUUID() }] : [item],
+        reached: 1,
+        held: [],
+        error,
+      },
+      at(minutes),
+    );
+  await record(0);
+  expect((await read(w, at(1.5))).period.others).toBe("none");
+  await record(1, new Error("x"));
+  expect((await read(w, at(2.5))).period).toMatchObject({
+    failedCleared: 0,
+    failedRemaining: 1,
+    others: "remaining",
+  });
+});
 
 test("期日と7日の境界、印、材料、掲示板、設計図を巡回と同じ条件で分ける", async () => {
   const w = await world(),
@@ -516,9 +698,12 @@ test("同じ分の成功・失敗・上限と、開始が古い巡回の後着�
     patrols: 4,
     cleared: 5,
     failures: 1,
+    failedCleared: 0,
+    failedRemaining: 0,
     interrupted: 1,
     lastFailure: { at: new Date(base + 30000).toISOString(), code: "OLD" },
-    others: "cleared",
+    // 届かない予約があった後、最後に載った一覧は上限に届いていて、なくなったと確かめられない。
+    others: "unknown",
     uncertainPatrols: 2,
     minutesWithoutRecord: 0,
   });
@@ -606,7 +791,7 @@ test("空き待ちとロック中の予約を、処理済みにも失敗にも�
   expect(report.period).toMatchObject({
     cleared: 0,
     failures: 0,
-    others: "remaining",
+    others: "none",
   });
   expect(report.waiting).toMatchObject({ count: 2, heldAtLastListing: 1 });
   expect(JSON.stringify(report)).not.toContain(held);
@@ -736,8 +921,12 @@ test("処理待ちが1,000件を超えたら打ち切りを示し、保持期間
 test("管理者と許可された世界のMCPだけが読め、読んでも予約と記録を変えない", async () => {
   const a = await world(),
     b = await world();
-  for (const w of [a, b]) await reserve(w, new Date(Date.now() - minute));
-  await patrol(new Date(Date.now() - 2 * minute));
+  // aの1件が消え、次で失敗し、aとbの1件ずつに届かない。
+  const before = (minutes: number) => new Date(Date.now() - minutes * minute);
+  await reserve(a, before(9));
+  await breakNotice(await reserve(a, before(8)));
+  for (const w of [a, b]) await reserve(w, before(7));
+  await expect(patrol(before(2))).rejects.toThrow("秘密の失敗");
   const command = (worldId: string) => ({
     operation: "reservationPatrol.read" as const,
     query: {
@@ -752,17 +941,26 @@ test("管理者と許可された世界のMCPだけが読め、読んでも予�
       .rows,
     (await sql("SELECT id FROM player_notice")).rows,
   ];
-  const before = await state();
+  const unchanged = await state();
   const execute = (user: string, worldId: string, mcp?: McpPrincipal) =>
     auth.operations.execute(user, randomUUID(), command(worldId), {
       players: access.players,
       access,
       ...(mcp && { mcp }),
     } as never);
-  expect(await execute(admin, a.id)).toMatchObject({
+  const expected = {
     worldId: a.id,
-    waiting: { count: 1 },
-  });
+    waiting: { count: 2 },
+    lastListed: { failed: true, cleared: 1, unreached: 1 },
+    period: {
+      cleared: 1,
+      failures: 1,
+      failedCleared: 1,
+      interrupted: 1,
+      others: "stopped",
+    },
+  };
+  expect(await execute(admin, a.id)).toMatchObject(expected);
   await expect(
     execute((await auth.person("user")).id, a.id),
   ).rejects.toMatchObject({ code: "ADMIN_REQUIRED" });
@@ -799,12 +997,12 @@ test("管理者と許可された世界のMCPだけが読め、読んでも予�
     scope: "mcp.connect",
   };
   const allowed = await execute(admin, a.id, mcp);
-  expect(allowed).toMatchObject({ worldId: a.id });
+  expect(allowed).toMatchObject(expected);
   expect(JSON.stringify(allowed)).not.toContain(b.id);
   // 権限外の世界は、あってもなくても同じ答えになる。
   for (const id of [b.id, randomUUID()])
     await expect(execute(admin, id, mcp)).rejects.toMatchObject({
       code: "MCP_TARGET_DENIED",
     });
-  expect(await state()).toEqual(before);
+  expect(await state()).toEqual(unchanged);
 });

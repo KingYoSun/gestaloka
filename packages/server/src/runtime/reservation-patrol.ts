@@ -35,12 +35,14 @@ export type ReservationPatrol = {
 };
 
 // 巡回全体（world_id が NULL）と、一覧に載った世界ごとの、開始した分の合計と最後の巡回。
+// failed_ の列は、その世界の予約で失敗した巡回だけの合計。失敗した予約そのものは含まない。
 export const reservationPatrolTable = `CREATE TABLE IF NOT EXISTS reservation_patrol(
   minute timestamptz NOT NULL,world_id uuid,patrols integer NOT NULL DEFAULT 1,
   unlisted integer NOT NULL,partial integer NOT NULL,
-  cleared integer NOT NULL,failures integer NOT NULL,interrupted integer NOT NULL,ended_at timestamptz NOT NULL,
+  cleared integer NOT NULL,failures integer NOT NULL,interrupted integer NOT NULL,
+  failed_cleared integer NOT NULL,failed_remaining integer NOT NULL,ended_at timestamptz NOT NULL,
   last_id uuid NOT NULL,last_started timestamptz NOT NULL,last_ended timestamptz NOT NULL,last_list text NOT NULL,
-  last_failed boolean NOT NULL,last_unreached integer NOT NULL,last_remaining integer NOT NULL,last_held uuid[] NOT NULL,
+  last_failed boolean NOT NULL,last_cleared integer NOT NULL,last_unreached integer NOT NULL,last_remaining integer NOT NULL,last_held uuid[] NOT NULL,
   failed_at timestamptz,failure text,UNIQUE NULLS NOT DISTINCT(world_id,minute));
   CREATE INDEX IF NOT EXISTS reservation_patrol_minute ON reservation_patrol(minute);`;
 
@@ -55,6 +57,7 @@ const newest = [
   "last_ended",
   "last_list",
   "last_failed",
+  "last_cleared",
   "last_unreached",
   "last_remaining",
   "last_held",
@@ -117,13 +120,14 @@ async function writePatrol(
   const worlds = [...new Set(due.map((item) => item.world_id))].sort();
   // 書き込みの前後が入れ替わっても、最後の巡回は開始時刻（同時刻なら巡回のID）で決める。
   await client.query(
-    `INSERT INTO reservation_patrol AS p(minute,world_id,unlisted,partial,cleared,failures,interrupted,ended_at,
-       last_id,last_started,last_ended,last_list,last_failed,last_unreached,last_remaining,last_held,failed_at,failure)
-     SELECT date_trunc('minute',$2::timestamptz),world_id,unlisted,partial,cleared,failed::int,(unreached>0)::int,$3,
-       $1::uuid,$2,$3,$4,failed,unreached,remaining,held,CASE WHEN failed THEN $2::timestamptz END,failure
+    `INSERT INTO reservation_patrol AS p(minute,world_id,unlisted,partial,cleared,failures,interrupted,failed_cleared,failed_remaining,ended_at,
+       last_id,last_started,last_ended,last_list,last_failed,last_cleared,last_unreached,last_remaining,last_held,failed_at,failure)
+     SELECT date_trunc('minute',$2::timestamptz),world_id,unlisted,partial,cleared,failed::int,(unreached>0)::int,CASE WHEN failed THEN cleared ELSE 0 END,CASE WHEN failed THEN remaining ELSE 0 END,$3,
+       $1::uuid,$2,$3,$4,failed,cleared,unreached,remaining,held,CASE WHEN failed THEN $2::timestamptz END,failure
      FROM jsonb_to_recordset($5::jsonb) AS r(world_id uuid,unlisted int,partial int,cleared int,failed boolean,unreached int,remaining int,held uuid[],failure text)
      ON CONFLICT(world_id,minute) DO UPDATE SET patrols=p.patrols+1,unlisted=p.unlisted+excluded.unlisted,partial=p.partial+excluded.partial,
        cleared=p.cleared+excluded.cleared,failures=p.failures+excluded.failures,interrupted=p.interrupted+excluded.interrupted,
+       failed_cleared=p.failed_cleared+excluded.failed_cleared,failed_remaining=p.failed_remaining+excluded.failed_remaining,
        ended_at=greatest(p.ended_at,excluded.ended_at),${newest},
        failure=CASE WHEN p.failed_at IS NULL OR excluded.failed_at>=p.failed_at THEN excluded.failure ELSE p.failure END,
        failed_at=greatest(p.failed_at,excluded.failed_at)`,
@@ -200,6 +204,7 @@ type Last = {
   last_ended: Date;
   last_list: "complete" | "partial" | "failed";
   last_failed: boolean;
+  last_cleared: number;
   last_unreached: number;
   last_remaining: number;
   last_held: string[];
@@ -212,9 +217,10 @@ type Totals = {
   cleared: number;
   failures: number;
   interrupted: number;
-  minutes: number;
+  failed_cleared: number;
+  failed_remaining: number;
   last_unreached: number;
-  last_remaining: number;
+  last_list: Last["last_list"];
   failed_at: Date | null;
   failure: string | null;
 };
@@ -293,7 +299,7 @@ export async function readReservationPatrol(
       const last = async (id: string | null) =>
         (
           await db.query<Last>(
-            `SELECT last_id,last_started,last_ended,last_list,last_failed,last_unreached,last_remaining,last_held FROM reservation_patrol
+            `SELECT last_id,last_started,last_ended,last_list,last_failed,last_cleared,last_unreached,last_remaining,last_held FROM reservation_patrol
          WHERE ${id ? "world_id=$2" : "world_id IS NULL"} AND minute<=$1 ORDER BY minute DESC LIMIT 1`,
             id ? [now, id] : [now],
           )
@@ -313,9 +319,10 @@ export async function readReservationPatrol(
       const totals = (
         await db.query<Totals>(
           `SELECT world_id IS NULL AS overall,sum(patrols)::int AS patrols,sum(unlisted)::int AS unlisted,sum(partial)::int AS partial,
-        sum(cleared)::int AS cleared,sum(failures)::int AS failures,sum(interrupted)::int AS interrupted,count(*)::int AS minutes,
+        sum(cleared)::int AS cleared,sum(failures)::int AS failures,sum(interrupted)::int AS interrupted,
+        sum(failed_cleared)::int AS failed_cleared,sum(failed_remaining)::int AS failed_remaining,
         (array_agg(last_unreached ORDER BY minute DESC))[1] AS last_unreached,
-        (array_agg(last_remaining ORDER BY minute DESC))[1] AS last_remaining,
+        (array_agg(last_list ORDER BY minute DESC))[1] AS last_list,
         max(failed_at) AS failed_at,(array_agg(failure ORDER BY failed_at DESC NULLS LAST))[1] AS failure
        FROM reservation_patrol WHERE (world_id=$1 OR world_id IS NULL) AND minute>=$2 AND minute<$3 AND minute<=$4 GROUP BY 1`,
           [q.worldId, from, to, now],
@@ -426,6 +433,21 @@ export async function readReservationPatrol(
     lack("period", "not-recorded");
   if (!overall || overall.last_list !== "complete")
     lack("lastPatrol", "not-recorded");
+  // failed_cleared は、失敗より手前で呼び出し、記録の時点で行がなかった予約。届かなかった予約があれば、そちらを先に示す。
+  // 届かなかった予約が後でなくなっても、取り下げのことがあるので、処理が届いたとはしない。
+  const others = mine?.last_unreached
+    ? "stopped"
+    : mine?.interrupted
+      ? mine.last_list === "complete"
+        ? "stopped-earlier"
+        : "unknown"
+      : mine?.failed_cleared
+        ? "cleared"
+        : mine?.failed_remaining
+          ? "remaining"
+          : !all || minutesWithoutRecord || all.unlisted || all.partial
+            ? "unknown"
+            : "none";
   const patrolTimes = (row: Last) => ({
     startedAt: row.last_started.toISOString(),
     endedAt: row.last_ended.toISOString(),
@@ -476,6 +498,7 @@ export async function readReservationPatrol(
           ...patrolTimes(listed),
           complete: listed.last_list === "complete",
           failed: listed.last_failed,
+          cleared: listed.last_cleared,
           unreached: listed.last_unreached,
           remaining: listed.last_remaining,
           held: listed.last_held.length,
@@ -485,19 +508,13 @@ export async function readReservationPatrol(
       patrols: mine?.patrols ?? 0,
       cleared: mine?.cleared ?? 0,
       failures: mine?.failures ?? 0,
+      failedCleared: mine?.failed_cleared ?? 0,
+      failedRemaining: mine?.failed_remaining ?? 0,
       interrupted: mine?.interrupted ?? 0,
       lastFailure: mine?.failed_at
         ? { at: mine.failed_at.toISOString(), code: mine.failure! }
         : null,
-      others: mine?.last_unreached
-        ? "stopped"
-        : mine?.cleared
-          ? "cleared"
-          : mine?.last_remaining
-            ? "remaining"
-            : !all || minutesWithoutRecord || all.unlisted || all.partial
-              ? "unknown"
-              : "none",
+      others,
       uncertainPatrols,
       minutesWithoutRecord,
     },

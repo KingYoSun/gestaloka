@@ -424,3 +424,58 @@ test("世界差分は対象と理由を別に確認し、JSONから別操作へ�
     ...diff,
   });
 });
+
+test("期限巡回の消えた予約と届かない予約を並べて示し、期間の合計から分からないことを書く", async () => {
+  const lastListed = {
+      failed: true,
+      cleared: 1,
+      unreached: 1,
+      remaining: 0,
+    },
+    period = {
+      cleared: 3,
+      failures: 2,
+      failedCleared: 2,
+      interrupted: 4,
+      others: "stopped",
+    };
+  server.use(
+    http.post("*/api/operations", async ({ request }) => {
+      const { command } = (await request.json()) as {
+        command: { operation: string };
+      };
+      return json({
+        result:
+          command.operation === "reservationPatrol.read"
+            ? { worldId: A, lastListed, period }
+            : { items: [], next: null },
+      });
+    }),
+  );
+  show("runtime");
+  await choose("reservationPatrol.read");
+  fireEvent.change(screen.getByLabelText("世界ID"), { target: { value: A } });
+  fireEvent.click(screen.getByRole("button", { name: "取得する" }));
+  const results = await screen.findByRole("region", { name: "取得結果" });
+  expect(results.textContent).toContain(
+    "同じ巡回で出たかや、順番は分かりません",
+  );
+  expect(results.textContent).toContain("個別に照合できません");
+  for (const details of results.querySelectorAll("details")) {
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+  }
+  const values = (title: string) =>
+    [...results.querySelectorAll("dt")]
+      .filter((term) => term.textContent === title)
+      .map((term) => term.nextElementSibling!.textContent);
+  await waitFor(() =>
+    expect(values("一覧に載ったが呼び出さなかった予約の件数")).toEqual(["1"]),
+  );
+  expect(values("呼び出し後、記録の時点で消えていた予約の件数")).toEqual([
+    "1",
+    "3",
+  ]);
+  expect(values("うち失敗した巡回で消えていた予約の件数")).toEqual(["2"]);
+  expect(values("届かない予約が出た巡回の回数")).toEqual(["4"]);
+});
