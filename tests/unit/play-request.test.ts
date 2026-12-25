@@ -27,6 +27,7 @@ const base: PlayRequestFacts = {
     spent: 1,
     charged: 1,
     success: true,
+    reviewed: null,
     rolled: true,
     selected: 1,
     arrival: false,

@@ -33,6 +33,8 @@ type RequestRow = {
   spent: number | null;
   charged: number;
   success: boolean | null;
+  /** 設計図の着工と抽選器の設定・公開の、審査の合否。判定の表示だけに使う。 */
+  reviewed: boolean | null;
   /** 応答か保存した判定に出目がある。抽選なしの成立は、回数を数えない。 */
   rolled: boolean;
   // 照合で選んだ番号。null は該当なし、-1 は記録なし。
@@ -701,6 +703,7 @@ export function comparePlayRequest(
   ] as const)
     if (root) roles.set(root, [...(roles.get(root) ?? []), role]);
 
+  const verdict = request.success ?? request.reviewed;
   return {
     completeness: receipts && holds ? "complete" : "partial",
     missing: checks.flatMap(({ item, reservationId, reason }) =>
@@ -727,9 +730,9 @@ export function comparePlayRequest(
       judgment:
         provision || withdrawn
           ? "none"
-          : request.success === null
+          : verdict === null
             ? "unknown"
-            : request.success
+            : verdict
               ? "success"
               : "failure",
       trace: trace?.kind ?? "missing",
@@ -782,6 +785,7 @@ export async function readPlayRequest(
             starts_with(r.result#>>'{action,message}',$3) AS recovered,r.result->>'commitId' AS commit_id,
             (r.result->>'spentSp')::int AS spent,CASE WHEN r.sp_user IS NULL THEN 0 ELSE r.sp_amount END AS charged,
             CASE WHEN jsonb_typeof(o.v->'success')='boolean' THEN (o.v->>'success')::boolean END AS success,coalesce(o.v ? 'roll',false) AS rolled,
+            CASE WHEN r.command IN ('blueprint-start','draw-configure','draw-table-publish') AND jsonb_typeof(o.v->'accepted')='boolean' THEN (o.v->>'accepted')::boolean END AS reviewed,
             CASE jsonb_typeof(o.a) WHEN 'number' THEN (o.a#>>'{}')::int WHEN 'null' THEN NULL ELSE -1 END AS selected,
             r.result->'arrival' IS NOT NULL AS arrival,r.result->'advanced' AS advanced,
             CASE WHEN r.command='withdraw' THEN r.result->>'reservationId' END AS withdrawn,

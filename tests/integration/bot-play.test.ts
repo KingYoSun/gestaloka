@@ -58693,6 +58693,111 @@ test("品の提供も要求IDで照合し、提供と同じ確定で払った報
   expect(s.verdicts(await s.audit(ids[1])).result).toBe("match");
 }, 120000);
 
+test("設計図の着工と抽選器の設定・公開は、審査の合否の記録を判定の成否に示し、記録がなければ不明とする（#1750）", async () => {
+  const s = await auditFixture();
+  const { f } = s;
+  const [owner, helper] = f.actors as [string, string];
+  const template = await auth.operations.execute(
+    (await auth.person()).id,
+    randomUUID(),
+    {
+      operation: "blueprints.create",
+      worldId: f.world,
+      reason: "隔離試遊",
+      template: {
+        mode: "craft",
+        name: "棚の製作",
+        version: 1,
+        authorId: owner,
+        instructions: "薪から棚を作る",
+        materials: [{ label: "薪", count: 2, usage: "consume" }],
+        testerIds: [helper],
+      },
+    },
+    { players: access.players },
+  );
+  const start = async () => {
+    const questId = randomUUID();
+    await f.send(0, {
+      command: "blueprint-propose",
+      requestId: questId,
+      plan: {
+        templateId: template.id,
+        placeId: f.place,
+        keeperId: owner,
+        description: "薪から棚を作る",
+        product: { label: "棚" },
+      },
+    });
+    return { command: "blueprint-start", questId };
+  };
+  // 同じ説明の出し直しは前の審査を使うので、毎回変える。
+  const configure = async (targetId: string = f.place) => ({
+    command: "draw-configure",
+    targetId,
+    description: randomUUID(),
+    candidates: [{ kind: "item", label: "巻き貝" }],
+  });
+  const publish = async () => {
+    const targetId = f.place;
+    let { revision } = await f.send(0, {
+      command: "draw-table-edit",
+      targetId,
+      fromPublished: false,
+    });
+    for (const change of [
+      {
+        command: "draw-table-settings",
+        description: randomUUID(),
+        price: null,
+      },
+      { command: "draw-table-put", result: { kind: "item", label: "巻き貝" } },
+    ])
+      ({ revision } = await f.send(0, { ...change, targetId, revision }));
+    return { command: "draw-table-publish", targetId, revision };
+  };
+  // 審査の回答を決めて実際に申請し、照会した申請の項目を返す。
+  const review = async (command: object, valid?: number) => {
+    const requestId = randomUUID();
+    mockCraft().mockResolvedValue(valid === undefined ? {} : { valid });
+    const sent = f.send(0, { ...command, requestId });
+    if (valid === undefined)
+      await expect(sent).rejects.toMatchObject({
+        code: "JUDGMENT_UNAVAILABLE",
+      });
+    else await sent;
+    return (await s.audit(requestId)).request;
+  };
+  for (const make of [start, configure, publish])
+    for (const [valid, judgment, state] of [
+      [undefined, "unknown", "unfinished"],
+      [0.2, "failure", "completed"],
+      [1, "success", "completed"],
+    ] as const) {
+      const command = await make();
+      expect(await review(command, valid)).toMatchObject({
+        command: command.command,
+        judgment,
+        state,
+      });
+    }
+  // 通常の抽選は審査ではないので、これまでどおり不明とする。
+  expect(await review({ command: "draw", targetId: f.place }, 1)).toMatchObject(
+    { judgment: "unknown", state: "completed" },
+  );
+  // 相手の承認を待つ設定は、審査に通ったことと、申請が確定していないことを分けて示す。
+  await f.send(1, { command: "contact", targetId: owner });
+  const theirs = (
+    await f.apply([
+      { type: "create", holder: helper, label: "祠", basis: "初期設定" },
+    ])
+  ).changes.nodes[0]!.id;
+  expect(await review(await configure(theirs), 1)).toMatchObject({
+    judgment: "success",
+    state: "receiving",
+  });
+});
+
 test("予約の取り下げが解除の確定の後で止まると、作った申請に食い違いを示し、再送後は取り下げの申請に対象の予約を示す（#1750）", async () => {
   const s = await auditFixture();
   const db = isolated.databases.postgres;
