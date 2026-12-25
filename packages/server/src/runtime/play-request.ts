@@ -221,7 +221,9 @@ export function comparePlayRequest(
       "result",
       unsaved,
       world === "present"
-        ? `世界には確定済みで、申請の結果は保存されていません。${provision ? "同じ要求IDの再送" : "再送か手番の終了後の精算"}で保存されます`
+        ? request.command === null
+          ? "世界の確定記録があります。コマンドの記録がなく、未保存の申請結果が今後保存されるかは分かりません"
+          : `世界の確定記録があります。申請結果は未保存です。同じ要求ID・同じ内容での再送${provision ? "" : "や、手番終了後の精算"}で保存される場合があります。今回が対象かどうかは、この照会では分かりません`
         : unsavedText,
     );
   else if (!receipts) add("result", "read-failed", unread);

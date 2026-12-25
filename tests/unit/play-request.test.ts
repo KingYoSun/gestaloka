@@ -462,6 +462,24 @@ describe("要求IDの照合（#1750）", () => {
     expect(new Set(Object.values(stopped.verdicts))).toEqual(
       new Set(["not-recorded", "not-applicable"]),
     );
+    expect(stopped.basis.result).toBe(
+      "世界の確定記録があります。申請結果は未保存です。同じ要求ID・同じ内容での再送や、手番終了後の精算で保存される場合があります。今回が対象かどうかは、この照会では分かりません",
+    );
+    expect(pending.basis.result).toContain(stopped.basis.result);
+    // システムが作った申請は、再送する人も精算の対象になる計画もない。
+    const system = compare(
+      { receipts: new Set([id]), reservations: [] },
+      { command: null, state: null, spent: null, advanced: null },
+    );
+    expect(system.report.request).toMatchObject({
+      command: null,
+      state: "unfinished",
+      world: "present",
+    });
+    expect(system.verdicts.result).toBe("not-recorded");
+    expect(system.basis.result).toBe(
+      "世界の確定記録があります。コマンドの記録がなく、未保存の申請結果が今後保存されるかは分かりません",
+    );
     const mismatch = { receipts: new Set<string>(), holds: new Map() };
     expect(compare(mismatch).verdicts).toMatchObject({
       result: "mismatch",
@@ -743,6 +761,7 @@ describe("品の提供", () => {
       state: "unfinished",
       world: "present",
     });
+    expect(halfway.basis.result).toContain("同じ内容での再送で保存される場合");
     expect(halfway.verdicts).toMatchObject({
       result: "changing",
       payment: "changing",
