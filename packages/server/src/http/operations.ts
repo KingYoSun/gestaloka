@@ -36,6 +36,7 @@ import { ExecutionBudget } from "../execution-budget.js";
 import { ModelSettings, ModelCheckFailed } from "../llm/settings.js";
 import { readCosts } from "../llm/costs.js";
 import { readPlayUsage } from "../runtime/play-usage.js";
+import { readPlayOutcomes } from "../runtime/play-outcomes.js";
 import { ReadSlots, type ReadWithin } from "../runtime/observation.js";
 import { readPlayRequest } from "../runtime/play-request.js";
 import { InspectionStore } from "../inspection/store.js";
@@ -136,7 +137,7 @@ type LiveRead<I> = (
   source: LiveSource,
 ) => Promise<Record<string, unknown>>;
 /** 応答を保存しない照会の操作名。ここへ足すと、liveReads への登録が型で必須になる。 */
-type LiveOperation = "playRequests.read";
+type LiveOperation = "playRequests.read" | "playOutcomes.read";
 type Stored =
   | Exclude<Input, { operation: LiveOperation }>
   | { operation: "recovery.admin"; userId: string; reason: string };
@@ -177,6 +178,13 @@ export class Operations {
         this.#access(source.context).botPlay.store,
         worldId,
         id,
+        source,
+      ),
+    "playOutcomes.read": ({ query }, { context, ...source }) =>
+      readPlayOutcomes(
+        this.pool,
+        this.#access(context).botPlay.store,
+        query,
         source,
       ),
   };

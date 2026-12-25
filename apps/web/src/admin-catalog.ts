@@ -128,6 +128,7 @@ export const operations = {
     {
       "costs.read": "費用の集計・明細・時系列・利用者/処理/モデル別",
       "playUsage.read": "生成申請・元案・消費SP・成立件数の日別集計",
+      "playOutcomes.read": "申請の結果・判定・SP・予約の加算の内訳",
     },
   ],
   runtime: [

@@ -56,6 +56,8 @@ import {
 import type { PoolClient } from "pg";
 import { run, type Scenario } from "../../proofs/reference.js";
 import { readReservationTraces } from "../../packages/server/src/runtime/reservation-trace.js";
+import { readPlayOutcomes } from "../../packages/server/src/runtime/play-outcomes.js";
+import { ReadSlots } from "../../packages/server/src/runtime/observation.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
 import {
   decisionRequest,
@@ -59471,6 +59473,109 @@ test("手番の終了の精算は、予約に反映しなかった理由を残�
     await t.db.query(erase, [t.f.people[1]!.id]);
     expect(await t.read(command.requestId)).toBeUndefined();
   }
+}, 90000);
+
+test("利用内訳は、実際の申請の行から、対象・加算・加算しなかった理由を分けて数える（#1755、ADR-243）", async () => {
+  const outcomes = async (t: Awaited<ReturnType<typeof traceFixture>>) => {
+    const day = 86400000,
+      now = Date.now();
+    const report = await new ReadSlots().run((within) =>
+      readPlayOutcomes(
+        t.db,
+        t.f.store,
+        {
+          worldId: t.f.world,
+          from: new Date(now - day).toISOString(),
+          to: new Date(now + day).toISOString(),
+        },
+        {
+          observedAt: new Date(now).toISOString(),
+          graph: t.f.graph,
+          within,
+        },
+      ),
+    );
+    return report
+      .rows!.filter((r) => r.command === "update")
+      .flatMap((r) =>
+        Array<string>(r.requests).fill(
+          [r.candidates, r.fit, r.chosen, r.count, r.target].join(),
+        ),
+      )
+      .sort();
+  };
+  const skip = "notApplicable",
+    created = [skip, skip, skip, skip, skip].join();
+  const t = await traceFixture(2);
+  await t.f.send(0, t.water());
+  const first = await t.plant(1);
+  t.say({ advance0: 0 });
+  await t.f.send(0, t.water());
+  t.say({ advance0: 1 });
+  // 失敗した試みを繰り返すと、照合も抽選もせずに前の失敗を使う。
+  vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(18);
+  const other = () => {
+    const { action, ...rest } = t.water();
+    return { ...rest, action: { ...action, text: "苗の葉に水をかける" } };
+  };
+  await t.f.send(0, other());
+  await t.f.send(0, other());
+  const until = [
+    created,
+    `none,${skip},${skip},${skip},${skip}`,
+    "present,mismatch,none,noMatch,notCounted",
+    "present,match,chosen,failed,notCounted",
+    "present,notAsked,notAsked,failed,notCounted",
+  ];
+  expect(await outcomes(t)).toEqual([...until].sort());
+  // 判定の途中で止まった申請は、再送か精算を待っている。
+  const command = t.water();
+  await cutBefore(beforeCount, () => t.f.send(1, command));
+  expect(await outcomes(t)).toEqual(
+    [...until, "present,match,chosen,pending,countUnknown"].sort(),
+  );
+  // 別の申請が段を終える。その判定中に断られた申請は、計画も結果もなく、処理中ではない。
+  t.decide.mockImplementationOnce(async () => {
+    await expect(t.f.send(0, t.water())).rejects.toMatchObject({
+      code: "REQUEST_IN_PROGRESS",
+    });
+    return { ...craftScores, advance0: 1 };
+  });
+  await t.f.send(0, t.water());
+  await t.f.send(1, command);
+  expect(await t.read(command.requestId)).toMatchObject({
+    candidates: [{ reservationId: first }],
+    count: { asSelected: false },
+  });
+  const later = [
+    ...until,
+    "present,match,chosen,counted,same",
+    "present,notAsked,notAsked,unknown,countUnknown",
+    "present,match,chosen,counted,different",
+  ];
+  expect(await outcomes(t)).toEqual([...later].sort());
+  // 世界に確定した後で手番が終わった申請と、列のない版で受け付けた申請。
+  const commit = t.f.store.commit.bind(t.f.store);
+  const ended = t.water();
+  vi.spyOn(t.f.store, "commit").mockImplementationOnce(async (...args) => {
+    await commit(...args);
+    throw new Error("ここで中断");
+  });
+  await expect(t.f.send(1, ended)).rejects.toThrow("ここで中断");
+  await t.settle(1);
+  expect(await outcomes(t)).toEqual(
+    [...later, "present,match,chosen,turnEnded,notCounted"].sort(),
+  );
+  await t.db.query("UPDATE bot_request SET reservation=NULL WHERE id=ANY($1)", [
+    [command.requestId, ended.requestId],
+  ]);
+  expect(await outcomes(t)).toEqual(
+    [
+      ...later.slice(0, -1),
+      "noRecord,unknown,unknown,counted,targetUnknown",
+      "noRecord,unknown,unknown,unknown,countUnknown",
+    ].sort(),
+  );
 }, 90000);
 
 test.each([
