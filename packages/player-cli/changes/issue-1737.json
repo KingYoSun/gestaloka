@@ -1,0 +1,6 @@
+{
+  "bump": "patch",
+  "notes": [
+    "付着を外す detach の申請例と、関係IDの調べ方をスキルの commands.md に足しました。"
+  ]
+}

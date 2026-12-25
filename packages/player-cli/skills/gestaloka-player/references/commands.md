@@ -245,6 +245,30 @@ gestaloka play --template explore --pick design=compose --pick route=<進み方>
 
 `search --view compact` で取得した版を使う場合は、`dependencies` の代わりに検索結果の `dependencyRequestId` を同名の欄に指定します。品の交換には品と代価の両方を同じ申請に含めます。時間差で渡す場合は [時間差の受領](sessions.md) も参照してください。
 
+### 付着を外す
+
+本人が外せる付着は、0 SPで抽選なしに外せます。`gestaloka search --kind self` で本人の状態を調べ、外したい付着の関係ID（`material.states[].relation.id`）を `stateId` に入れます。付いている品や人物のIDは使えません。
+
+```json
+{
+  "command": "apply",
+  "dependencies": [],
+  "expectedSp": 0,
+  "action": {
+    "type": "detach",
+    "stateId": "付着の関係ID"
+  }
+}
+```
+
+IDを置き換えて `detach.json` に保存し、次のように実行します。
+
+```sh
+gestaloka play --file detach.json
+```
+
+`play --template` は `detach` の候補の表示に対応していません。`--template detach` は付着があっても「使える候補がありません」と返すので、候補が空でも付着がないとは判断できません。付着の有無は `search --kind self` で確かめてください。
+
 ## 店・設置保管先・抽選器
 
 設置保管先の掲示と受け渡し、店の公開交換は [持ち物・保管・取引](inventory.md)、設計図による建築等は [テンプレート・設計図・クエスト](blueprints.md) を参照してください。抽選器の操作は [抽選器で遊ぶ](draw.md) を参照してください。
