@@ -26,6 +26,7 @@ export type ReservationTrace = {
   create?: { reward?: number };
   end?:
     | "counted"
+    // 予約を作った。別の予約も数えたかは、結果（advanced）で見る。
     | "reserved"
     // 相手の承認待ち。承認されたかは、要求IDの確定記録で確かめる。
     | "receiving"
@@ -73,11 +74,14 @@ type Received = {
 export function receivedTrace(input: object): ReservationTrace | null {
   const { command, advances, reward, ...plan } = input as Received;
   if (command !== "update") return null;
-  if (plan.waitMinutes || plan.when || plan.requirements || plan.growth)
-    return { create: { ...(reward && { reward: reward.count }) } };
-  if (advances === undefined) return { unsearched: true };
+  const create =
+    plan.waitMinutes || plan.when || plan.requirements || plan.growth
+      ? { create: { ...(reward && { reward: reward.count }) } }
+      : undefined;
+  if (advances === undefined) return create ?? { unsearched: true };
   const { progress, verdicts } = selection.getStore()?.advance ?? {};
   return {
+    ...create,
     candidates: (advances ?? []).map(({ reservationId, requirement }) => ({
       id: reservationId,
       index: requirement,
@@ -121,7 +125,8 @@ type Receipted = "present" | "absent" | "pending" | "unavailable";
 export type ReservationRecord = {
   requestId: string;
   command: string | null;
-  // none は候補0件、unsearched は候補を探さない申請。
+  // none は候補0件、unsearched は候補を探さない申請。create は候補を探さずに予約を作る申請で、
+  // 別の予約も進める申請は candidates になる。作る申請かは create の有無で見る。
   // missing は、旧記録と、この列を知らない版が判定か結果の保存をした申請。推定で補わない。
   kind: "candidates" | "none" | "create" | "unsearched" | "missing";
   // 保存した結果の状態。結果がなければ、running は処理中か再送待ち、ending は手番終了の精算待ち、
