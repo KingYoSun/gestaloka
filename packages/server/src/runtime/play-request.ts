@@ -513,20 +513,33 @@ export function comparePlayRequest(
 
   // この申請が作った予約。
   const made = follow(id);
-  const approved = waiting && world === "present";
   const creates =
     request.arrival ||
-    approved ||
+    // 承認で作った予約は応答に残らない。世界の確定だけでは予約を伴ったか分からないので、予約の記録で見る。
+    (waiting && made.state !== "unknown") ||
     (recovered && request.success && trace?.creates) ||
     (recovered && escrowed);
   if (!saved) add("reservation", unsaved, unsavedText);
   else if (!creates)
-    if (recovered && !receipts) add("reservation", "read-failed", unread);
+    if ((recovered || waiting) && !receipts)
+      add("reservation", "read-failed", unread);
     else if (recovered && request.success && !trace)
       add(
         "reservation",
         "not-recorded",
         "手番の終了後に回収した申請で、予約を作る申請だったかの記録がありません",
+      );
+    else if (waiting && world === "absent")
+      add(
+        "reservation",
+        "not-applicable",
+        "承認の確定記録も、この申請が作った予約の記録もありません",
+      );
+    else if (waiting && (request.command ?? "update") === "update")
+      add(
+        "reservation",
+        unsaved,
+        "この申請が作った予約の記録はありません。予約を伴う申請だったかの記録もありません",
       );
     else add("reservation", "not-applicable", "予約を作らない申請です");
   else if (made.state !== "unknown")

@@ -326,6 +326,56 @@ describe("要求IDの照合（#1750）", () => {
       reservation: "match",
       escrow: "match",
     });
+    // 予約の記録があれば、世界を読めなくても、操作名によらず作った予約として示す。
+    const own = { ...base.reservations[0]!, id };
+    const seen: Partial<PlayRequestFacts>[] = [
+      { reservations: [own] },
+      { reservations: [], notices: [derivedId(id + ":notice")] },
+    ];
+    for (const command of ["update", "companion-request", null])
+      for (const state of ["receiving", "pending"]) {
+        const status = { ...receiving, state, command };
+        for (const change of [
+          ...seen.flatMap((facts) => [
+            { ...facts, receipts: new Set([id]) },
+            { ...facts, receipts: undefined, holds: undefined },
+          ]),
+          ...[":arrival", ":release"].map((step) => ({
+            reservations: [],
+            receipts: new Set([id, derivedId(id + step)]),
+          })),
+        ]) {
+          const { report, verdicts } = compare(change, status);
+          expect(verdicts.reservation).toBe("match");
+          expect(verdicts.result).toBe(
+            change.receipts ? "not-applicable" : "read-failed",
+          );
+          expect(report.reservations).toMatchObject([
+            { reservationId: id, roles: ["created"] },
+          ]);
+        }
+        // 予約の記録がなければ、世界の確定だけで作ったとは示さない。
+        const none = (change: Partial<PlayRequestFacts>) => {
+          const { report, verdicts } = compare(
+            { reservations: [], ...change },
+            status,
+          );
+          expect(report.reservations).toEqual([]);
+          return verdicts.reservation;
+        };
+        const other = command === "companion-request";
+        const receipts = new Set([id]);
+        expect(none({ receipts })).toBe(
+          other ? "not-applicable" : "not-recorded",
+        );
+        expect(none({ receipts, changing: true })).toBe(
+          other ? "not-applicable" : "changing",
+        );
+        expect(none({ receipts: new Set() })).toBe("not-applicable");
+        expect(none({ receipts: undefined, holds: undefined })).toBe(
+          "read-failed",
+        );
+      }
     const cancelled = { state: "cancelled", advanced: null, commit_id: null };
     expect(
       compare({ receipts: new Set(), reservations: [] }, cancelled).verdicts

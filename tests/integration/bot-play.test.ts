@@ -58513,6 +58513,126 @@ test("成立だけが世界に確定して残った予約を取り下げると�
   });
 }, 90000);
 
+test("相手の承認で確定した申請は、予約の記録があるときだけ、予約を作った申請と示す（#1750）", async () => {
+  const s = await auditFixture();
+  const { f } = s;
+  const [sender, receiver] = f.actors as [string, string];
+  await f.send(1, { command: "contact", targetId: sender });
+  const reservation = async (id: string) => {
+    const report = await s.audit(id);
+    expect(report.request).toMatchObject({
+      state: "receiving",
+      world: "present",
+    });
+    const { verdict, reason } = report.checks.find(
+      ({ item }) => item === "reservation",
+    )!;
+    return {
+      reservation: reason ?? verdict,
+      reservations: report.reservations,
+    };
+  };
+  // 操作名が update の手渡しは、予約を伴ったかの記録がない。
+  await giveTurn(f, 0);
+  const handoff = randomUUID();
+  await f.send(0, {
+    command: "update",
+    requestId: handoff,
+    text: "銀貨を渡す",
+    operations: [
+      {
+        type: "move",
+        item: s.coin,
+        from: sender,
+        to: receiver,
+        count: 1,
+        basis: "手渡す",
+      },
+    ],
+    dependencies: [],
+  });
+  await f.send(1, { command: "receive", applicationId: handoff, accept: true });
+  expect(await reservation(handoff)).toEqual({
+    reservation: "not-recorded",
+    reservations: [],
+  });
+  // 相手を対象にした予約は、承認で作られる。
+  await giveTurn(f, 0);
+  const made = randomUUID();
+  mockCraft();
+  await f.send(0, {
+    command: "apply",
+    requestId: made,
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      targetId: receiver,
+      text: "広場で語りの稽古をつけ始める",
+      description: "人前でも声が震えない。",
+      growth: true,
+      stages: [
+        {
+          outcome: { kind: "state", text: "人前で声が出る。" },
+          needs: [{ label: "語りの稽古", count: 1, by: "action" }],
+        },
+        {
+          outcome: { kind: "state", text: "人前でも声が震えない。" },
+          waitMinutes: 30,
+        },
+      ],
+    },
+  });
+  await f.send(1, { command: "receive", applicationId: made, accept: true });
+  const created = { reservationId: made, roles: ["created"] };
+  expect(await reservation(made)).toMatchObject({
+    reservation: "match",
+    reservations: [{ ...created, state: "active" }],
+  });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const unread = async (id: string) => {
+    const broken = vi
+      .spyOn(access.botPlay.store, "receipts")
+      .mockRejectedValue(new Error("切断"));
+    const report = await s.audit(id);
+    broken.mockRestore();
+    expect(report.request.world).toBe("unavailable");
+    expect(s.verdicts(report).result).toBe("read-failed");
+    return {
+      reservation: s.verdicts(report).reservation,
+      reservations: report.reservations,
+    };
+  };
+  expect(await unread(made)).toMatchObject({
+    reservation: "match",
+    reservations: [{ ...created, state: "active" }],
+  });
+  expect(await unread(handoff)).toEqual({
+    reservation: "read-failed",
+    reservations: [],
+  });
+  // 予約が終わり、通知だけが残った後。
+  await f.send(1, {
+    command: "withdraw",
+    requestId: randomUUID(),
+    reservationId: made,
+  });
+  expect(await s.rows()).toEqual([]);
+  for (const read of [reservation, unread])
+    expect(await read(made)).toMatchObject({
+      reservation: "match",
+      reservations: [{ ...created, state: "ended" }],
+    });
+  // 同行の申請は、予約を作らない。
+  await setNpc(f, 1, "bot");
+  await giveTurn(f, 0);
+  const { applicationId } = await accompany(f, receiver, "一緒に歩く");
+  expect(await reservation(applicationId as string)).toEqual({
+    reservation: "not-applicable",
+    reservations: [],
+  });
+}, 90000);
+
 test("要求IDの照会は、処理中の食い違いとグラフの読み取り失敗を、不一致や0件にしない（#1750）", async () => {
   const s = await auditFixture();
   await s.plant(2);
