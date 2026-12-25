@@ -31,6 +31,7 @@ const base: PlayRequestFacts = {
     arrival: false,
     advanced: { counted: true, reservationId: b, requirement: 0, provided: 1 },
     provision: null,
+    withdrawn: null,
   },
   reservations: [
     {
@@ -233,20 +234,25 @@ describe("要求IDの照合（#1750）", () => {
       reservation: "match",
       escrow: "match",
     });
-    // 取り置きを解いた確定があり、予約の行の削除だけが残っている。
-    expect(
-      compare({
-        holds: new Map(),
-        receipts: new Set([id, reward, derivedId(b + ":release")]),
-      }).verdicts.escrow,
-    ).toBe("changing");
+    // 取り置きを解いた確定があり、予約の行の削除だけが残っている。処理中の印がなければ、止まった不一致とする。
+    const halted = {
+      holds: new Map(),
+      receipts: new Set([id, reward, derivedId(b + ":release")]),
+    };
+    expect(compare(halted).verdicts.escrow).toBe("mismatch");
+    expect(compare(halted).basis.escrow).toContain("解除が確定済み");
+    expect(compare({ ...halted, changing: true }).verdicts.escrow).toBe(
+      "changing",
+    );
   });
 
   test("結果の保存前・処理中・読み取り失敗を、不一致や控えなしと区別する", () => {
-    const pending = compare(
-      { receipts: new Set([id]), reservations: [] },
-      { state: null, spent: null, advanced: null, recovered: null },
-    );
+    const unsaved = (changing: boolean) =>
+      compare(
+        { receipts: new Set([id]), reservations: [], changing },
+        { state: null, spent: null, advanced: null, recovered: null },
+      );
+    const pending = unsaved(true);
     expect(pending.report.request).toMatchObject({
       state: "unfinished",
       world: "present",
@@ -254,6 +260,16 @@ describe("要求IDの照合（#1750）", () => {
     expect(pending.report.payment.receipt).toBe("pending");
     expect(new Set(Object.values(pending.verdicts))).toEqual(
       new Set(["changing", "not-applicable"]),
+    );
+    // 処理中の印がなければ、処理の途中とは示さない。
+    const stopped = unsaved(false);
+    expect(stopped.report.request).toMatchObject({
+      state: "unfinished",
+      world: "present",
+    });
+    expect(stopped.report.payment.receipt).toBe("absent");
+    expect(new Set(Object.values(stopped.verdicts))).toEqual(
+      new Set(["not-recorded", "not-applicable"]),
     );
     const mismatch = { receipts: new Set<string>(), holds: new Map() };
     expect(compare(mismatch).verdicts).toMatchObject({
@@ -479,7 +495,7 @@ describe("品の提供", () => {
 
     const halfway = provide(
       { commit: stage, paid: false, requirements: null, mode: null },
-      { receipts: new Set([stage]) },
+      { receipts: new Set([stage]), changing: true },
       { state: null, spent: null },
     );
     expect(halfway.report.request).toMatchObject({
@@ -507,4 +523,47 @@ test("あとで受け取る申し出は承認待ちで終わり、確定IDのな
   expect(compare({ receipts: new Set() }, unnamed).verdicts.result).toBe(
     "not-applicable",
   );
+});
+
+test("予約の取り下げは、応答にある予約と、世界の解除の確定を比べる", () => {
+  const release = derivedId(b + ":release");
+  const withdraw = (change: Partial<PlayRequestFacts>) =>
+    compare(change, {
+      command: "withdraw",
+      state: "withdrawn",
+      commit_id: null,
+      success: null,
+      selected: -1,
+      advanced: null,
+      withdrawn: b,
+    });
+  const gone = { reservations: [], holds: new Map() };
+  const released = withdraw({ ...gone, receipts: new Set([release]) });
+  expect(released.verdicts.result).toBe("match");
+  expect(released.report).toMatchObject({
+    request: { state: "completed", judgment: "none" },
+    reservations: [
+      { reservationId: b, roles: ["specified"], state: "released" },
+    ],
+  });
+  // 解く取り置きがない取り下げは、世界に確定しない。
+  const ended = { ...gone, receipts: new Set<string>() };
+  expect(
+    withdraw({ ...ended, notices: [derivedId(b + ":notice")] }).verdicts.result,
+  ).toBe("not-applicable");
+  expect(withdraw(ended).verdicts.result).toBe("removed");
+  // 予約が残るのは、掲示板の依頼を辞退したときだけ。
+  const receipts = new Set<string>();
+  expect(withdraw({ receipts }).verdicts.result).toBe("mismatch");
+  expect(
+    withdraw({
+      receipts,
+      reservations: [
+        {
+          ...base.reservations[0]!,
+          reward: { minted: true, count: 2, remaining: 6, label: "銀貨" },
+        },
+      ],
+    }).verdicts.result,
+  ).toBe("not-applicable");
 });

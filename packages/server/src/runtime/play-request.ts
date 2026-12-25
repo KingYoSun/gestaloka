@@ -40,6 +40,8 @@ type RequestRow = {
     provided?: number;
   } | null;
   provision: Provision | null;
+  /** 取り下げの応答に残る、対象の予約。 */
+  withdrawn: string | null;
 };
 /** 予約への提供・取り下げ・中止の処理記録。処理の途中は意図を、終われば結果だけを残す。 */
 type Provision = {
@@ -118,7 +120,7 @@ export function comparePlayRequest(
   facts: PlayRequestFacts,
 ): Omit<Report, "observedAt"> {
   const { id, request, receipts, holds, trace } = facts;
-  const { advanced, provision } = request;
+  const { advanced, provision, withdrawn } = request;
   const checks: Check[] = [];
   const add = (
     item: Check["item"],
@@ -145,15 +147,18 @@ export function comparePlayRequest(
     });
   };
   const saved = request.state !== null;
+  // 断られたか止まった申請は、結果が空のまま残る。処理中の印がなければ、処理の途中とは示さない。
+  const unsaved = facts.changing ? "changing" : "not-recorded";
+  const unsavedText = `申請の結果は保存されていません${facts.changing ? "" : "。処理中の印もありません"}`;
   const recovered = !!request.recovered;
   const receipted = (commit: string) =>
     !receipts
       ? "unavailable"
       : receipts.has(commit)
         ? "present"
-        : saved && !facts.changing
-          ? "absent"
-          : "pending";
+        : facts.changing
+          ? "pending"
+          : "absent";
   const unread = "世界の記録を読めませんでした";
   const commit = committed(id, request);
   const world = receipted(commit);
@@ -206,10 +211,10 @@ export function comparePlayRequest(
   if (!saved)
     add(
       "result",
-      "changing",
+      unsaved,
       world === "present"
-        ? `世界には確定済みで、申請の結果はまだ保存されていません。${provision ? "同じ要求IDの再送" : "再送か手番の終了後の精算"}で保存されます`
-        : "申請の結果はまだ保存されていません",
+        ? `世界には確定済みで、申請の結果は保存されていません。${provision ? "同じ要求IDの再送" : "再送か手番の終了後の精算"}で保存されます`
+        : unsavedText,
     );
   else if (!receipts) add("result", "read-failed", unread);
   else if (waiting)
@@ -232,7 +237,29 @@ export function comparePlayRequest(
       world === "present" ? "mismatch" : "match",
       `申請は記録の競合で確定せずに終わり、世界の確定記録は${world === "present" ? "あり" : "なし"}`,
     );
-  else if (request.commit_id || provision)
+  else if (withdrawn && !provision) {
+    const left = row.get(withdrawn);
+    const released = receipts.has(commits(withdrawn).release);
+    const [verdict, basis] = left
+      ? !released && left.reward && "minted" in left.reward
+        ? (["not-applicable", "依頼の辞退で、予約は残ります"] as const)
+        : (["mismatch", "予約の行が残っています"] as const)
+      : released
+        ? ([
+            "match",
+            "予約の解除は世界に確定済みです。どの申請が解除したかの記録はありません",
+          ] as const)
+        : facts.notices.includes(derivedId(withdrawn + ":notice"))
+          ? ([
+              "not-applicable",
+              "予約は終わり、世界に解除の確定はありません。解く取り置きがなければ、確定は作られません",
+            ] as const)
+          : ([
+              "removed",
+              "予約の行も、終了や解除の記録も残っていません",
+            ] as const);
+    add("result", verdict, `応答は取り下げ済み。${basis}`, withdrawn);
+  } else if (request.commit_id || provision)
     add(
       "result",
       receipts.has(commit) ? "match" : "mismatch",
@@ -253,7 +280,7 @@ export function comparePlayRequest(
 
   // 応答のSPと、日次枠に計上したSP。
   if (!saved)
-    add("sp", "changing", `計上済みのSPは${request.charged}。応答は未保存です`);
+    add("sp", unsaved, `計上済みのSPは${request.charged}。応答は未保存です`);
   else if (request.spent === null)
     add("sp", "not-recorded", `応答にSPの記録がなく、計上は${request.charged}`);
   else
@@ -274,7 +301,7 @@ export function comparePlayRequest(
       : undefined;
   const place = (at: { reservationId: string; requirement: number }) =>
     `予約${at.reservationId}の要件${at.requirement}`;
-  if (!saved) add("counted", "changing", "申請の結果はまだ保存されていません");
+  if (!saved) add("counted", unsaved, unsavedText);
   else if (provision)
     add(
       "counted",
@@ -352,8 +379,8 @@ export function comparePlayRequest(
   } else if (!counted)
     add(
       "progress",
-      saved ? "not-applicable" : "changing",
-      saved ? "数えた予約がありません" : "申請の結果はまだ保存されていません",
+      saved ? "not-applicable" : unsaved,
+      saved ? "数えた予約がありません" : unsavedText,
     );
   else {
     const now = row.get(counted.reservationId)?.requirements?.[
@@ -395,7 +422,7 @@ export function comparePlayRequest(
   };
   const ledger = `申請結果を保存した回の支払いは「${runs[savedRun]}」、世界の控えは${sources[paid]}`;
   const reservation = given ?? (counted && row.get(counted.reservationId));
-  if (!saved) add("payment", "changing", ledger);
+  if (!saved) add("payment", unsaved, `${ledger}。${unsavedText}`);
   else if (provision && (!provides || failed || provision.mode))
     add(
       "payment",
@@ -457,7 +484,7 @@ export function comparePlayRequest(
   if (provision)
     add(
       "payer",
-      saved ? "not-applicable" : "changing",
+      saved ? "not-applicable" : unsaved,
       `判定のない申請です。${payer ? `支払い元は、提供の処理記録にある予約${payer}` : "支払いの記録はありません"}`,
     );
   else if (paid === "present")
@@ -489,8 +516,7 @@ export function comparePlayRequest(
     approved ||
     (recovered && request.success && trace?.creates) ||
     (recovered && escrowed);
-  if (!saved)
-    add("reservation", "changing", "申請の結果はまだ保存されていません");
+  if (!saved) add("reservation", unsaved, unsavedText);
   else if (!creates)
     if (recovered && !receipts) add("reservation", "read-failed", unread);
     else if (recovered && request.success && !trace)
@@ -531,7 +557,7 @@ export function comparePlayRequest(
   );
   for (const { id: at, reward } of rewarded) {
     const held = holds?.get((reward as { escrowId: string }).escrowId) ?? 0;
-    const settling = Object.values(commits(at)).some((commit) =>
+    const settled = Object.values(commits(at)).some((commit) =>
       receipts?.has(commit),
     );
     add(
@@ -540,11 +566,9 @@ export function comparePlayRequest(
         ? "read-failed"
         : held === reward!.remaining
           ? "match"
-          : settling
-            ? "changing"
-            : "mismatch",
+          : "mismatch",
       holds
-        ? `予約の残額は${reward!.remaining}個、世界の取り置きは${held}個`
+        ? `予約の残額は${reward!.remaining}個、世界の取り置きは${held}個${settled ? "。世界では予約の成立か解除が確定済みで、予約の行が残っています" : ""}`
         : unread,
       at,
     );
@@ -576,7 +600,7 @@ export function comparePlayRequest(
     add(
       "provision",
       !saved
-        ? "changing"
+        ? unsaved
         : !holds
           ? "read-failed"
           : held === added?.count
@@ -603,7 +627,7 @@ export function comparePlayRequest(
     ["created", creates ? id : undefined],
     ["target", target?.reservationId],
     ["counted", counted?.reservationId],
-    ["specified", provision?.reservationId],
+    ["specified", provision?.reservationId ?? withdrawn],
   ] as const)
     if (root) roles.set(root, [...(roles.get(root) ?? []), role]);
 
@@ -630,13 +654,14 @@ export function comparePlayRequest(
               : recovered
                 ? "recovered"
                 : "completed",
-      judgment: provision
-        ? "none"
-        : request.success === null
-          ? "unknown"
-          : request.success
-            ? "success"
-            : "failure",
+      judgment:
+        provision || withdrawn
+          ? "none"
+          : request.success === null
+            ? "unknown"
+            : request.success
+              ? "success"
+              : "failure",
       ...(request.selected !== -1 && { selected: request.selected }),
       world,
     },
@@ -687,6 +712,7 @@ export async function readPlayRequest(
             CASE WHEN jsonb_typeof(o.v->'success')='boolean' THEN (o.v->>'success')::boolean END AS success,
             CASE jsonb_typeof(o.a) WHEN 'number' THEN (o.a#>>'{}')::int WHEN 'null' THEN NULL ELSE -1 END AS selected,
             r.result->'arrival' IS NOT NULL AS arrival,r.result->'advanced' AS advanced,
+            CASE WHEN r.command='withdraw' THEN r.result->>'reservationId' END AS withdrawn,
             CASE WHEN m.request IS NOT NULL THEN jsonb_build_object('reservationId',m.reservation,'commit',m.mutation->'commit',
               'conflict',coalesce(m.result->>'state'='conflict',false),'paid',coalesce(m.result ? 'paid',false),
               'requirements',m.result->'requirements','mode',m.result#>'{quest,template,mode}',
@@ -708,6 +734,7 @@ export async function readPlayRequest(
         id,
         request.advanced?.reservationId,
         request.provision?.reservationId,
+        request.withdrawn,
       ];
       const ids = [
         ...new Set(roots.flatMap((root) => (root ? stages(root) : []))),
@@ -729,13 +756,15 @@ export async function readPlayRequest(
         ).rows.map((notice) => notice.id),
         // 世界の書き込みは、この鍵のロックの中で確定する。待たずに、持ち主がいるかだけを見る。
         // 予約への提供は、途中で止まるとロックを放しても処理の記録が残り、後で再開する。
+        // モデルの判定を待つ間もロックを放すので、判定中の印を見る。
         locked: (
           await db.query<{ locked: boolean }>(
             `SELECT EXISTS(SELECT 1 FROM pg_locks,hashtextextended($1,225) AS key WHERE locktype='advisory' AND granted AND mode='ExclusiveLock'
               AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
               AND classid=((key>>32)&4294967295)::oid AND objid=(key&4294967295)::oid AND objsubid=1)
-              OR EXISTS(SELECT 1 FROM reservation_mutation WHERE world=$1::uuid AND reservation=ANY($2::uuid[]) AND mutation IS NOT NULL) AS locked`,
-            [worldId, ids],
+              OR EXISTS(SELECT 1 FROM reservation_mutation WHERE world=$1::uuid AND reservation=ANY($2::uuid[]) AND mutation IS NOT NULL)
+              OR EXISTS(SELECT 1 FROM bot_adjudication WHERE world_id=$1::uuid AND request_id=$3 AND expires_at>clock_timestamp()) AS locked`,
+            [worldId, ids, id],
           )
         ).rows[0]!.locked,
       };

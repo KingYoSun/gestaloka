@@ -58035,8 +58035,8 @@ test("手番の終了後に回収した申請で、加算されなかった回�
   const lost = randomUUID();
   await s.cut("INSERT INTO bot_reservation", () => s.plant(2, lost));
   expect(s.verdicts(await s.audit(lost))).toMatchObject({
-    result: "changing",
-    reservation: "changing",
+    result: "not-recorded",
+    reservation: "not-recorded",
   });
   await settle(0);
   const orphan = await s.audit(lost);
@@ -58397,6 +58397,79 @@ test("品の提供も要求IDで照合し、提供と同じ確定で払った報
   expect(s.verdicts(await s.audit(ids[0])).result).toBe("mismatch");
   expect(s.verdicts(await s.audit(ids[1])).result).toBe("match");
 }, 120000);
+
+test("予約の取り下げが解除の確定の後で止まると、作った申請に食い違いを示し、再送後は取り下げの申請に対象の予約を示す（#1750）", async () => {
+  const s = await auditFixture();
+  const db = isolated.databases.postgres;
+  const made = randomUUID();
+  await s.plant(2, made);
+  const withdraw = (reservationId: string) => ({
+    command: "withdraw" as const,
+    requestId: randomUUID(),
+    reservationId,
+  });
+  const command = withdraw(made);
+  // 予約の行の削除と本人への通知は、同じ文で保存する。
+  await s.cut("WITH done AS (DELETE FROM bot_reservation", () =>
+    s.f.send(0, command),
+  );
+  // 巡回しても期日までは変わらない。処理中とせず、止まった食い違いとして示す。
+  await access.botPlay.deliverReservations(s.f.world);
+  const stuck = await s.audit(made);
+  expect(s.verdicts(stuck)).toMatchObject({
+    result: "match",
+    reservation: "match",
+    escrow: "mismatch",
+  });
+  expect(stuck.reservations).toMatchObject([
+    { state: "active", reward: { remaining: 6, held: 0 } },
+  ]);
+  const unsaved = await s.audit(command.requestId);
+  expect(unsaved).toMatchObject({
+    request: { state: "unfinished", world: "absent" },
+    reservations: [],
+  });
+  expect(s.verdicts(unsaved).result).toBe("not-recorded");
+  // モデルの判定を待つ間は世界のロックがない。判定中の印がある申請だけを処理中とする。
+  await db.query(
+    "INSERT INTO bot_adjudication(world_id,actor_id,request_id,owner,expires_at) VALUES($1,$2,$3,$4,now()+interval '1 minute')",
+    [s.f.world, s.f.actors[0], command.requestId, randomUUID()],
+  );
+  expect(s.verdicts(await s.audit(command.requestId)).result).toBe("changing");
+  expect(s.verdicts(await s.audit(made)).escrow).toBe("mismatch");
+  await db.query("DELETE FROM bot_adjudication WHERE request_id=$1", [
+    command.requestId,
+  ]);
+
+  expect(await s.f.send(0, command)).toMatchObject({ state: "withdrawn" });
+  const done = await s.audit(command.requestId);
+  expect(done).toMatchObject({
+    request: { command: "withdraw", state: "completed", judgment: "none" },
+    reservations: [
+      { reservationId: made, roles: ["specified"], state: "released" },
+    ],
+  });
+  expect(s.verdicts(done).result).toBe("match");
+  const origin = await s.audit(made);
+  expect(s.verdicts(origin)).toMatchObject({
+    reservation: "match",
+    escrow: "match",
+  });
+  expect(origin.reservations).toMatchObject([
+    { roles: ["created"], state: "released" },
+  ]);
+  // 断られた取り下げは、結果が残らない。
+  const refused = withdraw(made);
+  await expect(s.f.send(0, refused)).rejects.toMatchObject({
+    code: "RESERVATION_NOT_FOUND",
+  });
+  const rejected = await s.audit(refused.requestId);
+  expect(rejected.request).toMatchObject({
+    state: "unfinished",
+    world: "absent",
+  });
+  expect(s.verdicts(rejected).result).toBe("not-recorded");
+}, 90000);
 
 test("要求IDの照会は、処理中の食い違いとグラフの読み取り失敗を、不一致や0件にしない（#1750）", async () => {
   const s = await auditFixture();

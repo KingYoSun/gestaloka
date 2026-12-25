@@ -758,7 +758,7 @@ test("要求IDの照会は、対象世界の権限を確かめ、別の世界の
   const requestId = randomUUID();
   expect(await read(own, worldId, admin, principal, requestId)).toMatchObject({
     requestId: own,
-    request: { state: "unfinished", world: "pending" },
+    request: { state: "unfinished", world: "absent" },
     payment: { savedRun: "unrecorded", from: null },
     reservations: [],
   });
