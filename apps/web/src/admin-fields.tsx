@@ -260,7 +260,8 @@ const unread = {
   missing: "確認できなかった項目",
   "missing.reason": "確認できなかった理由",
 };
-/** 取得結果の見出しのうち、入力欄や他の操作と意味が違うもの。「親.項目」は、その中だけで優先する。 */
+/** 取得結果の見出しのうち、入力欄や他の操作と意味が違うもの。「親.項目」は、その中だけで優先する。
+ * 「親.項目.値」は、状態の値の文を、その中だけで替える。 */
 export const resultLabels: Record<string, Record<string, string>> = {
   "playRequests.read": {
     ...unread,
@@ -268,6 +269,8 @@ export const resultLabels: Record<string, Record<string, string>> = {
     from: "支払い元の予約",
     requirements: "予約の要件",
     "checks.reason": "判定できない理由",
+    "reservations.state.active": "予約が残っています",
+    "reservations.state.ended": "終了",
   },
   "playOutcomes.read": {
     ...unread,
@@ -276,6 +279,7 @@ export const resultLabels: Record<string, Record<string, string>> = {
     target: "判定の対象と加算先の一致",
     // 操作名は、ほかの操作と同じくそのまま示す。
     "command.update": "update",
+    "shared.update": "update",
   },
   "reservationPatrol.read": {
     ...unread,

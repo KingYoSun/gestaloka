@@ -150,7 +150,9 @@ function Data({
                 money(v)
               ) : (k === "state" || k === "outcome") &&
                 (v === null || typeof v !== "object") ? (
-                (states[String(v)] ?? String(v ?? "未記録"))
+                (titles[`${parent}.${k}.${String(v)}`] ??
+                states[String(v)] ??
+                String(v ?? "未記録"))
               ) : k.endsWith("At") && typeof v === "string" ? (
                 new Date(v).toLocaleString()
               ) : v !== null && typeof v === "object" ? (
