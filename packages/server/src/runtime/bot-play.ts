@@ -3012,6 +3012,7 @@ export class BotPlay {
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS received_at timestamptz, ADD COLUMN IF NOT EXISTS user_id uuid, ADD COLUMN IF NOT EXISTS command text;
       ALTER TABLE bot_request ALTER COLUMN received_at SET DEFAULT now();
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS judgment jsonb;
+      ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS reservation jsonb;
       DROP INDEX IF EXISTS bot_request_ended_creation;
       CREATE INDEX IF NOT EXISTS bot_request_received ON bot_request(world_id,received_at);
       CREATE INDEX IF NOT EXISTS bot_request_recent_creation ON bot_request(world_id,actor_id,received_at DESC,id DESC)
