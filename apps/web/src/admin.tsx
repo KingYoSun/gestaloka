@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { InspectionResults } from "./inspection.js";
 import { Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -21,6 +28,7 @@ import {
   initial,
   label,
   object,
+  resultLabels,
   secretField,
   type Values,
 } from "./admin-fields.js";
@@ -85,6 +93,7 @@ function Expanded({ value }: { value: unknown }) {
     </details>
   );
 }
+const ResultLabels = createContext<Record<string, string>>({});
 function Data({
   value,
   onUse,
@@ -94,6 +103,7 @@ function Data({
   onUse?: (v: Values) => void;
   rowAction?: ((v: Values) => ReactNode) | undefined;
 }) {
+  const titles = useContext(ResultLabels);
   if (Array.isArray(value))
     return (
       <div className="admin-records">
@@ -132,11 +142,12 @@ function Data({
         .filter(([k]) => k !== "next")
         .map(([k, v]) => (
           <div key={k}>
-            <dt>{label(k)}</dt>
+            <dt>{titles[k] ?? label(k)}</dt>
             <dd>
               {k.endsWith("NanoUsd") && v !== null ? (
                 money(v)
-              ) : k === "state" || k === "outcome" ? (
+              ) : (k === "state" || k === "outcome") &&
+                (v === null || typeof v !== "object") ? (
                 (states[String(v)] ?? String(v ?? "未記録"))
               ) : k.endsWith("At") && typeof v === "string" ? (
                 new Date(v).toLocaleString()
@@ -298,7 +309,14 @@ function Results({
             </>
           ) : (
             <>
-              <Data value={data.job ?? data} />
+              {operation === "reservationOutcomes.read" && (
+                <p>
+                  「付与・解除の有無が不明な、残る予約の内訳」は、照合の「不明」に入る予約を期日などで分け直したものです。二つを足さないでください。「巡回の対象」と分かる予約も、付与・解除が済んだかは不明です。
+                </p>
+              )}
+              <ResultLabels value={resultLabels[operation] ?? {}}>
+                <Data value={data.job ?? data} />
+              </ResultLabels>
               {operation === "billing.read" && onUse && (
                 <Button
                   onClick={() => onUse({ ...data, operation: "billing.stop" })}

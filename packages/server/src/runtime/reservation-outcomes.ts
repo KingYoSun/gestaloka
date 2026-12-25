@@ -330,23 +330,22 @@ export async function readReservationOutcomes(
       ),
     );
     // 構築前の世界に予約はない。
-    const read = graph
+    const committed = graph
       ? await within((config) =>
-          Promise.all([
-            store.receipts(
-              graph,
-              ids.flatMap((id) => [arrivalId(id), releaseId(id)]),
-              config,
-            ),
-            store.holds(
-              graph,
-              rows.flatMap((row) => row.escrow ?? []),
-              config,
-            ),
-          ]),
+          store.receipts(
+            graph,
+            ids.flatMap((id) => [arrivalId(id), releaseId(id)]),
+            config,
+          ),
         )
-      : ([[], new Map<string, number>()] as const);
-    const receipts = new Map(read?.[0].map((r) => [r.commitId, r]));
+      : [];
+    // 並べて読むと、片方が失敗した時点で、残りが動いたまま照会の枠が空く。
+    const escrows = rows.flatMap((row) => row.escrow ?? []);
+    const holds =
+      graph && escrows.length
+        ? await within((config) => store.holds(graph, escrows, config))
+        : new Map<string, number>();
+    const receipts = new Map(committed?.map((r) => [r.commitId, r]));
     // 報酬の品が分かる予約だけ、付与と同時に取り置きを解いたかを確かめる。
     const items = new Map(
       units.flatMap(({ ids, reward }) =>
@@ -374,7 +373,7 @@ export async function readReservationOutcomes(
       evidence.set(row.id, {
         ...row,
         freed: !!arrival && rewardFreed(arrival, items.get(row.id), ended),
-        held: !!row.escrow && !!read?.[1].has(row.escrow),
+        held: !!row.escrow && !!holds?.has(row.escrow),
         ...(arrival && {
           arrival: {
             at: Date.parse(arrival.committedAt),
@@ -389,7 +388,7 @@ export async function readReservationOutcomes(
         ...(release && { release: { at: Date.parse(release.committedAt) } }),
       });
     }
-    return { world: !!read, evidence, failure };
+    return { world: !!committed && !!holds, evidence, failure };
   };
   const report = (
     completeness: Report["completeness"],

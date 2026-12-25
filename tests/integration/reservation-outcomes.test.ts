@@ -450,13 +450,14 @@ test("予約を作らない操作の申請でも、予約の行か通知があ�
   const w = await world(),
     accepted = "「扉」が成立しました。search で確かめられます",
     cancelled = "取り下げられたため、「扉」は成立しませんでした。";
-  for (const [text, arrived] of [
+  for (const [text, arrived, released] of [
     [null, false],
     [null, true],
     [accepted, true],
     [accepted, false],
     [cancelled, false],
     [cancelled, true],
+    [cancelled, true, true],
   ] as const) {
     const id = await request(
       w,
@@ -465,6 +466,7 @@ test("予約を作らない操作の申請でも、予約の行か通知があ�
       "memo",
     );
     if (arrived) await w.commit(derivedId(id + ":arrival"));
+    if (released) await w.commit(derivedId(id + ":release"));
     if (text)
       await sql(
         "INSERT INTO player_notice(id,world_id,actor_id,created_at,text) VALUES($1,$2,$3,$4,$5)",
@@ -475,7 +477,7 @@ test("予約を作らない操作の申請でも、予約の行か通知があ�
   const period = received(at(-day), at(0)),
     untraced = { notCreated: 0, undetermined: 0, unread: 0 };
   const { effects, ...report } = await read(w, at(day), period);
-  expect(report).toMatchObject({ scanned: 6, untraced });
+  expect(report).toMatchObject({ scanned: 7, untraced });
   expect(effects.item).toMatchObject({
     before: { ...none, due: 1 },
     unrecorded: { count: 1 },
@@ -483,7 +485,8 @@ test("予約を作らない操作の申請でも、予約の行か通知があ�
   });
   expect(effects.state).toMatchObject({
     settled: { retried: 0, direct: 0, notRecorded: 1 },
-    contradicted: 1,
+    // 取りやめの通知と付与の控えがあれば、解除の控えの有無によらず矛盾とする。
+    contradicted: 2,
   });
   expect(effects.unidentified).toMatchObject({
     cancelled: 1,
@@ -495,9 +498,9 @@ test("予約を作らない操作の申請でも、予約の行か通知があ�
     new Error("ServiceUnavailable"),
   );
   const blind = await read(w, at(day), period);
-  expect(blind).toMatchObject({ scanned: 6, untraced });
+  expect(blind).toMatchObject({ scanned: 7, untraced });
   expect(blind.effects.item.unknown).toEqual({ "read-failed": 2 });
-  expect(blind.effects.unidentified.unknown).toEqual({ "read-failed": 4 });
+  expect(blind.effects.unidentified.unknown).toEqual({ "read-failed": 5 });
 });
 
 test("控えのない旧通知は、段ごとのIDと末尾の定型文だけで終わり方を決める", async () => {
@@ -617,6 +620,47 @@ test("読めなかった記録と、照会の途中で変わった予約を、�
     unknown: { "read-failed": 1 },
   });
   expect(JSON.stringify(blind)).not.toContain("秘密");
+  // 控えの読み取りが裏で続く間は枠を空けず、取り置きの読み取りも始めない。
+  const slots = new ReadSlots(1),
+    holds = vi.spyOn(store, "holds");
+  await sql("UPDATE bot_reservation SET reward=$2 WHERE id=$1", [
+    ids[1],
+    { label: "銅貨", count: 1, remaining: 1, escrowId: randomUUID() },
+  ]);
+  const run = () =>
+    slots.run((within) =>
+      readReservationOutcomes(
+        isolated.databases.postgres,
+        store,
+        {
+          observedAt: now.toISOString(),
+          graph: w.graph,
+          within: (work, timeout) =>
+            within(work, Math.min(timeout ?? 500, 500)),
+        },
+        { scope: "open", worldId: w.id },
+      ),
+    );
+  let finish = () => {};
+  receipts.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve([]);
+      }),
+  );
+  expect((await run()).completeness).toBe("partial");
+  await expect(run()).rejects.toMatchObject({ code: "READ_BUSY" });
+  finish();
+  await vi.waitFor(async () => {
+    receipts.mockRejectedValueOnce(new Error("秘密の接続先"));
+    expect((await run()).completeness).toBe("partial");
+  });
+  expect(holds).not.toHaveBeenCalled();
+  holds.mockRejectedValueOnce(new Error("秘密の接続先"));
+  expect((await read(w, now)).effects.rewardRelease.unknown).toEqual({
+    "read-failed": 1,
+  });
+  await sql("UPDATE bot_reservation SET reward=NULL WHERE id=$1", [ids[1]]);
   // 再確認だけを読めなかったときも、食い違いと決めない。
   receipts
     .mockImplementationOnce(original)

@@ -61271,6 +61271,11 @@ test.each(["同じ取り下げの再送", "期限の巡回", "別の行動での
         state: { contradicted: 1, before: { waiting: 1 } },
         rewardRelease: { holdMissing: 1 },
       });
+      // 取り置きのない次の段は巡回を止めるので、後の試験に残さない。
+      await isolated.databases.postgres.query(
+        "DELETE FROM bot_reservation WHERE world_id=$1",
+        [f.world],
+      );
       return;
     }
     if (next === "期限の巡回") await deliverAfter(9 * 24 * hour);

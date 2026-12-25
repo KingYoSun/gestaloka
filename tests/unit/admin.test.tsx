@@ -22,7 +22,11 @@ import { Operation } from "@gestaloka/contracts";
 import { App, createAppRouter } from "../../apps/web/src/App.js";
 import { resetSession, getSession } from "../../apps/web/src/api.js";
 import { userApp } from "../../apps/web/src/surface.js";
-import { catalog, userOperations } from "../../apps/web/src/admin-catalog.js";
+import {
+  catalog,
+  operations,
+  userOperations,
+} from "../../apps/web/src/admin-catalog.js";
 const A = "00000000-0000-4000-8000-000000000001";
 const json = (value: Record<string, unknown>, status = 200) =>
   HttpResponse.json(value, { status, headers: { "X-Gestaloka-Subject": A } });
@@ -423,4 +427,65 @@ test("世界差分は対象と理由を別に確認し、JSONから別操作へ�
     reason: "世界への変更理由",
     ...diff,
   });
+});
+
+test("付与と予約の照会は、状態・技能の件数を展開し、確かめられない予約を二重に足さないよう示す", async () => {
+  const tally = (count: number) => ({
+    before: { notDue: 0, waiting: 0, due: 0, unknown: 0 },
+    unknown: count ? { "read-failed": count } : {},
+  });
+  server.use(
+    http.post("*/api/operations", async ({ request }) => {
+      const { command } = (await request.json()) as {
+        command: { operation: string };
+      };
+      return json({
+        result:
+          command.operation === "reservationOutcomes.read"
+            ? {
+                worldId: A,
+                missing: [{ item: "world", reason: "read-failed" }],
+                unconfirmed: { notDue: 12, due: 33, unknown: 27 },
+                effects: { item: tally(0), state: tally(72) },
+                next: null,
+              }
+            : { items: [], next: null },
+      });
+    }),
+  );
+  show(
+    Object.entries(operations).find(([, groups]) =>
+      JSON.stringify(groups).includes("reservationOutcomes.read"),
+    )![0],
+  );
+  await choose("reservationOutcomes.read");
+  fireEvent.change(screen.getByLabelText("世界ID"), { target: { value: A } });
+  fireEvent.click(screen.getByRole("button", { name: "取得する" }));
+  const results = await screen.findByRole("region", { name: "取得結果" });
+  expect(results.textContent).toContain("二つを足さないでください");
+  await waitFor(() => {
+    for (const details of results.querySelectorAll("details:not([open])")) {
+      (details as HTMLDetailsElement).open = true;
+      fireEvent(details, new Event("toggle"));
+    }
+    expect(results.textContent).toContain("読み取りに失敗した72");
+  });
+  expect(results.textContent).not.toContain("[object Object]");
+  const titles = [...results.querySelectorAll("dt")].map((v) => v.textContent);
+  expect(titles).toEqual(
+    expect.arrayContaining([
+      "確かめられなかった項目",
+      "確かめられない理由",
+      "付与・解除の有無が不明な、残る予約の内訳",
+      "巡回の対象",
+      "状態・技能",
+      "世界に反映前",
+    ]),
+  );
+  for (const other of [
+    "受付に足りない設定",
+    "操作の理由",
+    "前ページのカーソル",
+  ])
+    expect(titles).not.toContain(other);
 });
