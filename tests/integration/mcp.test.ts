@@ -8,6 +8,10 @@ import {
 import type { z } from "zod";
 import { Operation } from "@gestaloka/contracts";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
+import {
+  readSnapshot,
+  readWithin,
+} from "../../packages/server/dist/runtime/observation.js";
 import * as diceRuntime from "../../packages/server/dist/runtime/dice.js";
 import { RuntimeControl } from "@gestaloka/server";
 import { WorldAccess } from "@gestaloka/server/access";
@@ -592,6 +596,154 @@ test("要求の受付照会にも元の操作のscopeが必要となる", async 
       { mcp: allowed.principal },
     ),
   ).toMatchObject({ state: "accepted", operation: "settings.read" });
+});
+
+test("保存しない照会は応答を残さず、再送のたびに権限を確かめて読み直す", async () => {
+  const worldId = await create(),
+    otherWorld = await create(),
+    db = isolated.databases.postgres,
+    query = {
+      worldId,
+      from: "2026-12-01T00:00:00+09:00",
+      to: "2026-12-02T00:00:00+09:00",
+    };
+  // 既存の操作名を借り、共通の経路だけを確かめる。
+  const read = vi.fn(
+    async (_input: unknown, source: object): Promise<object> => ({
+      ...source,
+      context: undefined,
+      secret: "対象者の明細",
+    }),
+  );
+  Object.assign(auth.operations.liveReads, { "playUsage.read": read });
+  let now = Date.parse("2026-12-26T00:00:00Z");
+  auth.operations.clock = () => new Date((now += 1000));
+  const { principal } = await delegation(["playUsage.read"], [worldId]);
+  const id = randomUUID();
+  const run = (requestId = id, target = worldId) =>
+    auth.operations.execute(
+      admin,
+      requestId,
+      { operation: "playUsage.read", query: { ...query, worldId: target } },
+      { mcp: principal, players: access.players },
+    );
+  const receipt = (requestId: string) =>
+    auth.operations.execute(admin, randomUUID(), {
+      operation: "requests.read",
+      id: requestId,
+    });
+  const audits = async (requestId: string) =>
+    (
+      await db.query(
+        "SELECT outcome,details FROM operation_audit WHERE request_id=$1 ORDER BY id",
+        [requestId],
+      )
+    ).rows;
+  const by = {
+    clientId: principal.clientId,
+    grantId: principal.grantId,
+  };
+
+  const graph = (await runtime.get(worldId)).world_id;
+  expect(await run()).toMatchObject({
+    observedAt: "2026-12-26T00:00:01.000Z",
+    graph,
+    secret: "対象者の明細",
+  });
+  expect(await run()).toMatchObject({
+    observedAt: "2026-12-26T00:00:02.000Z",
+  });
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(await receipt(id)).toMatchObject({
+    state: "accepted",
+    outcome: "accepted",
+    result: {},
+  });
+  await expect(run(id, otherWorld)).rejects.toMatchObject({
+    code: "REQUEST_CONFLICT",
+  });
+
+  const outside = randomUUID();
+  await expect(run(outside, otherWorld)).rejects.toMatchObject({
+    code: "MCP_TARGET_DENIED",
+  });
+  const unknown = randomUUID();
+  await expect(
+    auth.operations.execute(admin, unknown, {
+      operation: "playUsage.read",
+      query: { ...query, worldId: randomUUID() },
+    }),
+  ).rejects.toMatchObject({ status: 404, code: "WORLD_NOT_FOUND" });
+  expect(read).toHaveBeenCalledTimes(2);
+
+  const failed = randomUUID();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  read.mockRejectedValueOnce(new Error("DBの接続先など内部の事情"));
+  await expect(run(failed)).rejects.toMatchObject({
+    status: 503,
+    code: "READ_FAILED",
+    message: expect.not.stringContaining("内部の事情"),
+  });
+  expect(await receipt(failed)).toMatchObject({
+    state: "pending",
+    outcome: "denied",
+    code: "READ_FAILED",
+    result: null,
+  });
+  expect(await run(failed)).toMatchObject({ secret: "対象者の明細" });
+
+  // 読んでいる間に許可が消えたら、読み終えた内容も返さない。
+  read.mockImplementationOnce(async () => {
+    await db.query("UPDATE mcp_grant SET revoked=true WHERE id=$1", [
+      principal.grantId,
+    ]);
+    return { secret: "対象者の明細" };
+  });
+  await expect(run()).rejects.toMatchObject({ code: "MCP_AUTH_REVOKED" });
+  const calls = read.mock.calls.length;
+  await expect(run()).rejects.toMatchObject({ code: "MCP_AUTH_REVOKED" });
+  expect(read).toHaveBeenCalledTimes(calls);
+
+  expect(await audits(id)).toEqual([
+    { outcome: "accepted", details: by },
+    { outcome: "accepted", details: by },
+    { outcome: "conflict", details: {} },
+    { outcome: "denied", details: { ...by, code: "MCP_AUTH_REVOKED" } },
+    { outcome: "denied", details: { ...by, code: "MCP_AUTH_REVOKED" } },
+  ]);
+  expect(await audits(outside)).toEqual([
+    { outcome: "denied", details: { ...by, code: "MCP_TARGET_DENIED" } },
+  ]);
+  expect(await audits(unknown)).toEqual([
+    { outcome: "denied", details: { code: "WORLD_NOT_FOUND" } },
+  ]);
+  const { rows } = await db.query(
+    "SELECT to_jsonb(r)::text AS saved FROM operation_request r UNION ALL SELECT to_jsonb(a)::text FROM operation_audit a",
+  );
+  expect(rows.filter((row) => row.saved.includes("対象者の明細"))).toEqual([]);
+});
+test("照会用の読み取りは書き込みを拒み、長い集計と応答のないグラフを打ち切る", async () => {
+  const pool = isolated.databases.postgres;
+  const pid = async (db: { query: typeof pool.query }) =>
+    (
+      await db.query(
+        "SELECT pg_backend_pid() AS pid,current_setting('statement_timeout') AS timeout",
+      )
+    ).rows[0];
+  expect(await readSnapshot(pool, pid, 50)).toMatchObject({ timeout: "50ms" });
+  await expect(
+    readSnapshot(pool, (db) => db.query("SELECT pg_sleep(5)"), 50),
+  ).rejects.toMatchObject({ code: "57014" });
+  await expect(
+    readSnapshot(pool, (db) => db.query("DELETE FROM world_build")),
+  ).rejects.toMatchObject({ code: "25006" });
+  // 接続を返した後に、時間制限と読み取り専用を残さない。
+  for (let i = 0; i < 3; i++)
+    expect(await pid(pool)).toMatchObject({ timeout: "0" });
+  expect(await readWithin(new Promise(() => {}), 10)).toBeUndefined();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  expect(await readWithin(Promise.reject(new Error("切断")))).toBeUndefined();
+  expect(await readWithin(Promise.resolve([]))).toEqual([]);
 });
 
 test("外部MCPクライアントが世界を構築・完了・読取・編集し、同じ確定と費用を再利用する", async () => {

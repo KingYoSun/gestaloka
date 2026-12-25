@@ -27,6 +27,7 @@ import {
 export * from "./stories.js";
 export * from "./laws.js";
 export * from "./npc-work.js";
+export * from "./observation.js";
 
 export const WorldDice = z
   .strictObject({
