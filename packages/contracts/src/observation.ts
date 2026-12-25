@@ -24,3 +24,76 @@ export const Verdict = z.enum([
   "not-applicable",
   "unknown",
 ]);
+
+const receipted = z.enum(["present", "absent", "pending", "unavailable"]);
+const count = z.number().int().nonnegative();
+/** 世界と要求IDから、申請・予約・進捗・SP・報酬を照合した結果。人物・本文・品名は含めない。 */
+export const PlayRequestReport = Observation.extend({
+  worldId: z.uuid(),
+  requestId: z.uuid(),
+  request: z.object({
+    command: z.string().nullable(),
+    receivedAt: z.iso.datetime().nullable(),
+    state: z
+      .enum(["completed", "receiving", "cancelled", "recovered", "unfinished"])
+      .describe(
+        "recovered=手番の終了後に確定結果だけを回収した、unfinished=結果をまだ保存していない",
+      ),
+    judgment: z.enum(["success", "failure", "unknown"]),
+    selected: count
+      .nullable()
+      .optional()
+      .describe("照合で選んだ候補の番号。nullは該当なし、省略は記録なし"),
+    world: receipted.describe("要求IDの世界の確定記録"),
+  }),
+  payment: z
+    .object({
+      savedRun: z
+        .enum(["created", "reused", "failed", "empty", "none", "unrecorded"])
+        .describe("申請結果を保存した回の支払い処理"),
+      receipt: receipted.describe("同じ要求の世界側の支払いの控え"),
+      from: z.uuid().nullable().describe("直接の記録がある支払い元の予約"),
+    })
+    .describe(
+      "3つは別の事実で、savedRunがfailedでもreceiptはpresentになり得る",
+    ),
+  reservations: z.array(
+    z.object({
+      reservationId: z.uuid(),
+      roles: z.array(z.enum(["created", "target", "counted"])),
+      state: z
+        .enum([
+          "active",
+          "advanced",
+          "fulfilled",
+          "released",
+          "ended",
+          "unknown",
+        ])
+        .describe("advanced=次の段の予約（currentId）へ進んだ"),
+      currentId: z.uuid().nullable(),
+      requirements: z.array(z.object({ count, provided: count })),
+      reward: z
+        .object({ each: count, remaining: count, held: count.nullable() })
+        .nullable(),
+    }),
+  ),
+  checks: z.array(
+    z.object({
+      item: z.enum([
+        "result",
+        "sp",
+        "counted",
+        "progress",
+        "payment",
+        "payer",
+        "reservation",
+        "escrow",
+      ]),
+      reservationId: z.uuid().optional(),
+      verdict: Verdict,
+      reason: MissingReason.optional(),
+      basis: z.string(),
+    }),
+  ),
+}).strict();

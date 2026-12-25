@@ -17818,6 +17818,13 @@ export interface paths {
                             };
                         } | {
                             /** @enum {string} */
+                            operation: "playRequests.read";
+                            /** Format: uuid */
+                            worldId: string;
+                            /** Format: uuid */
+                            id: string;
+                        } | {
+                            /** @enum {string} */
                             operation: "models.read";
                         } | {
                             /** @enum {string} */

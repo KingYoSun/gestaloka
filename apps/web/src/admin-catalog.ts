@@ -147,6 +147,7 @@ export const operations = {
       "jobs.read": "ジョブの詳細",
       "jobs.resume": "保存状態から再開",
       "playSessions.list": "進行中のプレイの手番",
+      "playRequests.read": "要求IDから予約・進捗・SP・報酬を照合",
       "playSessions.advance": "止まった手番を保存状態から進める",
     },
   ],

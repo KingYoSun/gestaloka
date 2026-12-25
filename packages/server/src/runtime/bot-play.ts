@@ -1690,6 +1690,8 @@ const advanceFacts = ({
   count,
   provided,
 }: Advance) => ({ reservation, target, label, state, count, provided });
+// 手番の終了後に、世界の確定だけを結果へ写した申請の文。照会は、この文で通常の完了と見分ける。
+export const recoveredMessage = "保存済みの確定結果を回収しました";
 // null は対応する要件なし。番号を持たない旧判定は明示された要件を使う。
 const advanceChoice = (
   advances: Advance[] | undefined,
@@ -15143,10 +15145,7 @@ export class BotPlay {
       action: {
         command: row.command,
         message: receipt
-          ? [
-              "保存済みの確定結果を回収しました",
-              creationMessage(outcome, receipt.changes, plan),
-            ]
+          ? [recoveredMessage, creationMessage(outcome, receipt.changes, plan)]
               .filter(Boolean)
               .join("\n")
           : "申請した手番が終了したため、未確定の申請を取り消しました",

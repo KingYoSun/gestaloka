@@ -1619,6 +1619,13 @@ export const Operation = z.discriminatedUnion("operation", [
   z
     .object({ operation: z.literal("playUsage.read"), query: PlayUsageQuery })
     .strict(),
+  z
+    .object({
+      operation: z.literal("playRequests.read"),
+      worldId: z.uuid(),
+      id: z.uuid(),
+    })
+    .strict(),
   z.object({ operation: z.literal("models.read") }).strict(),
   z
     .object({

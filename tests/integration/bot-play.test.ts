@@ -36,6 +36,7 @@ import {
   BookPage,
   ChooseCommand,
   playQuote,
+  PlayRequestReport,
   SpectatingView,
   WaitingEvent,
   WorldNode as WorldNodeSchema,
@@ -57788,6 +57789,339 @@ test("二つの段の要件が同じ作業でも、開始は数えず、段の�
     expect(await rows()).toEqual([]);
   }
 }, 60000);
+
+// 依頼主（人物0）が報酬つきの二段階の予約を立て、別の人（人物1）が進める場面。人物・作物・予約はすべて架空。
+async function auditFixture() {
+  const g = await growthFixture(2);
+  const { f } = g;
+  const db = isolated.databases.postgres;
+  const admin = (await auth.person()).id;
+  mockCraft({ advance0: 1 });
+  const coin = (
+    await f.apply([
+      {
+        type: "create",
+        label: "銀貨",
+        holder: f.actors[0]!,
+        count: 40,
+        basis: "初期設定",
+      },
+    ])
+  ).changes.nodes.find((node) => node.kind === "existence")!.id;
+  const need = (count: number) => ({
+    label: watering,
+    count,
+    by: "action" as const,
+  });
+  const plant = (count: number, requestId = randomUUID()) =>
+    f.send(0, {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "state",
+        targetId: f.place,
+        text: "畝に藍を育てる",
+        description: indigo,
+        growth: true,
+        reward: { itemId: coin, count: 2 },
+        stages: [
+          {
+            outcome: { kind: "state", text: "藍の苗が根付いている。" },
+            needs: [need(count)],
+          },
+          { outcome: { kind: "state", text: indigo }, needs: [need(1)] },
+        ],
+      },
+    });
+  const water = (requestId = randomUUID()) => ({
+    command: "apply" as const,
+    requestId,
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state" as const,
+      targetId: f.place,
+      text: watering,
+      description: "畝の土が湿っている。",
+    },
+  });
+  // 指定したSQLの直前で接続を切り、PostgreSQLだけを巻き戻す。
+  const cut = async (sql: string, work: () => Promise<unknown>) => {
+    const connect = db.connect.bind(db);
+    type Done = Parameters<typeof db.connect>[0];
+    const broken = vi.spyOn(db, "connect").mockImplementation((async (
+      done?: Done,
+    ) => {
+      if (done) return connect(done);
+      const client = await connect();
+      return new Proxy(client, {
+        get(target, key) {
+          const value = Reflect.get(target, key) as unknown;
+          if (typeof value !== "function") return value;
+          return (...args: unknown[]) => {
+            if (key === "query" && String(args[0]).startsWith(sql))
+              throw new Error("ここで切断");
+            return value.apply(target, args);
+          };
+        },
+      });
+    }) as never);
+    try {
+      await expect(work()).rejects.toThrow("ここで切断");
+    } finally {
+      broken.mockRestore();
+    }
+  };
+  const audit = async (id: string) =>
+    PlayRequestReport.parse(
+      await auth.operations.execute(
+        admin,
+        randomUUID(),
+        { operation: "playRequests.read", worldId: f.world, id },
+        { players: access.players },
+      ),
+    );
+  return {
+    ...g,
+    coin,
+    plant,
+    water,
+    cut,
+    audit,
+    // 照会が触れ得る記録の全内容。照会の前後で変わらないことを確かめる。
+    saved: async () => ({
+      rows: (
+        await db.query(
+          `SELECT to_jsonb(r) AS v FROM bot_request r UNION ALL SELECT to_jsonb(p) FROM bot_plan p
+           UNION ALL SELECT to_jsonb(b) FROM bot_reservation b UNION ALL SELECT to_jsonb(n) FROM player_notice n
+           UNION ALL SELECT to_jsonb(d) FROM bot_dice d UNION ALL SELECT to_jsonb(l) FROM llm_call l ORDER BY v`,
+        )
+      ).rows,
+      graph: (
+        await isolated.databases.graph.executeQuery(
+          "MATCH (n {worldId:$world}) RETURN labels(n)[0] AS label,properties(n) AS data ORDER BY label,toString(data.id),toString(data.commitId),toString(data.key)",
+          { world: f.graph },
+        )
+      ).records.map((record) => record.toObject()),
+    }),
+    interrupted: async (i: number) => {
+      const command = water();
+      await cut("UPDATE bot_request SET result=$2", () => f.send(i, command));
+      return command;
+    },
+    rows: async () =>
+      (
+        await db.query<{ id: string }>(
+          "SELECT id FROM bot_reservation WHERE world_id=$1",
+          [f.world],
+        )
+      ).rows,
+    // 項目ごとの判定。判定できない項目は、その理由で示す。
+    verdicts: (report: z.infer<typeof PlayRequestReport>) =>
+      Object.fromEntries(
+        report.checks.map(({ item, verdict, reason }) => [
+          item,
+          reason ?? verdict,
+        ]),
+      ),
+  };
+}
+
+test("要求IDの照会は、結果・予約・進捗・SP・報酬の記録を項目別に比べ、何も書き換えず、再送を二重に数えない（#1750）", async () => {
+  const s = await auditFixture();
+  await s.plant(2);
+  const [planted] = await s.rows();
+  const command = s.water();
+  const first = await s.f.send(1, command);
+  expect(first).toMatchObject({
+    spentSp: 1,
+    advanced: { counted: true, reservationId: planted!.id, provided: 1 },
+  });
+  const report = await s.audit(command.requestId);
+  expect(s.verdicts(report)).toEqual({
+    result: "match",
+    sp: "match",
+    // 判定の対象と支払い元は、記録がなければ加算先で代用しない。
+    counted: "not-recorded",
+    progress: "match",
+    payment: "match",
+    payer: "not-recorded",
+    reservation: "not-applicable",
+    escrow: "match",
+  });
+  expect(report).toMatchObject({
+    completeness: "complete",
+    request: { command: "update", state: "completed", world: "present" },
+    payment: { savedRun: "unrecorded", receipt: "present", from: null },
+    reservations: [
+      {
+        reservationId: planted!.id,
+        roles: ["counted"],
+        state: "active",
+        requirements: [{ count: 2, provided: 1 }],
+        reward: { each: 2, remaining: 4, held: 4 },
+      },
+    ],
+  });
+  // 人物・本文・品名と、取り置きのIDは返さない。
+  const body = JSON.stringify(report);
+  for (const hidden of [...s.f.actors, watering, "銀貨", indigo, s.coin])
+    expect(body).not.toContain(hidden);
+
+  // 同じ要求を再送しても、照会を重ねても、同じ照合になる。
+  expect((await s.f.send(1, command)).advanced).toEqual(first.advanced);
+  const saved = await s.saved();
+  const graphReads = (["holds", "receipts"] as const).map((name) =>
+    vi.spyOn(access.botPlay.store, name),
+  );
+  for (let i = 0; i < 2; i++)
+    expect(await s.audit(command.requestId)).toEqual({
+      ...report,
+      observedAt: expect.any(String),
+    });
+  expect(await s.saved()).toEqual(saved);
+  // グラフは1回の照会で2度だけ、IDを指定し、共通の時間制限を付けて読む。
+  for (const reads of graphReads) {
+    expect(reads.mock.calls).toHaveLength(2);
+    for (const [, ids, config] of reads.mock.calls) {
+      expect(ids.length).toBeLessThanOrEqual(28);
+      expect(config).toMatchObject({ transactionConfig: { timeout: 10000 } });
+    }
+    reads.mockRestore();
+  }
+
+  // 予約を立てた申請。最初の段が残り、次の段へ進み、成立して終わるまで。
+  expect(s.verdicts(await s.audit(planted!.id))).toMatchObject({
+    result: "match",
+    counted: "not-applicable",
+    payment: "not-applicable",
+    payer: "not-applicable",
+    reservation: "match",
+    escrow: "match",
+  });
+  await s.f.send(1, s.water());
+  const [next] = await s.rows();
+  expect(next!.id).not.toBe(planted!.id);
+  const advanced = await s.audit(command.requestId);
+  expect(advanced.reservations).toMatchObject([
+    { state: "advanced", currentId: next!.id },
+  ]);
+  // 段の行は消えている。回数を次の段と比べず、分からないと示す。
+  expect(s.verdicts(advanced)).toMatchObject({
+    progress: "removed",
+    escrow: "match",
+  });
+  await s.f.send(1, s.water());
+  expect(await s.rows()).toEqual([]);
+  const ended = await s.audit(planted!.id);
+  expect(ended.reservations).toMatchObject([
+    { roles: ["created"], state: "fulfilled", currentId: null },
+  ]);
+  expect(s.verdicts(ended)).toMatchObject({
+    reservation: "match",
+    escrow: "match",
+  });
+}, 90000);
+
+test("手番の終了後に回収した申請で、加算されなかった回数と、予約のない取り置きを不一致として示す（#1750、#1747、#1748）", async () => {
+  const s = await auditFixture();
+  const settle = async (i: number) => {
+    await s.f.send(i, { command: "end-turn" });
+    await access.botPlay.expire(s.f.world);
+  };
+  // 予約を立てる申請が、報酬を取り置いた後・予約を作る前に止まる。
+  const lost = randomUUID();
+  await s.cut("INSERT INTO bot_reservation", () => s.plant(2, lost));
+  expect(s.verdicts(await s.audit(lost))).toMatchObject({
+    result: "changing",
+    reservation: "changing",
+  });
+  await settle(0);
+  const orphan = await s.audit(lost);
+  expect(orphan.request).toMatchObject({ state: "recovered" });
+  expect(s.verdicts(orphan)).toMatchObject({
+    result: "match",
+    sp: "match",
+    reservation: "mismatch",
+    escrow: "mismatch",
+  });
+
+  // 進める申請が、世界の確定と支払いの後・結果の保存前に止まる。
+  await s.plant(2);
+  const { requestId } = await s.interrupted(1);
+  await settle(1);
+  const unpaid = await s.audit(requestId);
+  expect(s.verdicts(unpaid)).toMatchObject({
+    result: "match",
+    sp: "match",
+    payment: "mismatch",
+    payer: "not-recorded",
+  });
+  expect(unpaid).toMatchObject({
+    request: { state: "recovered", judgment: "success" },
+    payment: { receipt: "present", from: null },
+  });
+  // 予約の残額は巻き戻り、世界の取り置きだけが減っている。加算の記録がないので、どの予約かは示さない。
+  expect(unpaid.reservations).toEqual([]);
+  const [row] = await s.rows();
+  expect(s.verdicts(await s.audit(row!.id))).toMatchObject({
+    reservation: "match",
+    escrow: "mismatch",
+  });
+}, 90000);
+
+test("要求IDの照会は、処理中の食い違いとグラフの読み取り失敗を、不一致や0件にしない（#1750）", async () => {
+  const s = await auditFixture();
+  await s.plant(2);
+  const command = s.water();
+  await s.f.send(1, command);
+  const db = isolated.databases.postgres;
+  // 予約の残額だけを架空に変え、不一致を作る。
+  await db.query(
+    "UPDATE bot_reservation SET reward=jsonb_set(reward,'{remaining}','5') WHERE world_id=$1",
+    [s.f.world],
+  );
+  const escrow = async () => {
+    const report = await s.audit(command.requestId);
+    return { report, escrow: s.verdicts(report).escrow };
+  };
+  expect(await escrow()).toMatchObject({ escrow: "mismatch" });
+  const holder = await db.connect();
+  try {
+    await holder.query("BEGIN");
+    await holder.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended($1,225))",
+      [s.f.world],
+    );
+    expect(await escrow()).toMatchObject({ escrow: "changing" });
+  } finally {
+    await holder.query("ROLLBACK");
+    holder.release();
+  }
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  for (const failing of ["holds", "receipts"] as const) {
+    const broken = vi
+      .spyOn(access.botPlay.store, failing)
+      .mockRejectedValue(new Error("切断"));
+    const { report } = await escrow();
+    broken.mockRestore();
+    expect(report).toMatchObject({
+      completeness: "partial",
+      request: { state: "completed", world: "unavailable" },
+      payment: { receipt: "unavailable" },
+    });
+    expect(s.verdicts(report)).toMatchObject({
+      result: "read-failed",
+      sp: "match",
+      progress: "match",
+      payment: "read-failed",
+      payer: "read-failed",
+      escrow: failing === "holds" ? "read-failed" : "mismatch",
+    });
+  }
+}, 90000);
 
 test("手番の終了で精算を待つ申請の再送は、見積もり直さずに確定か取消を一度だけ返す（#1736、ADR-242）", async () => {
   for (const committed of [true, false]) {

@@ -723,6 +723,77 @@ test("保存しない照会は応答を残さず、再送のたびに権限を�
   );
   expect(rows.filter((row) => row.saved.includes("対象者の明細"))).toEqual([]);
 });
+test("要求IDの照会は、対象世界の権限を確かめ、別の世界の申請をない申請と区別せず、応答を残さない（#1750）", async () => {
+  const worldId = await create(),
+    otherWorld = await create(),
+    db = isolated.databases.postgres;
+  const [own, foreign] = [randomUUID(), randomUUID()];
+  for (const [id, world] of [
+    [own, worldId],
+    [foreign, otherWorld],
+  ])
+    await db.query(
+      "INSERT INTO bot_request(id,actor_id,world_id,hash,command) VALUES($1,$2,$3,'fixture','update')",
+      [id, randomUUID(), world],
+    );
+  const { principal } = await delegation(["playRequests.read"], [worldId]);
+  const read = (
+    id: string,
+    target = worldId,
+    actor = admin,
+    mcp: McpPrincipal | undefined = principal,
+    requestId = randomUUID(),
+  ) =>
+    auth.operations.execute(
+      actor,
+      requestId,
+      { operation: "playRequests.read", worldId: target, id },
+      { mcp, players: access.players },
+    );
+  const requestId = randomUUID();
+  expect(await read(own, worldId, admin, principal, requestId)).toMatchObject({
+    requestId: own,
+    request: { state: "unfinished", world: "pending" },
+  });
+  const refused = (work: Promise<unknown>) =>
+    work.then(
+      () => undefined,
+      ({ status, code, message }) => ({ status, code, message }),
+    );
+  const absent = await refused(read(randomUUID()));
+  expect(absent).toMatchObject({ status: 404, code: "PLAY_REQUEST_NOT_FOUND" });
+  expect(await refused(read(foreign))).toEqual(absent);
+  // 対象外の世界は、申請の有無によらず同じ拒否にする。
+  const outside = await refused(read(foreign, otherWorld));
+  expect(outside).toMatchObject({ code: "MCP_TARGET_DENIED" });
+  expect(await refused(read(randomUUID(), otherWorld))).toEqual(outside);
+  const user = (await auth.person("user")).id;
+  expect(await refused(read(own, worldId, user, undefined))).toMatchObject({
+    status: 403,
+  });
+  const { principal: unscoped } = await delegation(
+    ["playUsage.read"],
+    [worldId],
+  );
+  expect(await refused(read(own, worldId, admin, unscoped))).toMatchObject({
+    code: "MCP_SCOPE_DENIED",
+  });
+  expect(
+    (
+      await db.query(
+        "SELECT r.result,r.error,a.outcome,a.details FROM operation_request r JOIN operation_audit a ON a.request_id=r.id WHERE r.id=$1",
+        [requestId],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      result: {},
+      error: null,
+      outcome: "accepted",
+      details: { clientId: principal.clientId, grantId: principal.grantId },
+    },
+  ]);
+});
 test("照会用の読み取りは書き込みを拒み、長い集計と応答のないグラフを打ち切る", async () => {
   const pool = isolated.databases.postgres;
   const pid = async (db: { query: typeof pool.query }) =>

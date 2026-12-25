@@ -3414,6 +3414,18 @@ export class WorldStore {
     return result.records.map((r) => JSON.parse(r.get("data")) as Receipt);
   }
 
+  /** 取り置きのIDごとの個数。解いたか、ない取り置きは含めない。 */
+  async holds(worldId: string, ids: string[], config: QueryConfig = {}) {
+    const { records } = await this.driver.executeQuery(
+      "UNWIND $ids AS id MATCH (r:WorldItemReservation {worldId:$worldId,id:id}) RETURN r.id AS id,toFloat(r.quantity) AS quantity",
+      { worldId, ids },
+      config,
+    );
+    return new Map(
+      records.map((r) => [r.get("id") as string, r.get("quantity") as number]),
+    );
+  }
+
   // 取消と確定は同じ要求のロックで順序を決める。undefined は未確定、null は取消を示す。
   async creationResolution(worldId: string, commitId: string, cancel: boolean) {
     const session = this.driver.session();

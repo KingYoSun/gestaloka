@@ -57,6 +57,8 @@ const descriptions: Record<string, string> = {
     "世界の進行中のプレイセッションを読む。holderは手番または受領判断の保持者で、controllerはplayer・server・bot・instant（担当未指定のNPCはnull）。lastSeenは在席の最終確認時刻、progressedAtは最後の手番遷移の時刻（遷移前はnull）。deadlineは手番の上限時間の期限（期限処理がまだ記録していなければnull）、waitingは保持者のほかに在席中のプレイヤーか外部botがいるか。",
   "playSessions.advance":
     "止まったセッションを保存状態から進める。在席切れの手番のスキップ、期限切れの受領判断の終了、離席待ちからの再開、上限時間（deadline）を過ぎて在席中の同席者が待つ（waiting）手番の終了で手番が進む場合だけ適用し、進まない場合はSESSION_NOT_STALLEDで拒否する。上限時間は保持者の種類を問わない。同じrequestIdの再送は二重に適用しない。",
+  "playRequests.read":
+    "世界と要求IDを指定し、申請結果・予約・進捗・SP・報酬の記録を読み取り専用で照合する。再判定・再送・補正はしない。checksは項目ごとにmatch（一致）・mismatch（不一致）・not-applicable（対象外）・unknown（判定不能）で、basisに根拠、reasonに足りない理由を示す。全体の合否は示さない。paymentの3項目は別の事実で、savedRunは申請結果を保存した回の支払い処理、receiptは同じ要求の世界側の控え、fromは直接の記録がある支払い元の予約。savedRunがfailedでもreceiptがpresentなら別の実行が支払い済みで、fromがnullなら支払い元は分からない。応答は保存せず、同じrequestIdの再送でも読み直す。品の提供（provide）の申請と、取り置きや品のIDからの逆引きは対象外。",
   "costs.read":
     "使用量と適用単価からの計算額、予約額、使用量不明額を読む。プロバイダーの請求額ではない。view: groupsとbyで利用者・処理・モデル別に集計し、orderの回数順か計算額順で上位limit件（既定10件）と、それ以外（others）・未設定（unassigned）・全体（total）を返す。4区分の合計は同条件の総計に一致する。トークン数は使用量を記録した呼出しだけの合計で、記録が無ければnull、usageMissingCallsが欠損件数となる。cacheHitRateはキャッシュ済み入力トークン÷入力トークン。期間はオフセット付きの時刻で指定し、JSTの日境界は+09:00で表す。view: economics は costs.read と activity.read の両方が必要。JSTの0時から0時まで1〜31日、任意のworldId（省略で全世界）とassumptionsを指定。yenPerUsdは円/ドル、monthlyPriceYenはアカウント月額、paidShareとfeeRateは0〜1の比率、openaiCreditUsdはこの期間・範囲に割り当てるドル額、lunaReplacementRatioは代替費用÷Luna費用。通常手番完了アカウント・活動人日・費用内訳と、日割りの試算（控除後afterCredit、控除前withoutCredit、クレジットなしでLunaを置き換えるatScale）を返す。",
   "playUsage.read":
