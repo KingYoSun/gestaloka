@@ -9,7 +9,6 @@ import type { z } from "zod";
 import { Operation } from "@gestaloka/contracts";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
 import {
-  graphLimit,
   ReadSlots,
   readSnapshot,
 } from "../../packages/server/dist/runtime/observation.js";
@@ -663,6 +662,7 @@ test("保存しない照会は応答を残さず、再送のたびに権限を�
   await expect(run(id, otherWorld)).rejects.toMatchObject({
     code: "REQUEST_CONFLICT",
   });
+  expect(read).toHaveBeenCalledTimes(2);
 
   const outside = randomUUID();
   await expect(run(outside, otherWorld)).rejects.toMatchObject({
@@ -756,16 +756,25 @@ test("照会用の読み取りは書き込みを拒み、長い集計と応答�
 
   const slots = new ReadSlots(1);
   const failed = () =>
-    slots.run((within) => within(Promise.reject(new Error("切断"))));
+    slots.run((within) => within(() => Promise.reject(new Error("切断"))));
   expect(await failed()).toBeUndefined();
   // 終わった読み取りの枠は、すぐに空く。
   await new Promise(setImmediate);
-  expect(await slots.run((within) => within(Promise.resolve([])))).toEqual([]);
+  expect(
+    await slots.run((within) => within(() => Promise.resolve([]))),
+  ).toEqual([]);
   await new Promise(setImmediate);
   // 待つのをやめても、裏の読み取りが終わるまで次の照会を始めない。
   let finish = () => {};
   const hung = new Promise<void>((resolve) => (finish = resolve));
-  expect(await slots.run((within) => within(hung, 10))).toBeUndefined();
+  const later = vi.fn(async () => []);
+  expect(
+    await slots.run(async (within) => [
+      await within(() => hung, 10),
+      await within(later),
+    ]),
+  ).toEqual([undefined, undefined]);
+  expect(later).not.toHaveBeenCalled();
   for (let i = 0; i < 3; i++)
     await expect(failed()).rejects.toMatchObject({
       status: 503,
@@ -773,16 +782,30 @@ test("照会用の読み取りは書き込みを拒み、長い集計と応答�
     });
   finish();
   await vi.waitFor(async () => expect(await failed()).toBeUndefined());
-  // 裏に残る問い合わせは、グラフ側で終わる。
-  await expect(
-    isolated.databases.graph.executeQuery(
-      "UNWIND range(1,1000000) AS a UNWIND range(1,1000000) AS b RETURN count(*)",
-      {},
-      graphLimit(200),
+  await new Promise(setImmediate);
+  // 裏に残る問い合わせはグラフ側でも打ち切られ、枠が空く。
+  const settled = vi.fn();
+  expect(
+    await slots.run((within) =>
+      within((config) => {
+        const read = isolated.databases.graph.executeQuery(
+          "UNWIND range(1,1000000) AS a UNWIND range(1,1000000) AS b RETURN count(*)",
+          {},
+          config,
+        );
+        read.catch((error) => settled(error.code));
+        return read;
+      }, 200),
     ),
-  ).rejects.toMatchObject({
-    code: expect.stringContaining("TransactionTimedOut"),
-  });
+  ).toBeUndefined();
+  await vi.waitFor(
+    () =>
+      expect(settled).toHaveBeenCalledWith(
+        expect.stringContaining("TransactionTimedOut"),
+      ),
+    { timeout: 5000 },
+  );
+  expect(await failed()).toBeUndefined();
 });
 
 test("外部MCPクライアントが世界を構築・完了・読取・編集し、同じ確定と費用を再利用する", async () => {

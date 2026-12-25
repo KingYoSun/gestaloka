@@ -1,7 +1,11 @@
+import type { QueryConfig } from "neo4j-driver";
 import type pg from "pg";
 import { AccessError } from "../http/access.js";
 
-/** 1つの時点を読み取り専用で読む。文と取引全体の時間をDB側で打ち切り、書き込みは拒否する。 */
+/**
+ * 1つの時点を読み取り専用で読む。1文と、その2倍で取引全体をDB側で打ち切り、書き込みは拒否する。
+ * 上限は取引ごとで、接続待ちと、照会が読む取引の合計は含まない。
+ */
 export async function readSnapshot<T>(
   pool: Pick<pg.Pool, "connect">,
   read: (db: pg.PoolClient) => Promise<T>,
@@ -23,17 +27,15 @@ export async function readSnapshot<T>(
   }
 }
 
-/** グラフの問い合わせに渡し、待つのをやめた後の処理もDB側で打ち切る。 */
-export const graphLimit = (timeout = 10000) => ({
-  transactionConfig: { timeout },
-});
-
-/** グラフの読み取りを待つ。失敗と時間切れは undefined で返し、呼ぶ側が欠測として示す。 */
+/**
+ * グラフの読み取りを待つ。渡す設定を問い合わせに付け、待つのをやめた後の処理もDB側で打ち切る。
+ * 失敗と時間切れは undefined で返し、呼ぶ側が欠測として示す。
+ */
 export type ReadWithin = <T>(
-  read: Promise<T>,
+  read: (config: QueryConfig) => Promise<T>,
   timeoutMs?: number,
 ) => Promise<T | undefined>;
-async function readWithin<T>(read: Promise<T>, timeoutMs = 10000) {
+async function readWithin<T>(read: Promise<T>, timeoutMs: number) {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([
@@ -50,7 +52,10 @@ async function readWithin<T>(read: Promise<T>, timeoutMs = 10000) {
   }
 }
 
-/** 同時に進める照会の数を抑える。待つのをやめた読み取りも、裏で終わるまで枠を空けない。 */
+/**
+ * 同時に進める照会の数を抑える。待つのをやめた読み取りも、裏で終わるまで枠を空けない。
+ * 一度読めなかった照会は、続くグラフの読み取りを始めない。
+ */
 export class ReadSlots {
   #active = 0;
   constructor(readonly limit = 2) {}
@@ -63,10 +68,15 @@ export class ReadSlots {
       );
     this.#active++;
     const reads: Promise<unknown>[] = [];
+    let failed = false;
     try {
-      return await work((read, timeoutMs) => {
-        reads.push(read);
-        return readWithin(read, timeoutMs);
+      return await work(async (read, timeout = 10000) => {
+        if (failed) return undefined;
+        const pending = read({ transactionConfig: { timeout } });
+        reads.push(pending);
+        const result = await readWithin(pending, timeout);
+        failed ||= result === undefined;
+        return result;
       });
     } finally {
       void Promise.allSettled(reads).then(() => this.#active--);

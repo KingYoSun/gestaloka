@@ -573,7 +573,16 @@ export class Operations {
       input.operation
     ];
     let observed: Record<string, unknown> = {};
-    if (live && actor)
+    if (
+      live &&
+      actor &&
+      (
+        await this.pool.query(
+          "SELECT 1 FROM operation_request WHERE id=$1 AND actor_id=$2 AND input_hash=$3",
+          [requestId, actor, digest],
+        )
+      ).rowCount
+    )
       try {
         await this.authorize(actor, true);
         await this.#mcpCheck(this.pool, actor, input, context);
@@ -758,6 +767,7 @@ export class Operations {
           ...(failure
             ? { code: failure.code }
             : completed ||
+                live ||
                 input.operation.endsWith(".list") ||
                 input.operation === "invites.uses" ||
                 input.operation.endsWith(".read") ||
