@@ -58108,11 +58108,17 @@ test("手番の終了後に回収した申請で、加算されなかった回�
 }, 90000);
 
 test("対応を記録しない版で中断した申請は、加算の不明と加算なし、候補の不明と0件を分け、支払いの控えを残す（#1750、#1754）", async () => {
-  const forget = (id: string) =>
-    isolated.databases.postgres.query(
+  // 記録しない版は、申請の行にも保存した計画にも候補を残さない。
+  const forget = async (id: string) => {
+    await isolated.databases.postgres.query(
       "UPDATE bot_request SET reservation=NULL WHERE id=$1",
       [id],
     );
+    await isolated.databases.postgres.query(
+      "UPDATE bot_plan SET plan=plan-'trace',checkpoint=checkpoint-'trace' WHERE id=$1",
+      [id],
+    );
+  };
   // 支払いの後・結果の保存前に止まり、手番の終了で精算する。
   const s = await auditFixture();
   await s.plant(3);
@@ -59145,7 +59151,7 @@ test("予約の指定・候補なし・候補を探さない申請・作成・�
     candidates: [],
     selection: { by: "none", number: null },
     count: { status: "not_counted" },
-    end: null,
+    end: "no_match",
   });
   expect(
     await kinds({
@@ -59413,6 +59419,65 @@ test.each([
       }
   },
   120000,
+);
+
+test.each(["再送", "手番の終了"])(
+  "候補0件の記録の後に、この列を知らない版が決め直して払った申請は、新版が結果を保存しても欠測とする（%s、ADR-243）",
+  async (resume) => {
+    const t = await traceFixture(2);
+    const reward = await t.coins();
+    const command = t.water();
+    vi.mocked(diceRuntime.rollDice).mockImplementationOnce(() => {
+      throw new Error("ここで中断");
+    });
+    await expect(t.f.send(1, command)).rejects.toThrow("ここで中断");
+    const earlier = { candidates: [] };
+    expect(await t.row(command.requestId)).toEqual(earlier);
+    const planted = await t.plant(3, watering, reward);
+    await cutBefore(beforeResult, () => t.f.send(1, command));
+    // 旧版の計画には記録がなく、先に残った記録には触れない。
+    await t.db.query("UPDATE bot_plan SET plan=plan-'trace' WHERE id=$1", [
+      command.requestId,
+    ]);
+    await t.db.query("UPDATE bot_request SET reservation=$2 WHERE id=$1", [
+      command.requestId,
+      earlier,
+    ]);
+    const missing = {
+      kind: "missing",
+      candidates: [],
+      selection: { by: "none", number: null },
+      end: null,
+      payment: {
+        savedRun: "unrecorded",
+        receipt: "present",
+        from: null,
+        unknown: "unrecorded",
+      },
+    };
+    expect(await t.read(command.requestId)).toMatchObject({
+      ...missing,
+      state: "running",
+    });
+    if (resume === "再送") await t.f.send(1, command);
+    else await t.settle(1);
+    expect(await t.row(command.requestId)).toEqual(earlier);
+    const record = await t.read(command.requestId);
+    expect(record).toMatchObject({ ...missing, state: "accepted" });
+    // 結果から分かる加算先は残し、加算の記載がなければ不明とする。
+    expect(record!.count).toEqual(
+      resume === "再送"
+        ? {
+            status: "counted",
+            asSelected: null,
+            reservationId: planted,
+            requirement: 0,
+            provided: 1,
+          }
+        : { status: "unknown", asSelected: null },
+    );
+  },
+  60000,
 );
 
 test("支払いの前に対象が変わった再送は、受付時の対象と、加算して払った予約を別々に示す（ADR-243）", async () => {

@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import { derivedId } from "../../packages/server/src/world/model.js";
 import {
   readReservationTraces,
+  usableTrace,
   type ReservationTrace,
 } from "../../packages/server/src/runtime/reservation-trace.js";
 
@@ -123,6 +124,55 @@ test.each([
     });
   },
 );
+
+// 配備の切り替えでは、旧版が受け付けた申請を新版と重なって処理する。旧版は end を残さない。
+test.each<[string, ReservationTrace]>([
+  ["候補0件", { candidates: [] }],
+  ["候補を選んだ", { candidates: [{ id: a, index: 0 }], chosen: 1 }],
+  ["断って破棄した", { candidates: [{ id: a, index: 0 }], end: "discarded" }],
+  ["予約の作成", { create: { reward: 2 } }],
+])(
+  "この列を知らない版が結果を保存したら、先の記録（%s）を使わず欠測とする（ADR-243）",
+  async (_, trace) => {
+    expect(await read(trace, "paid")).toMatchObject({
+      kind: "missing",
+      candidates: [],
+      selection: { by: "none", number: null },
+      count: { status: "counted", asSelected: null, reservationId: b },
+      end: null,
+      payment: {
+        savedRun: "unrecorded",
+        receipt: "present",
+        from: null,
+        unknown: "unrecorded",
+      },
+    });
+    // 結果の保存前なら、判定と共に残した記録として返す。
+    expect(usableTrace(trace, false)).toBe(trace);
+    expect(usableTrace(trace, true)).toBeNull();
+  },
+);
+
+test("列がない申請は欠測、候補を探さない申請は対象外のまま返す（ADR-243）", () => {
+  const unsearched = { unsearched: true } as const;
+  for (const saved of [true, false]) {
+    expect(usableTrace(null, saved)).toBeNull();
+    expect(usableTrace(unsearched, saved)).toBe(unsearched);
+  }
+  expect(usableTrace(counted, true)).toBe(counted);
+});
+
+test("候補を探して0件だった申請は、結果と共に残した end で欠測と見分ける（ADR-243）", async () => {
+  expect(
+    await read({ candidates: [], end: "no_match" }, "unpaid", {
+      advanced: null,
+    }),
+  ).toMatchObject({
+    kind: "none",
+    count: { status: "not_counted" },
+    payment: { savedRun: "none", receipt: "absent" },
+  });
+});
 
 test("記録がない申請と途中の申請を、支払いや加算がないとしない（ADR-243）", async () => {
   expect(await read(null, "paid")).toMatchObject({
