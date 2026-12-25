@@ -14,6 +14,13 @@ export type DecisionCall = {
   reused?: string;
   answers?: Record<string, number> | undefined;
 };
+// 進める要件の候補の番号（1始まり、なければ null）と、本人に示す理由。
+export type AdvanceProgress = {
+  advances: number | null;
+  advancesBasis: string;
+  reason?: never;
+  message?: never;
+};
 export const packetLimit = 30 * 1024;
 export const materialLimit = 24 * 1024;
 export type Evidence = SelectionPreview["evidence"];
@@ -56,6 +63,8 @@ export const selection = new AsyncLocalStorage<{
   summary?: string | undefined;
   fields?: SelectionPreview["fields"];
   calls?: DecisionCall[];
+  // 見積もりで照合した予約の候補（key）と結果。あれば、判定では一致を尋ねない（ADR-242）。
+  advance?: { key: string; progress?: AdvanceProgress | undefined };
 }>();
 // 照合に添える、申請者が選んだ根拠の原文。
 export const selectedBasis = (plain = false) => {

@@ -34102,7 +34102,7 @@ test("行動の回数で数える要件は、本人が結び付けた申請の�
   // 予約の進行では、本文の行為が要件の行動に当たるかを尋ね、申告を疑う文は添えない。
   const advance = decide.mock.calls.at(-1)![3].advance0!;
   expect(advance.instructions).toContain(
-    "今回の行為（text）は、advances[0]の予約（reservation）でlabelが指す行動を1回行うものか",
+    "今回の行為（text）は、advances[0]の予約（reservation、対象はtarget）でlabelが指す行動を1回行うものか",
   );
   expect(JSON.stringify(advance)).not.toContain("主張や番号");
   expect(decide.mock.calls.at(-1)![2]).toMatchObject({
@@ -57198,7 +57198,7 @@ test("見積もりは照合の時点を添え、手番・SP・技能枠で止ま
   const review = expect.stringContaining("照合は送信後");
   const kept = expect.stringContaining("今までの技能は残ります");
   expect(await notes(0)).toEqual([review, kept]);
-  // 候補は判断モデルを呼ばずに示し、長い予約の本文は切り詰める。
+  // 一致しない候補も示し、長い予約の本文は切り詰める。
   const text =
     "石畳の継ぎ目を毎朝たどり、人通りの多い道筋を足の裏で覚えるまで歩き込む稽古を重ねる";
   await f.send(0, {
@@ -57222,19 +57222,25 @@ test("見積もりは照合の時点を添え、手番・SP・技能枠で止ま
       ],
     },
   });
-  const decided = decide.mock.calls.length;
   const candidates = [
-    expect.stringContaining("一致しなくても行動は成立し、SPを使います"),
+    expect.stringMatching(
+      /一致する要件がありません。.*次の予約は進まず、SPを使います/,
+    ),
     `予約「${text.slice(0, 40)}…」の要件「道筋の歩き込み」（0/3回）`,
   ];
+  // 判断モデルに尋ねるのは、予約の候補がある人の見積もりで、要件との一致の1回だけ。
+  const roles = () => decide.mock.calls.map(([, role]) => role);
+  decide.mockClear();
   expect(await notes(0)).toEqual([review, kept, ...candidates]);
-  expect(decide).toHaveBeenCalledTimes(decided);
+  expect(roles()).toEqual(["reservation-progress"]);
   await f.send(1, { command: "contact", targetId: f.actors[0]! });
+  decide.mockClear();
   expect(await notes(1)).toEqual([
     review,
     expect.stringContaining("本人の通常手番ではありません"),
     kept,
   ]);
+  expect(roles()).toEqual([]);
   await f.store.configureInventory(f.graph, false, { skillSlots: 1 });
   await f.apply([
     { type: "learn", person: f.actors[0], text: "実習", basis: "習得済み" },
@@ -57252,6 +57258,666 @@ test("見積もりは照合の時点を添え、手番・SP・技能枠で止ま
     ...candidates,
   ]);
 });
+
+// 二段階の予約を畑に立て、世話で進める場面。人物・作物・予約はすべて架空。
+async function growthFixture(players = 1) {
+  const f = await fixture(players);
+  const actor = f.actors[0]!;
+  const care = {
+    target: f.place,
+    design: "compose",
+    property: "畝の土がほぐれている。",
+    method: "桶の水を苗のまわりへ静かにそそぐ",
+    plan: "now",
+  };
+  const select = (
+    picks: Record<string, string> = care,
+    template = "state",
+    requestId = randomUUID(),
+  ) => ({ requestId, template, picks, evidence: [] });
+  const quote = (selection = select(), i = 0) =>
+    access.botChoices(f.people[i]!.id, f.world, selection, f.actors[i]);
+  const submit = (command: Awaited<ReturnType<typeof chosen>>, i = 0) =>
+    access.botCommand(f.people[i]!.id, f.world, command, f.actors[i]);
+  // 要件の呼び名と回数、残りのSP。どれも保存した記録から読み直す。
+  const ledger = async () => ({
+    needs: (
+      ((await f.send(0, { command: "search", query: { kind: "self" } }))
+        .pendingStates ?? []) as {
+        remainingStages?: number;
+        requirements: { label: string; count: number; provided: number }[];
+      }[]
+    ).flatMap(({ remainingStages = 0, requirements }) =>
+      requirements.map(
+        (r) => `残り${remainingStages}段 ${r.label} ${r.provided}/${r.count}`,
+      ),
+    ),
+    sp: (await access.botPlay.dailySp(f.world, actor)).remaining,
+  });
+  const plant = async (
+    property: string,
+    target = f.place,
+    method = watering + "。",
+  ) =>
+    submit(
+      await chosen(
+        f,
+        0,
+        select({
+          target,
+          design: "compose",
+          property,
+          method,
+          plan: "stages",
+        }),
+      ),
+    );
+  return { f, actor, care, select, quote, submit, ledger, plant };
+}
+const indigo = "藍の葉が青々と茂っている。";
+const watering = "苗の根元に水をやる";
+// 選択式が成果の名前から付ける、最初の段と次の段の要件名。
+const [firstWork, lastWork] = ["の手順を確認する", "の仕上げを行う"].map(
+  (work) => `「藍の葉が青々と茂っている」${work}`,
+);
+
+test("予約の要件との一致・不一致・判断できない場合を見積もりと結果で区別し、一致して判定に成功したときだけ1回進める（#1736、ADR-242）", async () => {
+  for (const [score, roll, quoted, basis] of [
+    [0, 3, "一致する要件がありません", "一致する要件がありません"],
+    [0.5, 3, "判断できませんでした", "判断できませんでした"],
+    [0.79, 3, "判断できませんでした", "判断できませんでした"],
+    [0.8, 3, "次の予約の要件に当たります", "を1回と数えました（1/1回）"],
+    [0.95, 18, "次の予約の要件に当たります", "判定に失敗しました"],
+  ] as const) {
+    const g = await growthFixture();
+    const decide = mockCraft();
+    await g.plant(indigo);
+    const before = await g.ledger();
+    const label = firstWork;
+    expect(before.needs).toEqual([`残り1段 ${label} 0/1`]);
+    decide.mockClear();
+    decide.mockResolvedValue({ ...craftScores, advance0: score });
+    const selection = g.select();
+    const preview = await g.quote(selection);
+    const place = (await g.f.store.context(g.f.graph).node(g.f.place))!.text;
+    // 行動と予約のそれぞれに、対象の呼称を添える。
+    expect(decide.mock.calls.map(([, , state]) => state)).toEqual([
+      {
+        text: expect.stringContaining(g.care.method),
+        target: place,
+        advances: [expect.objectContaining({ target: place, label, count: 1 })],
+      },
+    ]);
+    const notes = preview.notes!.join("\n");
+    expect(notes).toContain(quoted);
+    expect(notes).toContain(`要件「${label}」（0/1回）`);
+    expect(notes).toContain(
+      score >= 0.8
+        ? "判定に成功すると1回進み、失敗すると進みません"
+        : "行動に成功しても次の予約は進まず、SPを使います",
+    );
+    // 見積もりは、SP・進捗を動かさず、抽選もしない。
+    const rolls = vi.mocked(diceRuntime.rollDice).mock.calls.length;
+    expect(await g.ledger()).toEqual(before);
+    vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(roll);
+    const command = {
+      ...selection,
+      command: "choose" as const,
+      revision: preview.revision!,
+    };
+    const result = await g.submit(command);
+    expect(vi.mocked(diceRuntime.rollDice).mock.calls).toHaveLength(rolls + 1);
+    const counted = score >= 0.8 && roll === 3;
+    expect(result).toMatchObject({
+      spentSp: 1,
+      outcome: { success: roll === 3 },
+      advanced: { counted, message: expect.stringContaining(basis) },
+    });
+    // 判定では一致をもう一度尋ねない。
+    expect(
+      decide.mock.calls.filter(([, , , questions]) => "advance0" in questions),
+    ).toHaveLength(2);
+    expect(
+      decide.mock.calls.filter(
+        ([, role, , questions]) =>
+          role !== "reservation-progress" && "advance0" in questions,
+      ),
+    ).toEqual([]);
+    const after = await g.ledger();
+    expect(after.sp).toBe(before.sp - 1);
+    // 一致した行動だけが段を進める。
+    expect(after.needs).toEqual([
+      counted ? `残り0段 ${lastWork} 0/1` : `残り1段 ${label} 0/1`,
+    ]);
+    // 再送は同じ結果を返し、回数もSPも動かさない。
+    expect((await g.submit(command)).advanced).toEqual(result.advanced);
+    expect(await g.ledger()).toEqual(after);
+  }
+}, 90000);
+
+test("見積もりの後に予約の段・回数・候補が変わった申請は、SPも回数も動かさずに選び直しを求める（#1736、ADR-242）", async () => {
+  const g = await growthFixture();
+  const decide = mockCraft();
+  const changed = async (command: Awaited<ReturnType<typeof chosen>>) => {
+    const before = await g.ledger();
+    const rolls = vi.mocked(diceRuntime.rollDice).mock.calls.length;
+    await expect(g.submit(command)).rejects.toMatchObject({
+      code: "CHOICE_CHANGED",
+    });
+    expect(vi.mocked(diceRuntime.rollDice).mock.calls).toHaveLength(rolls);
+    expect(await g.ledger()).toEqual(before);
+  };
+  // 候補がない間の見積もり → 予約が立つ。
+  const none = await chosen(g.f, 0, g.select());
+  await g.plant(indigo);
+  await changed(none);
+  // 段が進む。
+  decide.mockResolvedValue({ ...craftScores, advance0: 1 });
+  const stage = await chosen(g.f, 0, g.select());
+  expect(await g.submit(await chosen(g.f, 0, g.select()))).toMatchObject({
+    advanced: { counted: true },
+  });
+  await changed(stage);
+  // 照合に渡すのは今の段の要件だけ。当たらない行動は、段が進んだ後も数えない。
+  decide.mockClear();
+  decide.mockResolvedValue({ ...craftScores, advance0: 0 });
+  expect(await g.submit(await chosen(g.f, 0, g.select()))).toMatchObject({
+    outcome: { success: true },
+    advanced: { counted: false },
+  });
+  expect(
+    decide.mock.calls.flatMap(([, , state]) =>
+      ((state as { advances?: { label: string }[] }).advances ?? []).map(
+        ({ label }) => label,
+      ),
+    ),
+  ).toEqual([lastWork, lastWork]);
+  expect((await g.ledger()).needs).toEqual([`残り0段 ${lastWork} 0/1`]);
+  decide.mockResolvedValue({ ...craftScores, advance0: 1 });
+  // 最後の段が成立して予約がなくなる。
+  const last = await chosen(g.f, 0, g.select());
+  await g.submit(await chosen(g.f, 0, g.select()));
+  expect((await g.ledger()).needs).toEqual([]);
+  await changed(last);
+  // 同じ段の中で回数だけが進む。
+  await g.f.send(0, {
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      targetId: g.f.place,
+      text: "苗の世話を始める",
+      description: "苗が根付いている。",
+      requirements: [{ label: "土をほぐす", count: 3, by: "action" }],
+    },
+  });
+  const count = await chosen(g.f, 0, g.select());
+  await g.submit(await chosen(g.f, 0, g.select()));
+  expect((await g.ledger()).needs).toEqual(["残り0段 土をほぐす 1/3"]);
+  await changed(count);
+  // 選んだ対象が見積もりと違う。
+  await changed({
+    ...(await chosen(g.f, 0, g.select())),
+    picks: { ...g.care, target: g.actor },
+  });
+}, 60000);
+
+test("別の対象に立てた予約は照合せず、進めるために選ぶ対象を見積もりで示す（#1736、ADR-242）", async () => {
+  const g = await growthFixture();
+  const decide = mockCraft();
+  await g.plant(indigo);
+  const place = (await g.f.store.context(g.f.graph).node(g.f.place))!.text;
+  decide.mockClear();
+  decide.mockResolvedValue({ ...craftScores, advance0: 1 });
+  const own = g.select({ ...g.care, target: g.actor });
+  const { notes, revision } = await g.quote(own);
+  expect(notes).toContainEqual(
+    expect.stringMatching(
+      new RegExp(`「${place}」なので、この行動では照合していません`),
+    ),
+  );
+  expect(decide).not.toHaveBeenCalled();
+  const result = await g.submit({
+    ...own,
+    command: "choose",
+    revision: revision!,
+  });
+  expect(result.advanced).toBeUndefined();
+  expect((await g.ledger()).needs).toEqual([`残り1段 ${firstWork} 0/1`]);
+  // 予約を立てる前の見積もりは、最初の段の要件だけを示す。要件名は、書いた方法で変わらない。
+  for (const method of [watering, "苗を植える"])
+    expect(
+      (
+        await g.quote(g.select({ ...g.care, method, plan: "stages" }))
+      ).notes!.join(),
+    ).toMatch(
+      /最初の段の要件は「「畝の土がほぐれている」の手順を確認する」（1回）です。この申請は回数に入りません。$/,
+    );
+  // 本人と畑の両方に予約があれば、対象の呼称で見分けられる資料を渡す。
+  await g.plant("腕の力が付いている。", g.actor);
+  decide.mockClear();
+  await g.quote();
+  expect(decide.mock.calls[0]![2]).toMatchObject({
+    target: place,
+    advances: [
+      { target: place },
+      {
+        target: (await g.f.store.context(g.f.graph).node(g.actor))!.text,
+      },
+    ],
+  });
+}, 60000);
+
+test("予約の一致はそろった見積もりで1回だけ照合し、回答が失われて結果が変われば、SPも回数も動かさずに選び直しを求める（#1736、ADR-242）", async () => {
+  const g = await growthFixture();
+  mockCraft();
+  // 候補のない見積もりでは尋ねない。
+  const model = runtime.agent.model as unknown as { transport: typeof fetch };
+  let fit = 1;
+  let broken = false;
+  const sent: Record<string, unknown>[] = [];
+  const listen = () => {
+    vi.mocked(runtime.agent.model.decide).mockRestore();
+    vi.spyOn(runtime.agent.model, "decision", "get").mockReturnValue(
+      decisionSettings({ LLM_DECISION_MODEL: "fixture/decide" }),
+    );
+    vi.spyOn(runtime.agent.model, "apiKey").mockResolvedValue("unused");
+    vi.spyOn(model, "transport").mockImplementation(async (_url, init) => {
+      const { questions, model: name } = JSON.parse(String(init?.body));
+      sent.push(questions);
+      return Response.json(
+        {
+          id: randomUUID(),
+          model: name,
+          answers: Object.fromEntries(
+            Object.keys(questions).map((key) => [
+              key,
+              {
+                noul: key.startsWith("advance")
+                  ? fit
+                  : ((craftScores as Record<string, number>)[key] ?? 0),
+              },
+            ]),
+          ),
+          usage: { input_tokens: 100, output_tokens: 1, cost: 0.00002 },
+        },
+        { status: broken ? 500 : 200 },
+      );
+    });
+  };
+  const asked = () =>
+    sent.filter((questions) => "advance0" in questions).length;
+  await g.plant(indigo);
+  listen();
+  await g.quote(g.select({ ...g.care, target: g.actor }));
+  expect(sent).toHaveLength(0);
+  // 選択の途中では尋ねない。
+  const partial: Partial<typeof g.care> = { ...g.care };
+  delete partial.property;
+  expect((await g.quote(g.select(partial))).ready).toBe(false);
+  expect(sent).toHaveLength(0);
+  // 見積もり直しても、別の要求で送信しても、同じ照合は1回だけ送る。
+  const before = await g.ledger();
+  expect((await g.quote()).notes!.join()).toContain("要件に当たります");
+  await g.quote();
+  const kept = await chosen(g.f, 0, g.select());
+  expect(sent).toHaveLength(1);
+  expect(asked()).toBe(1);
+  expect(await g.ledger()).toEqual(before);
+  // 保存した回答が失われ、尋ね直した結果が変わる。
+  await isolated.databases.postgres.query(
+    "DELETE FROM llm_call WHERE request->>'role'='reservation-progress'",
+  );
+  fit = 0.5;
+  await expect(g.submit(kept)).rejects.toMatchObject({
+    code: "CHOICE_CHANGED",
+  });
+  expect(asked()).toBe(2);
+  expect(await g.ledger()).toEqual(before);
+  // 照合できない間は、抽選の前に止める。
+  await isolated.databases.postgres.query(
+    "DELETE FROM llm_call WHERE request->>'role'='reservation-progress'",
+  );
+  broken = true;
+  const blocked = await g.quote();
+  expect(blocked.notes!.join()).toContain("照合できませんでした");
+  await expect(
+    g.submit({ ...kept, revision: blocked.revision! }),
+  ).rejects.toMatchObject({ code: "JUDGMENT_UNAVAILABLE" });
+  expect(await g.ledger()).toEqual(before);
+  broken = false;
+  fit = 1;
+  sent.length = 0;
+  // 見積もりから送信まで、一致を尋ねるのは1回だけ。
+  const again = await chosen(g.f, 0, g.select());
+  expect(asked()).toBe(1);
+  expect(await g.submit(again)).toMatchObject({
+    spentSp: 1,
+    advanced: { counted: true },
+  });
+  expect(asked()).toBe(1);
+  expect(sent.length).toBeGreaterThan(1);
+}, 60000);
+
+test("確定後・結果の保存前に止まった申請は、予約が変わった後の再送でも一度だけ結果を復元し、確定前の申請は古い版を断る（#1736、ADR-242）", async () => {
+  for (const committed of [true, false])
+    for (const change of ["回数", "段"]) {
+      const g = await growthFixture(2);
+      const db = isolated.databases.postgres;
+      mockCraft({ advance0: 1 });
+      await g.plant(indigo);
+      if (change === "回数")
+        await db.query(
+          "UPDATE bot_reservation SET requirements=jsonb_set(requirements,'{0,count}','3'),missing=3 WHERE world_id=$1",
+          [g.f.world],
+        );
+      const command = await chosen(g.f, 0, g.select());
+      const start = await g.ledger();
+      const commit = g.f.store.commit.bind(g.f.store);
+      const stopped = vi
+        .spyOn(g.f.store, "commit")
+        .mockImplementationOnce(async (...args) => {
+          if (committed) await commit(...args);
+          throw new Error("結果の保存前に中断");
+        });
+      await expect(g.submit(command)).rejects.toThrow("保存前に中断");
+      stopped.mockRestore();
+      const receipt = await g.f.store.receipt(g.f.graph, command.requestId);
+      expect(!!receipt).toBe(committed);
+      expect((await g.ledger()).needs).toEqual(start.needs);
+      // 止まっている間に、別の申請が同じ予約を進める。
+      expect(await g.submit(await chosen(g.f, 0, g.select()))).toMatchObject({
+        advanced: { counted: true },
+      });
+      const before = await g.ledger();
+      expect(before.needs).not.toEqual(start.needs);
+      const rolls = vi.mocked(diceRuntime.rollDice).mock.calls.length;
+      if (!committed) {
+        await expect(g.submit(command)).rejects.toMatchObject({
+          code: "CHOICE_CHANGED",
+        });
+        expect(
+          await g.f.store.receipt(g.f.graph, command.requestId),
+        ).toBeFalsy();
+        expect(await g.ledger()).toEqual(before);
+        continue;
+      }
+      // 他人と、内容を変えた同じ要求IDは、復元の前に断る。
+      for (const [altered, i] of [
+        [command, 1],
+        [{ ...command, picks: { ...g.care, property: "畝が平らだ。" } }, 0],
+        [{ ...command, revision: "0".repeat(64) }, 0],
+      ] as const)
+        await expect(g.submit(altered, i)).rejects.toMatchObject({
+          code: "REQUEST_CONFLICT",
+        });
+      expect(await g.ledger()).toEqual(before);
+      const result = await g.submit(command);
+      const counted = change === "回数";
+      expect(result).toMatchObject({
+        state: "accepted",
+        spentSp: 1,
+        commitId: receipt!.commitId,
+        outcome: { success: true },
+        advanced: { counted },
+      });
+      const after = await g.ledger();
+      expect(after.sp).toBe(before.sp);
+      // 元の予約にだけ数える。段が進んだ後は、次の段の要件に数えない。
+      expect(after.needs).toEqual(
+        counted
+          ? before.needs.map((v) => v.replace("1/3", "2/3"))
+          : before.needs,
+      );
+      // さらに再送しても、保存した同じ結果を返す。
+      for (let i = 0; i < 2; i++)
+        expect(await g.submit(command)).toMatchObject({
+          commitId: result.commitId,
+          outcome: result.outcome,
+          advanced: result.advanced,
+          spentSp: 1,
+        });
+      expect(await g.ledger()).toEqual(after);
+      expect(vi.mocked(diceRuntime.rollDice).mock.calls).toHaveLength(rolls);
+      expect(
+        (
+          await db.query(
+            "SELECT result->>'commitId' AS commit,(SELECT count(*)::int FROM bot_plan WHERE id=r.id) AS plans FROM bot_request r WHERE id=$1",
+            [command.requestId],
+          )
+        ).rows,
+      ).toEqual([{ commit: receipt!.commitId, plans: 0 }]);
+    }
+}, 120000);
+
+test("二つの段の要件が同じ作業でも、開始は数えず、段の最後の申請はその段に1回だけ数え、次の段は次の申請で進む（#1736、ADR-242）", async () => {
+  for (const interrupted of [false, true]) {
+    const g = await growthFixture();
+    const db = isolated.databases.postgres;
+    mockCraft({ advance0: 1 });
+    // 保存した予約の行。段ごとの予約のIDと、済んだ回数を直接読む。
+    const rows = async () =>
+      (
+        await db.query<{ id: string; work: string; left: number }>(
+          `SELECT id,requirements->0->>'label' || ' ' || (requirements->0->>'provided') || '/' || (requirements->0->>'count') AS work,
+            jsonb_array_length(coalesce(stages,'[]')) AS left FROM bot_reservation WHERE world_id=$1`,
+          [g.f.world],
+        )
+      ).rows;
+    const start = {
+      command: "apply",
+      requestId: randomUUID(),
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "state",
+        targetId: g.f.place,
+        text: watering,
+        description: "藍が茂っている。",
+        growth: true,
+        stages: [
+          {
+            outcome: { kind: "state", text: "藍の苗が根付いている。" },
+            needs: [{ label: watering, count: 2, by: "action" }],
+          },
+          {
+            outcome: { kind: "state", text: indigo },
+            needs: [{ label: watering, count: 1, by: "action" }],
+          },
+        ],
+      },
+    };
+    const { sp } = await g.ledger();
+    // 開始は同じ作業でも数えず、再送しても変わらない。
+    for (let i = 0; i < 2; i++) {
+      await g.f.send(0, start);
+      expect(await g.ledger()).toEqual({
+        needs: [`残り1段 ${watering} 0/2`],
+        sp: sp - 1,
+      });
+    }
+    const [first] = await rows();
+    const water = () =>
+      chosen(g.f, 0, g.select({ ...g.care, method: watering }));
+    expect(await g.submit(await water())).toMatchObject({
+      advanced: { counted: true, reservationId: first!.id, provided: 1 },
+    });
+    expect(await rows()).toEqual([{ ...first, work: `${watering} 1/2` }]);
+    // 段の最後の申請。結果の保存前に止まった場合は、再送で復元する。
+    const last = await water();
+    if (interrupted) {
+      const commit = g.f.store.commit.bind(g.f.store);
+      const stopped = vi
+        .spyOn(g.f.store, "commit")
+        .mockImplementationOnce(async (...args) => {
+          await commit(...args);
+          throw new Error("結果の保存前に中断");
+        });
+      await expect(g.submit(last)).rejects.toThrow("保存前に中断");
+      stopped.mockRestore();
+      expect((await rows())[0]!.work).toBe(`${watering} 1/2`);
+    }
+    const done = await g.submit(last);
+    expect(done).toMatchObject({
+      spentSp: 1,
+      advanced: { counted: true, reservationId: first!.id, provided: 2 },
+    });
+    const next = await rows();
+    expect(next).toEqual([
+      { id: expect.any(String), work: `${watering} 0/1`, left: 0 },
+    ]);
+    expect(next[0]!.id).not.toBe(first!.id);
+    for (let i = 0; i < 2; i++) {
+      expect((await g.submit(last)).advanced).toEqual(done.advanced);
+      expect(await rows()).toEqual(next);
+      expect(await g.ledger()).toEqual({
+        needs: [`残り0段 ${watering} 0/1`],
+        sp: sp - 3,
+      });
+    }
+    // 次の別の申請だけが、次の段を進める。
+    const finish = await water();
+    for (let i = 0; i < 2; i++) {
+      expect(await g.submit(finish)).toMatchObject({
+        advanced: { counted: true, reservationId: next[0]!.id, provided: 1 },
+      });
+      expect(await g.ledger()).toEqual({ needs: [], sp: sp - 4 });
+    }
+    expect(await rows()).toEqual([]);
+  }
+}, 60000);
+
+test("手番の終了で精算を待つ申請の再送は、見積もり直さずに確定か取消を一度だけ返す（#1736、ADR-242）", async () => {
+  for (const committed of [true, false]) {
+    const g = await growthFixture();
+    mockCraft({ advance0: 1 });
+    await g.plant(indigo);
+    const command = await chosen(g.f, 0, g.select());
+    const start = await g.ledger();
+    const commit = g.f.store.commit.bind(g.f.store);
+    const stopped = vi
+      .spyOn(g.f.store, "commit")
+      .mockImplementationOnce(async (...args) => {
+        if (committed) await commit(...args);
+        throw new Error("結果の保存前に中断");
+      });
+    await expect(g.submit(command)).rejects.toThrow("保存前に中断");
+    stopped.mockRestore();
+    await g.f.send(0, { command: "end-turn" });
+    // 再送と期限処理の精算が重なっても、どちらか一方だけが保存する。
+    const [result] = await Promise.all([
+      g.submit(command),
+      access.botPlay.expire(g.f.world),
+    ]);
+    expect(result).toMatchObject(
+      committed
+        ? { state: "accepted", spentSp: 1, outcome: { success: true } }
+        : { state: "cancelled", spentSp: 0 },
+    );
+    const after = await g.ledger();
+    // 手番が終わった後の精算は、元から予約の回数を進めない。
+    expect(after).toEqual({
+      needs: start.needs,
+      sp: start.sp - (committed ? 1 : 0),
+    });
+    expect(await g.submit(command)).toMatchObject({
+      state: result.state,
+      spentSp: result.spentSp,
+    });
+    expect(await g.ledger()).toEqual(after);
+  }
+}, 60000);
+
+test("同じ申請がHTTPで同時に届き、照合の回答が失われていても、一度だけ確定して同じ結果を返す（#1736、ADR-242）", async () => {
+  const g = await growthFixture();
+  mockCraft();
+  await g.plant(indigo);
+  const model = runtime.agent.model as unknown as { transport: typeof fetch };
+  vi.mocked(runtime.agent.model.decide).mockRestore();
+  vi.spyOn(runtime.agent.model, "decision", "get").mockReturnValue(
+    decisionSettings({ LLM_DECISION_MODEL: "fixture/decide" }),
+  );
+  vi.spyOn(runtime.agent.model, "apiKey").mockResolvedValue("unused");
+  let asked = 0;
+  vi.spyOn(model, "transport").mockImplementation(async (_url, init) => {
+    const { questions, model: name } = JSON.parse(String(init?.body));
+    if ("advance0" in questions) asked++;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return Response.json({
+      id: randomUUID(),
+      model: name,
+      answers: Object.fromEntries(
+        Object.keys(questions).map((key) => [
+          key,
+          {
+            noul: key.startsWith("advance")
+              ? 1
+              : ((craftScores as Record<string, number>)[key] ?? 0),
+          },
+        ]),
+      ),
+      usage: { input_tokens: 100, output_tokens: 1, cost: 0.00002 },
+    });
+  });
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  const post = async (path: string, payload: object) => {
+    const reply = await app.inject({
+      method: "POST",
+      url: `/api/worlds/${g.f.world}/session${path}?actorId=${g.actor}`,
+      headers: {
+        cookie: g.f.people[0]!.cookie,
+        "x-gestaloka-request": "1",
+      },
+      payload,
+    });
+    return { status: reply.statusCode, body: reply.json() };
+  };
+  try {
+    // 見積もりが重なっても、照合は1回だけ送り、同じ版を返す。
+    const selection = g.select();
+    const quotes = await Promise.all([
+      post("/choices", selection),
+      post("/choices", selection),
+    ]);
+    expect(quotes.map(({ status }) => status)).toEqual([200, 200]);
+    expect(quotes[0]!.body.revision).toBe(quotes[1]!.body.revision);
+    expect(asked).toBe(1);
+    const command = {
+      ...selection,
+      command: "choose",
+      revision: quotes[0]!.body.revision,
+    };
+    const before = await g.ledger();
+    await isolated.databases.postgres.query(
+      "DELETE FROM llm_call WHERE request->>'role'='reservation-progress'",
+    );
+    const sent = await Promise.all([1, 2, 3].map(() => post("", command)));
+    sent.push(await post("", command));
+    for (const { status, body } of sent) {
+      expect(status).toBe(200);
+      expect(body).toMatchObject({
+        state: "accepted",
+        spentSp: 1,
+        commitId: sent[0]!.body.commitId,
+        advanced: { counted: true },
+      });
+    }
+    expect(asked).toBe(2);
+    const after = await g.ledger();
+    expect(after.sp).toBe(before.sp - 1);
+    expect(after.needs).toHaveLength(1);
+    expect(after.needs[0]).toMatch(/^残り0段 .* 0\/1$/);
+  } finally {
+    await app.close();
+  }
+}, 60000);
 
 test("技能習得で補足を選んでも題材と必須照合は変わらず、選択枠を超えると照会の準備前に止まる", async () => {
   const { f, actor, item } = await needFixture();
@@ -58608,13 +59274,19 @@ test("自己付与は予約込みで12件・新規200字まで。超過後も旧
   await expect(preview("state", next)).rejects.toMatchObject({
     code: "SELF_STATE_LIMIT",
   });
+  // 上限で止める見積もりは、判断モデルに尋ねない。
+  expect(decide).not.toHaveBeenCalled();
   await expect(
     preview("state", { ...next, target: f.place, effect: "repair" }),
   ).resolves.toMatchObject({ ready: true });
   await expect(
     preview("replace", { state: existing[1]! }),
   ).resolves.toMatchObject({ ready: true });
-  expect(decide).not.toHaveBeenCalled();
+  // 予約の候補がある見積もりは、要件との一致だけを尋ねる（ADR-242）。
+  expect(decide.mock.calls.map(([, role]) => role)).toEqual([
+    "reservation-progress",
+    "reservation-progress",
+  ]);
   // 相手に付けられた負傷の手当ても、数を増やさない置き換えなので上限で止めない。
   await expect(preview("treat", { state: wound })).resolves.toMatchObject({
     ready: true,

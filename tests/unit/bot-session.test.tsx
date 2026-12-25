@@ -14,6 +14,7 @@ import {
   fireEvent,
   waitFor,
   cleanup,
+  act,
   within,
 } from "@testing-library/react";
 import { setupServer } from "msw/node";
@@ -1248,6 +1249,476 @@ test("応答喪失後は保存した同じ要求を再送し、入力を重ね�
   expect(posted[0]!.requestId).toBe(posted[1]!.requestId);
   expect(entries).toHaveLength(1);
 });
+
+// 判定中と断られた申請。照会の応答（lookup）と、送信の応答（refusal）を差し替えて確かめる。
+const heldFixture = () => {
+  const state = {
+    sent: [] as { url: string; body: { command: string; requestId: string } }[],
+    refusal: "REQUEST_IN_PROGRESS" as string | undefined,
+    lookup: "unresolved" as string | undefined,
+    phase: undefined as string | undefined,
+    gate: undefined as Promise<void> | undefined,
+    lookupGate: undefined as Promise<void> | undefined,
+  };
+  server.use(
+    http.post("*/api/worlds/:id/session", async ({ request }) => {
+      state.sent.push({
+        url: request.url,
+        body: (await request.clone().json()) as (typeof state.sent)[0]["body"],
+      });
+      await state.gate;
+      if (state.refusal === "lost") return HttpResponse.error();
+      return state.refusal
+        ? json(
+            { code: state.refusal, message: `断った理由 ${state.refusal}` },
+            409,
+          )
+        : json({
+            ...view,
+            message: "申請を確定しました",
+            advanced: { message: "要件を1回と数えました" },
+          });
+    }),
+    http.post("*/api/worlds/:id/session/choices", async ({ request }) => {
+      const selection = PlaySelection.parse(await request.json());
+      previews.push(selection);
+      return json({
+        fields: [],
+        evidence: [],
+        ready: true,
+        revision: selection.requestId,
+        expectedSp: 1,
+        usedBytes: 1200,
+        limitBytes: 30720,
+        materialBytes: 200,
+        materialLimitBytes: 24576,
+      });
+    }),
+    http.get(
+      "*/api/worlds/:id/session/requests/:requestId",
+      async ({ params }) => {
+        await state.lookupGate;
+        return state.lookup
+          ? json({
+              requestId: params.requestId,
+              state: state.lookup,
+              phase: state.phase,
+              sp: { reserved: 0, spent: 0 },
+            })
+          : json({ code: "SKILL_REQUEST_NOT_FOUND", message: "なし" }, 404);
+      },
+    ),
+  );
+  return state;
+};
+const chooseState = async () => {
+  fireEvent.change(await screen.findByLabelText("判定を受ける操作"), {
+    target: { value: "state" },
+  });
+  await open("選択した内容で申請する");
+};
+const applyState = async () => {
+  await open("操作");
+  fireEvent.click(screen.getByText("プレイコマンド", { exact: true }));
+  await chooseState();
+};
+const speak = (value: string) => {
+  fireEvent.change(screen.getByLabelText("発言・ターンコメント"), {
+    target: { value },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "発言する" }));
+};
+const lostRequest = "保存した同じ要求で確認する";
+const resend = "同じ申請を再送する（最大 1 SP）";
+const closing = () =>
+  screen.queryByRole("button", { name: "再送せずに閉じる" });
+const heldCount = () =>
+  screen.queryAllByRole("region", { name: "保留した申請" }).length;
+
+test("別の操作の判定中に断られた未実行の申請は、再送せずにほかの操作へ戻れ、送る前に初めて実行することとSPを示す", async () => {
+  const f = heldFixture();
+  const first = show();
+  await applyState();
+  await screen.findByText(/まだ実行していません。SPも使っていません。/);
+  screen.getByRole("button", { name: resend });
+  screen.getByText(/保留した申請：状態を付ける/);
+  screen.getByText(/サーバーの処理を取り消す操作ではありません/);
+  expect(screen.queryByRole("button", { name: lostRequest })).toBeNull();
+  // 保留したまま、別の要求IDでほかの操作ができる。
+  f.refusal = undefined;
+  speak("先に話しておく");
+  await screen.findByText("申請を確定しました");
+  expect(f.sent).toHaveLength(2);
+  expect(f.sent[1]!.body.requestId).not.toBe(f.sent[0]!.body.requestId);
+  // 画面を開き直しても残り、閉じると何も送らずに消える。
+  first.unmount();
+  const second = show();
+  await open("操作");
+  await screen.findByRole("button", { name: resend });
+  await open("再送せずに閉じる");
+  await waitFor(() => expect(heldCount()).toBe(0));
+  second.unmount();
+  show();
+  await open("操作");
+  await screen.findByLabelText("発言・ターンコメント");
+  expect(heldCount()).toBe(0);
+  expect(f.sent).toHaveLength(2);
+}, 30000);
+
+test("保留と同じ内容は別の要求IDで送らず、結果が出た後の繰り返しは止めない", async () => {
+  const f = heldFixture();
+  show();
+  await applyState();
+  await waitFor(() => expect(heldCount()).toBe(1));
+  // 選び直しても、残った発言をもう一度押しても、送らずに保留を示す。
+  await chooseState();
+  await screen.findByText(/同じ内容の申請を保留しています/);
+  expect(f.sent).toHaveLength(1);
+  speak("同じ言葉");
+  await screen.findByText(/保留した申請：発言する · 同じ言葉/);
+  await waitFor(() =>
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "発言する" })
+        .disabled,
+    ).toBe(false),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "発言する" }));
+  await screen.findByText(/同じ内容の申請を保留しています/);
+  expect(f.sent).toHaveLength(2);
+  // 内容が違えば送る。
+  speak("違う言葉");
+  await waitFor(() => expect(heldCount()).toBe(3));
+  expect(f.sent).toHaveLength(3);
+  f.lookup = "confirmed";
+  await waitFor(
+    () =>
+      expect(
+        screen.getAllByRole("button", { name: "結果を表示する" }),
+      ).toHaveLength(3),
+    { timeout: 5000 },
+  );
+  f.refusal = undefined;
+  await chooseState();
+  await waitFor(() => expect(f.sent).toHaveLength(4));
+  expect(new Set(f.sent.map(({ body }) => body.requestId)).size).toBe(4);
+}, 30000);
+
+test("保留には操作名を示し、状態もSPも変えない照会は保留しない", async () => {
+  const f = heldFixture();
+  show();
+  await open("操作");
+  await screen.findByLabelText("発言・ターンコメント");
+  for (const name of ["自分の情報", "周囲の記録を見る"]) {
+    await open(name);
+    await screen.findByText("断った理由 REQUEST_IN_PROGRESS");
+    await waitFor(() =>
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", { name }).disabled,
+      ).toBe(false),
+    );
+  }
+  expect(f.sent).toHaveLength(2);
+  expect(heldCount()).toBe(0);
+  // 観察は人物などの出現を伴い、手番の終了は状態を変える。
+  await open("周囲を観察する");
+  await screen.findByText(/保留した申請：対象を観察する/);
+  await open("手番を終える");
+  await screen.findByText(/保留した申請：手番を終える/);
+  expect(heldCount()).toBe(2);
+}, 30000);
+
+test("保留した申請は同じ要求ID・内容・見積もりで送り直し、実行したか分からない間は閉じられない", async () => {
+  const f = heldFixture();
+  f.lookup = undefined;
+  show();
+  await applyState();
+  // 受付の記録がない。
+  await screen.findByText(/実行したかどうかを確認できていません/);
+  expect(closing()).toBeNull();
+  await open(resend);
+  await waitFor(() => expect(f.sent).toHaveLength(2));
+  // 再送の応答を失っても保留に残る。未解決と返っても、実行済みかもしれない。
+  f.refusal = "lost";
+  f.lookup = "unresolved";
+  await screen.findByText(/まだ実行していません/, undefined, { timeout: 5000 });
+  await open(resend);
+  await screen.findByText(/実行したかどうかを確認できていません/);
+  await waitFor(() => expect(f.sent).toHaveLength(3));
+  expect(closing()).toBeNull();
+  expect(screen.queryByRole("button", { name: lostRequest })).toBeNull();
+  cleanup();
+  // 判定中は送らせず、照会だけを続ける。中断して未実行に戻っても、照会では送らない。
+  f.lookup = "pending";
+  f.phase = "judging";
+  show();
+  await open("操作");
+  await screen.findByText(/状況を自動で確かめ、終わるとこの案内が変わります/);
+  expect(screen.queryByRole("button", { name: resend })).toBeNull();
+  expect(closing()).toBeNull();
+  // 確定の前後で止まったときは、再送で続きを確かめられる。
+  f.phase = "awaiting-commit";
+  await screen.findByRole("button", { name: resend }, { timeout: 5000 });
+  expect(closing()).toBeNull();
+  f.phase = undefined;
+  f.lookup = "confirmed";
+  await screen.findByText(
+    /表示しても、新しく実行せず、SPも使いません/,
+    undefined,
+    { timeout: 5000 },
+  );
+  expect(screen.queryByRole("button", { name: resend })).toBeNull();
+  expect(f.sent).toHaveLength(3);
+  f.refusal = undefined;
+  await open("結果を表示する");
+  await screen.findByText("申請を確定しました");
+  expect(heldCount()).toBe(0);
+  expect(previews).toHaveLength(1);
+  expect(f.sent).toEqual(f.sent.map(() => f.sent[0]));
+  expect(f.sent[0]!.body).toMatchObject({
+    requestId: previews[0]!.requestId,
+    revision: previews[0]!.requestId,
+  });
+}, 30000);
+
+test("応答を失った申請が判定中と断られたら、未実行とは示さずに保留する", async () => {
+  const f = heldFixture();
+  f.refusal = "lost";
+  show();
+  await applyState();
+  await screen.findByRole("button", { name: lostRequest });
+  expect(heldCount()).toBe(0);
+  f.refusal = "REQUEST_IN_PROGRESS";
+  await open(lostRequest);
+  await screen.findByText(/実行したかどうかを確認できていません/);
+  expect(closing()).toBeNull();
+  expect(f.sent[1]).toEqual(f.sent[0]);
+});
+
+// ほかの画面が、共有の保存領域に残した保留。
+const heldElsewhere = (change: (items: HeldEntry[]) => HeldEntry[]) => {
+  const key = Object.keys(localStorage)
+    .find((k) => /bot-(turn|held)$/.test(k))!
+    .replace("bot-turn", "bot-held");
+  const items = JSON.parse(localStorage.getItem(key) ?? "[]") as HeldEntry[];
+  localStorage.setItem(key, JSON.stringify(change(items)));
+  return key;
+};
+type HeldEntry = {
+  body: { command: string; requestId: string; text?: string };
+  unanswered: string[];
+};
+const speech = (requestId: string, unanswered: string[] = []): HeldEntry => ({
+  body: { command: "say", requestId, text: "同じ言葉" },
+  unanswered,
+});
+
+test("応答を失った申請は、ほかの画面に同じ内容の保留があっても元の要求IDで復旧し、保留は送らない", async () => {
+  const f = heldFixture();
+  f.refusal = "lost";
+  show();
+  await open("操作");
+  await screen.findByLabelText("発言・ターンコメント");
+  speak("同じ言葉");
+  await screen.findByRole("button", { name: lostRequest });
+  const other = crypto.randomUUID();
+  heldElsewhere(() => [speech(other)]);
+  f.refusal = undefined;
+  await open(lostRequest);
+  await screen.findByText("申請を確定しました");
+  expect(f.sent).toHaveLength(2);
+  expect(f.sent[1]).toEqual(f.sent[0]);
+  // 開き直しても、もう一方は選ぶまで送らない。
+  cleanup();
+  show();
+  await open("操作");
+  await screen.findByText(/まだ実行していません/);
+  expect(f.sent).toHaveLength(2);
+  await open("同じ申請を再送する");
+  await waitFor(() => expect(f.sent).toHaveLength(3));
+  expect(f.sent[2]!.body.requestId).toBe(other);
+}, 30000);
+
+test.each([
+  ["未実行", []],
+  ["応答喪失", ["ほかの画面の送信"]],
+])(
+  "同じ内容の保留が二つ残っても、選んだ一つだけを元の要求IDで送る（もう一方は%s）",
+  async (_, unanswered) => {
+    const f = heldFixture();
+    f.refusal = "lost";
+    show();
+    await open("操作");
+    await screen.findByLabelText("発言・ターンコメント");
+    speak("同じ言葉");
+    await screen.findByRole("button", { name: lostRequest });
+    const other = crypto.randomUUID();
+    heldElsewhere(() => [speech(other, unanswered)]);
+    f.refusal = "REQUEST_IN_PROGRESS";
+    await open(lostRequest);
+    await waitFor(() => expect(heldCount()).toBe(2));
+    const mine = f.sent[0]!.body.requestId;
+    f.refusal = undefined;
+    const buttons = await screen.findAllByRole("button", {
+      name: "同じ申請を再送する",
+    });
+    fireEvent.click(buttons[1]!);
+    await waitFor(() => expect(heldCount()).toBe(1));
+    expect(f.sent.map(({ body }) => body.requestId)).toEqual([
+      mine,
+      mine,
+      mine,
+    ]);
+    // 新しい要求IDの同じ言葉は、引き続き止める。
+    speak("同じ言葉");
+    await screen.findByText(/同じ内容の申請を保留しています/);
+    expect(f.sent).toHaveLength(3);
+    await open("同じ申請を再送する");
+    await waitFor(() => expect(heldCount()).toBe(0));
+    expect(f.sent[3]!.body.requestId).toBe(other);
+  },
+  30000,
+);
+
+test("古い画面から、ほかの画面の応答喪失の印や保留を消さない", async () => {
+  const f = heldFixture();
+  show();
+  await open("操作");
+  await screen.findByLabelText("発言・ターンコメント");
+  speak("同じ言葉");
+  await screen.findByText(/まだ実行していません/);
+  // 別の画面が再送し、応答を失った。この画面の表示は古い。
+  heldElsewhere((items) =>
+    items.map((item) => ({ ...item, unanswered: ["ほかの画面の送信"] })),
+  );
+  await open("再送せずに閉じる");
+  await screen.findByText(/実行したかどうかを確認できていません/);
+  expect(closing()).toBeNull();
+  // 再送してまた断られても、ほかの画面の印は残る。
+  await open("同じ申請を再送する");
+  await waitFor(() => expect(f.sent).toHaveLength(2));
+  await screen.findByText(/実行したかどうかを確認できていません/);
+  expect(closing()).toBeNull();
+  // 別の画面の保留を取り込み、同じ内容を申請すると示す。
+  const key = heldElsewhere((items) => [
+    ...items,
+    {
+      ...speech(crypto.randomUUID()),
+      body: { ...speech(crypto.randomUUID()).body, text: "別の画面の言葉" },
+    },
+  ]);
+  speak("別の画面の言葉");
+  await screen.findByText(/保留した申請：発言する · 別の画面の言葉/);
+  expect(f.sent).toHaveLength(2);
+  // 別の画面で片付いた保留は、送らずに消す。
+  heldElsewhere((items) => items.slice(0, 1));
+  fireEvent.click(
+    screen.getAllByRole("button", { name: "同じ申請を再送する" })[1]!,
+  );
+  await screen.findByText(/送っていません/);
+  expect(heldCount()).toBe(1);
+  heldElsewhere(() => []);
+  act(() => {
+    window.dispatchEvent(new StorageEvent("storage", { key }));
+  });
+  expect(heldCount()).toBe(0);
+  expect(f.sent).toHaveLength(2);
+}, 30000);
+
+test.each(
+  [
+    "送信中に閉じる",
+    "結果が出た後に閉じる",
+    "閉じる照会の間に送って完了する",
+    "閉じる照会の間に送って照会の後に完了する",
+  ].flatMap((order) =>
+    [undefined, "CHOICE_CHANGED"].map((refusal) => ({ order, refusal })),
+  ),
+)(
+  "保留を閉じても、別の操作の結果や断られた理由を消さない $order $refusal",
+  async ({ order, refusal }) => {
+    const f = heldFixture();
+    show();
+    await applyState();
+    await screen.findByText("断った理由 REQUEST_IN_PROGRESS");
+    await screen.findByRole("button", { name: "再送せずに閉じる" });
+    f.refusal = refusal;
+    const gate = () => {
+      let release = () => {};
+      const wait = new Promise<void>((resolve) => (release = resolve));
+      return { wait, release };
+    };
+    const sending = gate(),
+      asking = gate();
+    const shown = async () => {
+      for (const message of refusal
+        ? [`断った理由 ${refusal}`]
+        : ["申請を確定しました", "要件を1回と数えました"])
+        await screen.findByText(message);
+    };
+    const other = async () => {
+      speak("別の操作");
+      await waitFor(() => expect(f.sent).toHaveLength(2));
+    };
+    const close = () => open("再送せずに閉じる");
+    const closed = () => waitFor(() => expect(heldCount()).toBe(0));
+    if (order === "送信中に閉じる") {
+      f.gate = sending.wait;
+      await other();
+      await close();
+      await closed();
+      expect(screen.queryByRole("button", { name: lostRequest })).toBeNull();
+      sending.release();
+    } else if (order === "結果が出た後に閉じる") {
+      await other();
+      await shown();
+      await close();
+      await closed();
+    } else {
+      f.lookupGate = asking.wait;
+      await close();
+      if (order === "閉じる照会の間に送って照会の後に完了する") {
+        f.gate = sending.wait;
+        await other();
+        expect(heldCount()).toBe(1);
+        asking.release();
+        await closed();
+        expect(screen.queryByRole("button", { name: lostRequest })).toBeNull();
+        sending.release();
+      } else {
+        await other();
+        await shown();
+        expect(heldCount()).toBe(1);
+        asking.release();
+        await closed();
+      }
+    }
+    await shown();
+    expect(screen.queryByRole("button", { name: lostRequest })).toBeNull();
+    expect(f.sent).toHaveLength(2);
+  },
+);
+
+test("保留を閉じると、その申請が断られた理由も消える", async () => {
+  heldFixture();
+  show();
+  await applyState();
+  await screen.findByText("断った理由 REQUEST_IN_PROGRESS");
+  await open("再送せずに閉じる");
+  await waitFor(() => expect(heldCount()).toBe(0));
+  expect(screen.queryByText("断った理由 REQUEST_IN_PROGRESS")).toBeNull();
+});
+
+test.each(["CHOICE_CHANGED", "WORLD_CHANGED", "JUDGMENT_UNAVAILABLE"])(
+  "%s で断られた申請は残さない",
+  async (code) => {
+    heldFixture().refusal = code;
+    show();
+    await applyState();
+    await screen.findByText(`断った理由 ${code}`);
+    expect(screen.queryByRole("button", { name: lostRequest })).toBeNull();
+    expect(screen.queryByRole("region", { name: "保留した申請" })).toBeNull();
+  },
+);
 
 test("満枠から消費する技能を選び、成功後の使用枠を確かめて統合を申請できる", async () => {
   view.belongings = {
