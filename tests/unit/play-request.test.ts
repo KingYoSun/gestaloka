@@ -53,6 +53,7 @@ const base: PlayRequestFacts = {
   holds: new Map([[escrow, 6]]),
   changing: false,
 };
+const create = { reservationId: id, reward: 2 };
 type SavedRun = JudgedTrace["payment"]["savedRun"];
 const traced = (
   kind: JudgedTrace["kind"],
@@ -68,6 +69,7 @@ const traced = (
     asSelected: null,
   },
   payment: { savedRun, receipt: "absent", from },
+  ...(kind === "create" && { create }),
 });
 // 候補は2件で、照合で2番を選んだ。
 const trace = (
@@ -326,6 +328,30 @@ describe("要求IDの照合（#1750）", () => {
       reservation: "not-applicable",
       roles: [],
     });
+    // 作る申請が別の予約も進めるときは、kind がどちらでも、作る判定と数える対象を別々に見る。
+    for (const kind of ["create", "candidates"] as const) {
+      const both = { ...trace(a, "none"), kind, create };
+      expect(seen(both)).toMatchObject({
+        reservation: "mismatch",
+        counted: "mismatch",
+        roles: [[a, "target"]],
+      });
+      expect(
+        seen(both, { reservations: [{ ...base.reservations[0]!, id }] }),
+      ).toMatchObject({
+        reservation: "match",
+        roles: expect.arrayContaining([
+          [a, "target"],
+          [id, "created"],
+        ]) as unknown,
+      });
+      // 選んだ番号だけが残り、その予約が分からなければ、対象外とも数えたとも示さない。
+      expect(seen({ ...both, candidates: [] })).toMatchObject({
+        reservation: "mismatch",
+        counted: "not-recorded",
+        roles: [],
+      });
+    }
   });
 
   test("作った予約と取り置きは、終わり方の記録があるときだけ正常とし、残っていないだけでは異常としない", () => {

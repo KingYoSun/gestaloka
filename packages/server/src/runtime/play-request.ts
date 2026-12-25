@@ -19,7 +19,7 @@ type Reason = z.infer<typeof MissingReason>;
 /** 判定に使った対象と、結果を保存した回の支払い（ADR-243）。 */
 export type JudgedTrace = Pick<
   ReservationRecord,
-  "kind" | "candidates" | "selection" | "count" | "payment"
+  "kind" | "candidates" | "selection" | "create" | "count" | "payment"
 >;
 const judgedTarget = (trace: JudgedTrace | undefined) =>
   trace?.candidates.find(({ number }) => number === trace.selection.number);
@@ -335,7 +335,8 @@ export function comparePlayRequest(
     !recovered ||
     !request.success ||
     request.selected === null ||
-    (trace && trace.kind !== "candidates")
+    // 作る申請でも、別の予約を対象に指定していれば回数を数える。
+    (trace && !trace.candidates.length && trace.selection.number === null)
   )
     add("counted", "not-applicable", "この申請で進んだ予約の回数はありません");
   else if (target || request.selected > 0)
@@ -523,7 +524,7 @@ export function comparePlayRequest(
 
   // この申請が作った予約。
   const made = follow(id);
-  const planned = trace?.kind === "create";
+  const planned = !!trace?.create;
   const creates =
     request.arrival ||
     // 承認か回収で終わった申請の応答には、作った予約が残らない。作る判定や世界の確定だけでは作ったとせず、予約の記録で見る。
