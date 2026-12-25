@@ -167,28 +167,35 @@ function reservation(
 /**
  * 共有用に、5人以上のプレイヤーが申請した操作の件数だけを5件きざみで返す。ほかは0件かどうかも区別せず、名前ごと省く。
  * 操作ごとに独立して決め、ほかの分類は出さないので、突き合わせて省いた件数を絞ることができない。
- * 受付時に決まる列と本人の参加記録だけを読む。後から結果やNPCの担当が変わっても同じで、退会で行が消えたときだけ変わる。
+ * 上限を超えた週と、プレイヤー本人の申請か決められない週は null。呼ぶ側は理由を返さない。
  */
 async function readShared(
   db: Pick<pg.PoolClient, "query">,
   q: Query,
   limit: number,
 ) {
-  // 管理者名義のNPCの申請は、その管理者がその人物で参加した記録がないので、player にならない。
+  // 本人がその人物で参加した記録がある申請だけを player とする。その人物にNPCの担当が付いたことがあれば、
+  // 代理の申請も同じ利用者と人物で記録され、本人の申請と区別できない（proxied）。
   const { rows } = await db.query<{
     command: string | null;
     player: boolean;
+    proxied: boolean;
     n: number;
     people: number;
   }>(
-    `SELECT command,player,count(*)::int AS n,count(DISTINCT user_id)::int AS people
+    `SELECT command,player,bool_or(player AND npc) AS proxied,count(*)::int AS n,count(DISTINCT user_id)::int AS people
      FROM (SELECT r.command,r.user_id,EXISTS(SELECT 1 FROM world_access a WHERE a.construction_id=r.world_id
-         AND a.role='player' AND a.actor_id=r.actor_id AND a.subject_id=r.user_id) AS player
+         AND a.role='player' AND a.actor_id=r.actor_id AND a.subject_id=r.user_id) AS player,
+         EXISTS(SELECT 1 FROM bot_npc n WHERE n.world_id=r.world_id AND n.actor_id=r.actor_id) AS npc
        FROM bot_request r WHERE r.world_id=$1 AND r.received_at>=$2 AND r.received_at<$3 LIMIT $4) r
      GROUP BY command,player ORDER BY command`,
     [q.worldId, q.from, q.to, limit + 1],
   );
-  if (rows.reduce((sum, { n }) => sum + n, 0) > limit) return null;
+  if (
+    rows.some(({ proxied }) => proxied) ||
+    rows.reduce((sum, { n }) => sum + n, 0) > limit
+  )
+    return null;
   return Object.fromEntries(
     rows
       .filter(({ command, player, people }) => command && player && people >= 5)
@@ -350,10 +357,7 @@ export async function readPlayOutcomes(
               completeness: "complete",
               shared: commands,
             }
-          : {
-              ...report,
-              missing: [{ item: "requests", reason: "truncated" }],
-            },
+          : report,
       );
     }
     page = await readSnapshot(
@@ -368,7 +372,9 @@ export async function readPlayOutcomes(
       ["57014", "25P04"].includes(error.code!)
     ))
       throw error;
-    report.missing.push({ item: "requests", reason: "read-failed" });
+    // 共有用では、表を出さない理由を区別しない。
+    if (!shared)
+      report.missing.push({ item: "requests", reason: "read-failed" });
     return PlayOutcomesReport.parse(report);
   }
   const { rows, old, dateOnly, uncounted } = page;

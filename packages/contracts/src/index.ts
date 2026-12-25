@@ -1357,7 +1357,9 @@ export const PlayOutcomesQuery = z
 export const PlayOutcomesReport = Observation.extend({
   from: z.iso.datetime({ offset: true }),
   to: z.iso.datetime({ offset: true }),
-  // まだ数えていない範囲。after を渡すと続きを読む。null は、期間の終わりまで数えたことを示す。
+  // まだ数えていない範囲。after を渡すと続きを読む。null は、続きのページがないことだけを示す。
+  // 旧記録が世界全体で2万件を超えると、null でも旧記録は数えていない。completeness は partial のままで、
+  // missing に unplaced の truncated が入る。
   // from と同じ時刻の申請は、一部を数え終えている場合がある。日だけ分かる旧記録は日の始まりに並べる。
   uncounted: z
     .object({
@@ -1366,9 +1368,9 @@ export const PlayOutcomesReport = Observation.extend({
       after: z.string().nullable(),
     })
     .nullable(),
-  // この応答で数えた申請のうち、日だけ分かる旧記録。
+  // この応答で数えた申請のうち、日だけ分かる旧記録。旧記録を数えていないときも 0 なので、unplaced で見分ける。
   dateOnly: count,
-  // 受付時刻のない旧記録のうち、期間に入るか決められない申請。どの続きでも同じ値で、母数に含めない。
+  // 受付時刻のない旧記録のうち、期間に入るか決められない申請。どの続きでも同じ値で、母数に含めない。null は旧記録が未集計。
   unplaced: z.object({ timeOfDay: count, undated: count }).nullable(),
   // 読めなかったときと shared では null。
   totals: z
@@ -1387,6 +1389,7 @@ export const PlayOutcomesReport = Observation.extend({
     })
     .nullable(),
   // shared だけで返す、操作別の件数（5件きざみ）。5人未満の操作は、0件の操作と区別せずに省く。
+  // 空は「表示できる操作なし」で、利用なしではない。表を出せないときは項目ごと省き、理由は返さない。
   shared: z.record(z.string(), count).optional(),
   // 分類の重なり。同じ組み合わせの申請をまとめた件数。
   rows: z

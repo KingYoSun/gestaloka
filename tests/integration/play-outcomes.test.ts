@@ -623,6 +623,47 @@ test("旧記録が上限を超えたら0件とせず、読めていないと示�
   });
 });
 
+test("旧記録は2万件まで読み切り、2万1件ではどの続きでも未集計と分かる", async () => {
+  const world = await newWorld();
+  // 期間に入る旧記録1万件、日の一部だけのもの4,000件、日付のないもの6,000件と、時刻のある2件。
+  await db.query(
+    `INSERT INTO bot_request(id,actor_id,world_id,hash,command,received_at,sp_reset,result)
+     SELECT gen_random_uuid(),gen_random_uuid(),$1,'架空','say',NULL,
+       CASE WHEN i<=10000 THEN '2026-01-09T00:00:00+09:00' WHEN i<=14000 THEN '2026-01-05T09:00:00+09:00' END::timestamptz,
+       '{"state":"accepted"}' FROM generate_series(1,20000) i`,
+    [world],
+  );
+  for (let i = 0; i < 2; i++)
+    await add(world, { command: "memo", result: saved() });
+  const old = { timeOfDay: 4000, undated: 6000 };
+  const all = await readAll(world);
+  expect(all).toMatchObject({
+    sizes: [5000, 5000, 2],
+    unplaced: [old, old, old],
+    sum: { dateOnly: 10000, totals: { "command.say": 10000 } },
+  });
+  await add(world, { at: null, result: saved() });
+  // 続きは最後まで読めても、旧記録は未集計と示し、完了とは示さない。
+  const first = await read(world, { limit: 1 });
+  const last = await read(world, {
+    query: { after: first.uncounted!.after! },
+    limit: 1,
+  });
+  expect(last.uncounted).toBeNull();
+  for (const page of [first, last]) {
+    expect(page).toMatchObject({
+      completeness: "partial",
+      dateOnly: 0,
+      unplaced: null,
+      totals: { requests: 1, command: { memo: 1 } },
+    });
+    expect(page.missing).toContainEqual({
+      item: "unplaced",
+      reason: "truncated",
+    });
+  }
+});
+
 test("読み取りの失敗と時間切れを0件と区別する", async () => {
   const world = await newWorld();
   await add(world, {});
@@ -654,10 +695,7 @@ test("読み取りの失敗と時間切れを0件と区別する", async () => {
     expect(report.rows).toBeUndefined();
     expect(
       await read(world, { query: { view: "shared" }, timeoutMs: 300 }),
-    ).toMatchObject({
-      completeness: "unavailable",
-      missing: [{ item: "requests", reason: "read-failed" }],
-    });
+    ).toMatchObject({ completeness: "unavailable", missing: [] });
   } finally {
     await blocker.query("ROLLBACK");
     blocker.release();
@@ -794,7 +832,7 @@ test("共有用は、後から結果や取消が保存された同じ週を読�
   const over = await shared(world, {}, { limit: 17 });
   expect(over).toMatchObject({
     completeness: "unavailable",
-    missing: [{ item: "requests", reason: "truncated" }],
+    missing: [],
     uncounted: null,
     totals: null,
   });
@@ -824,18 +862,124 @@ test("共有用の人数に、NPCの申請・同じ人の複数の申請・参�
   await say(people[4]!);
   const five = await shared(world);
   expect(five.shared).toEqual({ say: 10 });
-  // 担当を解除しても、もとプレイヤーの人物に後から担当を付けても、同じ週の結果は変わらない。
+  // 担当を解除しても、同じ週の結果は変わらない。
   await db.query(
     "UPDATE bot_npc SET controller=NULL,user_id=NULL WHERE actor_id=$1",
     [npc],
   );
-  await db.query(
-    "INSERT INTO bot_npc(world_id,actor_id,controller,user_id,assignment_id) VALUES($1,$2,'server',$3,gen_random_uuid())",
-    [world, people[0]!.actor, owner!.user],
-  );
   expect(await shared(world)).toEqual(five);
   // 管理用は、NPCを含む全申請を数える。
   expect((await read(world)).totals!.command).toEqual({ say: 18 });
+});
+
+const assign = (world: string, person: { actor: string; user: string }) =>
+  db.query(
+    "INSERT INTO bot_npc(world_id,actor_id,controller,user_id,assignment_id) VALUES($1,$2,'server',$3,gen_random_uuid())",
+    [world, person.actor, person.user],
+  );
+const release = (person: { actor: string }) =>
+  db.query(
+    "UPDATE bot_npc SET controller=NULL,user_id=NULL WHERE actor_id=$1",
+    [person.actor],
+  );
+
+test("本人と代理を区別できない申請がある週は、共有用の表を丸ごと出さない", async () => {
+  const world = await newWorld(),
+    [self, ...rest] = await join(world, 6);
+  // memo は代理と関係のない5人の5件。say はプレイヤー4人と、もとの本人の代理申請1件。
+  for (const person of rest) await add(world, { command: "memo", ...person });
+  for (const person of rest.slice(0, 4))
+    await add(world, { command: "say", ...person });
+  expect((await shared(world)).shared).toEqual({ memo: 5 });
+  await assign(world, self!);
+  // 担当が付いても、その週に申請がなければ変わらない。
+  expect((await shared(world)).shared).toEqual({ memo: 5 });
+  await add(world, { command: "say", ...self! });
+  const hidden = await shared(world);
+  expect(hidden).not.toHaveProperty("shared");
+  await release(self!);
+  expect(await shared(world)).toEqual(hidden);
+  // 管理用は変わらず全件を数える。
+  expect((await read(world)).totals!.command).toEqual({ memo: 5, say: 5 });
+  // 代理をした本人が退会すると申請が消え、表が見えるようになる。
+  await withdraw(self!.user);
+  expect((await shared(world)).shared).toEqual({ memo: 5 });
+});
+
+test("締めた週の後で担当を付けると、件数を減らさずに表を丸ごと出さない", async () => {
+  const world = await newWorld(),
+    people = await join(world, 6);
+  for (const person of people) await add(world, { command: "say", ...person });
+  expect((await shared(world)).shared).toEqual({ say: 5 });
+  await assign(world, people[0]!);
+  const hidden = await shared(world);
+  expect(hidden).not.toHaveProperty("shared");
+  await release(people[0]!);
+  expect(await shared(world)).toEqual(hidden);
+});
+
+test("共有用の表を出さないときは、代理・上限超過・時間切れのどれでも同じ応答になる", async () => {
+  const world = await newWorld(),
+    people = await join(world, 6);
+  for (const person of people) await add(world, { command: "say", ...person });
+  const over = await shared(world, {}, { limit: 5 });
+  const blocker = await db.connect();
+  let slow;
+  try {
+    await blocker.query("BEGIN");
+    await blocker.query("LOCK TABLE bot_request IN ACCESS EXCLUSIVE MODE");
+    slow = await shared(world, {}, { timeoutMs: 300 });
+  } finally {
+    await blocker.query("ROLLBACK");
+    blocker.release();
+  }
+  await assign(world, people[0]!);
+  const proxied = await shared(world);
+  expect(proxied).toEqual({
+    observedAt: source.observedAt,
+    completeness: "unavailable",
+    missing: [],
+    ...week,
+    uncounted: null,
+    dateOnly: 0,
+    unplaced: null,
+    totals: null,
+  });
+  expect([over, slow]).toEqual([proxied, proxied]);
+});
+
+test("共有用は、5,001件では利用なしと違う応答になり、退会で5,000件になると全操作が表に出る", async () => {
+  const world = await newWorld(),
+    people = await join(world, 6);
+  // 退会者は say の1件だけ。memo は退会者以外の5人で4,995件、say は6人で6件。
+  for (const person of people) await add(world, { command: "say", ...person });
+  await db.query(
+    `INSERT INTO bot_request(id,actor_id,world_id,hash,user_id,command,received_at)
+     SELECT gen_random_uuid(),(p->>'actor')::uuid,$1,'架空',(p->>'user')::uuid,'memo',$2
+     FROM jsonb_array_elements($3) p,generate_series(1,999)`,
+    [world, inWeek, JSON.stringify(people.slice(1))],
+  );
+  const over = await shared(world),
+    empty = await shared(await newWorld());
+  expect(over).toMatchObject({
+    completeness: "unavailable",
+    missing: [],
+    totals: null,
+  });
+  expect(over).not.toHaveProperty("shared");
+  // 表示できる操作がない週は、読み切ったうえで空の表を返す。
+  expect(empty).toMatchObject({
+    completeness: "complete",
+    missing: [],
+    shared: {},
+  });
+  await withdraw(people[0]!.user);
+  // 退会者が使っていない memo も、この境界では見えるようになる。
+  expect(await shared(world)).toMatchObject({
+    completeness: "complete",
+    missing: [],
+    shared: { memo: 4995, say: 5 },
+  });
 });
 
 test("締めた週の申請が退会で消えると、その人が使った操作だけが変わる", async () => {
