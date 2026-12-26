@@ -1,10 +1,12 @@
 import { choices, chosenCommand, digest } from "./choices.js";
 import { researchChoices, saveNote, type BookFacts } from "./evidence.js";
 import {
+  itemEffectText,
   lastingEffect,
   recoveryPortions,
   selfStateTextLimit,
   stageMaterials,
+  supplyNotes,
   type ChoiceFacts,
   type ChoiceOption,
   type NativeCommand,
@@ -27,6 +29,7 @@ import { Unproven } from "../llm/eligibility.js";
 import { checkSummary, retained } from "../llm/summary.js";
 import type {
   PlaySelection,
+  SelectionPreview,
   ChooseCommand,
   EvidenceEdit,
   BookQuery,
@@ -26892,7 +26895,13 @@ export class BotPlay {
       proposal,
       stock,
       stagesMaterials,
+      facts,
     } = await this.#choiceFacts(world, actor, session, input);
+    const supply =
+      input.template === "consume"
+        ? await this.#supplyGuide(world, actor, facts, preview, input.picks)
+        : [];
+    if (supply.length) preview.notes = supply;
     if (!command) return { preview, selected, sources, placeId };
     const quote =
       command.command === "provide"
@@ -27145,17 +27154,20 @@ export class BotPlay {
         preview.expectedSp,
         ...(advances ? [advances, progress ?? null] : []),
       ]);
-      preview.notes = await this.#submitNotes(
-        world,
-        this.store.context(w.id),
-        actor,
-        session,
-        input,
-        command,
-        preview.expectedSp,
-        attempt,
-        progress,
-      );
+      preview.notes = [
+        ...supply,
+        ...(await this.#submitNotes(
+          world,
+          this.store.context(w.id),
+          actor,
+          session,
+          input,
+          command,
+          preview.expectedSp,
+          attempt,
+          progress,
+        )),
+      ];
     } else
       preview.summary =
         "選択した内容が容量を超えています。補足や追加した指定を減らしてください。";
@@ -27176,6 +27188,37 @@ export class BotPlay {
       verdicts,
       calls,
     };
+  }
+
+  // 飲食の候補に、申請の前に読める事実だけを添える。供給の有無は照会せず、判定と同じ説明を見せる（ADR-125）。
+  async #supplyGuide(
+    world: string,
+    actor: string,
+    facts: ChoiceFacts,
+    preview: SelectionPreview,
+    picks: Record<string, string>,
+  ) {
+    const options =
+      preview.fields.find((f) => f.slot === "item")?.options ?? [];
+    for (const { id, use } of facts.localItems ?? []) {
+      const option = options.find((o) => o.id === id);
+      if (option) option.detail += `。${itemEffectText(use, facts.needs)}`;
+    }
+    const place = options.find((o) => o.id === facts.places[0]?.id);
+    if (!place) return [];
+    const context = this.store.context((await this.world(world)).id);
+    const { description } = await this.#itemMaterial(
+      context,
+      actor,
+      { id: place.id, text: place.label },
+      undefined,
+      true,
+    );
+    delete place.detail;
+    if (description) place.detail = description;
+    return !picks.item || picks.item === place.id
+      ? supplyNotes(place.label, !!description)
+      : [];
   }
 
   // 見積もりで照合するのは予約の要件との一致だけ。ほかの照合の時点と、送信すると規則で止まる理由を添える。

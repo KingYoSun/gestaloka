@@ -693,7 +693,9 @@ export function PlayCommandEditor({
                     </select>
                   </label>
                   {selected?.detail && (
-                    <p className="muted break-words">{selected.detail}</p>
+                    <p className="muted whitespace-pre-line break-words">
+                      {selected.detail}
+                    </p>
                   )}
                 </div>
               );
