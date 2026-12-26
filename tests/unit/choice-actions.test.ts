@@ -5,6 +5,7 @@ import {
 import { randomUUID } from "node:crypto";
 import {
   ExtensionLaw,
+  type ItemUse,
   PlayerPlayCommand,
   PlayerReportInput,
   applicationSp,
@@ -14,6 +15,7 @@ import {
 import { expect, test } from "vitest";
 import {
   choiceAction,
+  itemEffectText,
   lastingEffect,
   type ChoiceFacts,
   type PickChoice,
@@ -189,6 +191,21 @@ test("手持ちと現地の現物を1個ずつ使い、効果が未定のとき�
   // 登録者でなくても、場所に備わるものは選べる。置かれた品は選べない。
   expect(listed(locked)).toEqual([material.id, place.id]);
   expect(() => choose({ item: local.id }, locked)).toThrow(/item/);
+});
+
+test("品に記録された効果だけを候補に示し、未定の品と欲求を満たさない品を区別する", () => {
+  const other = randomUUID();
+  const text = (use?: ItemUse) => itemEffectText(use, [need]);
+  expect(text()).toBe("効果は未定で、申請した後に判定する");
+  expect(text({ satisfies: [need.id], restore: { [need.id]: 5 } })).toBe(
+    "記録済みの効果: 「渇き」を＋5",
+  );
+  expect(
+    text({ satisfies: [need.id], buff: { text: "温まる", turns: 3 } }),
+  ).toBe("記録済みの効果: 「渇き」を最大まで戻す、使った後に続く効果がある");
+  expect(text({ satisfies: [other], restore: { [other]: 5 } })).toBe(
+    "記録済みの効果は、今の欲求を満たさない",
+  );
 });
 
 test("NPCが書いた消費の値は候補と照合し、プレイヤーの選択と同じ申請だけを作る", () => {

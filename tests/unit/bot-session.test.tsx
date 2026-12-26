@@ -1720,6 +1720,51 @@ test.each(["CHOICE_CHANGED", "WORLD_CHANGED", "JUDGMENT_UNAVAILABLE"])(
   },
 );
 
+test("飲食の候補を開くと、選び終える前から、未確認の案内と現在地の説明を読める", async () => {
+  const submit = vi.fn();
+  server.use(
+    http.post("*/api/worlds/:id/session/choices", async () =>
+      json({
+        fields: [
+          {
+            slot: "item",
+            label: "使う現物、またはその場で利用する供給",
+            optional: false,
+            options: [
+              { id: peer, label: "広場", detail: "泉がある。\n市が立つ。" },
+            ],
+          },
+        ],
+        evidence: [],
+        ready: false,
+        notes: ["まだ確かめていません。"],
+        usedBytes: 0,
+        materialBytes: 0,
+        limitBytes: 30720,
+        materialLimitBytes: 24576,
+      }),
+    ),
+    http.post("*/api/worlds/:id/session", async ({ request }) => {
+      submit(await request.json());
+      return json({ state: "confirmed" });
+    }),
+  );
+  show();
+  await open("操作");
+  fireEvent.click(screen.getByText("プレイコマンド", { exact: true }));
+  fireEvent.change(await screen.findByLabelText("判定を受ける操作"), {
+    target: { value: "consume" },
+  });
+  expect(await screen.findByText("まだ確かめていません。")).toBeTruthy();
+  const place =
+    await screen.findByLabelText("使う現物、またはその場で利用する供給");
+  expect(place.textContent).toContain("泉がある。");
+  fireEvent.change(place, { target: { value: peer } });
+  const detail = await screen.findByText(/^泉がある。\s市が立つ。$/);
+  expect(detail.className).toContain("whitespace-pre-line");
+  expect(submit).not.toHaveBeenCalled();
+});
+
 test("満枠から消費する技能を選び、成功後の使用枠を確かめて統合を申請できる", async () => {
   view.belongings = {
     items: [],

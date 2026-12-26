@@ -192,6 +192,37 @@ const scope: Record<string, ExtensionLaw["scope"]> = {
   law: "change",
 };
 
+// 品に記録された効果を、候補に添える文にする。未定の品は、申請した後の判定で決まる。
+export const itemEffectText = (
+  use: ItemUse | undefined,
+  needs: ChoiceFacts["needs"],
+) => {
+  if (!use) return "効果は未定で、申請した後に判定する";
+  const effects = [
+    ...needs
+      .filter((n) => use.satisfies.includes(n.id))
+      .map((n) => {
+        const restored = use.restore?.[n.id];
+        return restored === undefined
+          ? `「${n.label}」を最大まで戻す`
+          : `「${n.label}」を＋${restored}`;
+      }),
+    ...(use.buff ? ["使った後に続く効果がある"] : []),
+  ];
+  return effects.length
+    ? `記録済みの効果: ${effects.join("、")}`
+    : "記録済みの効果は、今の欲求を満たさない";
+};
+// 現在地の供給は、申請した後にだけ判定する（ADR-125）。候補を開いた時点で、確かめていないことを伝える。
+export const supplyNotes = (place: string, described: boolean) => [
+  `「${place}」で水や食事などを使えるかは、まだ確かめていません。「飲み水を飲む」「食事をとる」はどの場所でも出る候補で、ここにあるという意味ではありません。`,
+  (described
+    ? "判定で読む、この場所の説明を、現在地の候補に出しています。"
+    : "この場所には、判定で読む説明がありません。") +
+    "申請すると、この場所の説明と世界の設定をもとに判定します。説明にはっきり書かれていなくても使えることがあります。書かれていても、代金や対価が要る、使うと減る、利用者が限られる、選んだ量に足りないと分かれば断ります。",
+  "候補と見積もりを見るだけでは、SP・手番・在庫は減りません。その場の供給を使う申請は0 SPで、断られたときも、SP・手番・在庫は減りません。",
+];
+
 // 申請に書く文、対象、数量と変更は同じ選択から作る。根拠の選別と審査は通常の申請と共通。
 export function choiceAction(
   f: ChoiceFacts,
