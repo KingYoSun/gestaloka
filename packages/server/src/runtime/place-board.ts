@@ -19,6 +19,9 @@ export const placeBoardTable = `CREATE TABLE IF NOT EXISTS place_post(
   CREATE INDEX IF NOT EXISTS place_post_world ON place_post(world_id,posted_at,id);
   CREATE INDEX IF NOT EXISTS place_post_author ON place_post(author_id);`;
 
+/** プレイヤーが共有伝言を使えるか。公開するまでは、環境変数を設定しない限り使えない（ADR-244）。 */
+export const placeBoardOpen = () => process.env.PLACE_BOARD_ENABLED === "1";
+
 type Db = Pick<pg.Pool, "query">;
 type Row = {
   id: string;
