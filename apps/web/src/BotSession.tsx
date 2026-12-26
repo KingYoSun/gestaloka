@@ -8,6 +8,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import {
+  BrowserSessionStatus,
   ChooseCommand,
   ItemOutcome,
   PlayerPlayCommand,
@@ -713,8 +714,10 @@ export function BotSession({
       category: Exclude<NoticeFilter, "">;
     }) => {
       // 旧版のサーバーでは絞り込みの経路がなく、本人を示さない404で画面が閉じる。本人を示す応答で先に確かめる。
-      const { data } = await api.GET("/api/session");
-      if (!data?.noticeCategories?.includes(query.category))
+      const status = BrowserSessionStatus.safeParse(
+        (await api.GET("/api/session")).data,
+      );
+      if (!status.data?.noticeCategories?.includes(query.category))
         throw new Error(
           "今のサーバーでは、この種類での絞り込みを使えません。「全部」を選ぶと読めます。",
         );

@@ -939,7 +939,7 @@ test("通知タブの開閉と種類の選択では読まず、押したとき�
   const at = "2026-11-21T04:00:00.000Z",
     reads: string[] = [];
   let answer = () => Promise.resolve(200),
-    supported: string[] | undefined = ["operator", "message", "friend"],
+    supported: unknown = ["operator", "message", "friend"],
     checks = 0;
   const reply = (text: string) =>
     json({ notices: [{ id: scene, at, text, unread: true }] });
@@ -1020,12 +1020,18 @@ test("通知タブの開閉と種類の選択では読まず、押したとき�
   await within(player).findByText("応答できません");
   expect(reads).toEqual(["message", "friend"]);
   expect(within(player).queryByText("架空の伝言")).toBeNull();
-  // 旧版のサーバーは対応する種類を返さない。絞り込みも「全部」も送らず、画面と応答待ちの控えを残す。
+  // 旧版のサーバーは対応する種類を返さない。形が違う応答も、対応を確かめられない。絞り込みも「全部」も送らず、画面と応答待ちの控えを残す。
   const held = `gestaloka:${user}:pending:${world}:session`;
   localStorage.setItem(held, "架空の控え");
-  for (const value of [undefined, ["operator", "message", "friend"]]) {
+  for (const [category, value] of [
+    ["friend", undefined],
+    ["message", "message"],
+    ["friend", null],
+    ["message", { message: true }],
+    ["system", ["operator", "message", "friend"]],
+  ] as const) {
     supported = value;
-    choose(value ? "system" : "friend");
+    choose(category);
     const before = checks;
     press();
     await within(player).findByText(/この種類での絞り込みを使えません/);
