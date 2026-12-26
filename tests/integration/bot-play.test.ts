@@ -34904,6 +34904,88 @@ test("待つだけの段の後に手作業が続く製作は、待つ間は今�
   expect(told.filter((text) => text.includes("届きました"))).toEqual([]);
 });
 
+test("条件つきの段は、満たしていても未達と書かず、判定時に要る条件として示す（#1741）", async () => {
+  for (const held of [true, false]) {
+    const f = await fixture(1);
+    const actor = f.actors[0]!;
+    if (held)
+      await f.apply([
+        { type: "create", label: "砥石", holder: actor, basis: "拾った" },
+      ]);
+    const when = {
+      text: "砥石を持っている",
+      expression: { kind: "has", source: "$actor", role: null, named: "砥石" },
+    };
+    mockCraft();
+    await f.send(0, {
+      command: "apply",
+      requestId: randomUUID(),
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "generate",
+        growth: true,
+        stages: [
+          {
+            outcome: { kind: "state", text: "刃を研ぐ支度が整っている。" },
+            waitMinutes: 30,
+            when,
+          },
+          {
+            outcome: { kind: "item", text: "小刀" },
+            needs: [{ label: "刃研ぎ", count: 1, by: "action" }],
+            when,
+          },
+        ],
+        plans: [
+          {
+            text: "鋼を整えて小刀を作り始める",
+            operation: {
+              type: "create",
+              label: "小刀",
+              holder: actor,
+              basis: "鋼の加工",
+            },
+          },
+        ],
+      },
+    });
+    const row = async () =>
+      (
+        (await f.send(0, { command: "search", query: { kind: "self" } }))
+          .pendingStates as Record<string, unknown>[]
+      )[0]!;
+    const waiting = await row();
+    expect(waiting.next).toBe(
+      `${new Date(waiting.dueAt as string).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })}（日本時間）以降に判定し、条件を満たしていれば自動でこの段が成立し、次の段へ進みます。条件のほかに、追加の行動・納品はありません。条件を満たしていなければ、満たすまで進みません。この段が進むには、判定時に条件「砥石を持っている」を満たしている必要があります。今満たしているかは、この検索では判定していません。この段の後に、あと1段あります。次の操作は、段が進んだときの通知で確認してください。`,
+    );
+    await new BotPlay(
+      runtime,
+      () => new Date(Date.now() + 31 * 60000),
+    ).deliverReservations(f.world);
+    const must =
+      "この段が進むには、判定時に条件「砥石を持っている」を満たしている必要があります。今満たしているかは、この検索では判定していません。";
+    if (held) {
+      // 行動の不足だけを「残っている」と書き、条件は分ける。
+      const last = await row();
+      expect(last.remainingStages).toBe(0);
+      expect(last.next).toContain(
+        `予約の記録では、「刃研ぎ」をあと1回行うことが残っています。そろい、条件も満たしていると、完成します。待つだけでは予約は進みません。${must}`,
+      );
+    } else {
+      await isolated.databases.postgres.query(
+        "UPDATE bot_reservation SET due=due-interval '31 minutes' WHERE world_id=$1",
+        [f.world],
+      );
+      const late = await row();
+      expect(late.remainingStages).toBe(1);
+      expect(late.next).toContain(
+        `${new Date(late.dueAt as string).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })}（日本時間）から判定の対象です。予約の記録ではまだ確定していません。条件を満たしていれば自動でこの段が成立し、次の段へ進みます。条件のほかに、追加の行動・納品はありません。条件を満たしていなければ、満たすまで進みません。${must}`,
+      );
+    }
+  }
+});
+
 test("多段の予約を進めた練習が前の段と同じ状態を付けても予約は続き、成果が別の申請で終われば理由を知らせて取りやめる（#1265、ADR-190）", async () => {
   const centred = "粘土の中心を出す手応えを掴んでいる。";
   const skill = "ろくろで湯のみを挽ける";

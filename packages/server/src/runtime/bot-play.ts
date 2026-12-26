@@ -1777,22 +1777,35 @@ const stageNextText = (
   const open = (requirements ?? []).filter(
     (need) => need.provided < need.count,
   );
-  const left = [
-    ...open.map(({ label, usage, count, provided }) =>
+  const left = open
+    .map(({ label, usage, count, provided }) =>
       usage === "action"
         ? `「${label}」をあと${count - provided}回行う`
         : `申請した場所で「${label}」をあと${count - provided}個納める`,
-    ),
-    ...(condition ? [`条件「${condition.text}」が成り立つ`] : []),
-  ].join("、");
+    )
+    .join("、");
+  // 検索では条件の成立を判定しないので、満たしているとも、いないとも書かない。
+  const must = condition
+    ? `この段が進むには、判定時に条件「${condition.text}」を満たしている必要があります。今満たしているかは、この検索では判定していません。`
+    : "";
+  const check = later
+    ? rest
+    : `申請する前に、${operations ? "品がもう所持に届いて" : "成果がもう付いて"}いないかを確かめてください。`;
   if (left)
     return (
-      `${later ? "" : "最後の段です。"}予約の記録では、${left}ことが残っています。そろうと、${settled}。` +
-      (open.length ? "待つだけでは予約は進みません。" : "") +
+      `${later ? "" : "最後の段です。"}予約の記録では、${left}ことが残っています。${condition ? "そろい、条件も満たしていると" : "そろうと"}、${settled}。待つだけでは予約は進みません。` +
+      must +
       (due > now ? `早くても${japanTime(+due)}より後になります。` : "") +
-      (later
-        ? rest
-        : `申請する前に、${operations ? "品がもう所持に届いて" : "成果がもう付いて"}いないかを確かめてください。`)
+      check
+    );
+  if (must)
+    return (
+      (due > now
+        ? `${japanTime(+due)}以降に判定し、条件を満たしていれば自動で${settled}。`
+        : `${japanTime(+due)}から判定の対象です。予約の記録ではまだ確定していません。条件を満たしていれば自動で${settled}。`) +
+      "条件のほかに、追加の行動・納品はありません。条件を満たしていなければ、満たすまで進みません。" +
+      must +
+      check
     );
   return due > now
     ? `${japanTime(+due)}以降に自動で${settled}。この段に操作は要りません。${rest}`
