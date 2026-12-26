@@ -3434,6 +3434,46 @@ export class BotPlay {
       )
     ).rows;
   }
+  // 伝言を送れる相手か。送る前の確認と送信で、同じ条件を使う（ADR-186）。
+  async #friendContact(
+    db: Db,
+    context: WorldContext,
+    world: string,
+    actor: string,
+    target: string,
+  ) {
+    const friend = await db.query(
+      `SELECT 1 FROM player_friend WHERE world_id=$1 AND accepted
+      AND least(proposer,recipient)=least($2::uuid,$3::uuid)
+      AND greatest(proposer,recipient)=greatest($2::uuid,$3::uuid)`,
+      [world, actor, target],
+    );
+    return friend.rowCount
+      ? {
+          code: "CONTACT_MISMATCH",
+          ...(await this.contact(context, actor, target, world, db)),
+        }
+      : {
+          code: "FRIEND_NOT_AVAILABLE",
+          allowed: false,
+          reason: "伝言を送れるのは承認済みのフレンドだけです",
+        };
+  }
+  // 送れない理由は、相手の所在や隠密の手掛かりになるので返さない（ADR-186）。
+  async friendAvailable(world: string, actor: string, target: string) {
+    await RuntimeControl.check(this.pool).catch((error) => {
+      throw playError(error);
+    });
+    const context = this.store.context((await this.world(world)).id);
+    const { allowed } = await this.#friendContact(
+      this.pool,
+      context,
+      world,
+      actor,
+      target,
+    );
+    return { available: allowed };
+  }
   async friend(
     db: Db,
     world: string,
@@ -3489,28 +3529,14 @@ export class BotPlay {
     } else if (input.action === "message") {
       // 場を離れずに届ける。合流は受け手が contact で選ぶ（ADR-186）。
       const context = this.store.context((await this.world(world, db)).id);
-      if (
-        !(
-          await db.query(
-            `SELECT 1 FROM player_friend WHERE world_id=$1 AND accepted
-            AND least(proposer,recipient)=least($2::uuid,$3::uuid)
-            AND greatest(proposer,recipient)=greatest($2::uuid,$3::uuid)`,
-            [world, actor, input.targetId],
-          )
-        ).rowCount
-      )
-        reject(
-          "FRIEND_NOT_AVAILABLE",
-          "伝言を送れるのは承認済みのフレンドだけです",
-        );
-      const contact = await this.contact(
+      const contact = await this.#friendContact(
+        db,
         context,
+        world,
         actor,
         input.targetId,
-        world,
-        db,
       );
-      if (!contact.allowed) reject("CONTACT_MISMATCH", contact.reason);
+      if (!contact.allowed) reject(contact.code, contact.reason);
       const name = (await context.node(actor))?.text ?? "人物";
       row = {
         offerId: derivedId(`${input.requestId}:friend-message`),

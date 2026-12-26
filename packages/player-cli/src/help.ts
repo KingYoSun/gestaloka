@@ -79,6 +79,7 @@ export const playerOptions = {
   id: { type: "string" },
   at: { type: "string" },
   join: { type: "boolean" },
+  check: { type: "boolean" },
   payment: { type: "string" },
   "table-version": { type: "string" },
   request: { type: "string" },
@@ -270,8 +271,8 @@ const commands = {
     "memo --text '次に川岸で会う' --participants @12ab34cd",
   ],
   friend: [
-    "propose|remove --target <人物ID> | accept|decline|withdraw --offer <提案ID> | message --target <人物ID> --text <本文> [--join]",
-    "同じ世界のプレイヤーにフレンド登録を提案する。相手には notices で提案者の名前と提案ID（通知のid）が届く。相手が accept すると成立する。相手から先に提案が届いていた場合、propose はその提案IDを返すので、accept で受領する。decline は辞退、withdraw は提案の撤回、remove は成立後の解除。message は、同じ場所にいるフレンドへ、今の場を離れずに500字までの伝言を notices で届ける。別のセッションにいて発言が届かない相手にも届き、どちらのセッションも変わらない。--join を付けると合流の申し出になり、相手が応じるなら contact で送り手のセッションへ移る。手番と通常枠は使わない。",
+    "propose|remove --target <人物ID> | accept|decline|withdraw --offer <提案ID> | message --target <人物ID> (--text <本文> [--join] | --check)",
+    "同じ世界のプレイヤーにフレンド登録を提案する。相手には notices で提案者の名前と提案ID（通知のid）が届く。相手が accept すると成立する。相手から先に提案が届いていた場合、propose はその提案IDを返すので、accept で受領する。decline は辞退、withdraw は提案の撤回、remove は成立後の解除。message は、同じ場所にいるフレンドへ、今の場を離れずに500字までの伝言を notices で届ける。別のセッションにいて発言が届かない相手にも届き、どちらのセッションも変わらない。--join を付けると合流の申し出になり、相手が応じるなら contact で送り手のセッションへ移る。--check を付けると何も送らず、伝言と合流の申し出を今送れるかだけを available で返す。送れない理由は出ず、相手にも伝わらない。送れるかは送信時にも判定するので、確かめた後に断られることもある。確かめずに送ってもよい。手番と通常枠は使わない。",
     "friend message --target @12ab34cd --text 'こちらの卓に来ませんか' --join",
   ],
   players: [
