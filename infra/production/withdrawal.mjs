@@ -337,11 +337,12 @@ export class Withdrawals {
         throw new Error("WITHDRAWAL_WAITING_FOR_ACTIVE_JOB");
       await db.query("SELECT id FROM app_user WHERE id=$1 FOR UPDATE", [user]);
       await this.hide(db, user, keep);
+      // 担当用の登録は除く。担当NPCとして動かしただけの人物は、退会する本人の人物ではない。
       const actors = (
         await db.query(
           `SELECT DISTINCT a.actor_id AS actor,c.world_id AS graph
         FROM world_access a JOIN world_subject s ON s.id=a.subject_id JOIN world_construction c ON c.id=a.construction_id
-        WHERE s.user_id=$1 AND a.role='player' AND a.actor_id IS NOT NULL
+        WHERE s.user_id=$1 AND (s.id=s.user_id OR s.token_hash IS NOT NULL) AND a.role='player' AND a.actor_id IS NOT NULL
         UNION SELECT j.actor_id,c.world_id FROM world_join j JOIN world_construction c ON c.id=j.construction_id
         WHERE j.subject_id=$1 AND j.actor_id IS NOT NULL`,
           [user],
