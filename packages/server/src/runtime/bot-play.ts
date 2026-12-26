@@ -1495,6 +1495,8 @@ const stageNeedsText = ({ needs, waitMinutes, when }: Stage) =>
     ...(waitMinutes ? [`${durationText(waitMinutes)}待つ`] : []),
     ...(when ? [`条件「${when.text}」が成り立つ`] : []),
   ].join("、");
+// 多段の予約で、成立した段の成果と時刻。
+type CompletedStage = { text: string; at: string };
 // 予約の表に入れる内容。受領が要る予約は、承認されるまで受領の記録に持つ（ADR-144）。
 type ReservationSeed = {
   text: string;
@@ -1512,6 +1514,8 @@ type ReservationSeed = {
   }[];
   // 多段の予約の、まだ予約にしていない先の段。
   stages?: Stage[];
+  // null は、記録を始める前に立てた予約。
+  completed?: CompletedStage[] | null;
   // 物品の段の対象。状態・技能の段の対象は reserved から読む。
   targetIds?: string[];
 };
@@ -1625,18 +1629,21 @@ async function reservationSeed(
       const edge = await plan.context.edge(id);
       if (edge) live.push(edge);
     }
-    return stageSeed(
-      input.requestId,
-      plan.at,
-      {
-        text: input.text,
-        actor,
-        target: plan.growthTarget ?? actor,
-        placeId,
-      },
-      input.stages ?? setting.stages!,
-      live,
-    );
+    return {
+      ...stageSeed(
+        input.requestId,
+        plan.at,
+        {
+          text: input.text,
+          actor,
+          target: plan.growthTarget ?? actor,
+          placeId,
+        },
+        input.stages ?? setting.stages!,
+        live,
+      ),
+      completed: [],
+    };
   }
   // 届く物品は、成立時のIDと照合済みの効果・召喚先・携行枠のまま、届く時刻に作る（#1390）。
   const operations = plan.arriving?.map((node, i) => ({
@@ -1734,23 +1741,65 @@ const rewardView = ({ label, count, remaining, ...reward }: Reward) => ({
   count,
   remaining,
 });
+type ReservationRow = {
+  id: string;
+  actor_id: string;
+  text: string;
+  operations: BelongingOp[] | null;
+  changes: Change | null;
+  premises: string[];
+  due: Date;
+  condition: ReservedCondition | null;
+  requirements:
+    { label: string; count: number; usage: string; provided: number }[] | null;
+  stages: Stage[] | null;
+  completed: CompletedStage[] | null;
+  target_ids: string[];
+  claimant: string | null;
+  reward: Reward | null;
+};
+// 多段の予約の今の段に残っていることと、待つだけで進むかを、本人に示す文にする（#1741）。
+// 先の段は数だけを書き、手作業の有無も先に知らせない（ADR-190）。
+// 確定の後に予約の保存が失敗すると、品が届いても行が残る。予約の記録として書き、未完成とは断定しない。
+const stageNextText = (
+  { requirements, condition, due, stages, operations }: ReservationRow,
+  now: Date,
+) => {
+  const later = stages?.length ?? 0;
+  const settled = later
+    ? "この段が成立し、次の段へ進みます"
+    : operations
+      ? "完成します"
+      : "成立します";
+  const rest = later
+    ? `この段の後に、あと${later}段あります。次の操作は、段が進んだときの通知で確認してください。`
+    : "";
+  const open = (requirements ?? []).filter(
+    (need) => need.provided < need.count,
+  );
+  const left = [
+    ...open.map(({ label, usage, count, provided }) =>
+      usage === "action"
+        ? `「${label}」をあと${count - provided}回行う`
+        : `申請した場所で「${label}」をあと${count - provided}個納める`,
+    ),
+    ...(condition ? [`条件「${condition.text}」が成り立つ`] : []),
+  ].join("、");
+  if (left)
+    return (
+      `${later ? "" : "最後の段です。"}予約の記録では、${left}ことが残っています。そろうと、${settled}。` +
+      (open.length ? "待つだけでは予約は進みません。" : "") +
+      (due > now ? `早くても${japanTime(+due)}より後になります。` : "") +
+      (later
+        ? rest
+        : `申請する前に、${operations ? "品がもう所持に届いて" : "成果がもう付いて"}いないかを確かめてください。`)
+    );
+  return due > now
+    ? `${japanTime(+due)}以降に自動で${settled}。この段に操作は要りません。${rest}`
+    : `予定の${japanTime(+due)}を過ぎましたが、予約の記録ではまだ確定していません。この段に操作は要りません。確定すると通知が届きます。${rest}`;
+};
 // 時刻に成立する状態の予約を、照会と判定資料に出す形にする（ADR-144）。
-const pendingStateRows = (
-  rows: readonly {
-    id: string;
-    changes: Change | null;
-    operations: BelongingOp[] | null;
-    premises: string[];
-    due: Date;
-    condition: ReservedCondition | null;
-    requirements: object[] | null;
-    stages: Stage[] | null;
-    target_ids: string[];
-    text: string;
-    reward?: Reward | null;
-    claimant: string | null;
-  }[],
-) =>
+const pendingStateRows = (rows: readonly ReservationRow[]) =>
   rows.flatMap(
     ({
       id,
@@ -3088,7 +3137,8 @@ export class BotPlay {
         ADD COLUMN IF NOT EXISTS requirements jsonb,ADD COLUMN IF NOT EXISTS missing integer NOT NULL DEFAULT 0,
         ADD COLUMN IF NOT EXISTS quest_id uuid,DROP CONSTRAINT IF EXISTS bot_reservation_check,
         -- 多段の予約の、まだ予約にしていない先の段（ADR-190）。多段の予約でない行は NULL。
-        ADD COLUMN IF NOT EXISTS stages jsonb,
+        -- completed は成立した段の成果と時刻（#1741）。記録を始める前に立てた予約は NULL。
+        ADD COLUMN IF NOT EXISTS stages jsonb,ADD COLUMN IF NOT EXISTS completed jsonb,
         -- 依頼の報酬の取り置きと、払っていない個数（ADR-190）。依頼でない行は NULL。
         ADD COLUMN IF NOT EXISTS reward jsonb, ADD COLUMN IF NOT EXISTS claimant uuid;
       CREATE UNIQUE INDEX IF NOT EXISTS commission_holder ON bot_reservation(world_id,claimant) WHERE claimant IS NOT NULL;
@@ -10940,9 +10990,10 @@ export class BotPlay {
         text: string;
         place_id: string | null;
         stages: Stage[] | null;
+        completed: CompletedStage[] | null;
         reward: Reward | null;
       }>(
-        "SELECT world_id,actor_id,operations,changes,premises,direct_scope,due,condition,requirements,missing,target_ids,text,place_id,stages,reward FROM bot_reservation WHERE id=$1 FOR UPDATE SKIP LOCKED",
+        "SELECT world_id,actor_id,operations,changes,premises,direct_scope,due,condition,requirements,missing,target_ids,text,place_id,stages,completed,reward FROM bot_reservation WHERE id=$1 FOR UPDATE SKIP LOCKED",
         [id],
       )
     ).rows[0];
@@ -10962,15 +11013,12 @@ export class BotPlay {
     if (row.changes || row.stages || withdrawn) {
       // 最後の品や行動がそろっても、期日までは成立させない。期日を過ぎた巡回で成立する。
       if (!receipt && !withdrawn && +row.due > +this.now()) return;
-      const names = (
-        row.changes
-          ? reservedStates(row.changes).map(({ text }) => text)
-          : arrivingItems(row.operations ?? []).map(
-              (item) => item.label + (item.count ? `（${item.count}個）` : ""),
-            )
-      )
-        .map((text) => `「${text}」`)
-        .join("、");
+      const outcomes = row.changes
+        ? reservedStates(row.changes).map(({ text }) => text)
+        : arrivingItems(row.operations ?? []).map(
+            (item) => item.label + (item.count ? `（${item.count}個）` : ""),
+          );
+      const names = outcomes.map((text) => `「${text}」`).join("、");
       // 取り置いた品は、成立すれば同じ確定で消費し、取りやめれば解く。
       const held = row.requirements
         ? await this.blueprints.contributions(db, id)
@@ -11087,7 +11135,14 @@ export class BotPlay {
           row.world_id,
           row.actor_id,
           nextId,
-          next,
+          {
+            ...next,
+            completed: row.completed && [
+              ...row.completed,
+              // 保存に失敗してやり直しても、確定した時刻を示す。
+              { text: outcomes.join("、"), at: receipt!.committedAt },
+            ],
+          },
           row.reward ?? undefined,
         );
       const items =
@@ -11322,7 +11377,7 @@ export class BotPlay {
   ) {
     const due = new Date(this.now().getTime() + seed.waitMinutes * 60000);
     await db.query(
-      "INSERT INTO bot_reservation(id,world_id,actor_id,due,text,operations,changes,direct_scope,premises,place_id,target_ids,condition,requirements,missing,stages,reward) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
+      "INSERT INTO bot_reservation(id,world_id,actor_id,due,text,operations,changes,direct_scope,premises,place_id,target_ids,condition,requirements,missing,stages,reward,completed) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
       [
         id,
         world,
@@ -11344,6 +11399,7 @@ export class BotPlay {
         needs?.reduce((sum, item) => sum + item.count, 0) ?? 0,
         seed.stages ? JSON.stringify(seed.stages) : null,
         reward ? JSON.stringify(reward) : null,
+        seed.completed ? JSON.stringify(seed.completed) : null,
       ],
     );
     return {
@@ -13041,7 +13097,8 @@ export class BotPlay {
     return found;
   }
   // 本人が立てた予約と、本人を対象にした予約。届く物品は arriving、時刻に成立する状態は pendingStates に出す（ADR-144）。
-  async #arriving(db: Db, world: string, actor: string) {
+  // progress は、本人の検索だけで、多段の予約に添える進み具合（#1741）。申請の文と成立した段は、立てた本人にだけ出す。
+  async #arriving(db: Db, world: string, actor: string, progress = false) {
     const rows = await this.#reservations(
       db,
       "world_id=$1 AND (actor_id=$2 OR target_ids && ARRAY[$2::uuid] OR (claimant=$2 AND due>$3))",
@@ -13059,7 +13116,19 @@ export class BotPlay {
           ]
         : [],
     );
-    const pendingStates = pendingStateRows(rows);
+    const pendingStates = rows.flatMap((row) =>
+      pendingStateRows([row]).map((state) => ({
+        ...state,
+        ...(progress &&
+          row.stages && {
+            ...(row.actor_id === actor && {
+              request: row.text,
+              ...(row.completed && { completedStages: row.completed }),
+            }),
+            next: stageNextText(row, this.now()),
+          }),
+      })),
+    );
     return {
       ...(arriving.length && { arriving }),
       ...(pendingStates.length && { pendingStates }),
@@ -13201,21 +13270,8 @@ export class BotPlay {
   }
   async #reservations(db: Db, where: string, params: unknown[], limit = 0) {
     return (
-      await db.query<{
-        id: string;
-        text: string;
-        operations: BelongingOp[] | null;
-        changes: Change | null;
-        premises: string[];
-        due: Date;
-        condition: ReservedCondition | null;
-        requirements: object[] | null;
-        stages: Stage[] | null;
-        target_ids: string[];
-        claimant: string | null;
-        reward: Reward | null;
-      }>(
-        `SELECT id,text,operations,changes,premises,due,condition,requirements,stages,target_ids,reward,claimant FROM bot_reservation WHERE ${where} ORDER BY due,id${limit ? ` LIMIT ${limit}` : ""}`,
+      await db.query<ReservationRow>(
+        `SELECT id,actor_id,text,operations,changes,premises,due,condition,requirements,stages,completed,target_ids,reward,claimant FROM bot_reservation WHERE ${where} ORDER BY due,id${limit ? ` LIMIT ${limit}` : ""}`,
         params,
       )
     ).rows;
@@ -28276,7 +28332,7 @@ export class BotPlay {
                     searched ??
                     (await this.#search(world, actor, { kind: "self" }, [], db))
                   ).visible,
-                  ...(await this.#arriving(db, world, actor)),
+                  ...(await this.#arriving(db, world, actor, true)),
                 };
           await settle("COMMIT");
           return { ...read, judging };
@@ -28876,7 +28932,7 @@ export class BotPlay {
           ...(
             searched ?? (await this.#search(world, actor, input.query, [], db))
           ).visible,
-          ...(await this.#arriving(db, world, actor)),
+          ...(await this.#arriving(db, world, actor, true)),
         });
       if (
         input.command === "receive" &&
@@ -29390,7 +29446,7 @@ export class BotPlay {
                 result = {
                   recentSpeech,
                   ...result,
-                  ...(await this.#arriving(db, world, actor)),
+                  ...(await this.#arriving(db, world, actor, true)),
                 };
               }
               if (input.query.kind === "surroundings") {

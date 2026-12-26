@@ -34609,6 +34609,301 @@ test("選択式で二段階の習得を始め、手順の確認と練習を1回�
   expect(await skills()).toHaveLength(1);
 });
 
+test("二段階の製作は、別の接続から済んだ段・残り・次にすることを読め、仕上げを行うまで完成も完成の通知も出ない（#1741）", async () => {
+  const f = await fixture(1);
+  const actor = f.actors[0]!,
+    user = f.people[0]!.id;
+  const board = (
+    await f.apply([
+      { type: "create", label: "木板", holder: actor, basis: "工作用" },
+    ])
+  ).changes.nodes.find((node) => node.kind === "existence")!.id;
+  const patrol = (offset: number) =>
+    new BotPlay(
+      runtime,
+      () => new Date(Date.now() + offset),
+    ).deliverReservations(f.world);
+  // 申請したセッションを離れ、入り直してから読む。
+  const progress = async () => {
+    await f.send(0, { command: "leave" });
+    return (await f.send(0, { command: "search", query: { kind: "self" } }))
+      .pendingStates as Record<string, unknown>[] | undefined;
+  };
+  const notices = async () =>
+    (await access.notices(user, f.world, actor)).notices.map((n) => n.text);
+  const held = async () =>
+    (await readBelongings(f.store.context(f.graph), actor)).items.map(
+      (item) => item.label,
+    );
+  mockCraft({ advance0: 1 });
+  const start = async () =>
+    access.botCommand(
+      user,
+      f.world,
+      await chosen(f, 0, {
+        requestId: randomUUID(),
+        template: "craft",
+        picks: {
+          product: "compose",
+          title: "小箱",
+          property: "木板を組んだ小さな箱。",
+          method: "process",
+          material: board,
+          quantity: "1",
+          plan: "stages",
+        },
+        evidence: [],
+      }),
+    );
+  const placed = await start();
+  expect(placed).toMatchObject({ outcome: { success: true } });
+  const [first] = (await progress())!;
+  expect(first).toMatchObject({
+    request: expect.stringContaining("小箱"),
+    completedStages: [],
+    remainingStages: 1,
+    next: "予約の記録では、申請した場所で「木板」をあと1個納めることが残っています。そろうと、この段が成立し、次の段へ進みます。待つだけでは予約は進みません。この段の後に、あと1段あります。次の操作は、段が進んだときの通知で確認してください。",
+  });
+  await f.send(0, {
+    command: "provide",
+    requestId: randomUUID(),
+    reservationId: first!.reservationId,
+    requirement: 0,
+    itemId: board,
+    count: 1,
+  });
+  await patrol(1000);
+  const finishing = {
+    kind: "item",
+    request: first!.request,
+    completedStages: [
+      { text: "作業の準備が整っている。", at: expect.any(String) },
+    ],
+    remainingStages: 0,
+    next: "最後の段です。予約の記録では、「「小箱」の仕上げを行う」をあと1回行うことが残っています。そろうと、完成します。待つだけでは予約は進みません。申請する前に、品がもう所持に届いていないかを確かめてください。",
+  };
+  expect(await progress()).toMatchObject([finishing]);
+  // 時間が過ぎても、照会を重ねても、仕上げを行うまでは届かない。
+  const waiting = await notices();
+  for (const offset of [3600000, 2 * 86400000]) await patrol(offset);
+  expect(await progress()).toMatchObject([finishing]);
+  expect(await notices()).toEqual(waiting);
+  expect(waiting.filter((text) => text.includes("届きました"))).toEqual([]);
+  expect(await held()).not.toContainEqual(expect.stringContaining("小箱"));
+  // 記録を始める前に進んでいた予約は、済んだ段を「なし」と偽らず、欄を出さない。
+  await isolated.databases.postgres.query(
+    "UPDATE bot_reservation SET completed=NULL WHERE world_id=$1",
+    [f.world],
+  );
+  const [older] = (await progress())!;
+  expect(older).toMatchObject({ next: finishing.next });
+  expect(older).not.toHaveProperty("completedStages");
+  const finish = {
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      targetId: actor,
+      text: "小箱の角を磨いて仕上げる",
+      description: "指先に木の粉が付いている。",
+    },
+  };
+  for (let i = 0; i < 2; i++)
+    expect((await f.send(0, finish)).advanced).toMatchObject({ counted: true });
+  await patrol(3600000);
+  expect(await progress()).toBeUndefined();
+  expect(
+    (await held()).filter((label) => label.startsWith("小箱")),
+  ).toHaveLength(1);
+  expect(
+    (await notices()).filter((text) => text.includes("届きました")),
+  ).toHaveLength(1);
+});
+
+test("最後の段が時間だけを待つ製作は、予定時刻の後に完成を一度だけ知らせ、期日前に取り下げが成立すれば届かない（#1741）", async () => {
+  for (const withdrawn of [false, true]) {
+    const f = await fixture(1);
+    const actor = f.actors[0]!;
+    mockCraft({ advance0: 1 });
+    const reservations = async () =>
+      (await f.send(0, { command: "search", query: { kind: "self" } }))
+        .pendingStates as Record<string, unknown>[] | undefined;
+    const apply = (action: Record<string, unknown>) =>
+      f.send(0, {
+        command: "apply",
+        requestId: randomUUID(),
+        expectedSp: 1,
+        dependencies: [],
+        action,
+      });
+    await apply({
+      type: "generate",
+      growth: true,
+      stages: [
+        {
+          outcome: { kind: "state", text: "粘土の器が形になっている。" },
+          needs: [{ label: "器の成形", count: 1, by: "action" }],
+        },
+        { outcome: { kind: "item", text: "素焼きの器" }, waitMinutes: 60 },
+      ],
+      plans: [
+        {
+          text: "粘土で器を作り始める",
+          operation: {
+            type: "create",
+            label: "素焼きの器",
+            holder: actor,
+            basis: "粘土の成形",
+          },
+        },
+      ],
+    });
+    expect(
+      (
+        await apply({
+          type: "state",
+          targetId: actor,
+          text: "粘土をこねて器の形にする",
+          description: "手に粘土が付いている。",
+        })
+      ).advanced,
+    ).toMatchObject({ counted: true });
+    const [waiting] = (await reservations())!;
+    expect(waiting).toMatchObject({
+      request: "粘土で器を作り始める",
+      completedStages: [
+        { text: "粘土の器が形になっている。", at: expect.any(String) },
+      ],
+      remainingStages: 0,
+    });
+    const due = Date.parse(waiting!.dueAt as string);
+    expect(waiting!.next).toBe(
+      `${new Date(due).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })}（日本時間）以降に自動で完成します。この段に操作は要りません。`,
+    );
+    const patrol = (at: number) =>
+      new BotPlay(runtime, () => new Date(at)).deliverReservations(f.world);
+    const outcome = async () => ({
+      held: (await readBelongings(f.store.context(f.graph), actor)).items.map(
+        (item) => item.label,
+      ),
+      told: (
+        await access.notices(f.people[0]!.id, f.world, actor)
+      ).notices.filter((n) => n.text.includes("素焼きの器」が届きました"))
+        .length,
+    });
+    await patrol(due - 1);
+    expect(await outcome()).toEqual({ held: [], told: 0 });
+    if (withdrawn)
+      await f.send(0, {
+        command: "withdraw",
+        reservationId: waiting!.reservationId,
+      });
+    await Promise.all([patrol(due + 1), patrol(due + 1)]);
+    await reservations();
+    await patrol(due + 60000);
+    expect(await outcome()).toEqual(
+      withdrawn ? { held: [], told: 0 } : { held: ["素焼きの器"], told: 1 },
+    );
+    expect(await reservations()).toBeUndefined();
+  }
+});
+
+test("待つだけの段の後に手作業が続く製作は、待つ間は今の段だけの予定を示し、手作業の有無を先に知らせない（#1741）", async () => {
+  const f = await fixture(1);
+  const actor = f.actors[0]!;
+  mockCraft({ advance0: 1 });
+  await f.send(0, {
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "generate",
+      growth: true,
+      stages: [
+        {
+          outcome: { kind: "state", text: "接着した木枠が乾いている。" },
+          waitMinutes: 30,
+        },
+        {
+          outcome: { kind: "item", text: "木の椅子" },
+          needs: [{ label: "椅子の仕上げ", count: 1, by: "action" }],
+        },
+      ],
+      plans: [
+        {
+          text: "木枠を接着して椅子を作り始める",
+          operation: {
+            type: "create",
+            label: "木の椅子",
+            holder: actor,
+            basis: "木枠の接着",
+          },
+        },
+      ],
+    },
+  });
+  const row = async () =>
+    (
+      (await f.send(0, { command: "search", query: { kind: "self" } }))
+        .pendingStates as Record<string, unknown>[]
+    )[0]!;
+  const time = (at: unknown) =>
+    `${new Date(at as string).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })}（日本時間）`;
+  const rest =
+    "この段に操作は要りません。この段の後に、あと1段あります。次の操作は、段が進んだときの通知で確認してください。";
+  const drying = await row();
+  expect(drying.next).toBe(
+    `${time(drying.dueAt)}以降に自動でこの段が成立し、次の段へ進みます。${rest}`,
+  );
+  expect(JSON.stringify(drying)).not.toContain("仕上げ");
+  // 予定を過ぎても巡回が確定するまでは、成立したとも、すぐ成立するとも書かない。
+  await isolated.databases.postgres.query(
+    "UPDATE bot_reservation SET due=due-interval '31 minutes' WHERE world_id=$1",
+    [f.world],
+  );
+  const late = await row();
+  expect(late.next).toBe(
+    `予定の${time(late.dueAt)}を過ぎましたが、予約の記録ではまだ確定していません。この段に操作は要りません。確定すると通知が届きます。${rest.slice(rest.indexOf("。") + 1)}`,
+  );
+  // 世界へ確定した後に通知の保存が失敗しても、やり直した時刻ではなく、確定した時刻を示す。
+  const broken = new BotPlay(runtime);
+  const failure = vi
+    .spyOn(broken.applications, "notice")
+    .mockRejectedValue(new Error("fixture: 通知の保存に失敗"));
+  await expect(broken.deliverReservations(f.world)).rejects.toThrow(
+    "fixture: 通知の保存に失敗",
+  );
+  failure.mockRestore();
+  const committedAt = (await f.store.receipt(
+    f.graph,
+    derivedId(`${late.reservationId as string}:arrival`),
+  ))!.committedAt;
+  expect(await row()).toMatchObject({ completedStages: [] });
+  await new BotPlay(
+    runtime,
+    () => new Date(Date.now() + 600000),
+  ).deliverReservations(f.world);
+  expect(await row()).toMatchObject({
+    completedStages: [{ text: "接着した木枠が乾いている。", at: committedAt }],
+    next: expect.stringContaining(
+      "「椅子の仕上げ」をあと1回行うことが残っています。",
+    ),
+  });
+  // 段が進んだ通知は1件で、次の操作を伝える。完成の通知は出ない。
+  const told = (
+    await access.notices(f.people[0]!.id, f.world, actor)
+  ).notices.map((n) => n.text);
+  expect(
+    told.filter((text) =>
+      text.includes("「接着した木枠が乾いている。」が成立"),
+    ),
+  ).toEqual([expect.stringContaining("椅子の仕上げ")]);
+  expect(told.filter((text) => text.includes("届きました"))).toEqual([]);
+});
+
 test("多段の予約を進めた練習が前の段と同じ状態を付けても予約は続き、成果が別の申請で終われば理由を知らせて取りやめる（#1265、ADR-190）", async () => {
   const centred = "粘土の中心を出す手応えを掴んでいる。";
   const skill = "ろくろで湯のみを挽ける";
@@ -35098,6 +35393,25 @@ test("他の人物を対象にした多段の予約は本人の受領で作ら�
     settled: expect.stringContaining(`「${steady}」が成立しました`),
   });
   expect(await pendings(1)).toMatchObject([{ kind: "profile", text: title }]);
+  // 申請の文と済んだ段は、立てた本人の検索にだけ出る（#1741）。
+  expect(await pendings(0)).toMatchObject([
+    {
+      request: "広場で語りの稽古をつけ始める",
+      completedStages: [{ text: steady }],
+    },
+  ]);
+  const [shown] = (await pendings(1)) as Record<string, unknown>[];
+  expect(shown).toMatchObject({ next: expect.stringContaining("自動で") });
+  expect(shown).not.toHaveProperty("request");
+  expect(shown).not.toHaveProperty("completedStages");
+  // 居合わせた人が読む周囲の検索には、どの欄も足さない。
+  const nearby = (
+    (await f.send(1, { command: "search", query: { kind: "surroundings" } }))
+      .material as { pendingStates: Record<string, unknown>[] }
+  ).pendingStates;
+  expect(nearby).toMatchObject([{ reservationId: shown!.reservationId }]);
+  for (const field of ["request", "completedStages", "next"])
+    expect(nearby[0]).not.toHaveProperty(field);
   await new BotPlay(
     runtime,
     () => new Date(Date.now() + 3600000),
