@@ -2527,6 +2527,13 @@ export const PlayerReportReceipt = PlayerReportStatus.extend({
   id: z.uuid(),
   createdAt: z.iso.datetime(),
 });
+// 運営からの連絡・プレイヤーからのメモと伝言と合流の申し出・フレンド登録の提案・ゲームの出来事。
+export const NoticeCategory = z.enum([
+  "operator",
+  "message",
+  "friend",
+  "system",
+]);
 export const PlayerNotices = z.object({
   notices: z.array(
     z.object({

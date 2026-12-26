@@ -124,14 +124,16 @@ export async function checkDeposit(
   admit(base, person, name, "預け入れ");
 }
 
-// 内側から外側へ part-of をたどった場所。自身を含む。
-async function enclosing(context: WorldContext, place?: string, limit = 64) {
-  const seen = new Set<string>(place ? [place] : []);
-  for (const id of seen) {
-    if (seen.size > limit) break;
+// 内側から外側へ part-of をたどった場所。自身を含み、known とその外側は含まない。
+async function enclosing(
+  context: WorldContext,
+  place?: string,
+  known: ReadonlySet<string> = new Set(),
+) {
+  const seen = new Set<string>(place && !known.has(place) ? [place] : []);
+  for (const id of seen)
     for (const parent of await context.partParents(id, latest))
-      seen.add(parent);
-  }
+      if (!known.has(parent)) seen.add(parent);
   return seen;
 }
 
@@ -148,7 +150,7 @@ export async function boardPlace(context: WorldContext, person: string) {
       "BOARD_PLACE_REQUIRED",
       "共有伝言は、場所に直接いるときだけ使えます。乗り物からは降りてください",
     );
-  for (const place of await enclosing(context, here, Infinity)) {
+  for (const place of await enclosing(context, here)) {
     const base = await readPolicy(context, place);
     if (!base || (await registrants(context, place)).includes(person)) continue;
     const name = (await context.node(place))?.text ?? "場所";
@@ -178,8 +180,11 @@ export async function checkBaseEntry(
   if (!to || from === to) return [];
   const outside = await enclosing(context, from);
   const fees: BaseFee[] = [];
-  for (const place of await enclosing(context, to)) {
-    if (outside.has(place)) continue;
+  const places = [...(await enclosing(context, to, outside))];
+  // 条件のある場所をまとめて選び、入れ子が深くても場所ごとには読まない。
+  const policies = await context.nodes(places.map(policyId));
+  for (const place of places) {
+    if (!policies.has(policyId(place))) continue;
     const base = await readPolicy(context, place);
     if (!base) continue;
     const holders = await registrants(context, place);

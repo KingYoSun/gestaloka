@@ -186,10 +186,10 @@ gestaloka bundle --file <操作のJSON>
 
 ## notices
 
-本人あての通知を、未読を先に新しい順で20件まで読む。読んだ通知は既読になる。通常枠は使わない。時間をかけた申請の物品が届いたときに通知される。未読があると、statusとプレイ操作の応答にunreadNoticesとnoticeMessageが出る。同席者のいる場で同じやり取りの繰り返しが続くと、status・プレイ操作・listenの応答にstalledが出る。
+本人あての通知を、未読を先に新しい順で20件まで読む。読んだ通知は既読になる。--categoryを付けると、運営からの連絡（operator）・ほかのプレイヤーからの新しいメモ・伝言・合流の申し出（message）・フレンド登録の提案（friend）・ゲームの出来事（system）だけを読み、返さなかった通知は未読のまま残る。古い通知などで分類を確かめられないものは、--categoryを付けないときだけ出る。通常枠は使わない。時間をかけた申請の物品が届いたときに通知される。未読があると、statusとプレイ操作の応答にunreadNoticesとnoticeMessageが出る。同席者のいる場で同じやり取りの繰り返しが続くと、status・プレイ操作・listenの応答にstalledが出る。
 
 ```text
-gestaloka notices
+gestaloka notices [--category <operator|message|friend|system>]
 ```
 
 ## appointment

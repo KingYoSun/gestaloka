@@ -57,6 +57,7 @@ import {
   worldChanged,
   type TurnPair,
 } from "./scene-stall.js";
+import { noticeEvidence } from "./notice-category.js";
 import {
   ErrandTaskChoice,
   NpcOrchestrator,
@@ -156,6 +157,7 @@ import {
   type InstantProfile,
   type ItemOutcome,
   PlaySearch,
+  type NoticeCategory,
   PlayerNotices,
   type FriendCommand,
   FriendResult,
@@ -3217,7 +3219,8 @@ export class BotPlay {
       CREATE TABLE IF NOT EXISTS player_notice (
       id uuid PRIMARY KEY,world_id uuid NOT NULL,actor_id uuid NOT NULL,created_at timestamptz NOT NULL,
       text text NOT NULL,read boolean NOT NULL DEFAULT false);
-      ALTER TABLE player_notice ADD COLUMN IF NOT EXISTS delivery jsonb;
+      -- kindは通知の種類。列を足す前と、旧版のサーバーが書いた通知はNULLになる。
+      ALTER TABLE player_notice ADD COLUMN IF NOT EXISTS delivery jsonb, ADD COLUMN IF NOT EXISTS kind text;
       CREATE INDEX IF NOT EXISTS player_notice_actor ON player_notice(world_id,actor_id,created_at);
       CREATE TABLE IF NOT EXISTS player_appointment (
       id uuid PRIMARY KEY,world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
@@ -3225,6 +3228,13 @@ export class BotPlay {
       CREATE INDEX IF NOT EXISTS player_appointment_actor ON player_appointment(world_id,actor_id,at,id);
       CREATE INDEX IF NOT EXISTS player_appointment_at ON player_appointment(at,id);
       ${receiptRecallSchema}`,
+    );
+    // 他のテーブルのDDLロックを持ったまま通知の一覧用の索引を構築しない。
+    // 同時に起動した版が索引を重ねて作ると、名前の重複で起動が落ちる。先に表を押さえて順に作る。
+    await defineSchema(
+      this.pool,
+      `LOCK TABLE player_notice IN SHARE ROW EXCLUSIVE MODE;
+      CREATE INDEX IF NOT EXISTS player_notice_kind ON player_notice(world_id,actor_id,kind,read,created_at DESC,id)`,
     );
     await this.applications.setup();
     await this.blueprints.setup();
@@ -3527,6 +3537,7 @@ export class BotPlay {
           input.targetId,
           row.offerId,
           `${name}からフレンド登録の提案が届きました。この通知のidを --offer に指定し、friend accept で受領、friend decline で辞退できます。`,
+          "friend",
         );
       }
     } else if (input.action === "message") {
@@ -3553,6 +3564,7 @@ export class BotPlay {
         input.targetId,
         row.offerId,
         `同じ場所にいる${name}（${actor}）から${input.join ? "合流の申し出" : "伝言"}が届きました。「${input.text}」${input.join ? `応じるなら contact --target ${actor} で${name}のセッションへ移ります。応じない場合は何もしなくてかまいません。` : ""}返事は friend message --target ${actor} で送れます。`,
+        "message",
       );
     } else {
       const params = [
@@ -6728,6 +6740,7 @@ export class BotPlay {
         actor,
         derivedId(`${requestId}:notice:${actor}`),
         text,
+        "operator",
       );
     return { actorIds: targets };
   }
@@ -9985,7 +9998,7 @@ export class BotPlay {
       )?.name;
       for (const recipient of noticeRecipients)
         await db.query(
-          `INSERT INTO player_notice(id,world_id,actor_id,created_at,text) VALUES($1,$2,$3,$4,$5)`,
+          `INSERT INTO player_notice(id,world_id,actor_id,created_at,text,kind) VALUES($1,$2,$3,$4,$5,'system')`,
           [
             derivedId(`${r.id}:receipt-notice:${recipient}`),
             session.world_id,
@@ -11623,7 +11636,7 @@ export class BotPlay {
   ) {
     const { rows } = await db.query<{ world_id: string; actor_id: string }>(
       `WITH done AS (DELETE FROM bot_reservation WHERE id=$1 RETURNING world_id,actor_id),
-        noticed AS (INSERT INTO player_notice(id,world_id,actor_id,created_at,text,delivery) SELECT $2,world_id,actor_id,$3,$4,$5 FROM done RETURNING world_id,actor_id)
+        noticed AS (INSERT INTO player_notice(id,world_id,actor_id,created_at,text,delivery,kind) SELECT $2,world_id,actor_id,$3,$4,$5,'system' FROM done RETURNING world_id,actor_id)
         SELECT world_id,actor_id,pg_notify('gestaloka_turn',world_id::text||':'||actor_id::text) FROM noticed`,
       [
         id,
@@ -11679,7 +11692,22 @@ export class BotPlay {
   }
   // 未読を先に、新しい順で返し、返した通知を既読にする。
   // 応答の形を確かめてから既読にし、返せなかった通知を未読のまま残す。
-  async notices(world: string, actor: string) {
+  // 分類の指定があれば、件数を絞る前に当てはまる通知だけにする。
+  async notices(
+    world: string,
+    actor: string,
+    category?: z.infer<typeof NoticeCategory>,
+  ) {
+    const old =
+      category && (await noticeEvidence(this.pool, world, actor, category));
+    // 保存した種類を優先し、種類のない通知だけを記録で補う。両者は重ならない。
+    const part = (where: string) =>
+      `(SELECT id,created_at,text,read FROM player_notice
+        WHERE world_id=$1 AND actor_id=$2 ${where} ORDER BY read,created_at DESC,id LIMIT 20)`;
+    const source = category
+      ? part("AND kind=$3") +
+        (old ? ` UNION ALL ${part(`AND kind IS NULL AND ${old.sql}`)}` : "")
+      : part("");
     const page = PlayerNotices.parse({
       notices: (
         await this.pool.query<{
@@ -11688,10 +11716,14 @@ export class BotPlay {
           text: string;
           unread: boolean;
         }>(
-          `SELECT * FROM (SELECT id,created_at AS at,text,NOT read AS unread FROM player_notice
-          WHERE world_id=$1 AND actor_id=$2 ORDER BY read,created_at DESC,id LIMIT 20) page
-          ORDER BY unread DESC,at DESC,id`,
-          [world, actor],
+          `SELECT id,created_at AS at,text,NOT read AS unread FROM (${source}) page
+          ORDER BY read,created_at DESC,id LIMIT 20`,
+          [
+            world,
+            actor,
+            ...(category ? [category] : []),
+            ...(old?.values ?? []),
+          ],
         )
       ).rows.map((row) => ({ ...row, at: row.at.toISOString() })),
     });
@@ -24421,6 +24453,7 @@ export class BotPlay {
           to,
           derivedId(`${request}:follow:${follower}:${to}`),
           text,
+          "system",
         );
     }
     for (const notice of await feeNotices(plan.context, request, fees))
@@ -24430,6 +24463,7 @@ export class BotPlay {
         notice.actorId,
         notice.id,
         notice.text,
+        "system",
       );
     await recordNeedPlaces(
       db,
@@ -30743,23 +30777,39 @@ export class BotPlay {
                     };
                   else {
                     const { reservationId, requirement, label } = chosen;
-                    const counted =
-                      judged?.success && !unrolled
-                        ? (
-                            await db.query<{
-                              requirements: {
-                                count: number;
-                                provided: number;
-                              }[];
-                              missing: number;
-                              reward: Reward | null;
-                              actor_id: string;
-                            }>(
-                              "UPDATE bot_reservation SET requirements=jsonb_set(requirements,ARRAY[$2::text,'provided'],to_jsonb((requirements->$3::int->>'provided')::int+1)),missing=missing-1 WHERE id=$1 AND (requirements->$3::int->>'provided')::int<(requirements->$3::int->>'count')::int RETURNING requirements,missing,reward,actor_id",
-                              [reservationId, String(requirement), requirement],
-                            )
-                          ).rows[0]
-                        : undefined;
+                    const counting =
+                      judged?.success &&
+                      !unrolled &&
+                      (
+                        await db.query(
+                          "SELECT 1 FROM bot_reservation WHERE id=$1 AND (requirements->$2::int->>'provided')::int<(requirements->$2::int->>'count')::int FOR UPDATE",
+                          [reservationId, requirement],
+                        )
+                      ).rowCount;
+                    // 途中の納品を先に確定する。後から確定すると、ここで数える回数と払う報酬を、納品が保存した前の値で上書きする（ADR-190）。
+                    if (counting)
+                      await this.blueprints.pending(
+                        db,
+                        world,
+                        w,
+                        reservationId,
+                      );
+                    const counted = counting
+                      ? (
+                          await db.query<{
+                            requirements: {
+                              count: number;
+                              provided: number;
+                            }[];
+                            missing: number;
+                            reward: Reward | null;
+                            actor_id: string;
+                          }>(
+                            "UPDATE bot_reservation SET requirements=jsonb_set(requirements,ARRAY[$2::text,'provided'],to_jsonb((requirements->$3::int->>'provided')::int+1)),missing=missing-1 WHERE id=$1 AND (requirements->$3::int->>'provided')::int<(requirements->$3::int->>'count')::int RETURNING requirements,missing,reward,actor_id",
+                            [reservationId, String(requirement), requirement],
+                          )
+                        ).rows[0]
+                      : undefined;
                     const { count, provided } =
                       counted?.requirements[requirement] ?? chosen;
                     // 依頼主以外の行動には、成立や取りやめで取り置きを解く前に、1回分の報酬を払う（ADR-190）。

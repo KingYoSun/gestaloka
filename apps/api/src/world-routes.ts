@@ -32,6 +32,7 @@ import {
   InventoryBundleResult,
   PlayerReportInput,
   PlayerReportStatus,
+  NoticeCategory,
   PlayerNotices,
   FriendCommand,
   FriendResult,
@@ -50,6 +51,7 @@ import {
   WaitingContextStatus,
   WaitingStatus,
   BrowserSession,
+  BrowserSessionStatus,
   ResourceId,
   CreateWorld,
   WorldCommand,
@@ -159,6 +161,7 @@ export async function worldRoutes(
         "/api/worlds/:id/reports",
         "/api/worlds/:id/stories",
         "/api/worlds/:id/notices",
+        "/api/worlds/:id/notices/filtered",
         "/api/worlds/:id/viewers",
         "/api/worlds/:id/friends",
         "/api/worlds/:id/appointments",
@@ -203,6 +206,7 @@ export async function worldRoutes(
       ![
         "/api/session",
         "/api/worlds/:id/notices",
+        "/api/worlds/:id/notices/filtered",
         "/api/worlds/:id/waiting",
         "/api/worlds/:id/waiting/events",
         "/api/worlds/:id/cursor",
@@ -579,8 +583,11 @@ export async function worldRoutes(
   );
   app.get(
     "/api/session",
-    { schema: { response: { 200: BrowserSession, ...errors } } },
-    async (request) => ({ id: await subject(request) }),
+    { schema: { response: { 200: BrowserSessionStatus, ...errors } } },
+    async (request) => ({
+      id: await subject(request),
+      noticeCategories: NoticeCategory.options,
+    }),
   );
   app.get(
     "/api/worlds",
@@ -1168,6 +1175,24 @@ export async function worldRoutes(
         await subject(request),
         request.params.id,
         request.query.actorId,
+      ),
+  );
+  // 旧版が無視して全部を既読にしないよう、分類の指定は別の経路で受ける。
+  app.get(
+    "/api/worlds/:id/notices/filtered",
+    {
+      schema: {
+        params: ResourceId,
+        querystring: ActorQuery.extend({ category: NoticeCategory }),
+        response: { 200: PlayerNotices, ...errors },
+      },
+    },
+    async (request) =>
+      service().notices(
+        await subject(request),
+        request.params.id,
+        request.query.actorId,
+        request.query.category,
       ),
   );
   app.get(

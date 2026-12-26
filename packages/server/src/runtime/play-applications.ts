@@ -10,6 +10,7 @@ import type {
 import { AccessError } from "../http/access.js";
 import { RuntimeControl } from "./control.js";
 import { homeApprovalMs, type HomeRequest } from "./death-policy.js";
+import { memoKind, type NoticeKind } from "./notice-category.js";
 import { NpcOrchestrator } from "./npc-orchestrator.js";
 import { japanTime } from "./state-lifetime.js";
 import { changeScope } from "../world/change-scope.js";
@@ -411,12 +412,13 @@ export class PlayApplications {
     id: string,
     actors: string[],
     text: string,
+    kind: NoticeKind = "system",
   ) {
     for (const actor of new Set(actors))
       await db.query(
         `WITH inserted AS (
-           INSERT INTO player_notice (id,world_id,actor_id,created_at,text)
-           VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING actor_id
+           INSERT INTO player_notice (id,world_id,actor_id,created_at,text,kind)
+           VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING actor_id
          ) SELECT pg_notify('gestaloka_turn',$2::text||':'||actor_id::text) FROM inserted`,
         [
           derivedId(`application:${id}:${actor}`),
@@ -424,6 +426,7 @@ export class PlayApplications {
           actor,
           this.now(),
           text,
+          kind,
         ],
       );
   }
@@ -579,6 +582,7 @@ export class PlayApplications {
         `${row.id}:memo`,
         row.recipients,
         `${from}からメモが届きました。「${row.share.text}」（メモID ${row.share.changes.nodes[0]!.id}）`,
+        await memoKind(db, row.world_id, row.sender),
       );
     else if (row.share)
       await this.notice(

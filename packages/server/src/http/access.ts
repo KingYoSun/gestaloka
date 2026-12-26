@@ -23,7 +23,7 @@ import type {
   BoardCommand,
   StoryCharacterQuery,
 } from "@gestaloka/contracts";
-import type { NpcModeCommand } from "@gestaloka/contracts";
+import type { NoticeCategory, NpcModeCommand } from "@gestaloka/contracts";
 import { RuntimeControl, RuntimeStopped } from "../runtime/control.js";
 import { PlayerDevices } from "./player-devices.js";
 import { Stories, setupStories } from "./stories.js";
@@ -278,6 +278,19 @@ export class WorldAccess {
       CREATE OR REPLACE TRIGGER construction_notification AFTER UPDATE ON world_construction
       FOR EACH ROW EXECUTE FUNCTION notify_construction();`,
     );
+    // 他のテーブルのDDLロックを持ったまま通知の照合用の索引を構築しない。
+    // IF NOT EXISTSは索引があっても表の自動掃除を待つので、この表の索引を先に確かめる。
+    const recipientIndex = await this.pool.query(
+      `SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
+       WHERE i.indrelid='api_request'::regclass AND c.relname='api_request_recipient'`,
+    );
+    // 同時に起動した版が索引を重ねて作ると、名前の重複で起動が落ちる。先に表を押さえて順に作る。
+    if (!recipientIndex.rowCount)
+      await defineSchema(
+        this.pool,
+        `LOCK TABLE api_request IN SHARE ROW EXCLUSIVE MODE;
+        CREATE INDEX IF NOT EXISTS api_request_recipient ON api_request((response->>'recipientId')) WHERE response ? 'offerId'`,
+      );
     await this.scenes.setup();
     await this.botPlay.setup();
     await setupInitialPresentations(this.pool);
@@ -652,7 +665,12 @@ export class WorldAccess {
     );
     return this.botPlay.setViewers(id, grant.actor_id!, input);
   }
-  async notices(subject: string, id: string, actorId?: string) {
+  async notices(
+    subject: string,
+    id: string,
+    actorId?: string,
+    category?: z.infer<typeof NoticeCategory>,
+  ) {
     const grant = await this.authorize(
       subject,
       id,
@@ -660,7 +678,7 @@ export class WorldAccess {
       this.pool,
       actorId,
     );
-    return this.botPlay.notices(id, grant.actor_id!);
+    return this.botPlay.notices(id, grant.actor_id!, category);
   }
   async inventoryDescription(
     subject: string,

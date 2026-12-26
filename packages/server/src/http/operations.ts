@@ -1196,6 +1196,8 @@ export class Operations {
           post.authorId,
           derivedId(`${requestId}:board-notice`),
           notice,
+          // 運営が文を書いて送るお知らせではなく、操作の結果の自動の知らせである。
+          "system",
         );
         return { postId: input.postId, ...post };
       }

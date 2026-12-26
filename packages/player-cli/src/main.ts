@@ -32,6 +32,7 @@ import {
   WorldPlayerPage,
   PlayerReportInput,
   PlayerReportStatus,
+  NoticeCategory,
   PlayerNotices,
   FriendAvailability,
   FriendCommand,
@@ -814,7 +815,7 @@ async function run() {
     values.evidence ||
     values.submit ||
     values.query ||
-    values.category ||
+    (values.category !== undefined && command !== "notices") ||
     values.tag ||
     values.related
   )
@@ -1481,7 +1482,10 @@ async function run() {
     return {
       state: "notices",
       ...PlayerNotices.parse(
-        await http(profile, `/api/worlds/${profile.worldId}/notices`),
+        await http(
+          profile,
+          `/api/worlds/${profile.worldId}/notices${values.category === undefined ? "" : `/filtered?category=${NoticeCategory.parse(values.category)}`}`,
+        ),
       ),
     };
   if (command === "players")
