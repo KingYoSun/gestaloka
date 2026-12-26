@@ -196,6 +196,7 @@ import {
   recordReservationPatrol,
   type ReservationPatrol,
 } from "./reservation-patrol.js";
+import { rewardFreed } from "./reservation-outcomes.js";
 import { ExecutionBudget, ExecutionLimit } from "../execution-budget.js";
 import {
   WorldConflict,
@@ -11069,6 +11070,7 @@ export class BotPlay {
   }
   // 届く物品の計画。手に収まらなければ本人が登録した保管先へ、そこにも入らなければ本人のいる場所へ届ける（ADR-148）。
   // 予約を成立させるか取りやめ、知らせの文を返す。withdrawn は、取り下げによる取りやめ（ADR-190）。
+  // 世界で成立か取りやめが確定していれば、その記録に沿って終える（#1753）。
   async #deliverReservation(db: Db, id: string, withdrawn = false) {
     const row = (
       await db.query<{
@@ -11089,7 +11091,9 @@ export class BotPlay {
         completed: CompletedStage[] | null;
         reward: Reward | null;
       }>(
-        "SELECT world_id,actor_id,operations,changes,premises,direct_scope,due,condition,requirements,missing,target_ids,text,place_id,stages,completed,reward FROM bot_reservation WHERE id=$1 FOR UPDATE SKIP LOCKED",
+        "SELECT world_id,actor_id,operations,changes,premises,direct_scope,due,condition,requirements,missing,target_ids,text,place_id,stages,completed,reward FROM bot_reservation WHERE id=$1 FOR UPDATE" +
+          // 取り下げは、処理中の巡回が終わるのを待ち、その結果を見て答える。
+          (withdrawn ? "" : " SKIP LOCKED"),
         [id],
       )
     ).rows[0];
@@ -11114,7 +11118,8 @@ export class BotPlay {
     // 状態・技能の予約と、多段の予約の物品の段は、期日・要件・条件・前提がそろったときに成立する。
     if (row.changes || row.stages || withdrawn) {
       // 最後の品や行動がそろっても、期日までは成立させない。期日を過ぎた巡回で成立する。
-      if (!receipt && !withdrawn && +row.due > +this.now()) return;
+      if (!receipt && !withdrawn && !before.release && +row.due > +this.now())
+        return;
       const outcomes = row.changes
         ? reservedStates(row.changes).map(({ text }) => text)
         : arrivingItems(row.operations ?? []).map(
@@ -11125,15 +11130,16 @@ export class BotPlay {
       const held = row.requirements
         ? await this.blueprints.contributions(db, id)
         : [];
-      let reason = withdrawn ? "取り下げられた" : undefined;
+      let reason = withdrawn && !receipt ? "取り下げられた" : undefined;
       const ready =
         !row.missing &&
         (!row.condition || !!(await this.store.readyReservations(id)).length);
       // この段の後も続く、同じ予約の状態・技能の関係。次の段が置き換える（ADR-190）。
       const live = outcomeEdges(row.changes ?? empty());
       if (!receipt && !reason && !ready) {
-        if (+row.due + conditionWaitMs > +this.now()) return;
-        reason = `${row.missing ? "材料" : "成立の条件"}が7日のうちにそろわなかった`;
+        if (+row.due + conditionWaitMs <= +this.now())
+          reason = `${row.missing ? "材料" : "成立の条件"}が7日のうちにそろわなかった`;
+        else if (!before.release) return;
       }
       const ended: string[] = [];
       for (const premise of reason ? [] : row.premises) {
@@ -11146,6 +11152,7 @@ export class BotPlay {
         } else if (!row.changes?.endEdges.includes(premise)) live.push(edge);
       }
       if (ended.length) reason = `前提の${ended.join("、")}が終わっていた`;
+      if (!receipt && before.release) reason ??= "取りやめが先に確定していた";
       // 次の段は、この段の成立と同じ処理の中で予約する。成立の条件は、同じ確定でグラフへ置く。
       const stage = reason ? undefined : row.stages?.[0];
       const nextId = derivedId(id + ":next");
@@ -11231,6 +11238,28 @@ export class BotPlay {
           false,
           release,
         );
+      // 取りやめの確定の後に納められた品が残っていれば、それも解く。
+      const late =
+        reason && before.release && held.length
+          ? [
+              ...(
+                await this.store.holds(
+                  w.id,
+                  held.map((item) => item.id),
+                )
+              ).keys(),
+            ].sort()
+          : [];
+      if (late.length)
+        await this.#commit(
+          w.id,
+          derivedId(`${releaseId}:${late.join()}`),
+          { context, at: w.at, changes: empty() },
+          directChangeScope(empty()),
+          undefined,
+          false,
+          { release: late },
+        );
       if (next && !reason)
         await this.#reserve(
           db,
@@ -11256,12 +11285,22 @@ export class BotPlay {
               destinations,
             )
           : undefined;
-      const settled = unpaid
-        ? `払わなかった報酬の「${row.reward!.label}」${unpaid}個の取り置きを解きました。`
-        : "";
+      // 前の処理が成立を確定していれば、その確定で解いたと分かるときだけ、解いたと伝える。
+      const freed =
+        !reason && before.arrival && unpaid && "escrowId" in row.reward!
+          ? rewardFreed(
+              receipt!,
+              row.reward.itemId,
+              await context.edges(receipt!.changes.endEdges),
+            ) === true
+          : true;
+      const settled =
+        unpaid && freed
+          ? `払わなかった報酬の「${row.reward!.label}」${unpaid}個の取り置きを解きました。`
+          : "";
       const text = reason
         ? `${reason}ため、${names}は成立しませんでした。${held.length ? "取り置いた品は解かれました。" : ""}${settled}`
-        : `${names}が${row.changes ? "成立しました" : "届きました"}。${items ? await itemOutcomeMessage(context, items, row.actor_id) : ""}${held.length ? "提供された品は消費されました。" : ""}${next ? `続けて、${stageNeedsText(stage!)}と、次の変化へ進みます。` : ""}${settled}search で確かめられます`;
+        : `${names}が${row.changes ? "成立しました" : "届きました"}。${items ? await itemOutcomeMessage(context, items, row.actor_id) : ""}${held.length ? "提供された品は消費されました。" : ""}${next && !withdrawn ? `続けて、${stageNeedsText(stage!)}と、次の変化へ進みます。` : ""}${settled}search で確かめられます`;
       await this.applications.notice(
         db,
         row.world_id,
@@ -11460,6 +11499,11 @@ export class BotPlay {
   }
   // 立てた本人か対象の人物が、予約を取り下げる。取り置き中の品は戻り、成立済みの段は残る（ADR-190）。
   async #withdrawReservation(db: Db, world: string, actor: string, id: string) {
+    const missing = () =>
+      reject(
+        "RESERVATION_NOT_FOUND",
+        "本人が立てた予約か、本人を対象にした予約のIDを指定してください。search --kind self の pendingStates の reservationId で確かめられます。設計図の段階は blueprint-cancel で中止します",
+      );
     if (
       (
         await db.query(
@@ -11481,12 +11525,35 @@ export class BotPlay {
         )
       ).rowCount
     )
-      reject(
-        "RESERVATION_NOT_FOUND",
-        "本人が立てた予約か、本人を対象にした予約のIDを指定してください。search --kind self の pendingStates の reservationId で確かめられます。設計図の段階は blueprint-cancel で中止します",
-      );
-    const message = await this.#deliverReservation(db, id, true);
-    return { reservationId: id, state: "withdrawn" as const, message };
+      return missing();
+    // 先に成立していた段は残し、続く段を取り下げる。応答は、確定した通知に合わせる（#1753）。
+    let settled: { id: string; text: string; accepted: boolean } | undefined,
+      earlier = false;
+    for (;;) {
+      const stage: string = settled ? derivedId(settled.id + ":next") : id;
+      await this.#deliverReservation(db, stage, true);
+      const notice = (
+        await db.query<{ text: string; accepted: boolean }>(
+          "SELECT text,delivery->>'outcome'='accepted' AS accepted FROM player_notice WHERE id=$1",
+          [derivedId(stage + ":notice")],
+        )
+      ).rows[0];
+      if (!notice) break;
+      earlier = !!settled;
+      settled = { id: stage, ...notice };
+      if (!notice.accepted) break;
+    }
+    if (!settled) return missing();
+    return {
+      reservationId: settled.id,
+      state: settled.accepted ? ("accepted" as const) : ("withdrawn" as const),
+      message:
+        (settled.accepted
+          ? "取り下げより先に成立していました。"
+          : earlier
+            ? "取り下げより先に成立した段の成果は残ります。"
+            : "") + settled.text,
+    };
   }
   // 予約を表へ入れ、申請の応答に載せる期日・条件・要件を返す。
   async #reserve(
@@ -15339,6 +15406,32 @@ export class BotPlay {
           : "申請した手番が終了したため、未確定の申請を取り消しました",
       },
     };
+    // 世界で成立か取りやめが確定したまま残った予約は、その記録に沿って終え、本人に知らせる（#1753）。
+    if (receipt) {
+      const paid = derivedId(row.id + ":reward");
+      const commits = (id: string) => [
+        derivedId(id + ":arrival"),
+        derivedId(id + ":release"),
+      ];
+      const ids =
+        row.stored?.plan?.trace?.candidates?.map(({ id }) => id) ?? [];
+      const receipts = new Set(
+        (await this.store.receipts(graph, [paid, ...ids.flatMap(commits)])).map(
+          ({ commitId }) => commitId,
+        ),
+      );
+      const { rows } = await db.query<{ id: string }>(
+        // この申請が報酬を払っていれば、行の残額と取り置き先は古い。次の段へ引き継がない（#1747）。
+        "SELECT id FROM bot_reservation WHERE id=ANY($1::uuid[]) AND (NOT $2 OR coalesce(jsonb_array_length(stages),0)=0)",
+        [
+          ids.filter((id) =>
+            commits(id).some((commit) => receipts.has(commit)),
+          ),
+          receipts.has(paid),
+        ],
+      );
+      for (const { id } of rows) await this.#deliverReservation(db, id);
+    }
     // 回数を数えずに精算する。成功していれば、進めなかった理由は手番の終了になる。
     const end = reservationEnd({ outcome });
     await this.#saveResult(db, row.id, result, {
