@@ -3216,8 +3216,10 @@ export class BotPlay {
       CREATE TABLE IF NOT EXISTS player_notice (
       id uuid PRIMARY KEY,world_id uuid NOT NULL,actor_id uuid NOT NULL,created_at timestamptz NOT NULL,
       text text NOT NULL,read boolean NOT NULL DEFAULT false);
-      ALTER TABLE player_notice ADD COLUMN IF NOT EXISTS delivery jsonb;
+      -- kindは通知の種類。列を足す前と、旧版のサーバーが書いた通知はNULLになる。
+      ALTER TABLE player_notice ADD COLUMN IF NOT EXISTS delivery jsonb, ADD COLUMN IF NOT EXISTS kind text;
       CREATE INDEX IF NOT EXISTS player_notice_actor ON player_notice(world_id,actor_id,created_at);
+      CREATE INDEX IF NOT EXISTS player_notice_kind ON player_notice(world_id,actor_id,kind,read,created_at DESC,id);
       CREATE TABLE IF NOT EXISTS player_appointment (
       id uuid PRIMARY KEY,world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
       actor_id uuid NOT NULL,at timestamptz NOT NULL,text text NOT NULL,notified boolean NOT NULL DEFAULT false);
@@ -3486,6 +3488,7 @@ export class BotPlay {
           input.targetId,
           row.offerId,
           `${name}からフレンド登録の提案が届きました。この通知のidを --offer に指定し、friend accept で受領、friend decline で辞退できます。`,
+          "friend",
         );
       }
     } else if (input.action === "message") {
@@ -3526,6 +3529,7 @@ export class BotPlay {
         input.targetId,
         row.offerId,
         `同じ場所にいる${name}（${actor}）から${input.join ? "合流の申し出" : "伝言"}が届きました。「${input.text}」${input.join ? `応じるなら contact --target ${actor} で${name}のセッションへ移ります。応じない場合は何もしなくてかまいません。` : ""}返事は friend message --target ${actor} で送れます。`,
+        "message",
       );
     } else {
       const params = [
@@ -6701,6 +6705,7 @@ export class BotPlay {
         actor,
         derivedId(`${requestId}:notice:${actor}`),
         text,
+        "operator",
       );
     return { actorIds: targets };
   }
@@ -9958,7 +9963,7 @@ export class BotPlay {
       )?.name;
       for (const recipient of noticeRecipients)
         await db.query(
-          `INSERT INTO player_notice(id,world_id,actor_id,created_at,text) VALUES($1,$2,$3,$4,$5)`,
+          `INSERT INTO player_notice(id,world_id,actor_id,created_at,text,kind) VALUES($1,$2,$3,$4,$5,'system')`,
           [
             derivedId(`${r.id}:receipt-notice:${recipient}`),
             session.world_id,
@@ -11530,7 +11535,7 @@ export class BotPlay {
   ) {
     const { rows } = await db.query<{ world_id: string; actor_id: string }>(
       `WITH done AS (DELETE FROM bot_reservation WHERE id=$1 RETURNING world_id,actor_id),
-        noticed AS (INSERT INTO player_notice(id,world_id,actor_id,created_at,text,delivery) SELECT $2,world_id,actor_id,$3,$4,$5 FROM done RETURNING world_id,actor_id)
+        noticed AS (INSERT INTO player_notice(id,world_id,actor_id,created_at,text,delivery,kind) SELECT $2,world_id,actor_id,$3,$4,$5,'system' FROM done RETURNING world_id,actor_id)
         SELECT world_id,actor_id,pg_notify('gestaloka_turn',world_id::text||':'||actor_id::text) FROM noticed`,
       [
         id,
@@ -11592,9 +11597,16 @@ export class BotPlay {
     actor: string,
     category?: z.infer<typeof NoticeCategory>,
   ) {
-    const { sql, values } = category
-      ? await noticeEvidence(this.pool, actor, category)
-      : { sql: "", values: [] };
+    const old =
+      category && (await noticeEvidence(this.pool, world, actor, category));
+    // 保存した種類を優先し、種類のない通知だけを記録で補う。両者は重ならない。
+    const part = (where: string) =>
+      `(SELECT id,created_at,text,read FROM player_notice
+        WHERE world_id=$1 AND actor_id=$2 ${where} ORDER BY read,created_at DESC,id LIMIT 20)`;
+    const source = category
+      ? part("AND kind=$3") +
+        (old ? ` UNION ALL ${part(`AND kind IS NULL AND ${old.sql}`)}` : "")
+      : part("");
     const page = PlayerNotices.parse({
       notices: (
         await this.pool.query<{
@@ -11603,10 +11615,14 @@ export class BotPlay {
           text: string;
           unread: boolean;
         }>(
-          `SELECT * FROM (SELECT id,created_at AS at,text,NOT read AS unread FROM player_notice
-          WHERE world_id=$1 AND actor_id=$2 ${sql} ORDER BY read,created_at DESC,id LIMIT 20) page
-          ORDER BY unread DESC,at DESC,id`,
-          [world, actor, ...values],
+          `SELECT id,created_at AS at,text,NOT read AS unread FROM (${source}) page
+          ORDER BY read,created_at DESC,id LIMIT 20`,
+          [
+            world,
+            actor,
+            ...(category ? [category] : []),
+            ...(old?.values ?? []),
+          ],
         )
       ).rows.map((row) => ({ ...row, at: row.at.toISOString() })),
     });
@@ -24289,6 +24305,7 @@ export class BotPlay {
           to,
           derivedId(`${request}:follow:${follower}:${to}`),
           text,
+          "system",
         );
     }
     for (const notice of await feeNotices(plan.context, request, fees))
@@ -24298,6 +24315,7 @@ export class BotPlay {
         notice.actorId,
         notice.id,
         notice.text,
+        "system",
       );
     await recordNeedPlaces(
       db,

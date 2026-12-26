@@ -1102,6 +1102,7 @@ function StorageInventory({
 const noticeCategories = {
   "": "全部",
   operator: "運営からの連絡",
+  system: "ゲームシステム通知",
   message: "プレイヤーメッセージ",
   friend: "フレンド通知",
 };
@@ -1175,12 +1176,7 @@ export function PlayerPanel({
           )}
         </CharacterBadge>
       </div>
-      <Tabs.Root
-        defaultValue={sceneId ? "past" : "profile"}
-        onValueChange={(tab) => {
-          if (tab === "notices") notices.read();
-        }}
-      >
+      <Tabs.Root defaultValue={sceneId ? "past" : "profile"}>
         <Tabs.List className="play-tabs" aria-label="プレイヤー情報の種類">
           {Object.entries(tabs).map(([key, label]) => (
             <Tabs.Trigger key={key} value={key}>
@@ -1316,15 +1312,13 @@ export function PlayerPanel({
           {notices.loading && <Notice>通知を読み込んでいます</Notice>}
           {notices.error != null && <Problem error={notices.error} />}
           <NoticeList items={notices.items} />
-          {!notices.loading && (!notices.items || notices.unread > 0) && (
-            <Button type="button" onClick={notices.read}>
-              {notices.error != null
-                ? "再試行"
-                : notices.items
-                  ? "未読を読む"
-                  : "通知を読む"}
-            </Button>
-          )}
+          <Button
+            type="button"
+            disabled={notices.loading}
+            onClick={notices.read}
+          >
+            通知を読む
+          </Button>
         </Tabs.Content>
       </Tabs.Root>
     </>

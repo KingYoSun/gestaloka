@@ -46,6 +46,7 @@ import {
   WaitingContextStatus,
   WaitingStatus,
   BrowserSession,
+  BrowserSessionStatus,
   ResourceId,
   CreateWorld,
   WorldCommand,
@@ -576,8 +577,11 @@ export async function worldRoutes(
   );
   app.get(
     "/api/session",
-    { schema: { response: { 200: BrowserSession, ...errors } } },
-    async (request) => ({ id: await subject(request) }),
+    { schema: { response: { 200: BrowserSessionStatus, ...errors } } },
+    async (request) => ({
+      id: await subject(request),
+      noticeCategories: NoticeCategory.options,
+    }),
   );
   app.get(
     "/api/worlds",

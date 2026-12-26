@@ -13,6 +13,7 @@ import {
   BlueprintPublication,
   PromotionProposal,
   ExtensionLaw,
+  NoticeCategory,
 } from "./play.js";
 import { StoryDates, StoryListQuery, StoryReadQuery } from "./stories.js";
 import { WorldLaws } from "./laws.js";
@@ -219,6 +220,10 @@ export const PlayerCliRelease = z.object({
   setupUrl: z.string().startsWith("/"),
 });
 export const BrowserSession = z.object({ id: z.uuid() });
+// 絞り込みを知らない旧版のサーバーは、noticeCategoriesを返さない。
+export const BrowserSessionStatus = BrowserSession.extend({
+  noticeCategories: z.array(NoticeCategory).optional(),
+});
 export const ResourceId = z.object({ id: z.uuid() });
 export const WorldList = z.array(ResourceId);
 export const BudgetUsd = z

@@ -3,6 +3,7 @@ import { Check, Copy, Inbox, PenLine } from "lucide-react";
 import { z } from "zod";
 import {
   keepPreviousData,
+  useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -17,7 +18,7 @@ import {
 } from "@gestaloka/contracts";
 import type { paths } from "@gestaloka/contracts/http";
 import { useView } from "./analytics.js";
-import { $api, ApiFailure, errorMessage, pendingKey } from "./api.js";
+import { $api, api, ApiFailure, errorMessage, pendingKey } from "./api.js";
 import { usePending } from "./forms.js";
 import { Button } from "./components/ui/button.js";
 import { Textarea } from "./components/ui/textarea.js";
@@ -706,11 +707,25 @@ export function BotSession({
   const notices = $api.useMutation("get", "/api/worlds/{id}/notices", {
     onSuccess: () => void query.refetch(),
   });
-  const filtered = $api.useMutation(
-    "get",
-    "/api/worlds/{id}/notices/filtered",
-    { onSuccess: () => void query.refetch() },
-  );
+  const filtered = useMutation({
+    mutationFn: async (query: {
+      actorId: string;
+      category: Exclude<NoticeFilter, "">;
+    }) => {
+      // 旧版のサーバーでは絞り込みの経路がなく、本人を示さない404で画面が閉じる。本人を示す応答で先に確かめる。
+      const { data } = await api.GET("/api/session");
+      if (!data?.noticeCategories?.includes(query.category))
+        throw new Error(
+          "今のサーバーでは、この種類での絞り込みを使えません。「全部」を選ぶと読めます。",
+        );
+      return (
+        await api.GET("/api/worlds/{id}/notices/filtered", {
+          params: { path: { id }, query },
+        })
+      ).data;
+    },
+    onSuccess: () => void query.refetch(),
+  });
   const [category, setCategory] = useState<NoticeFilter>("");
   const shownNotices = category ? filtered : notices;
   const submit = async (
@@ -922,12 +937,9 @@ export function BotSession({
   const unreadNotices = view.unreadNotices ?? 0;
   const readNotices = () => {
     if (shownNotices.isPending) return;
-    const target = { path: { id }, query: { actorId: view.viewerId } };
-    if (category)
-      filtered.mutate({
-        params: { ...target, query: { ...target.query, category } },
-      });
-    else notices.mutate({ params: target });
+    const { viewerId: actorId } = view;
+    if (category) filtered.mutate({ actorId, category });
+    else notices.mutate({ params: { path: { id }, query: { actorId } } });
   };
   const personName = (id: string) =>
     view.characters.find((c) => c.actorId === id)?.name ?? id;

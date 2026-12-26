@@ -748,8 +748,8 @@ export class NpcOrchestrator {
   ) {
     await db.query(
       `WITH written AS (
-        INSERT INTO player_notice(id,world_id,actor_id,created_at,text)
-        VALUES($1,$2,$3,now(),$4) ON CONFLICT DO NOTHING RETURNING 1
+        INSERT INTO player_notice(id,world_id,actor_id,created_at,text,kind)
+        VALUES($1,$2,$3,now(),$4,'system') ON CONFLICT DO NOTHING RETURNING 1
       ) SELECT pg_notify('gestaloka_turn',$2::uuid::text||':'||$3::uuid::text) FROM written`,
       [id, world, actor, text],
     );

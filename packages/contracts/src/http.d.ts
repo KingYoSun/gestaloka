@@ -64,6 +64,7 @@ export interface paths {
                         "application/json": {
                             /** Format: uuid */
                             id: string;
+                            noticeCategories?: ("operator" | "message" | "friend" | "system")[];
                         };
                     };
                 };
@@ -14227,7 +14228,7 @@ export interface paths {
             parameters: {
                 query: {
                     actorId?: string;
-                    category: "operator" | "message" | "friend";
+                    category: "operator" | "message" | "friend" | "system";
                 };
                 header?: never;
                 path: {
