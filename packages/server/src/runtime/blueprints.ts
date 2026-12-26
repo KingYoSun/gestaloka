@@ -867,8 +867,21 @@ export class Blueprints {
       requirements,
       ...(mutation.paid && { paid: mutation.paid }),
     };
+    const confirmed = !!(await this.store.receipt(w.id, commit));
+    // 掲示板の依頼は取り置かず、納めたときに払うので対象にしない。
+    const refused =
+      added &&
+      !quest &&
+      !(mutation.reward && "minted" in mutation.reward) &&
+      (await this.reservationEnded(db, w, reservation)) &&
+      (!confirmed || !released.includes(added.id));
+    if (refused && confirmed) await this.returnHold(w, added.id);
     try {
-      if (!(await this.store.receipt(w.id, commit)))
+      if (refused)
+        throw new WorldConflict(
+          "予約が先に終わっていたため、納品を取りやめました。品は取り置かれていません",
+        );
+      if (!confirmed)
         await commitPlayChange(
           this.store,
           await this.store.claim(w.id, commit),
@@ -964,6 +977,43 @@ export class Blueprints {
     await db.query(
       "UPDATE reservation_mutation SET mutation=NULL,result=$2 WHERE request=$1",
       [request, result],
+    );
+  }
+
+  // 意図を保存してから確定するまでの間に、取り下げや期限の巡回で予約が終わることがある（#1753）。
+  // 行を持ったまま確かめ、取り置きを記録するまで巡回に終えさせない。
+  private async reservationEnded(db: Db, w: World, reservation: string) {
+    const { rowCount } = await db.query(
+      "SELECT 1 FROM bot_reservation WHERE id=$1 FOR UPDATE",
+      [reservation],
+    );
+    return !rowCount || (await this.cancelled(w.id, reservation));
+  }
+  // 取りやめが世界で確定した予約は、通知の保存に失敗して行が残っていても成立しない。
+  private async cancelled(world: string, reservation: string) {
+    return !!(await this.store.receipt(
+      world,
+      derivedId(reservation + ":release"),
+    ));
+  }
+  // 世界だけで確定していた納品の取り置きを解く。ほかの納品と報酬には触れない。
+  private async returnHold(w: World, id: string) {
+    const commit = derivedId(id + ":return");
+    if (!(await this.store.holds(w.id, [id])).size) return;
+    const changes: Change = {
+      nodes: [],
+      revisions: [],
+      edges: [],
+      endEdges: [],
+    };
+    await commitPlayChange(
+      this.store,
+      await this.store.claim(w.id, commit),
+      this.store.context(w.id),
+      { commitId: commit, at: w.at, changes, playerAction: true },
+      directChangeScope(changes),
+      true,
+      { release: [id] },
     );
   }
 
@@ -1382,6 +1432,14 @@ export class Blueprints {
     return claim && (claim.claimant !== actor || claim.due <= this.now());
   }
 
+  private async closed(world: string, target: Materials) {
+    return (
+      !target.quest &&
+      !target.commission &&
+      (await this.cancelled(world, target.id))
+    );
+  }
+
   // 依頼文の推奨工程は必須条件にしない。要件自体に仕様がある場合は同名でも照合する。
   private async materialFit(
     context: Context,
@@ -1424,7 +1482,12 @@ export class Blueprints {
   // 適合の意味判断はロックを取る前に済ませ、確定時には照合した正本と一致するかを調べる。
   async fitInput(world: string, w: World, actor: string, input: Provide) {
     const target = await this.materials(this.pool, world, input.reservationId);
-    if (!target || this.needsClaim(target, actor)) return;
+    if (
+      !target ||
+      this.needsClaim(target, actor) ||
+      (await this.closed(w.id, target))
+    )
+      return;
     const requirement = target.requirements[input.requirement];
     if (
       !requirement ||
@@ -1713,6 +1776,14 @@ export class Blueprints {
               "RESERVATION_LOCATION_REQUIRED",
               "状態を申請した場所へ移動してください",
             ),
+      };
+    if (await this.closed(context.worldId, target))
+      return {
+        maxCount: 0,
+        reason: reason(
+          "RESERVATION_ENDED",
+          "この予約は取りやめが確定しているため、納品できません。品は取り置かれていません",
+        ),
       };
     if (!requirement)
       return {
