@@ -53154,6 +53154,8 @@ test("飲食の候補は、申請の前に判定と同じ説明と未確認で�
   for (const text of [
     "「広場」で水や食事などを使えるかは、まだ確かめていません",
     "判定で読む、この場所の説明を、現在地の候補に出しています",
+    // 判定で断る理由（供給なし・制限・量）をすべて伝える。
+    "使える供給が見当たらない、代金や対価が要る、使うと減る、利用者が限られる、選んだ量に足りない、のどれかだと分かれば断ります",
     "断られたときも、SP・手番・在庫は減りません",
   ])
     expect(notes).toContain(text);
@@ -53199,7 +53201,10 @@ test("飲食の候補は、申請の前に判定と同じ説明と未確認で�
   expect(far).toBeDefined();
   expect(far).not.toHaveProperty("detail");
   expect(bare.notes!.join()).toContain("判定で読む説明がありません");
-  expect(bare.notes!.join()).toContain("使えることがあります");
+  expect(bare.notes!.join()).toContain("使える供給が見当たらない");
+  expect(bare.notes!.join()).toContain(
+    "はっきりしないときは、使えることがあります",
+  );
 });
 
 test("現在地に備わるものは、いつもの作成と消費で、SPも出目も使わずに飲める", async () => {
