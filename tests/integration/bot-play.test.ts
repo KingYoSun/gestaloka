@@ -59914,18 +59914,41 @@ test.each(
     const plant = () => s.plant(2, id);
     await cutReservation(s.f, at, id, plant);
     expect((await reservationLedger(s.f, id)).rows).toEqual([]);
-    if (next === "再送") await plant();
+    const answers: Awaited<ReturnType<typeof plant>>[] = [];
+    if (next === "再送") answers.push(await plant());
     else if (next === "手番の精算") await endTurn(s.f);
     else {
       await s.f.send(0, { command: "end-turn" });
-      await Promise.allSettled([
+      // 先に終えた処理の結果をほかが読むだけなので、どれも断られずに終わる。
+      const [, first, second] = await Promise.all([
         access.botPlay.expire(s.f.world),
         plant(),
         plant(),
         access.botPlay.expire(s.f.world),
       ]);
+      answers.push(first, second);
     }
     const made = await reservationLedger(s.f, id, s.coin);
+    // 確認の再送をする前に、保存した結果が予約・SPと合い、計画が残っていないことを見る。
+    const { rows: saved } = await isolated.databases.postgres.query<{
+      result: { spentSp: number; arrival: { dueAt: string } };
+      planned: boolean;
+    }>(
+      "SELECT result,EXISTS(SELECT 1 FROM bot_plan p WHERE p.id=r.id) AS planned FROM bot_request r WHERE id=$1",
+      [id],
+    );
+    const agreed = {
+      spentSp: 1,
+      arrival: {
+        dueAt: (made.rows[0]!.due as Date).toISOString(),
+        reservationId: id,
+        requirements: (normal.arrival as { requirements: unknown[] })
+          .requirements,
+        reward: { itemId: s.coin, label: "銀貨", count: 2, remaining: 6 },
+      },
+    };
+    expect(saved).toMatchObject([{ result: agreed, planned: false }]);
+    for (const answer of answers) expect(answer).toMatchObject(agreed);
     expect(made).toMatchObject({
       rows: [{ id, missing: 2 }],
       spent: 1,
@@ -59955,14 +59978,7 @@ test.each(
     expect(shape(made.rows[0]!)).toEqual(shape(expected.rows[0]!));
     // 応答も予約と同じ内容を伝え、何度再送しても変わらない。
     const answer = await plant();
-    expect(answer).toMatchObject({
-      spentSp: 1,
-      arrival: {
-        dueAt: (made.rows[0]!.due as Date).toISOString(),
-        requirements: (normal.arrival as { requirements: unknown[] })
-          .requirements,
-      },
-    });
+    expect(answer).toMatchObject(agreed);
     await endTurn(s.f);
     expect(await plant()).toEqual(answer);
     expect(await reservationLedger(s.f, id, s.coin)).toEqual(made);
