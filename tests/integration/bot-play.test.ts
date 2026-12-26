@@ -61022,6 +61022,12 @@ const unrecord = async (graph: string, commitId: string) => {
   );
 };
 
+// 巡回は、件数をまとめた失敗の cause に元の理由を持つことがある（#1746）。
+const unsettledReward = (error: Error) =>
+  [error, error.cause as Error | undefined].some((e) =>
+    e?.message.includes("報酬の残りを確かめられない"),
+  );
+
 test.each([
   ["記録のある控え", false],
   ["記録を始める前の控え", true],
@@ -61170,11 +61176,7 @@ test("支払いをたどれない予約は、残額を推測せず、ほかの�
     message: expect.stringContaining("6個の取り置きを解きました") as unknown,
   });
   // 巡回は、その予約の失敗として扱えるよう、世界の障害と分けて伝える（#1746）。
-  await expect(s.expireReservation()).rejects.toSatisfy((error: Error) =>
-    [error, error.cause as Error | undefined].some((e) =>
-      e?.message.includes("報酬の残りを確かめられない"),
-    ),
-  );
+  await expect(s.expireReservation()).rejects.toSatisfy(unsettledReward);
   expect(await balances(s)).toEqual({ rows: { [payer!.id]: 6 }, held: 4 });
   expect(
     await s.f.store.receiptIds(
@@ -61497,7 +61499,7 @@ test.each(
           runtime,
           () => new Date(Date.now() + 8 * 86400000),
         ).deliverReservations(f.world),
-      ).rejects.toThrow("報酬の残りを確かめられない");
+      ).rejects.toSatisfy(unsettledReward);
     else if (next === "納品")
       expect(
         await f.send(1, {
@@ -61524,7 +61526,85 @@ test.each(
   60000,
 );
 
-test("最後の1回分なら、払った申請の記録が消えていても、払い終えたと確かめて取り下げられる（#1747）", async () => {
+// 全額を払った予約と、支払いなしに取り置きだけを失った予約は、記録のない控えからは区別できない。
+test.each([
+  ["全額を払った控えに記録がなく、申請の結果が未保存なら", "paid", 1],
+  ["全額を払った控えに記録がなく、申請が精算済みなら", "settled", 1],
+  ["残りが1回分で、支払いの控えが一つもなければ", "lost", 1],
+  ["残りが3回分で、支払いの控えが一つもなければ", "lost", 2],
+  ["残りが1回分で、同じ品を同じ個数だけ別の予約が払っていても", "other", 1],
+] as const)(
+  "%s、取り置きがないことから全額払いと推測せず、残額を変えない（#1747）",
+  async (_, kind, units) => {
+    const s = await rewardFixture(units);
+    const db = isolated.databases.postgres;
+    let id: string;
+    if (kind === "paid" || kind === "settled") {
+      await s.f.send(1, s.water());
+      const command = s.water();
+      await s.cut(paying, () => s.f.send(2, command));
+      await unrecord(s.f.graph, derivedId(command.requestId + ":reward"));
+      if (kind === "settled") await settledBefore(command.requestId);
+      else await s.settle(2);
+      id = (await s.rows())[0]!.id;
+    } else {
+      if (units === 1) await s.f.send(1, s.water());
+      id = (await s.rows())[0]!.id;
+      // 架空の食い違い。支払いも取りやめもなく、世界の取り置きだけがない。
+      const { records } = await isolated.databases.graph.executeQuery(
+        "MATCH (r:WorldItemReservation {worldId:$graph}) WITH r,r.id AS id DELETE r RETURN id",
+        { graph: s.f.graph },
+      );
+      expect(records).toHaveLength(1);
+      if (kind === "other") {
+        await s.plant(2);
+        const other = (await s.rows()).find((row) => row.id !== id)!.id;
+        // 判定の候補の先頭を、払う予約にする。
+        await db.query(
+          "UPDATE bot_reservation SET due=due+interval '1 day' WHERE id=$1",
+          [id],
+        );
+        const command = await s.interrupted(2);
+        await unrecord(s.f.graph, derivedId(command.requestId + ":reward"));
+        // 控えの候補が、払っていない予約だけを指していても、その予約の支払いとしない。
+        await db.query(
+          "UPDATE bot_plan SET plan=replace(plan::text,$2,$3)::jsonb WHERE id=$1",
+          [command.requestId, other, id],
+        );
+        await s.settle(2);
+        expect((await balances(s)).rows[other]).toBe(6);
+        expect(await s.f.store.context(s.f.graph).reserved(s.coin)).toBe(4);
+      }
+    }
+    const state = async () => ({
+      ...(await balances(s)),
+      reward: (
+        await db.query("SELECT reward FROM bot_reservation WHERE id=$1", [id])
+      ).rows,
+    });
+    const before = await state();
+    expect(before.rows[id]).toBe(units === 1 ? 2 : 6);
+    await expect(
+      s.f.send(0, {
+        command: "withdraw",
+        requestId: randomUUID(),
+        reservationId: id,
+      }),
+    ).rejects.toThrow("報酬の残りを確かめられない");
+    if (kind !== "other")
+      await expect(s.expireReservation()).rejects.toSatisfy(unsettledReward);
+    expect(await state()).toEqual(before);
+    expect(
+      await s.f.store.receiptIds(
+        s.f.graph,
+        [":arrival", ":release"].map((end) => derivedId(id + end)),
+      ),
+    ).toEqual([]);
+  },
+  120000,
+);
+
+test("支払いの記録が残り0までつながれば、払った申請が精算済みでも、払い終えたと確かめて取り下げられる（#1747）", async () => {
   const s = await rewardFixture(1);
   await s.f.send(1, s.water());
   const command = s.water();

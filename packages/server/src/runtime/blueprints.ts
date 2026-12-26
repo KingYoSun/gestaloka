@@ -923,7 +923,7 @@ export class Blueprints {
           remaining: paid.remaining,
         };
       else if (unrecorded) {
-        // 記録がなくても、新しい取り置きのIDは前のIDと支払いの確定から決まる。その取り置きが残るときだけ採る。
+        // 記録がなくても、一部払いなら、新しい取り置きのIDが前のIDと支払いの確定から決まる。その取り置きが残るときだけ採る。
         const { reward: left } = paidReward(settled, unrecorded, 1);
         if (left.remaining && (await kept(left)) !== undefined) next = left;
       }
@@ -940,15 +940,8 @@ export class Blueprints {
           derivedId(reservation + end),
         ),
       );
-      // どちらもなく、残りが1回分か、その品の取り置きが一つもなければ、払った人によらず全額を払い終えている。
-      if (!ended.length) {
-        if (
-          settled.remaining > settled.count &&
-          (await this.store.itemHeld(w.id, settled.itemId))
-        )
-          return false;
-        settled = { ...settled, remaining: 0 };
-      }
+      // どちらもなければ、残りが1回分でも決めない。記録を始める前の全額払いの控えからは、どの取り置きを解いたかが分からない。
+      if (!ended.length) return false;
     }
     if (settled !== reward)
       await db.query("UPDATE bot_reservation SET reward=$2 WHERE id=$1", [

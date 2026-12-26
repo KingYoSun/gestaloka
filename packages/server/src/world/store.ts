@@ -3451,15 +3451,6 @@ export class WorldStore {
     return records[0] && records[0].get("matches") === true;
   }
 
-  /** 指定した品の取り置きが、ほかの予約の分も含めて一つでも残っているか。 */
-  async itemHeld(worldId: string, itemId: string) {
-    const { records } = await this.driver.executeQuery(
-      "MATCH (r:WorldItemReservation {worldId:$worldId,itemId:$itemId}) RETURN 1 LIMIT 1",
-      { worldId, itemId },
-    );
-    return records.length > 0;
-  }
-
   /** 報酬の支払いの記録。確定の控えの内部の属性で、控えの一覧には出ない。記録を始める前の支払いにはない。 */
   async rewardPaid(
     worldId: string,
