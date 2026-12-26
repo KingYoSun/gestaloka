@@ -122,7 +122,7 @@ export function withdrawalRoutes(
       return authPage(
         reply,
         "退会の申請",
-        "<p>このアカウントで参加するすべての世界が対象です。確定するとログイン・端末の操作・待機を終了し、プロフィールとアイコンを取り下げます。共有した会話や取引、建物は残り、人物の表示は「退会済み」に変わります。</p>" +
+        "<p>このアカウントで参加するすべての世界が対象です。確定するとログイン・端末の操作・待機を終了し、プロフィールとアイコンを取り下げます。共有した会話や取引、建物は残り、人物の表示は「退会済み」に変わります。場所に残した伝言は撤去し、本文を消して、撤去の記録だけを残します。</p>" +
           ((await operations.billing.units(owner.userId)).length ||
           !contractEnded(member?.status ?? null) ||
           (member?.paid_until && member.paid_until > new Date())

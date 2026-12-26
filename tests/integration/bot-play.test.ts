@@ -2,6 +2,7 @@ import { itemDefinitionId } from "../../packages/server/src/world/model.js";
 import { judgmentShortId } from "../../packages/server/src/world/judgment-semantic.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
+import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -21,7 +22,8 @@ import {
   type ConditionExpression,
   type FriendCommand,
   AppointmentCommand,
-  type Operation,
+  BoardCommand,
+  Operation,
   BlueprintDraft,
   DeferredApplication,
   InventoryBundleCommand,
@@ -31724,7 +31726,43 @@ test("現在地をHomeに設定すると、手番とSPを消費せず、死亡�
     placeId: f.far,
     name: "離れた場所",
   });
+  // 入場の条件を確かめずに戻った人物も、共有伝言は出禁の間は使えない（ADR-244）。
+  const { read, post } = boardOf(f);
+  await expect(read(1)).rejects.toMatchObject({ code: "BASE_BANNED" });
+  await expect(post(1, "戻った")).rejects.toMatchObject({
+    code: "BASE_BANNED",
+  });
+  await f.send(0, { command: "base-configure", placeId: f.far, ban: [] });
+  await post(1, "戻った");
+  expect((await read(1)).posts).toMatchObject([{ text: "戻った" }]);
 });
+
+// 共有伝言（ADR-244）を人物の番号で読み書きする。
+const boardOf = (f: Awaited<ReturnType<typeof fixture>>) => {
+  const command = (i: number, input: Record<string, unknown>) =>
+    access.boardCommand(
+      f.people[i]!.id,
+      f.world,
+      BoardCommand.parse({ requestId: randomUUID(), ...input }),
+      f.actors[i],
+    );
+  return {
+    command,
+    post: (i: number, text: string) => command(i, { action: "post", text }),
+    read: (i: number, before?: string) =>
+      access.board(f.people[i]!.id, f.world, before, f.actors[i]),
+    // 入場の条件を確かめない経路で移す。
+    put: (i: number, place: string) =>
+      f.apply([
+        {
+          type: "locate",
+          subjectId: f.actors[i],
+          text: "移動先",
+          aboutIds: [place],
+        },
+      ]),
+  };
+};
 
 // 人物が保管先として登録した場所（has/use）を作る。
 const registerStorage = async (
@@ -64218,3 +64256,918 @@ test("世界に確定した状態の予約は、巡回での完了を解消、�
   for (const hidden of ["delivery", "outcome", "before", first, second])
     expect(notices).not.toContain(hidden);
 });
+
+test("共有伝言は、その場所に直接いる人だけが読み書きでき、出禁と許可を外側の拠点も含めて毎回確かめる（ADR-244）", async () => {
+  const f = await fixture();
+  const [owner, guest] = f.actors as [string, string, string];
+  const { post, read, put, command } = boardOf(f);
+  const [room, next, fare] = [randomUUID(), randomUUID(), randomUUID()];
+  const series = randomUUID();
+  const changes: Change = {
+    nodes: [
+      { id: room, kind: "existence", text: "奥の部屋" },
+      { id: next, kind: "existence", text: "隣の部屋" },
+      { id: fare, kind: "existence", text: "木札", count: 2, seriesId: series },
+    ],
+    edges: [
+      {
+        id: randomUUID(),
+        kind: "has",
+        source: owner,
+        target: fare,
+        period: { from: 0 },
+      },
+    ],
+    revisions: [],
+    endEdges: [],
+  };
+  for (const id of [room, next])
+    mark(changes, id, "離れた場所の一部", [{ id: f.far, text: "part-of" }]);
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    {
+      commitId: randomUUID(),
+      at: 0,
+      management: {
+        editorId: f.admin.id,
+        reason: "共有伝言の試験",
+        requestHash: "0".repeat(64),
+      },
+      changes,
+    },
+  );
+  const texts = async (i: number) =>
+    (await read(i)).posts.map((row) => row.text);
+  const refused = async (i: number, code: string) => {
+    for (const work of [() => read(i), () => post(i, "断られる伝言")])
+      await expect(work()).rejects.toMatchObject({ code });
+  };
+
+  // 条件のない場所では、直接いる人が読み書きできる。外・親・子・隣の伝言は混ざらない。
+  const places = {
+    [f.place]: "広場",
+    [f.far]: "外側",
+    [room]: "奥",
+    [next]: "隣",
+  };
+  const ids: Record<string, string> = {};
+  for (const [place, text] of Object.entries(places)) {
+    await put(0, place);
+    ids[place] = (await post(0, text)).postId;
+  }
+  for (const [place, text] of Object.entries(places)) {
+    await put(1, place);
+    expect(await texts(1)).toEqual([text]);
+    // 別の場所の伝言のIDを続きの印や編集に使っても、何も読めず変わらない。
+    for (const [other, postId] of Object.entries(ids))
+      if (other !== place) expect((await read(1, postId)).posts).toEqual([]);
+  }
+
+  // 出禁と許可は、中にいる間も、外側の拠点の分も効く。登録者は免除する。
+  await registerStorage(f, owner, f.far);
+  const configure = (input: Record<string, unknown>) =>
+    f.send(0, { command: "base-configure", placeId: f.far, ...input });
+  for (const place of [f.far, room]) {
+    await put(1, place);
+    await put(0, place);
+    await configure({ ban: [guest] });
+    await refused(1, "BASE_BANNED");
+    await configure({ ban: [], access: "invited" });
+    await refused(1, "BASE_INVITED_ONLY");
+    expect(await texts(0)).toContain(places[place]);
+    await configure({ allow: [guest] });
+    const { postId } = await post(1, "許可された");
+    expect(await texts(1)).toEqual(["許可された", places[place]]);
+    // 許可を失うと書き換えられず、本人の撤去だけができる。応答に本文は入らない。
+    await configure({ allow: [] });
+    const edit = { action: "edit", postId, text: "書き換え" };
+    await expect(command(1, edit)).rejects.toMatchObject({
+      code: "BASE_INVITED_ONLY",
+    });
+    const removed = await command(1, { action: "remove", postId });
+    expect(removed).toEqual({
+      postId,
+      state: "removed",
+      message: "伝言を撤去しました",
+    });
+    await configure({ access: "open" });
+    expect((await read(1)).posts[0]).toMatchObject({
+      postId,
+      removed: { by: "author" },
+    });
+  }
+  // 引かれる入場料と定員は、入るときだけ確かめる。持っていれば入れる品は許可証なので毎回確かめる。
+  const fee = { itemId: fare, count: 2 };
+  await configure({ capacity: 1, fee });
+  expect(await texts(1)).toContain("奥");
+  await configure({ capacity: null, fee: { ...fee, keep: true } });
+  await refused(1, "BASE_FEE_SHORT");
+  const hand = (from: string, to: string) =>
+    f.apply([{ type: "move", item: fare, from, to, count: 2, basis: "渡す" }]);
+  await hand(owner, guest);
+  expect(await texts(1)).toContain("奥");
+  await post(1, "許可証がある");
+  expect(await f.store.context(f.graph).node(fare)).toMatchObject({ count: 2 });
+  expect((await f.store.context(f.graph).holding(fare))?.source).toBe(guest);
+  await hand(guest, owner);
+  await refused(1, "BASE_FEE_SHORT");
+  // 免除は登録した場所の条件だけに効く。奥の部屋の登録者も、外側の許可証は要る。
+  await registerStorage(f, guest, room);
+  await refused(1, "BASE_FEE_SHORT");
+  await configure({ fee: null });
+
+  // 出禁の人物が、入れる人物の乗り物に同乗して中で降りても、条件を確かめる。乗っている間はどこの伝言も使えない。
+  await put(0, f.place);
+  await put(1, f.place);
+  await configure({ ban: [guest] });
+  await f.send(0, { command: "contact", targetId: guest });
+  const vehicleId = await vehicleFixture(f);
+  for (const i of [0, 1]) {
+    await giveTurn(f, i);
+    await f.send(i, { command: "vehicle-board", vehicleId });
+  }
+  await refused(1, "BOARD_PLACE_REQUIRED");
+  await f.apply([
+    { type: "locate", subjectId: vehicleId, text: "移動先", aboutIds: [f.far] },
+  ]);
+  await giveTurn(f, 1);
+  await f.send(1, { command: "vehicle-leave", vehicleId });
+  expect(await directPlaces(f.store.context(f.graph), guest)).toEqual([f.far]);
+  await refused(1, "BASE_BANNED");
+  await put(0, f.far);
+  await configure({ ban: [] });
+  expect(await texts(1)).toContain("外側");
+  expect(f.calls).not.toHaveBeenCalled();
+}, 120000);
+
+test("共有伝言は、外側の場所がいくつあっても、輪になっていても、すべての出禁を確かめる（ADR-244）", async () => {
+  const f = await fixture(2);
+  const [owner, guest] = f.actors as [string, string];
+  const { read, post, put } = boardOf(f);
+  const id = (i: number) => derivedId(`${f.world}:nested:${i}`);
+  const count = 80;
+  const changes: Change = {
+    nodes: Array.from({ length: count }, (_, i) => ({
+      id: id(i),
+      kind: "existence" as const,
+      text: `部屋${i}`,
+    })),
+    edges: [],
+    revisions: [],
+    endEdges: [],
+  };
+  // 番号の大きい部屋ほど外側にあり、いちばん外側の外は、いちばん内側へ戻る。
+  for (let i = 0; i < count; i++)
+    mark(changes, id(i), "外側の一部", [
+      { id: id((i + 1) % count), text: "part-of" },
+    ]);
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    {
+      commitId: randomUUID(),
+      at: 0,
+      management: {
+        editorId: f.admin.id,
+        reason: "深い入れ子の試験",
+        requestHash: "0".repeat(64),
+      },
+      changes,
+    },
+  );
+  await put(1, id(0));
+  await post(1, "奥の伝言");
+  await registerStorage(f, owner, id(count - 1));
+  const ban = (people: string[]) =>
+    f.send(0, {
+      command: "base-configure",
+      placeId: id(count - 1),
+      ban: people,
+    });
+  await ban([guest]);
+  for (const work of [() => read(1), () => post(1, "断られる伝言")])
+    await expect(work()).rejects.toMatchObject({ code: "BASE_BANNED" });
+  await ban([]);
+  expect((await read(1)).posts).toMatchObject([{ text: "奥の伝言" }]);
+}, 60000);
+
+// 伝言の表に触れる直前に別の操作を割り込ませ、先に終わるか、待たされて2秒たつまで待つ。
+async function interruptBoard(
+  work: () => Promise<unknown>,
+  interrupt: () => Promise<unknown>,
+) {
+  const client = await isolated.databases.postgres.connect();
+  const prototype = Object.getPrototypeOf(client) as PoolClient;
+  client.release();
+  const query = prototype.query as (...args: unknown[]) => unknown;
+  let later: Promise<unknown> | undefined;
+  const spy = vi.spyOn(prototype, "query").mockImplementation(function (
+    this: PoolClient,
+    ...args: unknown[]
+  ) {
+    if (later || !/(FROM|INTO|UPDATE) place_post/.test(String(args[0])))
+      return query.apply(this, args);
+    later = interrupt();
+    return Promise.race([later, delay(2000)]).then(() =>
+      query.apply(this, args),
+    );
+  } as never);
+  try {
+    return await work();
+  } finally {
+    spy.mockRestore();
+    await later;
+  }
+}
+
+test("共有伝言の一覧は、許可を確かめた後に許可を失っても、その後に残された伝言を返さない（ADR-244）", async () => {
+  const f = await fixture(2);
+  const { read, post } = boardOf(f);
+  await registerStorage(f, f.actors[0]!, f.place);
+  await post(0, "前からある伝言");
+  expect(
+    await interruptBoard(
+      () => read(1),
+      () =>
+        f
+          .send(0, {
+            command: "base-configure",
+            placeId: f.place,
+            ban: [f.actors[1]],
+          })
+          .then(() => post(0, "出禁の後の伝言")),
+    ),
+  ).toMatchObject({ posts: [{ text: "前からある伝言" }] });
+  await expect(read(1)).rejects.toMatchObject({ code: "BASE_BANNED" });
+  expect((await read(0)).posts).toHaveLength(2);
+}, 60000);
+
+test("共有伝言の一覧は、世界の書き込みを待つ間に利用を止められると返さず、読んでいる間の停止は待たせる（ADR-244）", async () => {
+  const f = await fixture(2);
+  const { read, post } = boardOf(f);
+  await post(0, "前からある伝言");
+  const db = isolated.databases.postgres;
+  const ban = (banned: boolean) =>
+    auth.operations.execute(
+      f.admin.id,
+      randomUUID(),
+      {
+        operation: "users.ban",
+        userId: f.people[1]!.id,
+        banned,
+        reason: "停止の試験",
+      },
+      { players: access.players },
+    );
+  const writer = await db.connect();
+  try {
+    await writer.query("BEGIN");
+    await writer.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended($1,225))",
+      [f.world],
+    );
+    const { pid } = (await writer.query("SELECT pg_backend_pid() AS pid"))
+      .rows[0];
+    const listed = Promise.allSettled([read(1)]);
+    await vi.waitFor(
+      async () =>
+        expect(
+          (
+            await db.query(
+              "SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))",
+              [pid],
+            )
+          ).rowCount,
+        ).toBe(1),
+      { timeout: 10000 },
+    );
+    // 停止は、世界の書き込みの終わりを待たずに確定する。
+    await ban(true);
+    await writer.query("COMMIT");
+    expect(await listed).toMatchObject([
+      { status: "rejected", reason: { code: "USER_BANNED" } },
+    ]);
+  } finally {
+    // 途中で失敗しても、未確定の取引をプールへ戻さない。確定した後なら何もしない。
+    await writer.query("ROLLBACK");
+    writer.release();
+  }
+
+  await ban(false);
+  const order: string[] = [];
+  expect(
+    await interruptBoard(
+      () => read(1).finally(() => order.push("一覧")),
+      () =>
+        ban(true)
+          .then(() => order.push("停止"))
+          .then(() => post(0, "停止の後の伝言")),
+    ),
+  ).toMatchObject({ posts: [{ text: "前からある伝言" }] });
+  expect(order).toEqual(["一覧", "停止"]);
+  await expect(read(1)).rejects.toMatchObject({ code: "USER_BANNED" });
+  expect((await read(0)).posts).toHaveLength(2);
+}, 60000);
+
+test("共有伝言の操作とNPC化が重なると、操作を終えてからNPCになり、その後に残された伝言は返らない（ADR-244）", async () => {
+  const f = await fixture(2);
+  const { read, post, command } = boardOf(f);
+  const { postId } = await post(1, "前からある伝言");
+  const works = {
+    list: async () =>
+      (await read(1)).posts.map((row) => row.text ?? row.removed),
+    post: () => post(1, "重なった投稿"),
+    edit: () => command(1, { action: "edit", postId, text: "書き換え" }),
+    remove: () => command(1, { action: "remove", postId }),
+  };
+  for (const [name, work] of Object.entries(works)) {
+    const order: string[] = [];
+    const result = await interruptBoard(
+      () => work().finally(() => order.push("伝言")),
+      () =>
+        auth.operations
+          .execute(
+            f.admin.id,
+            randomUUID(),
+            {
+              operation: "npcs.put",
+              worldId: f.world,
+              actorId: f.actors[1]!,
+              // 初めから担当なしにする操作でも、NPCになる。
+              ...(name === "post" || name === "remove"
+                ? { controller: null }
+                : { controller: "bot", userId: f.people[0]!.id }),
+              reason: "担当の試験",
+            },
+            { players: access.players },
+          )
+          .then(() => order.push("NPC化"))
+          .then(async () => {
+            if (name === "list") await post(0, "NPC化の後の伝言");
+          }),
+    );
+    expect(order).toEqual(["伝言", "NPC化"]);
+    if (name === "list") expect(result).toEqual(["前からある伝言"]);
+    await expect(work()).rejects.toMatchObject({
+      code: "BOARD_PLAYER_REQUIRED",
+    });
+    // 次の操作も、まだプレイヤーである人物から始める。
+    await isolated.databases.postgres.query(
+      "DELETE FROM bot_npc WHERE world_id=$1",
+      [f.world],
+    );
+  }
+  expect((await read(1)).posts).toMatchObject([
+    { text: "重なった投稿" },
+    { text: "NPC化の後の伝言" },
+    { postId, edited: { by: "author" }, removed: { by: "author" } },
+  ]);
+}, 60000);
+
+test("共有伝言の一覧が世界の書き込みを待つ間に、NPC化・担当者の操作・担当の解除が続いても、互いに待ち合わない（ADR-244）", async () => {
+  const f = await fixture(2);
+  const { read, post } = boardOf(f);
+  await post(1, "前からある伝言");
+  const db = isolated.databases.postgres;
+  const put = (assigned: Record<string, unknown>) =>
+    auth.operations.execute(
+      f.admin.id,
+      randomUUID(),
+      {
+        operation: "npcs.put",
+        worldId: f.world,
+        actorId: f.actors[1]!,
+        reason: "担当の試験",
+        ...assigned,
+      } as Parameters<typeof auth.operations.execute>[2],
+      { players: access.players },
+    );
+  // 指定した接続を直接待っている接続が、決めた数になるまで待つ。
+  const waiting = (pid: number, count: number) =>
+    vi.waitFor(
+      async () => {
+        const { rows } = await db.query(
+          "SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))",
+          [pid],
+        );
+        expect(rows).toHaveLength(count);
+        return rows.map((row) => row.pid as number);
+      },
+      { timeout: 10000 },
+    );
+  const writer = await db.connect();
+  const works: Promise<unknown>[] = [];
+  try {
+    await writer.query("BEGIN");
+    const { pid } = (await writer.query("SELECT pg_backend_pid() AS pid"))
+      .rows[0];
+    await writer.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended($1,225))",
+      [f.world],
+    );
+    const start = (work: Promise<unknown>) => {
+      work.catch(() => {});
+      works.push(work);
+    };
+    start(read(1));
+    const [listing] = await waiting(pid, 1);
+    await put({ controller: "bot", userId: f.people[0]!.id });
+    // 担当者の操作は、担当用の登録を押さえてから、世界の書き込みを待つ。
+    start(
+      access.botCommand(
+        f.people[0]!.id,
+        f.world,
+        PlayCommand.parse({ requestId: randomUUID(), command: "finish" }),
+        f.actors[1],
+      ),
+    );
+    const operating = (await waiting(pid, 2)).find((id) => id !== listing)!;
+    start(put({ controller: null }));
+    await waiting(operating, 1);
+  } finally {
+    await writer.query("ROLLBACK");
+    writer.release();
+    await Promise.allSettled(works);
+  }
+  expect(await Promise.allSettled(works)).toMatchObject([
+    { status: "rejected", reason: { code: "BOARD_PLAYER_REQUIRED" } },
+    { status: "fulfilled" },
+    { status: "fulfilled" },
+  ]);
+  expect(
+    (
+      await db.query(
+        "SELECT controller,user_id FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
+        [f.world, f.actors[1]],
+      )
+    ).rows,
+  ).toEqual([{ controller: null, user_id: null }]);
+}, 60000);
+
+test("退会を受け付けた担当者の削除処理と担当の変更が重なっても、削除処理は取り消されず、元のプレイヤーの伝言は残る（ADR-244）", async () => {
+  const cases = [
+    { name: "初めて付ける", before: [], change: "same" },
+    { name: "外した後に付け直す", before: ["same", "none"], change: "same" },
+    { name: "担当中に付け直す", before: ["same"], change: "same" },
+    { name: "外す", before: ["same"], change: "none" },
+    { name: "別の人に替える", before: ["same"], change: "other" },
+  ];
+  // 0番は後任で、伝言を読む人。1番がNPCになる人物の本人。残りは、場合ごとに退会する担当者。
+  const f = await fixture(cases.length + 2);
+  const { read, post } = boardOf(f);
+  const db = isolated.databases.postgres;
+  await post(1, "元の伝言");
+  const put = (leaving: string, change: string) =>
+    auth.operations.execute(
+      f.admin.id,
+      randomUUID(),
+      {
+        operation: "npcs.put",
+        worldId: f.world,
+        actorId: f.actors[1]!,
+        ...(change === "none"
+          ? { controller: null }
+          : {
+              controller: "bot",
+              userId: change === "same" ? leaving : f.people[0]!.id,
+            }),
+        reason: "担当の試験",
+      },
+      { players: access.players },
+    );
+  // 認証の保存先とグラフの接続だけを差し替え、受付と削除処理の実物を動かす。
+  // @ts-expect-error 運営用のNodeスクリプトには型宣言がない。
+  const { Withdrawals } = await import("../../infra/production/withdrawal.mjs");
+  const neo4j = createRequire(resolve("packages/server/package.json"))(
+    "neo4j-driver",
+  ) as { driver: () => unknown };
+  vi.spyOn(neo4j, "driver").mockReturnValue({
+    session: () => f.store.driver.session(),
+    close: async () => {},
+  });
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    new Response(null, { status: 404 }),
+  );
+  const target = Object.assign(Object.create(Withdrawals.prototype), {
+    engine: { pool: db, env: {} },
+    images: () => ({}),
+  });
+  const missing = (
+    await db.query(
+      "SELECT t FROM unnest($1::text[]) t WHERE to_regclass(t) IS NULL",
+      [["checkpoint_writes", "checkpoint_blobs", "checkpoints"]],
+    )
+  ).rows.map(({ t }) => t as string);
+  for (const table of missing)
+    await db.query(`CREATE TABLE ${table}(thread_id text)`);
+  // 指定した接続を待っている接続が現れるまで待つ。
+  const waiting = (pid: number) =>
+    vi.waitFor(
+      async () => {
+        const { rows } = await db.query(
+          "SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))",
+          [pid],
+        );
+        expect(rows).toHaveLength(1);
+        return rows[0].pid as number;
+      },
+      { timeout: 10000 },
+    );
+  try {
+    for (const [i, { name, before, change }] of cases.entries()) {
+      const leaving = f.people[i + 2]!.id;
+      for (const step of before) await put(leaving, step);
+      await target.hide(db, leaving, []);
+      // 削除処理を、利用者と担当用の登録を押さえた後、参加記録を消す前で止める。
+      const gate = await db.connect();
+      let settled;
+      try {
+        await gate.query("BEGIN");
+        await gate.query("LOCK TABLE inspection_manifest IN SHARE MODE");
+        const { pid } = (await gate.query("SELECT pg_backend_pid() AS pid"))
+          .rows[0];
+        const erased = target.erase(
+          {
+            user_id: leaving,
+            identity_id: randomUUID(),
+            keep: [],
+            rules: [],
+          },
+          true,
+        );
+        const both = [erased];
+        settled = Promise.allSettled(both);
+        const eraser = await waiting(pid);
+        both.push(put(leaving, change));
+        settled = Promise.allSettled(both);
+        await waiting(eraser);
+      } finally {
+        await gate.query("ROLLBACK");
+        gate.release();
+        await settled;
+      }
+      expect(await settled, name).toMatchObject([
+        { status: "fulfilled" },
+        change === "same"
+          ? { status: "rejected", reason: { code: "USER_BANNED" } }
+          : { status: "fulfilled" },
+      ]);
+      const { rows } = await db.query(
+        "SELECT user_id FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
+        [f.world, f.actors[1]],
+      );
+      expect(rows[0]?.user_id ?? null, name).toBe(
+        change === "other" ? f.people[0]!.id : null,
+      );
+      expect((await read(0)).posts, name).toMatchObject([{ text: "元の伝言" }]);
+    }
+  } finally {
+    for (const table of missing) await db.query(`DROP TABLE ${table}`);
+  }
+}, 120000);
+
+test("共有伝言を変えられるのは投稿者と運営だけで、撤去の記録は残り、再送と同時の操作で二重にならない（ADR-244）", async () => {
+  const f = await fixture();
+  const [author, , registrant] = f.actors as [string, string, string];
+  const db = isolated.databases.postgres;
+  const { post, read, put, command } = boardOf(f);
+  await put(2, f.place);
+  await registerStorage(f, registrant, f.place);
+  const context = { players: access.players };
+  const run = (input: Record<string, unknown>, user = f.admin.id) =>
+    auth.operations.execute(
+      user,
+      randomUUID(),
+      Operation.parse({ worldId: f.world, ...input }),
+      context,
+    );
+  const missing = { code: "BOARD_POST_NOT_FOUND" };
+
+  // 著者は認証した本人になり、同じ要求の再送では増えない。応答の控えにも本文を残さない。
+  const requestId = randomUUID();
+  const first = { requestId, action: "post", text: "北の橋は夜だけ通れる" };
+  const { postId } = await command(0, first);
+  expect(await command(0, first)).toMatchObject({ postId });
+  await expect(command(0, { ...first, text: "別の文" })).rejects.toMatchObject({
+    status: 409,
+  });
+  expect(() =>
+    BoardCommand.parse({ ...first, authorId: registrant }),
+  ).toThrow();
+  expect((await read(1)).posts).toEqual([
+    {
+      postId,
+      placeId: f.place,
+      authorId: author,
+      author: "人物0",
+      text: first.text,
+      postedAt: expect.any(String),
+    },
+  ]);
+  const { rows } = await db.query("SELECT * FROM api_request WHERE id=$1", [
+    requestId,
+  ]);
+  expect(rows).toHaveLength(1);
+  expect(JSON.stringify(rows)).not.toContain(first.text);
+
+  // 書き換えは投稿した場所でだけでき、離れた場所から他人の伝言は撤去できない。
+  await put(0, f.far);
+  await put(1, f.far);
+  await expect(
+    command(0, { action: "edit", postId, text: "離れて書く" }),
+  ).rejects.toMatchObject(missing);
+  await expect(command(1, { action: "remove", postId })).rejects.toMatchObject(
+    missing,
+  );
+  await put(0, f.place);
+  await put(1, f.place);
+
+  // 他人と、場所の登録者は変えられない。権限のない利用者は管理操作も呼べない。
+  const edit = { action: "edit", postId, text: "書き換え" };
+  const remove = { action: "remove", postId };
+  for (const i of [1, 2])
+    for (const input of [edit, remove])
+      await expect(command(i, input)).rejects.toMatchObject(missing);
+  for (const operation of ["boards.list", "boards.edit", "boards.remove"])
+    await expect(
+      run(
+        {
+          operation,
+          ...(operation !== "boards.list" && { postId, reason: "試験" }),
+          ...(operation === "boards.edit" && { text: "書き換え" }),
+        },
+        f.people[2]!.id,
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+  expect((await read(1)).posts[0]).toMatchObject({ text: first.text });
+
+  // 本人が書き換え、運営が書き換えると、誰が変えたかが残り、本人へ知らせる。
+  await command(0, edit);
+  expect((await read(1)).posts[0]).toMatchObject({
+    text: "書き換え",
+    edited: { by: "author" },
+  });
+  await run({
+    operation: "boards.edit",
+    postId,
+    text: "運営の文",
+    reason: "表に出さない理由",
+  });
+  const seen = (await read(1)).posts[0]!;
+  expect(seen).toMatchObject({
+    text: "運営の文",
+    authorId: author,
+    edited: { by: "operator" },
+  });
+  const second = (await post(0, "二つ目")).postId;
+  await run({
+    operation: "boards.remove",
+    postId: second,
+    reason: "表に出さない理由",
+  });
+  const notices = (
+    await access.notices(f.people[0]!.id, f.world, f.actors[0])
+  ).notices.map((notice) => notice.text);
+  for (const text of ["書き換えました", "撤去しました"])
+    expect(notices).toContainEqual(expect.stringContaining(text));
+  expect(notices.join()).not.toContain("表に出さない理由");
+
+  // 本人の書き換えと撤去が重なっても、撤去の後に本文は戻らない。
+  const erased = await Promise.allSettled([
+    command(0, remove),
+    command(0, remove),
+    command(0, { ...edit, text: "戻す文" }),
+  ]);
+  expect(
+    erased.slice(0, 2).filter(({ status }) => status === "fulfilled"),
+  ).toHaveLength(1);
+  for (const input of [edit, remove])
+    await expect(command(0, input)).rejects.toMatchObject(missing);
+  await expect(
+    run({ operation: "boards.remove", postId, reason: "試験" }),
+  ).rejects.toMatchObject(missing);
+  const listed = await run({ operation: "boards.list", placeId: f.place });
+  for (const { posts } of [
+    await read(1),
+    listed as Awaited<ReturnType<typeof read>>,
+  ]) {
+    expect(posts).toMatchObject([
+      { postId: second, author: "人物0", removed: { by: "operator" } },
+      { postId, author: "人物0", removed: { by: "author" } },
+    ]);
+    for (const row of posts) expect(row).not.toHaveProperty("text");
+  }
+
+  // 21件目からは次のページに分かれ、撤去の記録も数える。
+  for (let i = 0; i < 19; i++) await post(1, `連番${i}`);
+  const page = await read(1);
+  expect(page.posts).toHaveLength(20);
+  expect(page.next).toBe(second);
+  expect(await read(1, page.next!)).toMatchObject({
+    posts: [{ postId }],
+    next: null,
+  });
+
+  // NPCになった人物の伝言は、担当者も元のプレイヤーも、担当を外した後まで操作できない。撤去は運営が行う。
+  const former = await auth.person("user");
+  const left = page.posts[0]!.postId;
+  const refused = async (user: string, code: string) => {
+    await expect(
+      access.board(user, f.world, undefined, f.actors[1]),
+    ).rejects.toMatchObject({ code });
+    for (const input of [
+      { action: "post", text: "NPCの伝言" },
+      { action: "edit", postId: left, text: "NPCの書き換え" },
+      { action: "remove", postId: left },
+    ])
+      await expect(
+        access.boardCommand(
+          user,
+          f.world,
+          BoardCommand.parse({ requestId: randomUUID(), ...input }),
+          f.actors[1],
+        ),
+      ).rejects.toMatchObject({ code });
+  };
+  for (const assigned of [
+    { controller: "bot", userId: f.people[1]!.id },
+    { controller: "bot", userId: former.id },
+    { controller: null },
+  ]) {
+    await run({
+      operation: "npcs.put",
+      actorId: f.actors[1],
+      ...assigned,
+      reason: "担当の試験",
+    });
+    await refused(f.people[1]!.id, "BOARD_PLAYER_REQUIRED");
+    // 担当の間はNPCとして断り、担当を外すと人物そのものに届かない。
+    if (assigned.userId !== f.people[1]!.id)
+      await refused(
+        former.id,
+        assigned.controller ? "BOARD_PLAYER_REQUIRED" : "WORLD_NOT_FOUND",
+      );
+  }
+  expect((await read(2)).posts[0]).toMatchObject({
+    postId: left,
+    text: "連番18",
+  });
+  await run({ operation: "boards.remove", postId: left, reason: "試験" });
+
+  // 担当を外された元の担当者が退会しても、元のプレイヤーが残した伝言は変わらない。
+  // @ts-expect-error 運営用のNodeスクリプトには型宣言がない。
+  const withdrawal = await import("../../infra/production/withdrawal.mjs");
+  const { Withdrawals, withdrawPosts } = withdrawal;
+  // 退会を受け付けると本人の伝言は撤去になり、削除処理で本文が消える。
+  const bodies = async () =>
+    (
+      await db.query(
+        "SELECT DISTINCT body='' AS empty,removed_by FROM place_post WHERE author_id=$1 AND id<>$2",
+        [f.actors[1], left],
+      )
+    ).rows;
+  const target = { images: () => ({}) };
+  const kept = [{ empty: false, removed_by: null }];
+  expect(await bodies()).toEqual(kept);
+  await Withdrawals.prototype.hide.call(target, db, former.id, []);
+  expect(await bodies()).toEqual(kept);
+  await withdrawPosts(db, former.id, true);
+  expect(await bodies()).toEqual(kept);
+  await Withdrawals.prototype.hide.call(target, db, f.people[1]!.id, []);
+  expect(await bodies()).toEqual([{ empty: false, removed_by: "author" }]);
+  for (const row of (await read(2)).posts)
+    expect(row).not.toHaveProperty("text");
+  await withdrawPosts(db, f.people[1]!.id, true);
+  expect(await bodies()).toEqual([{ empty: true, removed_by: "author" }]);
+  // 運営が先に撤去した記録は、退会の後も運営の撤去のまま残る。
+  const [row] = (
+    await db.query("SELECT removed_at FROM place_post WHERE id=$1", [second])
+  ).rows;
+  await withdrawPosts(db, f.people[0]!.id);
+  await withdrawPosts(db, f.people[0]!.id, true);
+  expect(
+    (
+      await db.query(
+        "SELECT body,removed_at,removed_by FROM place_post WHERE id=$1",
+        [second],
+      )
+    ).rows,
+  ).toEqual([{ body: "", ...row, removed_by: "operator" }]);
+}, 120000);
+
+test("共有伝言を読めても登録済みの保管先の品の本文は読めず、品の照会にも伝言は出ない（ADR-178・ADR-244）", async () => {
+  const f = await fixture();
+  const [holder, visitor] = f.actors as [string, string, string];
+  const { post, read } = boardOf(f);
+  const { changes } = await f.apply([
+    {
+      type: "create",
+      label: "貼り紙",
+      holder: f.place,
+      basis: "品だけにある文面",
+    },
+  ]);
+  const paper = changes.nodes.find((n) => n.text === "貼り紙")!.id;
+  const describe = (actor: string, id = paper) =>
+    access.botPlay.inventoryDescription(f.world, actor, id);
+  const observe = async () => {
+    const seen: unknown[] = [];
+    for (const [i, actor] of f.actors.entries()) {
+      for (const id of [paper, f.place]) seen.push(await describe(actor, id));
+      for (const query of [
+        { kind: "self" },
+        { kind: "surroundings" },
+        { kind: "subject", targetId: paper },
+        { kind: "subject", targetId: f.place },
+      ])
+        seen.push(
+          await f.send(i, { command: "search", query }).then(
+            (result) => result.material,
+            ({ code }) => code,
+          ),
+        );
+    }
+    return seen;
+  };
+  for (const registered of [false, true]) {
+    if (registered) await registerStorage(f, holder, f.place);
+    const text = `伝言だけにある文面${registered}`;
+    const before = await observe();
+    const { postId } = await post(1, text);
+    const board = [await read(0), await read(1)];
+    expect(JSON.stringify(board)).toContain(text);
+    expect(JSON.stringify(board)).not.toContain("品だけにある文面");
+    // 伝言を残して読んだ後も、品の側で見えるものは変わらない。
+    expect(await observe()).toEqual(before);
+    expect(JSON.stringify(before)).not.toContain("伝言だけにある文面");
+    if (registered) expect(await describe(visitor)).toBeUndefined();
+    else
+      expect(await describe(visitor)).toMatchObject({
+        origin: "品だけにある文面",
+      });
+    // 伝言は品でも世界の記録でもないので、品の操作の対象にならない。
+    expect(await f.store.context(f.graph).node(postId)).toBeUndefined();
+  }
+  expect(f.calls).not.toHaveBeenCalled();
+}, 120000);
+
+test("CLIとHTTPから共有伝言を残し、読み、書き換え、撤去する（ADR-244）", async () => {
+  const f = await fixture();
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  const cli = await playerCli(app);
+  const run = (...args: string[]) =>
+    cli.run(join(cli.directory, "board.json"), ...args);
+  try {
+    const entry = await run(
+      "connect",
+      "--server",
+      cli.base,
+      "--world",
+      f.world,
+    );
+    expect(
+      (
+        await cli.approve(
+          f.people[0]!.cookie,
+          entry.userCode,
+          `actor:${f.actors[0]}`,
+        )
+      ).statusCode,
+    ).toBe(302);
+    const text = "北の橋は夜だけ通れる";
+    const { result } = await run("board", "post", "--text", text);
+    expect(result).toMatchObject({ state: "posted" });
+    const id = result.postId as string;
+    expect(await run("board", "list")).toMatchObject({
+      state: "board",
+      place: "広場",
+      posts: [{ postId: id, text, author: "人物0" }],
+      next: null,
+    });
+    expect(
+      await run("board", "edit", "--id", id, "--text", "橋は直った"),
+    ).toMatchObject({ result: { state: "edited" } });
+    expect(await run("board", "remove", "--id", id)).toMatchObject({
+      result: { state: "removed" },
+    });
+    const { posts } = await run("board", "list");
+    expect(posts).toMatchObject([{ postId: id, removed: { by: "author" } }]);
+    expect(posts[0]).not.toHaveProperty("text");
+    expect(await run("board", "list", "--before", id)).toMatchObject({
+      posts: [],
+      next: null,
+    });
+    expect(await run("board", "remove", "--id", id)).toMatchObject({
+      code: "BOARD_POST_NOT_FOUND",
+    });
+  } finally {
+    await cli.close();
+    await app.close();
+  }
+}, 120000);

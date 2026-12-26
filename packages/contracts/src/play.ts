@@ -2214,6 +2214,45 @@ export const AppointmentResult = z.object({
 export const Appointments = z.object({
   appointments: z.array(z.object(appointment)),
 });
+// 場所の共有伝言（ADR-244）。
+export const boardText = z.string().trim().min(1).max(500);
+export const BoardCommand = z.discriminatedUnion("action", [
+  z.object({ ...request, action: z.literal("post"), text: boardText }).strict(),
+  z
+    .object({
+      ...request,
+      action: z.literal("edit"),
+      postId: id,
+      text: boardText,
+    })
+    .strict(),
+  z.object({ ...request, action: z.literal("remove"), postId: id }).strict(),
+]);
+export const BoardResult = z.object({
+  postId: id,
+  state: z.enum(["posted", "edited", "removed"]),
+  message: z.string(),
+});
+const boardChange = z.object({
+  at: z.iso.datetime(),
+  by: z.enum(["author", "operator"]).describe("authorは投稿者、operatorは運営"),
+});
+export const BoardPost = z.object({
+  postId: id,
+  placeId: id,
+  authorId: id,
+  author: z.string(),
+  text: z.string().optional().describe("撤去した伝言にはない"),
+  postedAt: z.iso.datetime(),
+  edited: boardChange.optional().describe("最後の書き換え"),
+  removed: boardChange.optional(),
+});
+export const Board = z.object({
+  placeId: id,
+  place: z.string(),
+  posts: z.array(BoardPost).describe("新しい順。撤去した記録を含む"),
+  next: id.nullable(),
+});
 export const ViewersInput = z
   .object({
     ...request,

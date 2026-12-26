@@ -11,6 +11,7 @@ import {
 import {
   BlueprintDraft,
   BlueprintPublication,
+  boardText,
   PromotionProposal,
   ExtensionLaw,
 } from "./play.js";
@@ -115,6 +116,10 @@ export {
   AppointmentCommand,
   AppointmentResult,
   Appointments,
+  Board,
+  BoardCommand,
+  BoardPost,
+  BoardResult,
   ViewersInput,
   ViewersResult,
   WaitingCommand,
@@ -1991,6 +1996,31 @@ export const Operation = z.discriminatedUnion("operation", [
       operation: z.literal("stories.stats"),
       worldId: z.uuid(),
       ...StoryDates.shape,
+    })
+    .strict(),
+  z
+    .object({
+      operation: z.literal("boards.list"),
+      worldId: z.uuid(),
+      placeId: z.uuid().optional().describe("省くと、世界のすべての場所"),
+      before: z.uuid().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      operation: z.literal("boards.edit"),
+      worldId: z.uuid(),
+      postId: z.uuid(),
+      text: boardText,
+      reason: operationReason,
+    })
+    .strict(),
+  z
+    .object({
+      operation: z.literal("boards.remove"),
+      worldId: z.uuid(),
+      postId: z.uuid(),
+      reason: operationReason,
     })
     .strict(),
   z
