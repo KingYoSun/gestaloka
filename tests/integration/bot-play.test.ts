@@ -64298,6 +64298,15 @@ async function clayFixture(
       itemId: item,
       count,
     }),
+    // 意図だけを保存して、納品か、その取り下げを中断する。
+    interrupt: (command: Parameters<typeof f.send>[1]) =>
+      expect(
+        beforeQuery(
+          "SELECT id FROM bot_request WHERE id=$1 FOR UPDATE",
+          broken,
+          () => f.send(giver, command),
+        ),
+      ).rejects.toThrow("ここで切断"),
     // 納品か、その取り下げの途中で、人物1が水をやる。
     overlap: async (
       command: Parameters<typeof f.send>[1],
@@ -64499,3 +64508,55 @@ test.each(midway)(
   },
   90000,
 );
+
+test.each([
+  ["判定に成功", 3, "予約がすでに成立したか取りやめになったか"],
+  ["判定に失敗", 18, "判定に失敗しました"],
+] as const)(
+  "%sした行動は、判定の間に納品が中断して予約が期限で終わっても、数えずに成立する（ADR-190）",
+  async (_, roll, reason) => {
+    const s = await clayFixture(3, 3);
+    const command = s.provide(1);
+    let ended = false;
+    vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(roll);
+    mockCraft().mockImplementation(async () => {
+      if (!ended) {
+        ended = true;
+        await s.interrupt(command);
+        await s.patrol(8 * 1440);
+        expect(await s.rows()).toEqual([]);
+      }
+      return { ...craftScores, advance0: 1 };
+    });
+    for (let i = 0; i < 2; i++)
+      expect(await s.f.send(1, s.meanwhile)).toMatchObject({
+        spentSp: 1,
+        outcome: { success: roll === 3 },
+        advanced: { counted: false, message: expect.stringContaining(reason) },
+      });
+    expect(ended).toBe(true);
+    // 終わった予約への納品を、行動が確定して品を取り置くことはない。
+    expect((await s.left()).held).toBe(0);
+  },
+  90000,
+);
+
+test("判定に失敗した行動は、途中の納品を確定しない（ADR-190）", async () => {
+  const s = await clayFixture(3, 3);
+  const command = s.provide(1);
+  await s.interrupt(command);
+  vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(18);
+  expect((await s.f.send(1, s.meanwhile)).advanced).toMatchObject({
+    counted: false,
+    provided: 0,
+  });
+  expect(await s.left()).toMatchObject({
+    row: { missing: 6, requirements: [0, 0] },
+    held: 0,
+  });
+  await s.give(command);
+  expect(await s.left()).toMatchObject({
+    row: { missing: 5, requirements: [1, 0] },
+    held: 1,
+  });
+}, 90000);

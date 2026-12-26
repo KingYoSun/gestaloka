@@ -30601,25 +30601,39 @@ export class BotPlay {
                     };
                   else {
                     const { reservationId, requirement, label } = chosen;
+                    const counting =
+                      judged?.success &&
+                      !unrolled &&
+                      (
+                        await db.query(
+                          "SELECT 1 FROM bot_reservation WHERE id=$1 AND (requirements->$2::int->>'provided')::int<(requirements->$2::int->>'count')::int FOR UPDATE",
+                          [reservationId, requirement],
+                        )
+                      ).rowCount;
                     // 途中の納品を先に確定する。後から確定すると、ここで数える回数と払う報酬を、納品が保存した前の値で上書きする（ADR-190）。
-                    await this.blueprints.pending(db, world, w, reservationId);
-                    const counted =
-                      judged?.success && !unrolled
-                        ? (
-                            await db.query<{
-                              requirements: {
-                                count: number;
-                                provided: number;
-                              }[];
-                              missing: number;
-                              reward: Reward | null;
-                              actor_id: string;
-                            }>(
-                              "UPDATE bot_reservation SET requirements=jsonb_set(requirements,ARRAY[$2::text,'provided'],to_jsonb((requirements->$3::int->>'provided')::int+1)),missing=missing-1 WHERE id=$1 AND (requirements->$3::int->>'provided')::int<(requirements->$3::int->>'count')::int RETURNING requirements,missing,reward,actor_id",
-                              [reservationId, String(requirement), requirement],
-                            )
-                          ).rows[0]
-                        : undefined;
+                    if (counting)
+                      await this.blueprints.pending(
+                        db,
+                        world,
+                        w,
+                        reservationId,
+                      );
+                    const counted = counting
+                      ? (
+                          await db.query<{
+                            requirements: {
+                              count: number;
+                              provided: number;
+                            }[];
+                            missing: number;
+                            reward: Reward | null;
+                            actor_id: string;
+                          }>(
+                            "UPDATE bot_reservation SET requirements=jsonb_set(requirements,ARRAY[$2::text,'provided'],to_jsonb((requirements->$3::int->>'provided')::int+1)),missing=missing-1 WHERE id=$1 AND (requirements->$3::int->>'provided')::int<(requirements->$3::int->>'count')::int RETURNING requirements,missing,reward,actor_id",
+                            [reservationId, String(requirement), requirement],
+                          )
+                        ).rows[0]
+                      : undefined;
                     const { count, provided } =
                       counted?.requirements[requirement] ?? chosen;
                     // 依頼主以外の行動には、成立や取りやめで取り置きを解く前に、1回分の報酬を払う（ADR-190）。
