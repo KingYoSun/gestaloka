@@ -192,6 +192,13 @@ export type ItemReservations = {
   add?: { id: string; itemId: string; count: number };
   allocations?: PickupAllocation[];
   release: string[];
+  // release[0] から依頼の報酬を払う確定に付ける（#1747）。
+  payment?: { itemId: string; count: number; remaining: number };
+};
+// 取り置き escrowId から報酬 count 個を払い、残り remaining 個を next へ置き直した記録（#1747）。
+export type RewardPaid = NonNullable<ItemReservations["payment"]> & {
+  escrowId: string;
+  next?: string;
 };
 
 const nodeKey = (id: string) => `node:${id}`;
@@ -2765,6 +2772,7 @@ export class WorldStore {
       "FOR (n:WorldPickup) ON (n.worldId,n.storageId,n.receiver,n.commitId)",
       "FOR (n:WorldPickup) ON (n.noticePending)",
       "FOR (n:WorldPickup) ON (n.worldId,n.noticePending)",
+      "FOR (n:WorldRewardPayment) ON (n.worldId,n.rewardEscrow)",
       "FOR (n:WorldNode) ON (n.worldId,n.inventoryStackKey)",
       "FOR (n:WorldNode) ON (n.worldId,n.inventoryHolder,n.id)",
       "FOR (n:WorldNode) ON (n.worldId,n.inventoryBundleId,n.id)",
@@ -3431,6 +3439,41 @@ export class WorldStore {
     );
   }
 
+  /** 取り置き1件の品と個数が、指定したものと合うか。取り置きがなければ undefined。 */
+  async holdMatches(
+    worldId: string,
+    hold: { id: string; itemId: string; count: number },
+  ) {
+    const { records } = await this.driver.executeQuery(
+      "MATCH (r:WorldItemReservation {worldId:$worldId,id:$id}) RETURN r.itemId=$itemId AND r.quantity=$count AS matches",
+      { worldId, ...hold },
+    );
+    return records[0] && records[0].get("matches") === true;
+  }
+
+  /** 指定した品の取り置きが、ほかの予約の分も含めて一つでも残っているか。 */
+  async itemHeld(worldId: string, itemId: string) {
+    const { records } = await this.driver.executeQuery(
+      "MATCH (r:WorldItemReservation {worldId:$worldId,itemId:$itemId}) RETURN 1 LIMIT 1",
+      { worldId, itemId },
+    );
+    return records.length > 0;
+  }
+
+  /** 報酬の支払いの記録。確定の控えの内部の属性で、控えの一覧には出ない。記録を始める前の支払いにはない。 */
+  async rewardPaid(
+    worldId: string,
+    by: { escrowId: string } | { commitId: string },
+  ) {
+    const { records } = await this.driver.executeQuery(
+      "escrowId" in by
+        ? "MATCH (r:WorldRewardPayment {worldId:$worldId,rewardEscrow:$escrowId}) RETURN r.rewardPaid AS paid"
+        : "MATCH (r:WorldReceipt {worldId:$worldId,commitId:$commitId}) WHERE r:WorldRewardPayment RETURN r.rewardPaid AS paid",
+      { worldId, ...by },
+    );
+    return records[0] && (JSON.parse(records[0].get("paid")) as RewardPaid);
+  }
+
   // 確定したかだけを確かめ、内容を読まない。
   async receiptIds(
     worldId: string,
@@ -4079,7 +4122,9 @@ export class WorldStore {
             at,
             changes: requestedChange(submitted, at),
             ...(fixedPlaces?.length ? { newFixedPlaces: fixedPlaces } : {}),
-            ...(reservations ? { reservations } : {}),
+            ...(reservations
+              ? { reservations: { ...reservations, payment: undefined } }
+              : {}),
             ...(parsed.storageEffect
               ? { storageEffect: parsed.storageEffect }
               : {}),
@@ -5177,6 +5222,22 @@ export class WorldStore {
               }),
             },
           );
+        if (reservations?.payment) {
+          const [escrowId] = reservations.release;
+          await tx.run(
+            "MATCH(r:WorldReceipt {worldId:$worldId,commitId:$commitId}) SET r:WorldRewardPayment,r.rewardEscrow=$escrowId,r.rewardPaid=$paid",
+            {
+              worldId,
+              commitId,
+              escrowId,
+              paid: JSON.stringify({
+                ...reservations.payment,
+                escrowId,
+                next: reservations.add?.id,
+              }),
+            },
+          );
+        }
         if (write) write.created = true;
         return receipt;
       });

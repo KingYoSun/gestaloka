@@ -356,6 +356,7 @@ import {
   isBlueprint,
   itemInReach,
   rewardMessage,
+  RewardUnsettled,
   rewardPayment,
   type Reward,
   type EscrowedReward,
@@ -3197,6 +3198,8 @@ export class BotPlay {
         ADD COLUMN IF NOT EXISTS stages jsonb,ADD COLUMN IF NOT EXISTS completed jsonb,
         -- 依頼の報酬の取り置きと、払っていない個数（ADR-190）。依頼でない行は NULL。
         ADD COLUMN IF NOT EXISTS reward jsonb, ADD COLUMN IF NOT EXISTS claimant uuid;
+      -- 支払い元の予約を、取り置きのIDから引く（#1747）。
+      CREATE INDEX IF NOT EXISTS bot_reservation_escrow ON bot_reservation((reward->>'escrowId')) WHERE reward IS NOT NULL;
       CREATE UNIQUE INDEX IF NOT EXISTS commission_holder ON bot_reservation(world_id,claimant) WHERE claimant IS NOT NULL;
       CREATE TABLE IF NOT EXISTS commission_cooldown(
         world_id uuid,place_id uuid,pattern uuid,destination uuid,until_at timestamptz NOT NULL,
@@ -11087,31 +11090,33 @@ export class BotPlay {
   // 予約を成立させるか取りやめ、知らせの文を返す。withdrawn は、取り下げによる取りやめ（ADR-190）。
   // 世界で成立か取りやめが確定していれば、その記録に沿って終える（#1753）。
   async #deliverReservation(db: Db, id: string, withdrawn = false) {
-    const row = (
-      await db.query<{
-        world_id: string;
-        actor_id: string;
-        operations: BelongingOp[] | null;
-        changes: Change | null;
-        premises: string[];
-        direct_scope: string | null;
-        due: Date;
-        condition: ReservedCondition | null;
-        requirements: { label: string; count: number; usage: "consume" }[];
-        missing: number;
-        target_ids: string[];
-        text: string;
-        place_id: string | null;
-        stages: Stage[] | null;
-        completed: CompletedStage[] | null;
-        reward: Reward | null;
-      }>(
-        "SELECT world_id,actor_id,operations,changes,premises,direct_scope,due,condition,requirements,missing,target_ids,text,place_id,stages,completed,reward FROM bot_reservation WHERE id=$1 FOR UPDATE" +
-          // 取り下げは、処理中の巡回が終わるのを待ち、その結果を見て答える。
-          (withdrawn ? "" : " SKIP LOCKED"),
-        [id],
-      )
-    ).rows[0];
+    const read = async () =>
+      (
+        await db.query<{
+          world_id: string;
+          actor_id: string;
+          operations: BelongingOp[] | null;
+          changes: Change | null;
+          premises: string[];
+          direct_scope: string | null;
+          due: Date;
+          condition: ReservedCondition | null;
+          requirements: { label: string; count: number; usage: "consume" }[];
+          missing: number;
+          target_ids: string[];
+          text: string;
+          place_id: string | null;
+          stages: Stage[] | null;
+          completed: CompletedStage[] | null;
+          reward: Reward | null;
+        }>(
+          "SELECT world_id,actor_id,operations,changes,premises,direct_scope,due,condition,requirements,missing,target_ids,text,place_id,stages,completed,reward FROM bot_reservation WHERE id=$1 FOR UPDATE" +
+            // 取り下げは、処理中の巡回が終わるのを待ち、その結果を見て答える。
+            (withdrawn ? "" : " SKIP LOCKED"),
+          [id],
+        )
+      ).rows[0];
+    let row = await read();
     if (!row) return;
     // 掲示板の依頼は、期日に消す。誰にも知らせない（ADR-193）。
     if (row.reward && !row.changes && !row.operations && !row.stages) {
@@ -11119,8 +11124,14 @@ export class BotPlay {
         await db.query("DELETE FROM bot_reservation WHERE id=$1", [id]);
       return;
     }
-    const w = await this.world(row.world_id, db),
-      context = this.store.context(w.id),
+    const w = await this.world(row.world_id, db);
+    if (row.reward) {
+      // 残額を決められない間は、古い残額を次の段へ渡さず、解きもしない（#1747）。
+      if (!(await this.blueprints.settlePayments(db, row.world_id, w, id)))
+        throw new RewardUnsettled();
+      row = (await read())!;
+    }
+    const context = this.store.context(w.id),
       commitId = derivedId(id + ":arrival"),
       releaseId = derivedId(id + ":release");
     const receipts = await this.store.receipts(w.id, [commitId, releaseId]);
@@ -11399,6 +11410,14 @@ export class BotPlay {
     );
   }
 
+  // すでに世界で確定した行動や納品に続けて、予約を成立させる。残額を決められない予約はそのまま残し、元の申請の結果は保存する（#1747）。
+  async #deliverAfter(db: Db, id: string) {
+    try {
+      return await this.#deliverReservation(db, id);
+    } catch (error) {
+      if (!(error instanceof RewardUnsettled)) throw error;
+    }
+  }
   async #escrow(world: string, request: string, reward: EscrowedReward) {
     const w = await this.world(world),
       commitId = derivedId(request + ":escrow-commit");
@@ -11477,21 +11496,44 @@ export class BotPlay {
     const w = await this.world(world, db),
       context = this.store.context(w.id),
       commitId = derivedId(request + ":reward");
+    // 前の実行で払っている。今の候補は、払った予約と違うことがある。渡した品と個数は控えから示し、残額は settlePayments だけで合わせる（#1747）。
+    const earlier = await this.store.receipt(w.id, commitId);
+    if (earlier) {
+      const paid = await this.store.rewardPaid(w.id, { commitId });
+      const item =
+        paid &&
+        (earlier.changes.revisions.find(({ id }) => id === paid.itemId) ??
+          (await context.node(paid.itemId)));
+      return {
+        paid: "earlier" as const,
+        message: item
+          ? rewardMessage({ label: item.text }, paid!.count)
+          : "報酬は、前の処理で受け取り済みです。",
+      };
+    }
     const plan = await rewardPayment(context, commitId, w.at, reward, 1, to);
     if (!plan.amount) return { paid: "empty" as const, message: "" };
     const write = { created: false };
     try {
-      if (!(await this.store.receipt(w.id, commitId)))
-        await this.#commit(
-          w.id,
-          commitId,
-          { context, at: plan.at, changes: plan.changes },
-          directChangeScope(plan.changes),
-          undefined,
-          false,
-          plan.reservations,
-          write,
-        );
+      await this.#commit(
+        w.id,
+        commitId,
+        { context, at: plan.at, changes: plan.changes },
+        directChangeScope(plan.changes),
+        undefined,
+        false,
+        {
+          ...plan.reservations,
+          ...("escrowId" in reward && {
+            payment: {
+              itemId: reward.itemId,
+              count: plan.amount,
+              remaining: plan.reward.remaining,
+            },
+          }),
+        },
+        write,
+      );
     } catch (error) {
       if (!(
         error instanceof WorldConflict ||
@@ -15463,29 +15505,27 @@ export class BotPlay {
     };
     // 世界で成立か取りやめが確定したまま残った予約は、その記録に沿って終え、本人に知らせる（#1753）。
     if (receipt) {
-      const paid = derivedId(row.id + ":reward");
+      const ids =
+        row.stored?.plan?.trace?.candidates?.map(({ id }) => id) ?? [];
+      await this.blueprints.settlePayer(
+        db,
+        world,
+        await this.world(world, db),
+        row.id,
+        ids,
+      );
       const commits = (id: string) => [
         derivedId(id + ":arrival"),
         derivedId(id + ":release"),
       ];
-      const ids =
-        row.stored?.plan?.trace?.candidates?.map(({ id }) => id) ?? [];
       const receipts = new Set(
-        (await this.store.receipts(graph, [paid, ...ids.flatMap(commits)])).map(
-          ({ commitId }) => commitId,
-        ),
+        await this.store.receiptIds(graph, ids.flatMap(commits)),
       );
       const { rows } = await db.query<{ id: string }>(
-        // この申請が報酬を払っていれば、行の残額と取り置き先は古い。次の段へ引き継がない（#1747）。
-        "SELECT id FROM bot_reservation WHERE id=ANY($1::uuid[]) AND (NOT $2 OR coalesce(jsonb_array_length(stages),0)=0)",
-        [
-          ids.filter((id) =>
-            commits(id).some((commit) => receipts.has(commit)),
-          ),
-          receipts.has(paid),
-        ],
+        "SELECT id FROM bot_reservation WHERE id=ANY($1::uuid[])",
+        [ids.filter((id) => commits(id).some((c) => receipts.has(c)))],
       );
-      for (const { id } of rows) await this.#deliverReservation(db, id);
+      for (const { id } of rows) await this.#deliverAfter(db, id);
     }
     // 回数を数えずに精算する。成功していれば、進めなかった理由は手番の終了になる。
     const end = reservationEnd({ outcome });
@@ -29093,10 +29133,7 @@ export class BotPlay {
           "missing" in result &&
           !result.missing
         ) {
-          const settled = await this.#deliverReservation(
-            db,
-            input.reservationId,
-          );
+          const settled = await this.#deliverAfter(db, input.reservationId);
           if (settled) return await finish({ ...result, settled });
         }
         return await finish(result);
@@ -30753,6 +30790,15 @@ export class BotPlay {
                     escrowed,
                   );
                 }
+                // 前の実行の支払いは、今の候補の回数と報酬を扱う前に反映する。
+                if (input.command === "update" && decided)
+                  await this.blueprints.settlePayer(
+                    db,
+                    world,
+                    w,
+                    input.requestId,
+                    decided.trace?.candidates?.map(({ id }) => id) ?? [],
+                  );
                 // 予約の候補がある申請は、ダイスの判定に成功し、進める予約が決まったときだけ要件の回数を進める。届けば、その場で成立させる（ADR-144）。
                 // 数えなかったときも、進んだかどうかと理由を応答と記録に残す（#1129、ADR-190）。
                 if (input.advances) {
@@ -30827,7 +30873,7 @@ export class BotPlay {
                     payment = rest;
                     const settled =
                       counted && !counted.missing
-                        ? await this.#deliverReservation(db, reservationId)
+                        ? await this.#deliverAfter(db, reservationId)
                         : undefined;
                     result.advanced = {
                       reservationId,
