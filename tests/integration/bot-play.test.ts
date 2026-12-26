@@ -53153,9 +53153,9 @@ test("飲食の候補は、申請の前に判定と同じ説明と未確認で�
   const notes = opened.notes!.join("\n");
   for (const text of [
     "「広場」で水や食事などを使えるかは、まだ確かめていません",
-    "判定で読む、この場所の説明を、現在地の候補に出しています",
-    // 判定で断る理由（供給なし・制限・量）をすべて伝える。
-    "使える供給が見当たらない、代金や対価が要る、使うと減る、利用者が限られる、選んだ量に足りない、のどれかだと分かれば断ります",
+    "現在地の候補に出しているのは、今の時点の場所の説明です。申請した時に、その時の説明と世界の設定をもとに判定します。",
+    // 断る理由は、判定の設問（供給なし・制限・量）の主な例を示す。
+    "たとえば、使える供給が見当たらない、選んだ量に足りない、代金や対価が要る、使うと減る、人が所持している、利用者が限られるなどと分かれば断ります",
     "断られたときも、SP・手番・在庫は減りません",
   ])
     expect(notes).toContain(text);
@@ -53200,7 +53200,10 @@ test("飲食の候補は、申請の前に判定と同じ説明と未確認で�
     .options.find((o) => o.id === f.far);
   expect(far).toBeDefined();
   expect(far).not.toHaveProperty("detail");
-  expect(bare.notes!.join()).toContain("判定で読む説明がありません");
+  expect(bare.notes!.join()).toContain(
+    "今、この場所には判定で読む説明がありません。申請した時に、場所の名前や世界の設定をもとに判定します。",
+  );
+  expect(bare.notes!.join()).not.toContain("その時の説明");
   expect(bare.notes!.join()).toContain("使える供給が見当たらない");
   expect(bare.notes!.join()).toContain(
     "はっきりしないときは、使えることがあります",
