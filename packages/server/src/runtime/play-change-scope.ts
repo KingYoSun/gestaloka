@@ -77,6 +77,7 @@ export function commitPlayChange(
   scope: DirectChangeScope,
   fromBelongingOperations?: boolean,
   reservations?: Parameters<WorldStore["commit"]>[4],
+  write?: Parameters<WorldStore["commit"]>[5],
 ) {
   assertDirectChanges(scope, input.changes);
   return store.commit(
@@ -85,5 +86,6 @@ export function commitPlayChange(
     input,
     fromBelongingOperations,
     reservations,
+    write,
   );
 }

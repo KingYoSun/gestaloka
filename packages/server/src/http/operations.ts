@@ -36,6 +36,11 @@ import { ExecutionBudget } from "../execution-budget.js";
 import { ModelSettings, ModelCheckFailed } from "../llm/settings.js";
 import { readCosts } from "../llm/costs.js";
 import { readPlayUsage } from "../runtime/play-usage.js";
+import { readPlayOutcomes } from "../runtime/play-outcomes.js";
+import { ReadSlots, type ReadWithin } from "../runtime/observation.js";
+import { readPlayRequest } from "../runtime/play-request.js";
+import { readReservationPatrol } from "../runtime/reservation-patrol.js";
+import { readReservationOutcomes } from "../runtime/reservation-outcomes.js";
 import { InspectionStore } from "../inspection/store.js";
 import {
   inspectionHistory,
@@ -113,6 +118,35 @@ type Context = {
   legacyToken?: string | undefined;
   players?: WorldPlayers | undefined;
 };
+const targetWorld = (
+  input: Input | { operation: "recovery.admin"; userId: string },
+) =>
+  "query" in input &&
+  "worldId" in input.query &&
+  typeof input.query.worldId === "string"
+    ? input.query.worldId
+    : "worldId" in input
+      ? input.worldId
+      : undefined;
+type LiveSource = {
+  observedAt: string;
+  graph: string | null;
+  context: Context;
+  within: ReadWithin;
+};
+type LiveRead<I> = (
+  input: I,
+  source: LiveSource,
+) => Promise<Record<string, unknown>>;
+/** 応答を保存しない照会の操作名。ここへ足すと、liveReads への登録が型で必須になる。 */
+type LiveOperation =
+  | "playRequests.read"
+  | "playOutcomes.read"
+  | "reservationPatrol.read"
+  | "reservationOutcomes.read";
+type Stored =
+  | Exclude<Input, { operation: LiveOperation }>
+  | { operation: "recovery.admin"; userId: string; reason: string };
 
 export async function requireMember(
   database: Database,
@@ -140,6 +174,42 @@ export class Operations {
   readonly billing: Billing;
   readonly backups = new Backups();
   readonly models: ModelSettings;
+  /** 応答を保存せず、再送でも権限を確かめて読み直す照会。全体の操作ロックの外で読む。 */
+  readonly liveReads: {
+    [K in LiveOperation]: LiveRead<Extract<Input, { operation: K }>>;
+  } = {
+    "playRequests.read": ({ worldId, id }, source) =>
+      readPlayRequest(
+        this.pool,
+        this.#access(source.context).botPlay.store,
+        worldId,
+        id,
+        source,
+      ),
+    "playOutcomes.read": ({ query }, { context, ...source }) =>
+      readPlayOutcomes(
+        this.pool,
+        this.#access(context).botPlay.store,
+        query,
+        source,
+      ),
+    "reservationPatrol.read": ({ query }, source) =>
+      readReservationPatrol(
+        this.pool,
+        this.#access(source.context).botPlay.store,
+        source,
+        query,
+      ),
+    "reservationOutcomes.read": ({ query }, source) =>
+      readReservationOutcomes(
+        this.pool,
+        this.#access(source.context).botPlay.store,
+        source,
+        query,
+      ),
+  };
+  readonly readSlots = new ReadSlots();
+  clock = () => new Date();
   constructor(
     readonly pool: pg.Pool,
     readonly tokenSecret: string,
@@ -537,6 +607,51 @@ export class Operations {
               );
       }
     }
+    const live = (this.liveReads as Record<string, LiveRead<typeof input>>)[
+      input.operation
+    ];
+    let observed: Record<string, unknown> = {};
+    if (
+      live &&
+      actor &&
+      (
+        await this.pool.query(
+          "SELECT 1 FROM operation_request WHERE id=$1 AND actor_id=$2 AND input_hash=$3",
+          [requestId, actor, digest],
+        )
+      ).rowCount
+    )
+      try {
+        await this.authorize(actor, true);
+        await this.#mcpCheck(this.pool, actor, input, context);
+        const world = (
+          await this.pool.query<{ world_id: string | null }>(
+            "SELECT world_id FROM world_construction WHERE id=$1",
+            [targetWorld(input)],
+          )
+        ).rows[0];
+        if (!world)
+          throw new AccessError(404, "WORLD_NOT_FOUND", "世界が見つかりません");
+        observed = await this.readSlots.run((within) =>
+          live(input, {
+            observedAt: this.clock().toISOString(),
+            graph: world.world_id,
+            context,
+            within,
+          }),
+        );
+      } catch (error) {
+        if (!(error instanceof AccessError))
+          console.error("照会の読み取りに失敗", input.operation, error);
+        preflightError =
+          error instanceof AccessError
+            ? error
+            : new AccessError(
+                503,
+                "READ_FAILED",
+                "記録を読み取れませんでした。時間をおいて読み直してください",
+              );
+      }
     const database = await this.pool.connect();
     let result: Record<string, unknown> = {},
       failure: AccessError | undefined;
@@ -558,7 +673,7 @@ export class Operations {
         }>("SELECT * FROM operation_request WHERE id=$1", [requestId])
       ).rows[0];
       const completed =
-        !!saved && (saved.result !== null || saved.error !== null);
+        !live && !!saved && (saved.result !== null || saved.error !== null);
       if (saved && (saved.actor_id !== actor || saved.input_hash !== digest)) {
         await this.#audit(
           database,
@@ -621,14 +736,16 @@ export class Operations {
               "SETTINGS_CHANGED",
               "接続確認中に設定が変わりました。現在の設定を読み直してください",
             );
-          result = await this.#perform(
-            database,
-            actor,
-            input,
-            context,
-            requestId,
-            profile,
-          );
+          result = live
+            ? observed
+            : await this.#perform(
+                database,
+                actor,
+                input as Stored,
+                context,
+                requestId,
+                profile,
+              );
         }
         if (completed || input.operation === "requests.read")
           await this.#checkReadReplay(
@@ -665,8 +782,8 @@ export class Operations {
           "UPDATE operation_request SET result=$2,error=$3 WHERE id=$1",
           [
             requestId,
-            failure ? null : JSON.stringify(result),
-            failure && !retryableFailure
+            failure ? null : JSON.stringify(live ? {} : result),
+            failure && !retryableFailure && !live
               ? JSON.stringify({
                   status: failure.status,
                   code: failure.code,
@@ -688,6 +805,7 @@ export class Operations {
           ...(failure
             ? { code: failure.code }
             : completed ||
+                live ||
                 input.operation.endsWith(".list") ||
                 input.operation === "invites.uses" ||
                 input.operation.endsWith(".read") ||
@@ -742,15 +860,9 @@ export class Operations {
         "MCP_ACTOR_MISMATCH",
         "認可された利用者を変更できません",
       );
-    let worldId = "worldId" in input ? input.worldId : undefined;
+    let worldId = targetWorld(input);
     if (input.operation === "inspection.select")
       worldId = input.selection.worldId;
-    if (
-      "query" in input &&
-      "worldId" in input.query &&
-      typeof input.query.worldId === "string"
-    )
-      worldId = input.query.worldId;
     if (input.operation === "jobs.read" || input.operation === "jobs.resume") {
       if (input.kind === "construction") worldId = input.id;
       else
@@ -828,8 +940,7 @@ export class Operations {
   async #perform(
     db: pg.PoolClient,
     actor: string | null,
-    input:
-      Input | { operation: "recovery.admin"; userId: string; reason: string },
+    input: Stored,
     context: Context,
     requestId: string,
     profile?: PromotionProfile,

@@ -1018,7 +1018,10 @@ export async function judgeAdvance(
   model: Judge,
   id: string,
   state: { text: string; target?: string | undefined; advances: object[] },
-): Promise<AdvanceProgress | undefined> {
+): Promise<
+  | { progress: AdvanceProgress; verdicts: Record<string, boolean | null> }
+  | undefined
+> {
   const questions = reservationQuestions(state, "text");
   try {
     const answers = await askBounded(
@@ -1030,13 +1033,19 @@ export async function judgeAdvance(
       7 * 24 * 60,
     );
     if (!answers) return;
-    const progress = (
-      await evaluate(defaultDice, questions, answers, { checks: [] })
-    ).reservation;
+    const { reservation: progress, verdicts } = await evaluate(
+      defaultDice,
+      questions,
+      answers,
+      { checks: [] },
+    );
     if (progress.reason || progress.advancesBasis === undefined) return;
     return {
-      advances: progress.advances ?? null,
-      advancesBasis: progress.advancesBasis,
+      progress: {
+        advances: progress.advances ?? null,
+        advancesBasis: progress.advancesBasis,
+      },
+      verdicts,
     };
   } catch (e) {
     if (e instanceof ModelCallInProgress || e instanceof RuntimeStopped)

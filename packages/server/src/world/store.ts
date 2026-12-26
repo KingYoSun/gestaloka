@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { int, type Driver, type ManagedTransaction } from "neo4j-driver";
+import {
+  int,
+  type Driver,
+  type ManagedTransaction,
+  type QueryConfig,
+} from "neo4j-driver";
 import { z } from "zod";
 import {
   InstallationPolicy,
@@ -91,6 +96,8 @@ export {
 type Direction = "in" | "out";
 type InventoryActors = (worldId: string, ids: string[]) => Promise<Set<string>>;
 export type Lease = { worldId: string; runId: string; generation: number };
+// 確定がこの呼び出しで新しい控えを作ったか。前からある控えを返したときは false のまま（ADR-243）。
+export type CommitWrite = { created: boolean };
 export type Dependency = { key: string; version: number };
 const storageBase = { storageId: z.uuid() };
 const StorageEffect = z.discriminatedUnion("type", [
@@ -245,8 +252,11 @@ function parseJudgmentRecord<T extends object>(
   );
   return complete === preview ? value : { ...value, judgmentTruncated: true };
 }
-const relationKey = (id: string, kind: RelationKind, direction: Direction) =>
-  `relations:${id}:${kind}:${direction}`;
+export const relationKey = (
+  id: string,
+  kind: RelationKind,
+  direction: Direction,
+) => `relations:${id}:${kind}:${direction}`;
 const routeKey = (id: string) => `routes:${id}`;
 type CountChange = { countBefore: number; countAfter: number };
 const experienceToken = (text: string) =>
@@ -3396,12 +3406,58 @@ export class WorldStore {
     return (await this.receipts(worldId, [commitId]))[0];
   }
 
-  async receipts(worldId: string, commitIds: string[]): Promise<Receipt[]> {
+  async receipts(
+    worldId: string,
+    commitIds: string[],
+    config: QueryConfig = {},
+  ): Promise<Receipt[]> {
     const result = await this.driver.executeQuery(
       "UNWIND $commitIds AS commitId MATCH (r:WorldReceipt {worldId: $worldId, commitId: commitId}) RETURN r.data AS data",
       { worldId, commitIds },
+      config,
     );
     return result.records.map((r) => JSON.parse(r.get("data")) as Receipt);
+  }
+
+  /** 取り置きのIDごとの個数。解いたか、ない取り置きは含めない。 */
+  async holds(worldId: string, ids: string[], config: QueryConfig = {}) {
+    const { records } = await this.driver.executeQuery(
+      "UNWIND $ids AS id MATCH (r:WorldItemReservation {worldId:$worldId,id:id}) RETURN r.id AS id,toFloat(r.quantity) AS quantity",
+      { worldId, ids },
+      config,
+    );
+    return new Map(
+      records.map((r) => [r.get("id") as string, r.get("quantity") as number]),
+    );
+  }
+
+  // 確定したかだけを確かめ、内容を読まない。
+  async receiptIds(
+    worldId: string,
+    commitIds: string[],
+    config: QueryConfig = {},
+  ) {
+    const { records } = await this.driver.executeQuery(
+      "UNWIND $commitIds AS commitId MATCH (r:WorldReceipt {worldId: $worldId, commitId: commitId}) RETURN r.commitId AS id",
+      { worldId, commitIds },
+      config,
+    );
+    return records.map((row) => row.get("id") as string);
+  }
+
+  /** 終わったものを含む関係を、IDでまとめて読む。 */
+  async edges(worldId: string, ids: string[], config: QueryConfig = {}) {
+    const { records } = await this.driver.executeQuery(
+      edgesById,
+      { worldId, ids },
+      config,
+    );
+    return new Map(
+      records.map((r) => {
+        const edge = WorldEdge.parse(JSON.parse(r.get("data")));
+        return [edge.id, edge];
+      }),
+    );
   }
 
   // 取消と確定は同じ要求のロックで順序を決める。undefined は未確定、null は取消を示す。
@@ -3470,12 +3526,21 @@ export class WorldStore {
   }
 
   // 成立の条件がそろった予約（ADR-144）。印は予約を終えるときに消す。
-  async readyReservations(id?: string) {
-    const { records } = await this.driver.executeQuery(
-      `MATCH (m:WorldReservationReady) ${id ? "WHERE m.id=$id " : ""}RETURN m.id AS id ORDER BY m.at DESC LIMIT 200`,
-      { id: id ?? null },
+  async readyReservations(id?: string, config: QueryConfig = {}) {
+    return (await this.readyReservationMarks(id, config)).map(
+      (mark) => mark.id,
     );
-    return records.map((row) => row.get("id") as string);
+  }
+  async readyReservationMarks(id?: string, config: QueryConfig = {}) {
+    const { records } = await this.driver.executeQuery(
+      `MATCH (m:WorldReservationReady) ${id ? "WHERE m.id=$id " : ""}RETURN m.id AS id,m.at AS at ORDER BY m.at DESC LIMIT 200`,
+      { id: id ?? null },
+      config,
+    );
+    return records.map((row) => ({
+      id: row.get("id") as string,
+      at: Number(row.get("at")),
+    }));
   }
 
   async clearReservationReady(id: string) {
@@ -3865,6 +3930,7 @@ export class WorldStore {
     },
     fromBelongingOperations = false,
     reservations?: ItemReservations,
+    write?: CommitWrite,
   ): Promise<Receipt> {
     const parsed = z
       .object({
@@ -4029,6 +4095,8 @@ export class WorldStore {
     const session = this.driver.session();
     try {
       return await session.executeWrite(async (tx) => {
+        // ドライバーが試し直すと、前の試行が控えを作っていることがある。
+        if (write) write.created = false;
         await lock(tx, worldId, `commit:${commitId}`);
         const prior = await tx.run(
           "MATCH (r:WorldReceipt {worldId: $worldId, commitId: $commitId}) RETURN r.hash AS hash, r.data AS data,r.placePolicy AS placePolicy",
@@ -5109,6 +5177,7 @@ export class WorldStore {
               }),
             },
           );
+        if (write) write.created = true;
         return receipt;
       });
     } finally {

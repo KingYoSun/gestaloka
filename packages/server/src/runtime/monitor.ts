@@ -4,6 +4,7 @@ import { RuntimeSettings } from "@gestaloka/contracts";
 import type { z } from "zod";
 import { unseal } from "../secrets.js";
 import { RuntimeExecutions } from "./executions.js";
+import { reservationPatrolTable } from "./reservation-patrol.js";
 import { defineSchema } from "../schema.js";
 
 type Metrics = Record<
@@ -76,7 +77,8 @@ export class RuntimeMonitor {
       CREATE TABLE IF NOT EXISTS monitor_notification(id bigserial PRIMARY KEY,event_id uuid UNIQUE NOT NULL,at timestamptz NOT NULL,
       payload jsonb NOT NULL,webhook_version integer NOT NULL,status text NOT NULL DEFAULT 'pending',attempts integer NOT NULL DEFAULT 0,
       next_at timestamptz NOT NULL DEFAULT now(),claim uuid,lease_until timestamptz NOT NULL DEFAULT '-infinity',delivered_at timestamptz,error_code text);
-      CREATE INDEX IF NOT EXISTS monitor_notification_due ON monitor_notification(status,next_at);`,
+      CREATE INDEX IF NOT EXISTS monitor_notification_due ON monitor_notification(status,next_at);
+      ${reservationPatrolTable}`,
     );
   }
   static async page(
@@ -227,7 +229,7 @@ export class RuntimeMonitor {
         ],
       );
       await db.query(
-        `WITH old_samples AS (DELETE FROM monitor_sample WHERE at<now()-$1*interval '1 day'), old_notifications AS (DELETE FROM monitor_notification WHERE at<now()-$1*interval '1 day') DELETE FROM runtime_metric WHERE at<now()-$1*interval '1 day'`,
+        `WITH old_samples AS (DELETE FROM monitor_sample WHERE at<now()-$1*interval '1 day'), old_notifications AS (DELETE FROM monitor_notification WHERE at<now()-$1*interval '1 day'), old_patrols AS (DELETE FROM reservation_patrol WHERE minute<now()-$1*interval '1 day') DELETE FROM runtime_metric WHERE at<now()-$1*interval '1 day'`,
         [sample.settings.configuration.retentionDays],
       );
       await db.query("COMMIT");

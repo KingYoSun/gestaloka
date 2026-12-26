@@ -64,7 +64,12 @@ export const selection = new AsyncLocalStorage<{
   fields?: SelectionPreview["fields"];
   calls?: DecisionCall[];
   // 見積もりで照合した予約の候補（key）と結果。あれば、判定では一致を尋ねない（ADR-242）。
-  advance?: { key: string; progress?: AdvanceProgress | undefined };
+  // verdicts は、記録に残す候補ごとの一致（ADR-243）。
+  advance?: {
+    key: string;
+    progress?: AdvanceProgress | undefined;
+    verdicts?: Record<string, boolean | null> | undefined;
+  };
 }>();
 // 照合に添える、申請者が選んだ根拠の原文。
 export const selectedBasis = (plain = false) => {

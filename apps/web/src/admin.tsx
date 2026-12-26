@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { InspectionResults } from "./inspection.js";
 import { Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -21,6 +28,7 @@ import {
   initial,
   label,
   object,
+  resultLabels,
   secretField,
   type Values,
 } from "./admin-fields.js";
@@ -76,31 +84,35 @@ const mask = (v: unknown): unknown =>
         )
       : v;
 
-function Expanded({ value }: { value: unknown }) {
+function Expanded({ value, parent = "" }: { value: unknown; parent?: string }) {
   const [open, setOpen] = useState(false);
   return (
     <details onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>詳細を表示</summary>
-      {open && <Data value={value} />}
+      {open && <Data value={value} parent={parent} />}
     </details>
   );
 }
+const ResultLabels = createContext<Record<string, string>>({});
 function Data({
   value,
+  parent = "",
   onUse,
   rowAction,
 }: {
   value: unknown;
+  parent?: string;
   onUse?: (v: Values) => void;
   rowAction?: ((v: Values) => ReactNode) | undefined;
 }) {
+  const titles = useContext(ResultLabels);
   if (Array.isArray(value))
     return (
       <div className="admin-records">
         {value.length ? (
           value.map((v, i) => (
             <article className="admin-record" key={String(object(v).id ?? i)}>
-              <Data value={v} />
+              <Data value={v} parent={parent} />
               {onUse && (
                 <Button variant="outline" onClick={() => onUse(object(v))}>
                   この記録を入力に使う
@@ -132,16 +144,19 @@ function Data({
         .filter(([k]) => k !== "next")
         .map(([k, v]) => (
           <div key={k}>
-            <dt>{label(k)}</dt>
+            <dt>{titles[`${parent}.${k}`] ?? titles[k] ?? label(k)}</dt>
             <dd>
               {k.endsWith("NanoUsd") && v !== null ? (
                 money(v)
-              ) : k === "state" || k === "outcome" ? (
-                (states[String(v)] ?? String(v ?? "未記録"))
+              ) : (k === "state" || k === "outcome") &&
+                (v === null || typeof v !== "object") ? (
+                (titles[`${parent}.${k}.${String(v)}`] ??
+                states[String(v)] ??
+                String(v ?? "未記録"))
               ) : k.endsWith("At") && typeof v === "string" ? (
                 new Date(v).toLocaleString()
               ) : v !== null && typeof v === "object" ? (
-                <Expanded value={v} />
+                <Expanded value={v} parent={k} />
               ) : (
                 <Data value={v} />
               )}
@@ -298,7 +313,19 @@ function Results({
             </>
           ) : (
             <>
-              <Data value={data.job ?? data} />
+              {operation === "reservationPatrol.read" && (
+                <p>
+                  「この世界の予約が最後に載った巡回」の件数は、同じ1回の巡回のものです。periodの件数は期間内の合計なので、消えた予約と届かない予約が同じ巡回で出たかや、順番は分かりません。消えた時点や原因も記録になく、処理の成功や後続に届いたことは示しません。waitingは照会時点の集計で、届かなかった予約がいまも残るかは個別に照合できません。
+                </p>
+              )}
+              {operation === "reservationOutcomes.read" && (
+                <p>
+                  「付与・解除の有無が不明な、残る予約の内訳」は、照合の「不明」に入る予約を期日などで分け直したものです。二つを足さないでください。「巡回の対象」と分かる予約も、付与・解除が済んだかは不明です。
+                </p>
+              )}
+              <ResultLabels value={resultLabels[operation] ?? {}}>
+                <Data value={data.job ?? data} />
+              </ResultLabels>
               {operation === "billing.read" && onUse && (
                 <Button
                   onClick={() => onUse({ ...data, operation: "billing.stop" })}
@@ -360,6 +387,8 @@ function defaults(name: Name, seed: Values) {
   if (
     name === "costs.read" ||
     name === "playUsage.read" ||
+    name === "playOutcomes.read" ||
+    name === "reservationPatrol.read" ||
     name === "inspection.history"
   ) {
     const from = new Date();
@@ -383,7 +412,8 @@ function nextCommand(command: Command, next: unknown): Command {
     command.operation === "costs.read" ||
     command.operation === "worlds.graph" ||
     command.operation === "inspection.read" ||
-    command.operation === "inspection.history"
+    command.operation === "inspection.history" ||
+    command.operation === "reservationOutcomes.read"
       ? "after"
       : "before";
   if (cursor === undefined) delete parent[key];

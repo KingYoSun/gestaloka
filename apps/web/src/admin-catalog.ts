@@ -128,6 +128,7 @@ export const operations = {
     {
       "costs.read": "費用の集計・明細・時系列・利用者/処理/モデル別",
       "playUsage.read": "生成申請・元案・消費SP・成立件数の日別集計",
+      "playOutcomes.read": "申請の結果・判定・SP・予約の加算の内訳",
     },
   ],
   runtime: [
@@ -138,6 +139,8 @@ export const operations = {
       "monitorWebhook.put": "通知先Webhookを設定",
       "monitor.samples": "監視の標本",
       "monitor.notifications": "通知の履歴",
+      "reservationPatrol.read": "予約の期限巡回の状況と処理待ち",
+      "reservationOutcomes.read": "予約の付与・報酬返却と通知の食い違い",
     },
   ],
   jobs: [
@@ -147,6 +150,7 @@ export const operations = {
       "jobs.read": "ジョブの詳細",
       "jobs.resume": "保存状態から再開",
       "playSessions.list": "進行中のプレイの手番",
+      "playRequests.read": "要求IDから予約・進捗・SP・報酬を照合",
       "playSessions.advance": "止まった手番を保存状態から進める",
     },
   ],
