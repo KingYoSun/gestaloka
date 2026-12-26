@@ -40,7 +40,7 @@ Aの手番の上限時間は製品の定数（[ADR-112](adr/ADR-112-turn-limit.m
 | 14   | 乗り物に乗り、運行する                           | `vehicle-*`                                             |
 | 15   | 設計図・抽選器を使う                             | `blueprint-*`、`draw`                                   |
 | 16   | 物語を残し、公開する                             | STORIES                                                 |
-| 17   | メモを残し、チーム・フレンド・閲覧範囲を設定する | `memo`、`team-*`、`/friends`、`/viewers`                |
+| 17   | メモを残し、チーム・フレンド・閲覧範囲を設定する | `memo`、`/board`、`team-*`、`/friends`、`/viewers`      |
 | 18   | 運営へ報告する                                   | `/reports`                                              |
 
 [プレイコマンドと世界変更の契約](play-command-contracts.md)にある公開のプレイ操作は、どれかの場面に属する。表の「主な操作」にない操作は、目的が最も近い場面で扱う。

@@ -82,6 +82,14 @@ export const operations = {
       "stories.stats": "世界別の投稿状況（公開中の作品・各話）",
     },
   ],
+  boards: [
+    "場所の伝言",
+    {
+      "boards.list": "場所に残された共有伝言と撤去の記録",
+      "boards.edit": "共有伝言を運営として書き換える",
+      "boards.remove": "共有伝言を運営として撤去する",
+    },
+  ],
   invites: [
     "招待",
     {

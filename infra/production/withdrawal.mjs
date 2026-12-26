@@ -18,6 +18,17 @@ const originKey = (secret) =>
     .update(secret)
     .digest("hex");
 
+// 本人の人物が残した伝言を撤去し、撤去の記録を残す。消去のときは本文も消す（ADR-244）。
+// 担当NPCとして操作していただけの人物は、元のプレイヤーの伝言があるので除く。
+export const withdrawPosts = (db, user, erase = false) =>
+  db.query(
+    `UPDATE place_post SET ${erase ? "body=''," : ""}
+      removed_at=coalesce(removed_at,now()),removed_by=coalesce(removed_by,'author')
+     WHERE author_id IN (SELECT a.actor_id FROM world_access a JOIN world_subject s ON s.id=a.subject_id
+       WHERE s.user_id=$1 AND a.role='player' AND (s.id=s.user_id OR s.token_hash IS NOT NULL))`,
+    [user],
+  );
+
 // The control database is outside the three databases replaced by restore.
 export class Withdrawals {
   constructor(engine) {
@@ -169,6 +180,7 @@ export class Withdrawals {
       "UPDATE player_story SET deleted_at=coalesce(deleted_at,now()) WHERE author_id=$1 AND NOT(id=ANY($2::uuid[]))",
       [user, keep],
     );
+    await withdrawPosts(db, user);
   }
   async status(receipt) {
     return (await this.query("status", [z.uuid().parse(receipt)]))[0] ?? {};
@@ -400,6 +412,7 @@ export class Withdrawals {
         "DELETE FROM player_appointment WHERE actor_id=ANY($1::uuid[])",
         [ids],
       );
+      await withdrawPosts(db, user, true);
       await db.query(
         "DELETE FROM player_notice WHERE actor_id=ANY($1::uuid[])",
         [ids],

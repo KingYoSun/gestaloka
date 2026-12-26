@@ -39,6 +39,11 @@ import { readPlayUsage } from "../runtime/play-usage.js";
 import { readPlayOutcomes } from "../runtime/play-outcomes.js";
 import { ReadSlots, type ReadWithin } from "../runtime/observation.js";
 import { readPlayActivity } from "../runtime/play-activity.js";
+import {
+  boardPage,
+  lockBoardPlayer,
+  moderatePost,
+} from "../runtime/place-board.js";
 import { readPlayRequest } from "../runtime/play-request.js";
 import { readReservationPatrol } from "../runtime/reservation-patrol.js";
 import { readReservationOutcomes } from "../runtime/reservation-outcomes.js";
@@ -141,6 +146,7 @@ type LiveRead<I> = (
 ) => Promise<Record<string, unknown>>;
 /** 応答を保存しない照会の操作名。ここへ足すと、liveReads への登録が型で必須になる。 */
 type LiveOperation =
+  | "boards.list"
   | "playRequests.read"
   | "playActivity.read"
   | "playOutcomes.read"
@@ -180,6 +186,17 @@ export class Operations {
   readonly liveReads: {
     [K in LiveOperation]: LiveRead<Extract<Input, { operation: K }>>;
   } = {
+    "boards.list": ({ worldId, placeId, before }, source) =>
+      boardPage(this.pool, worldId, placeId, before, async (ids) => {
+        const { graph } = source;
+        return graph
+          ? source.within(() =>
+              this.#access(source.context)
+                .botPlay.store.context(graph)
+                .nodes(ids),
+            )
+          : undefined;
+      }),
     "playRequests.read": ({ worldId, id }, source) =>
       readPlayRequest(
         this.pool,
@@ -1162,6 +1179,28 @@ export class Operations {
             )
           : play.blueprints.publish(db, input.worldId, world, input.template);
       }
+      case "boards.edit":
+      case "boards.remove": {
+        const { botPlay } = this.#access(context);
+        const { id } = await botPlay.world(input.worldId, db);
+        const { notice, ...post } = await moderatePost(
+          db,
+          botPlay.store.context(id),
+          input.worldId,
+          input.postId,
+          input.operation === "boards.edit" ? input.text : undefined,
+        );
+        await botPlay.tools.playerNotice(
+          db,
+          input.worldId,
+          post.authorId,
+          derivedId(`${requestId}:board-notice`),
+          notice,
+          // 運営が文を書いて送るお知らせではなく、操作の結果の自動の知らせである。
+          "system",
+        );
+        return { postId: input.postId, ...post };
+      }
       case "notices.send":
         return this.#access(context).botPlay.sendNotice(
           db,
@@ -1444,12 +1483,27 @@ export class Operations {
             "ACTOR_NOT_FOUND",
             "既存の存在を指定してください",
           );
+        const user = input.controller === "server" ? actor! : input.userId;
+        if (input.controller !== null) {
+          if (!user)
+            throw new AccessError(
+              409,
+              "USER_REQUIRED",
+              "bot担当の利用者IDを指定してください",
+            );
+          // 退会の削除処理と同じく、利用者の行を担当用の登録より先に押さえる。
+          await requireMember(db, user);
+        }
         const prior = (
           await db.query<{ user_id: string | null }>(
             "SELECT user_id FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
             [input.worldId, input.actorId],
           )
         ).rows[0];
+        // 初めてNPCにするときは、この人物が共有伝言を読み書きし終えるまで待つ（ADR-244）。
+        // 登録が残っていれば共有伝言はもう断られるので、担当の交代と解除では待たない。
+        if (!prior)
+          await lockBoardPlayer(db, input.worldId, input.actorId, "assign");
         if (prior?.user_id)
           await db.query("UPDATE world_subject SET active=false WHERE id=$1", [
             derivedId(`npc:${input.worldId}:${input.actorId}:${prior.user_id}`),
@@ -1461,14 +1515,6 @@ export class Operations {
           );
           return { actorId: input.actorId, controller: null };
         }
-        const user = input.controller === "server" ? actor! : input.userId;
-        if (!user)
-          throw new AccessError(
-            409,
-            "USER_REQUIRED",
-            "bot担当の利用者IDを指定してください",
-          );
-        await requireMember(db, user);
         await db.query(
           "INSERT INTO bot_npc(world_id,actor_id,controller,user_id,assignment_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT(world_id,actor_id) DO UPDATE SET controller=$3,user_id=$4,assignment_id=$5,work_claim=NULL,work_until=NULL",
           [input.worldId, input.actorId, input.controller, user, requestId],

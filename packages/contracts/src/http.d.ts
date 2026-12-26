@@ -14966,6 +14966,330 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/worlds/{id}/board": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    actorId?: string;
+                    before?: string;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Default Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** Format: uuid */
+                            placeId: string;
+                            place: string;
+                            /** @description 新しい順。撤去した記録を含む */
+                            posts: {
+                                /** Format: uuid */
+                                postId: string;
+                                /** Format: uuid */
+                                placeId: string;
+                                /** Format: uuid */
+                                authorId: string;
+                                author: string;
+                                /** @description 撤去した伝言にはない */
+                                text?: string;
+                                /** Format: date-time */
+                                postedAt: string;
+                                /** @description 最後の書き換え */
+                                edited?: {
+                                    /** Format: date-time */
+                                    at: string;
+                                    /**
+                                     * @description authorは投稿者、operatorは運営
+                                     * @enum {string}
+                                     */
+                                    by: "author" | "operator";
+                                };
+                                removed?: {
+                                    /** Format: date-time */
+                                    at: string;
+                                    /**
+                                     * @description authorは投稿者、operatorは運営
+                                     * @enum {string}
+                                     */
+                                    by: "author" | "operator";
+                                };
+                            }[];
+                            /** Format: uuid */
+                            next: string | null;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+            };
+        };
+        put?: never;
+        post: {
+            parameters: {
+                query?: {
+                    actorId?: string;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
+                        /** @enum {string} */
+                        action: "post";
+                        text: string;
+                    } | {
+                        /** Format: uuid */
+                        requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
+                        /** @enum {string} */
+                        action: "edit";
+                        /** Format: uuid */
+                        postId: string;
+                        text: string;
+                    } | {
+                        /** Format: uuid */
+                        requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
+                        /** @enum {string} */
+                        action: "remove";
+                        /** Format: uuid */
+                        postId: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Default Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** Format: uuid */
+                            postId: string;
+                            /** @enum {string} */
+                            state: "posted" | "edited" | "removed";
+                            message: string;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/worlds/{id}/viewers": {
         parameters: {
             query?: never;
@@ -18465,6 +18789,35 @@ export interface paths {
                             since?: string;
                             /** Format: date */
                             until?: string;
+                        } | {
+                            /** @enum {string} */
+                            operation: "boards.list";
+                            /** Format: uuid */
+                            worldId: string;
+                            /**
+                             * Format: uuid
+                             * @description 省くと、世界のすべての場所
+                             */
+                            placeId?: string;
+                            /** Format: uuid */
+                            before?: string;
+                        } | {
+                            /** @enum {string} */
+                            operation: "boards.edit";
+                            /** Format: uuid */
+                            worldId: string;
+                            /** Format: uuid */
+                            postId: string;
+                            text: string;
+                            reason: string;
+                        } | {
+                            /** @enum {string} */
+                            operation: "boards.remove";
+                            /** Format: uuid */
+                            worldId: string;
+                            /** Format: uuid */
+                            postId: string;
+                            reason: string;
                         } | {
                             /** @enum {string} */
                             operation: "activity.read";

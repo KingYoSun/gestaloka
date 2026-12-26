@@ -277,12 +277,14 @@ import {
   seedEnvironments,
 } from "./environment.js";
 import {
+  boardPlace,
   configureBase,
   feeMoves,
   feeNotices,
   usableStock,
   type BaseFee,
 } from "./base-policy.js";
+import { boardPage, boardPlayer } from "./place-board.js";
 import { isNonCombatPlace, type CombatPolicy } from "../world/noncombat.js";
 import { canonical, parseOutput, stablePrefix } from "../llm/prompt.js";
 import { changeScope, matchesChangeScope } from "../world/change-scope.js";
@@ -11962,6 +11964,27 @@ export class BotPlay {
       });
     }
     return items;
+  }
+  /** 今いる場所の共有伝言。条件を確かめてから読み終えるまで、居場所と条件を変えさせない（ADR-244）。 */
+  board(world: string, user: string, actor: string, before?: string) {
+    return this.#withWorldReadLock(
+      world,
+      async (db) => {
+        // 世界の書き込みを待つ間に利用を止められた人には返さない。読み終わるまで、利用の停止を待たせる。
+        await requireMember(db, user);
+        await boardPlayer(db, world, actor);
+        const context = this.store.context((await this.world(world, db)).id);
+        const place = await boardPlace(context, actor);
+        return {
+          placeId: place.id,
+          place: place.text,
+          ...(await boardPage(db, world, place.id, before, (ids) =>
+            context.nodes(ids),
+          )),
+        };
+      },
+      "board",
+    );
   }
   async #withWorldReadLock<T>(
     world: string,
