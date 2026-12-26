@@ -598,6 +598,107 @@ test("付与と予約の照会は、状態・技能の件数を展開し、確�
     expect(titles).not.toContain(other);
 });
 
+// 登場の申請の照合（#1775）。0 SP・記録不足・一部の読み取り失敗・該当なし・照会不能を、画面の文で見分ける。
+const zero = {
+  draw: "stopped",
+  stop: "ITEM_POLICY_REJECTED",
+  speech: "present",
+  entry: "absent",
+  sp: { reported: 0, charged: 0 },
+};
+test.each<[string, object, string[], string[]]>([
+  ["正常な0 SP", { appearance: zero, missing: [] }, ["0"], []],
+  [
+    "記録不足",
+    {
+      appearance: {
+        ...zero,
+        draw: "unknown",
+        stop: null,
+        sp: { reported: null, charged: 0 },
+      },
+      missing: [{ item: "appearance.draw", reason: "not-recorded" }],
+    },
+    ["未設定・未記録"],
+    ["unknown", "appearance.draw", "not-recorded"],
+  ],
+  [
+    "世界の記録だけの読み取り失敗",
+    {
+      appearance: { ...zero, speech: "unavailable", entry: "unavailable" },
+      missing: [{ item: "appearance.entry", reason: "read-failed" }],
+    },
+    ["0"],
+    ["stopped", "unavailable", "appearance.entry", "read-failed"],
+  ],
+  [
+    "該当なし",
+    {
+      status: 404,
+      code: "PLAY_REQUEST_NOT_FOUND",
+      message: "申請の記録がありません",
+    },
+    [],
+    [],
+  ],
+  [
+    "照会不能",
+    { status: 503, code: "READ_FAILED", message: "読み取れませんでした" },
+    [],
+    [],
+  ],
+])(
+  "登場の申請の照合は、%sを画面で見分けられる",
+  async (_name, answer, reported, shown) => {
+    const { status, code, message } = answer as {
+      status?: number;
+      code?: string;
+      message?: string;
+    };
+    server.use(
+      http.post("*/api/operations", async ({ request }) => {
+        const { command } = (await request.json()) as {
+          command: { operation: string };
+        };
+        if (command.operation !== "playRequests.read")
+          return json({ result: { items: [], next: null } });
+        return status
+          ? json({ code, message }, status)
+          : json({ result: { worldId: A, ...answer } });
+      }),
+    );
+    show("jobs");
+    await choose("playRequests.read");
+    fireEvent.change(screen.getByLabelText("世界ID"), { target: { value: A } });
+    fireEvent.change(screen.getByLabelText("ID"), { target: { value: A } });
+    fireEvent.click(screen.getByRole("button", { name: "取得する" }));
+    if (message) {
+      // 5xx は自動で2回読み直してから示す。
+      await screen.findByText(message, {}, { timeout: 8000 });
+      expect(screen.queryByRole("region", { name: "取得結果" })).toBeNull();
+      return;
+    }
+    const results = await screen.findByRole("region", { name: "取得結果" });
+    await waitFor(() => {
+      for (const details of results.querySelectorAll("details:not([open])")) {
+        (details as HTMLDetailsElement).open = true;
+        fireEvent(details, new Event("toggle"));
+      }
+      const values = (title: string) =>
+        [...results.querySelectorAll("dt")]
+          .filter((term) => term.textContent === title)
+          .map((term) => term.nextElementSibling!.textContent);
+      expect(values("応答の消費SP")).toEqual(reported);
+      expect(values("計上したSP")).toEqual(["0"]);
+      const texts = [...results.querySelectorAll("dd")].map(
+        (value) => value.textContent,
+      );
+      expect(texts).toEqual(expect.arrayContaining(shown));
+    });
+  },
+  10000,
+);
+
 const missing = [{ item: "world", reason: "read-failed" }];
 test.each<[string, object, [string, string][], string[]]>([
   [

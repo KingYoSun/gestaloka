@@ -35,6 +35,8 @@ const base: PlayRequestFacts = {
     advanced: { counted: true, reservationId: b, requirement: 0, provided: 1 },
     provision: null,
     withdrawn: null,
+    say: false,
+    appearance: null,
   },
   reservations: [
     {
@@ -844,4 +846,238 @@ test("予約の取り下げは、応答にある予約と、世界の解除の�
       ],
     }).verdicts.result,
   ).toBe("not-applicable");
+});
+
+describe("発言での登場の照合（#1775）", () => {
+  type Kept = NonNullable<PlayRequestFacts["request"]["appearance"]>;
+  const lost = { success: false, reason: null, rolled: true, repeated: false };
+  const won = { ...lost, success: true };
+  const stopped = { ...lost, rolled: false, reason: "ITEM_POLICY_REJECTED" };
+  const reused = { ...lost, repeated: true };
+  const say = (
+    kept: Partial<Kept> | null,
+    request: Partial<PlayRequestFacts["request"]> = {},
+    change: Partial<PlayRequestFacts> = {},
+  ) => {
+    const { report, verdicts, basis } = compare(
+      {
+        reservations: [],
+        holds: new Map(),
+        receipts: new Set([id]),
+        entered: 0,
+        ...change,
+      },
+      {
+        command: "say",
+        say: true,
+        advanced: null,
+        selected: -1,
+        spent: 0,
+        charged: 0,
+        appearance: kept && {
+          designated: true,
+          stop: null,
+          named: 0,
+          roll: null,
+          ...kept,
+        },
+        ...request,
+      },
+    );
+    const { draw, stop, speech, entry, sp } = report.appearance;
+    return {
+      facts: [draw, stop, speech, entry],
+      sp,
+      check: verdicts.appearance,
+      spCheck: verdicts.sp,
+      basis: basis.appearance,
+      missing: Object.fromEntries(
+        report.missing.flatMap(({ item, reason }) =>
+          item.startsWith("appearance.") ? [[item.slice(11), reason]] : [],
+        ),
+      ),
+    };
+  };
+  // 結果が空のまま残った申請。
+  const unsaved = {
+    state: null,
+    recovered: null,
+    commit_id: null,
+    spent: null,
+    success: null,
+  };
+  const recovered = { state: "accepted", recovered: true };
+  const none = { receipts: new Set<string>(), entered: undefined };
+
+  test.each([
+    // 抽選, 応答の数, 世界の数, 計上, 区分, 理由, 登場
+    [stopped, 0, 0, 0, "stopped", "ITEM_POLICY_REJECTED", "absent"],
+    [won, 1, 1, 1, "won", null, "present"],
+    [lost, 0, 0, 1, "lost", null, "absent"],
+    [reused, 0, 0, 0, "reused", null, "absent"],
+  ] as const)(
+    "停止・当たり・外れ・再利用を、SPや出目の有無だけで決めずに分ける（%o）",
+    (roll, named, entered, sp, draw, stop, entry) => {
+      expect(
+        say({ named, roll }, { spent: sp, charged: sp }, { entered }),
+      ).toMatchObject({
+        facts: [draw, stop, "present", entry],
+        sp: { reported: sp, charged: sp },
+        check: "match",
+        spCheck: "match",
+        missing: {},
+      });
+    },
+  );
+
+  test("登場を指定していない申請は対象外とし、指定したか分からない申請と分ける", () => {
+    const outside = [
+      "not-applicable",
+      null,
+      "not-applicable",
+      "not-applicable",
+    ];
+    expect(say({ designated: false })).toMatchObject({
+      facts: outside,
+      check: "not-applicable",
+      missing: {},
+    });
+    // 発言でない申請には、項目を増やさない。
+    const other = say(null, { command: "update", say: false });
+    expect(other).toMatchObject({ facts: outside, missing: {} });
+    expect(other.check).toBeUndefined();
+    // 結果のない発言と、操作名の記録がない旧記録は、対象外とも登場の申請とも決めない。
+    expect(
+      say({ designated: false, named: null }, unsaved, none),
+    ).toMatchObject({
+      facts: ["unknown", null, "absent", "absent"],
+      check: "not-recorded",
+      basis: expect.stringContaining("指定した申請だったかの記録がありません"),
+      missing: { draw: "not-recorded", stop: "not-recorded" },
+    });
+    expect(say(null, { command: null, say: null })).toMatchObject({
+      facts: ["unknown", null, "unknown", "unknown"],
+      check: "not-recorded",
+    });
+  });
+
+  test("発言ごと断られた申請は、残っている理由だけを示し、抽選なしや0 SPとしない", () => {
+    const direct = say({ named: null }, unsaved, none);
+    expect(direct).toMatchObject({
+      facts: ["unknown", null, "absent", "absent"],
+      sp: { reported: null, charged: 0 },
+      check: "not-recorded",
+      spCheck: "not-recorded",
+      missing: { draw: "not-recorded", stop: "not-recorded" },
+    });
+    expect(direct.basis).toContain("抽選まで進んだかは分かりません");
+    const chosen = { named: null, stop: "PERSON_REFERENCE_REQUIRED" };
+    expect(say(chosen, unsaved, none)).toMatchObject({
+      facts: ["unknown", "PERSON_REFERENCE_REQUIRED", "absent", "absent"],
+      missing: { draw: "not-recorded" },
+    });
+    // 処理中は、記録がないとも断られたとも示さない。
+    const running = say({ named: null }, unsaved, { ...none, changing: true });
+    expect(running).toMatchObject({
+      facts: ["unknown", null, "pending", "pending"],
+      check: "changing",
+      missing: {
+        draw: "changing",
+        stop: "changing",
+        speech: "changing",
+        entry: "changing",
+      },
+    });
+    expect(running.basis).not.toContain("断られた");
+  });
+
+  test("確定した後に止まった申請は、結果の未保存・回収・取り消しを分けて、登場の確定を示す", () => {
+    const charged = { charged: 1 };
+    const kept = { named: null, roll: won };
+    expect(say(kept, { ...unsaved, ...charged }, { entered: 1 })).toMatchObject(
+      {
+        facts: ["won", null, "present", "present"],
+        sp: { reported: null, charged: 1 },
+        check: "not-recorded",
+        missing: {},
+      },
+    );
+    // 回収した応答には登場が載らない。外れた申請の回収は、食い違いにしない。
+    const settled = { ...recovered, spent: 1, ...charged };
+    const late = say(kept, settled, { entered: 1 });
+    expect(late).toMatchObject({
+      facts: ["won", null, "present", "present"],
+      check: "mismatch",
+      spCheck: "match",
+    });
+    expect(late.basis).toContain("その場に加えていません");
+    expect(say({ named: null, roll: lost }, settled)).toMatchObject({
+      facts: ["lost", null, "present", "absent"],
+      check: "match",
+    });
+    // 抽選で当たっても、確定の前に手番が終わって取り消した申請は、登場しないのが正しい。
+    expect(say(kept, { state: "cancelled" }, none)).toMatchObject({
+      facts: ["won", null, "absent", "absent"],
+      check: "match",
+    });
+  });
+
+  test("世界の記録を読めないときと、旧記録で根拠が足りないときは、不成立としない", () => {
+    const unread = say(
+      { named: 1, roll: won },
+      { spent: 1, charged: 1 },
+      { receipts: undefined, entered: undefined },
+    );
+    // 申請の行から分かる区分とSPは残す。
+    expect(unread).toMatchObject({
+      facts: ["won", null, "unavailable", "unavailable"],
+      sp: { reported: 1, charged: 1 },
+      check: "read-failed",
+      spCheck: "match",
+      missing: { speech: "read-failed", entry: "read-failed" },
+    });
+    // 発言は確定していても、出来事を確かめられなければ、登場なしとしない。
+    expect(
+      say({ named: 1, roll: won }, {}, { entered: undefined }),
+    ).toMatchObject({
+      facts: ["won", null, "present", "unknown"],
+      check: "not-recorded",
+      missing: { entry: "not-recorded" },
+    });
+    // 判定を始める前の版の登場。応答と世界が一致しても、抽選の区分は推定しない。
+    const old = { designated: false, named: 1 };
+    expect(say(old, { spent: null }, { entered: 1 })).toMatchObject({
+      facts: ["unknown", null, "present", "present"],
+      sp: { reported: null, charged: 0 },
+      check: "not-recorded",
+      spCheck: "not-recorded",
+      missing: { draw: "not-recorded" },
+    });
+    // 理由のない失敗は停止と決めず、コードでない理由は文を返さない。
+    const bare = { ...stopped, reason: null };
+    expect(say({ roll: bare }).facts[0]).toBe("unknown");
+    const prose = say({ roll: { ...stopped, reason: "架空の理由の文" } });
+    expect(prose).toMatchObject({
+      facts: ["stopped", null, "present", "absent"],
+      missing: { stop: "not-recorded" },
+    });
+    expect(prose.basis).not.toContain("架空の理由");
+  });
+
+  test("判定・応答・世界の登場が食い違えば、不一致とする", () => {
+    for (const [roll, named, entered] of [
+      [won, 1, 0],
+      [won, 0, 1],
+      [won, 2, 1],
+      [lost, 1, 1],
+      [stopped, 0, 1],
+    ] as const)
+      expect(say({ named, roll }, {}, { entered }).check).toBe("mismatch");
+    // 応答と計上のSPの食い違いは、登場の照合と別に示す。
+    expect(say({ roll: lost }, { spent: 1, charged: 0 })).toMatchObject({
+      sp: { reported: 1, charged: 0 },
+      check: "match",
+      spCheck: "mismatch",
+    });
+  });
 });

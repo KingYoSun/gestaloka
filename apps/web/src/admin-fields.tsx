@@ -288,6 +288,16 @@ export const resultLabels: Record<string, Record<string, string>> = {
     from: "支払い元の予約",
     requirements: "予約の要件",
     "checks.reason": "判定できない理由",
+    appearance: "発言での登場の申請",
+    "appearance.draw":
+      "抽選の区分（stopped=抽選前に停止、won・lost=今回の抽選で成功・失敗、reused=過去の失敗を再利用、not-applicable=対象外、unknown=不明）",
+    "appearance.stop": "止まった理由のコード",
+    "appearance.speech": "発言の世界への確定（unavailable=読み取り失敗）",
+    "appearance.entry":
+      "登場の世界への確定（今その場にいるかは示さない。unavailable=読み取り失敗）",
+    "appearance.sp": "消費SP",
+    "sp.reported": "応答の消費SP",
+    "sp.charged": "計上したSP",
     "reservations.state.active": "予約が残っています",
     "reservations.state.ended": "終了",
   },

@@ -88,6 +88,10 @@ export const api = createFetchClient<paths>({
               (storyRequest && response.status !== 401) ||
               (response.status === 404 &&
                 (spectateRequest ||
+                  // 管理照会の該当なし。権限を失ったときの画面へ移さず、理由を示す。
+                  ["PLAY_REQUEST_NOT_FOUND", "ACTOR_NOT_FOUND"].includes(
+                    failure?.code ?? "",
+                  ) ||
                   path.endsWith("/inventory/contents") ||
                   path.includes("/session/requests/"))))
           )))
