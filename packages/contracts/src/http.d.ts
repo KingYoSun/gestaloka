@@ -17825,6 +17825,20 @@ export interface paths {
                             id: string;
                         } | {
                             /** @enum {string} */
+                            operation: "playActivity.read";
+                            query: {
+                                /** Format: uuid */
+                                worldId: string;
+                                /** Format: uuid */
+                                actorId: string;
+                                /** Format: date-time */
+                                from: string;
+                                /** Format: date-time */
+                                to: string;
+                                after?: string;
+                            };
+                        } | {
+                            /** @enum {string} */
                             operation: "playOutcomes.read";
                             query: {
                                 /** Format: uuid */

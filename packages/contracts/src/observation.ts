@@ -27,6 +27,18 @@ export const Verdict = z.enum([
 
 const receipted = z.enum(["present", "absent", "pending", "unavailable"]);
 const count = z.number().int().nonnegative();
+const RequestState = z
+  .enum([
+    "completed",
+    "receiving",
+    "cancelled",
+    "conflict",
+    "recovered",
+    "unfinished",
+  ])
+  .describe(
+    "receiving=相手の承認待ちで結果を保存した、conflict=記録の競合で確定しなかった、recovered=手番の終了後に確定結果だけを回収した、unfinished=結果をまだ保存していない",
+  );
 /** 世界と要求IDから、申請・予約・進捗・SP・報酬を照合した結果。人物・本文・品名は含めない。 */
 export const PlayRequestReport = Observation.extend({
   worldId: z.uuid(),
@@ -34,18 +46,7 @@ export const PlayRequestReport = Observation.extend({
   request: z.object({
     command: z.string().nullable(),
     receivedAt: z.iso.datetime().nullable(),
-    state: z
-      .enum([
-        "completed",
-        "receiving",
-        "cancelled",
-        "conflict",
-        "recovered",
-        "unfinished",
-      ])
-      .describe(
-        "receiving=相手の承認待ちで結果を保存した、conflict=記録の競合で確定しなかった、recovered=手番の終了後に確定結果だけを回収した、unfinished=結果をまだ保存していない",
-      ),
+    state: RequestState,
     judgment: z
       .enum(["success", "failure", "none", "unknown"])
       .describe("none=品の提供など、判定のない申請"),
@@ -129,4 +130,97 @@ export const PlayRequestReport = Observation.extend({
       basis: z.string(),
     }),
   ),
+}).strict();
+
+export const PlayActivityQuery = z
+  .object({
+    worldId: z.uuid(),
+    actorId: z.uuid(),
+    from: z.iso.datetime({ offset: true }),
+    to: z.iso.datetime({ offset: true }),
+    // 前の応答の next。ほかの項目は変えずに渡す。
+    after: z.string().max(400).optional(),
+  })
+  .strict()
+  .refine(
+    (v) => {
+      const span = Date.parse(v.to) - Date.parse(v.from);
+      return span > 0 && span <= 86400000;
+    },
+    { message: "期間の終了は開始より後の24時間以内にしてください" },
+  );
+/** 人物1人の、期間内に受け付けた申請・作成した通知と、照会時点の在席。本文・接続・利用者は含めない。 */
+export const PlayActivityReport = Observation.extend({
+  worldId: z.uuid(),
+  actorId: z.uuid(),
+  from: z.iso.datetime({ offset: true }),
+  to: z.iso.datetime({ offset: true }),
+  requests: z
+    .array(
+      z.object({
+        requestId: z.uuid(),
+        attributed: z
+          .boolean()
+          .describe(
+            "利用者の記録があるか。falseは、設計図の出品などサーバーの処理が作った行を含み、本人の申請とは数えない。trueでも本人の操作とは限らない",
+          ),
+        command: z.string().nullable(),
+        template: z
+          .enum(["consume", "travel", "direct", "other"])
+          .nullable()
+          .describe(
+            "候補から選んだ申請の種類。consume=飲食などの使用、travel=移動、direct=直接の操作（複数の移動を含み得る）、other=ほか、null=記録なし。断られた申請にも残り、成立は示さない",
+          ),
+        receivedAt: z.iso.datetime(),
+        state: RequestState,
+        world: z
+          .enum(["present", "absent", "unavailable"])
+          .describe(
+            "この申請の世界の確定記録。absentは記録がないことだけを示し、会話や接触による合流など世界の記録を変えない申請も含む",
+          ),
+        committedAt: z.iso
+          .datetime()
+          .nullable()
+          .describe("世界に確定した時刻。期間の外でもそのまま返す"),
+      }),
+    )
+    .describe("期間内に受け付けた申請。受付の早い順"),
+  commitsInPeriod: z
+    .literal("not-exhaustive")
+    .describe(
+      "期間内の確定をすべては示さない。期間前に受け付けた申請と、追従・乗り物・予約などこの人物の申請にない確定は含まない",
+    ),
+  presence: z
+    .array(
+      z.object({
+        active: z.boolean(),
+        lastSeen: z.iso
+          .datetime()
+          .describe(
+            "待受・状態の確認・操作で最後に更新した時刻。activeがfalseでも解除した時刻とは限らない",
+          ),
+        present: z
+          .boolean()
+          .describe("照会時点で在席とみなすか。activeで、最終確認が10分以内"),
+      }),
+    )
+    .describe("接続ごとの現在の行。期間とは関係なく、過去の在席は示さない"),
+  notices: z
+    .array(
+      z.object({
+        createdAt: z.iso.datetime(),
+        read: z
+          .boolean()
+          .describe(
+            "照会時点の既読の印。通知一覧の応答に載せたことを示し、本人が読んだ証明ではない",
+          ),
+      }),
+    )
+    .describe("期間内に作成した通知。作成の早い順"),
+  next: z
+    .string()
+    .nullable()
+    .describe(
+      "申請か通知に続きがあるときの位置。nullでなければ、この応答の件数は一部だけ",
+    ),
 }).strict();

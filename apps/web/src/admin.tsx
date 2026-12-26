@@ -388,6 +388,7 @@ function defaults(name: Name, seed: Values) {
     name === "costs.read" ||
     name === "playUsage.read" ||
     name === "playOutcomes.read" ||
+    name === "playActivity.read" ||
     name === "reservationPatrol.read" ||
     name === "inspection.history"
   ) {
@@ -413,7 +414,8 @@ function nextCommand(command: Command, next: unknown): Command {
     command.operation === "worlds.graph" ||
     command.operation === "inspection.read" ||
     command.operation === "inspection.history" ||
-    command.operation === "reservationOutcomes.read"
+    command.operation === "reservationOutcomes.read" ||
+    command.operation === "playActivity.read"
       ? "after"
       : "before";
   if (cursor === undefined) delete parent[key];

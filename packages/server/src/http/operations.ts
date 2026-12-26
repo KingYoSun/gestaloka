@@ -38,6 +38,7 @@ import { readCosts } from "../llm/costs.js";
 import { readPlayUsage } from "../runtime/play-usage.js";
 import { readPlayOutcomes } from "../runtime/play-outcomes.js";
 import { ReadSlots, type ReadWithin } from "../runtime/observation.js";
+import { readPlayActivity } from "../runtime/play-activity.js";
 import { readPlayRequest } from "../runtime/play-request.js";
 import { readReservationPatrol } from "../runtime/reservation-patrol.js";
 import { readReservationOutcomes } from "../runtime/reservation-outcomes.js";
@@ -141,6 +142,7 @@ type LiveRead<I> = (
 /** 応答を保存しない照会の操作名。ここへ足すと、liveReads への登録が型で必須になる。 */
 type LiveOperation =
   | "playRequests.read"
+  | "playActivity.read"
   | "playOutcomes.read"
   | "reservationPatrol.read"
   | "reservationOutcomes.read";
@@ -185,6 +187,13 @@ export class Operations {
         worldId,
         id,
         source,
+      ),
+    "playActivity.read": ({ query }, source) =>
+      readPlayActivity(
+        this.pool,
+        this.#access(source.context).botPlay.store,
+        source,
+        query,
       ),
     "playOutcomes.read": ({ query }, { context, ...source }) =>
       readPlayOutcomes(

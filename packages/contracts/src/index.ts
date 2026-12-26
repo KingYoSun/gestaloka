@@ -16,7 +16,7 @@ import {
 } from "./play.js";
 import { StoryDates, StoryListQuery, StoryReadQuery } from "./stories.js";
 import { WorldLaws } from "./laws.js";
-import { Observation } from "./observation.js";
+import { Observation, PlayActivityQuery } from "./observation.js";
 import { ReservationOutcomesQuery } from "./reservation-outcomes.js";
 import {
   NpcGuidelines,
@@ -1858,6 +1858,12 @@ export const Operation = z.discriminatedUnion("operation", [
       operation: z.literal("playRequests.read"),
       worldId: z.uuid(),
       id: z.uuid(),
+    })
+    .strict(),
+  z
+    .object({
+      operation: z.literal("playActivity.read"),
+      query: PlayActivityQuery,
     })
     .strict(),
   z

@@ -1492,7 +1492,7 @@ async function signalTurns(
     );
 }
 const latest = Number.MAX_SAFE_INTEGER;
-const waitLeaseMs = 600000;
+export const waitLeaseMs = 600000;
 // 不在の相手への申請に、サーバーが付ける受領期限（ADR-154）。
 const absentReceiptMs = 7 * 86_400_000;
 // 段取りの手順が使う、本人の手持ちと保管先の品（ADR-212）。
