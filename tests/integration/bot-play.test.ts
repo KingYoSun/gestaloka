@@ -34953,9 +34953,9 @@ test("条件つきの段は、満たしていても未達と書かず、判定�
     const row = async () =>
       (
         (await f.send(0, { command: "search", query: { kind: "self" } }))
-          .pendingStates as Record<string, unknown>[]
-      )[0]!;
-    const waiting = await row();
+          .pendingStates as Record<string, unknown>[] | undefined
+      )?.[0];
+    const waiting = (await row())!;
     expect(waiting.next).toBe(
       `${new Date(waiting.dueAt as string).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })}（日本時間）以降に判定し、条件を満たしていれば自動でこの段が成立し、次の段へ進みます。条件のほかに、追加の行動・納品はありません。条件を満たしていなければ、満たすまで進みません。この段が進むには、判定時に条件「砥石を持っている」を満たしている必要があります。今満たしているかは、この検索では判定していません。この段の後に、あと1段あります。次の操作は、段が進んだときの通知で確認してください。`,
     );
@@ -34967,17 +34967,48 @@ test("条件つきの段は、満たしていても未達と書かず、判定�
       "この段が進むには、判定時に条件「砥石を持っている」を満たしている必要があります。今満たしているかは、この検索では判定していません。";
     if (held) {
       // 行動の不足だけを「残っている」と書き、条件は分ける。
-      const last = await row();
+      const last = (await row())!;
       expect(last.remainingStages).toBe(0);
       expect(last.next).toContain(
         `予約の記録では、「刃研ぎ」をあと1回行うことが残っています。そろい、条件も満たしていると、完成します。待つだけでは予約は進みません。${must}`,
       );
+      // 行動もそろえて完成させる。成立待ちの印を、ほかの試験に残さない。
+      mockCraft({ advance0: 1 });
+      expect(
+        (
+          await f.send(0, {
+            command: "apply",
+            requestId: randomUUID(),
+            expectedSp: 1,
+            dependencies: [],
+            action: {
+              type: "state",
+              targetId: actor,
+              text: "刃を研ぐ",
+              description: "指に鉄の匂いが残っている。",
+            },
+          })
+        ).advanced,
+      ).toMatchObject({ counted: true, provided: 1 });
+      const id = last.reservationId as string;
+      expect(await f.store.readyReservations(id)).toEqual([id]);
+      await new BotPlay(
+        runtime,
+        () => new Date(Date.now() + 62 * 60000),
+      ).deliverReservations(f.world);
+      expect(await f.store.readyReservations(id)).toEqual([]);
+      expect(await row()).toBeUndefined();
+      expect(
+        (await readBelongings(f.store.context(f.graph), actor)).items.filter(
+          (item) => item.label === "小刀",
+        ),
+      ).toHaveLength(1);
     } else {
       await isolated.databases.postgres.query(
         "UPDATE bot_reservation SET due=due-interval '31 minutes' WHERE world_id=$1",
         [f.world],
       );
-      const late = await row();
+      const late = (await row())!;
       expect(late.remainingStages).toBe(1);
       expect(late.next).toContain(
         `${new Date(late.dueAt as string).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })}（日本時間）から判定の対象です。予約の記録ではまだ確定していません。条件を満たしていれば自動でこの段が成立し、次の段へ進みます。条件のほかに、追加の行動・納品はありません。条件を満たしていなければ、満たすまで進みません。${must}`,
