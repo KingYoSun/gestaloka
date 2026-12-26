@@ -840,7 +840,8 @@ export class Blueprints {
     };
   }
 
-  private async pending(db: Db, world: string, w: World, reservation: string) {
+  // 予約に残る、意図だけを保存した納品か取り下げを確定する。
+  async pending(db: Db, world: string, w: World, reservation: string) {
     const { rows } = await db.query<{ request: string; mutation: Mutation }>(
       "SELECT request,mutation FROM reservation_mutation WHERE world=$1 AND reservation=$2 AND mutation IS NOT NULL FOR UPDATE",
       [world, reservation],

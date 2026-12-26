@@ -30601,6 +30601,8 @@ export class BotPlay {
                     };
                   else {
                     const { reservationId, requirement, label } = chosen;
+                    // 途中の納品を先に確定する。後から確定すると、ここで数える回数と払う報酬を、納品が保存した前の値で上書きする（ADR-190）。
+                    await this.blueprints.pending(db, world, w, reservationId);
                     const counted =
                       judged?.success && !unrolled
                         ? (
