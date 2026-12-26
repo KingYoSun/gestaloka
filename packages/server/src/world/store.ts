@@ -192,7 +192,7 @@ export type ItemReservations = {
   add?: { id: string; itemId: string; count: number };
   allocations?: PickupAllocation[];
   release: string[];
-  // release[0] から依頼の報酬を払う確定に付ける（#1747）。
+  // release[0] から依頼の報酬を払う確定に付ける。品と、払う分に残りを足した個数が取り置きと合わなければ確定しない（#1747）。
   payment?: { itemId: string; count: number; remaining: number };
 };
 // 取り置き escrowId から報酬 count 個を払い、残り remaining 個を next へ置き直した記録（#1747）。
@@ -4442,18 +4442,28 @@ export class WorldStore {
         const releasing = reservations?.release.length
           ? (
               await tx.run(
-                "UNWIND $ids AS id MATCH (r:WorldItemReservation {worldId:$worldId,id:id}) RETURN r.itemId AS item",
+                "UNWIND $ids AS id MATCH (r:WorldItemReservation {worldId:$worldId,id:id}) RETURN r.itemId AS item,toFloat(r.quantity) AS count",
                 { worldId, ids: reservations.release },
               )
-            ).records.map((row) => row.get("item") as string)
+            ).records.map((row) => ({
+              itemId: row.get("item") as string,
+              count: row.get("count") as number,
+            }))
           : [];
         const additions = [
           ...(reservations?.add ? [reservations.add] : []),
           ...(reservations?.allocations ?? []),
         ];
-        const reservedItems = [...releasing, ...additions.map((a) => a.itemId)];
+        const reservedItems = [...releasing, ...additions].map((a) => a.itemId);
         if (releasing.length !== (reservations?.release.length ?? 0))
           throw new WorldConflict("取り置きはすでに解放されています");
+        const payment = reservations?.payment;
+        if (
+          payment &&
+          (releasing[0]?.itemId !== payment.itemId ||
+            releasing[0].count !== payment.count + payment.remaining)
+        )
+          throw new WorldConflict("報酬の取り置きが、予約の残額と合いません");
         const endIds = new Set(parsed.stateEnd?.ids);
         const endedStates = ended.filter(
           (e) =>
@@ -5222,7 +5232,7 @@ export class WorldStore {
               }),
             },
           );
-        if (reservations?.payment) {
+        if (payment) {
           const [escrowId] = reservations.release;
           await tx.run(
             "MATCH(r:WorldReceipt {worldId:$worldId,commitId:$commitId}) SET r:WorldRewardPayment,r.rewardEscrow=$escrowId,r.rewardPaid=$paid",
@@ -5231,7 +5241,7 @@ export class WorldStore {
               commitId,
               escrowId,
               paid: JSON.stringify({
-                ...reservations.payment,
+                ...payment,
                 escrowId,
                 next: reservations.add?.id,
               }),

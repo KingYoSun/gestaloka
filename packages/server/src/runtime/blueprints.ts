@@ -298,10 +298,12 @@ export async function rewardPayment(
     at: plan.at,
     reservations: {
       release: amount ? [reward.escrowId] : [],
-      ...(amount &&
-        remaining && {
+      ...(amount && {
+        ...(remaining && {
           add: { id: escrowId, itemId: reward.itemId, count: remaining },
         }),
+        payment: { itemId: reward.itemId, count: amount, remaining },
+      }),
     },
     reward: left,
   };
@@ -868,7 +870,7 @@ export class Blueprints {
   // 予約の行へ保存する前に止まった、納品・取り下げと報酬の支払いを反映する。
   async pending(db: Db, world: string, w: World, reservation: string) {
     await this.finish(db, world, w, reservation);
-    // 残額を決められなければ行は変わらない。古い取り置きは世界にないので、そこからの支払いは世界が断る。
+    // 残額を決められなければ行は変わらない。取り置きがないか、品か個数が違えば、そこからの支払いは世界が断る。
     await this.settlePayments(db, world, w, reservation);
   }
   // 予約の残額と取り置き先を、世界で確定した支払いに合わせる（#1747）。今の取り置きから、支払いの記録を順にたどる。

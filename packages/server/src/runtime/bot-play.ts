@@ -11522,16 +11522,7 @@ export class BotPlay {
         directChangeScope(plan.changes),
         undefined,
         false,
-        {
-          ...plan.reservations,
-          ...("escrowId" in reward && {
-            payment: {
-              itemId: reward.itemId,
-              count: plan.amount,
-              remaining: plan.reward.remaining,
-            },
-          }),
-        },
+        plan.reservations,
         write,
       );
     } catch (error) {
