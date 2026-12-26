@@ -34986,6 +34986,179 @@ test("条件つきの段は、満たしていても未達と書かず、判定�
   }
 });
 
+test("条件だけを待つ最後の段は、期日の前後とも申請し直す必要がないと伝え、条件を満たせば再申請なしで一度だけ成立する（#1741）", async () => {
+  const again = "この予約を申請し直す必要はありません。";
+  const cases = [
+    ["item", "小刀", true, false],
+    ["item", "小刀", false, false],
+    // 仕上げの行動を済ませ、条件だけが残った段も同じ案内にする。
+    ["item", "小刀", false, true],
+    ["state", "刃の扱いに慣れている。", false, false],
+    ["skill", "小刀で木を削れる", true, true],
+  ] as const;
+  for (const [kind, text, held, action] of cases) {
+    const f = await fixture(1);
+    const actor = f.actors[0]!;
+    const stone = () =>
+      f.apply([
+        { type: "create", label: "砥石", holder: actor, basis: "拾った" },
+      ]);
+    if (held) await stone();
+    mockCraft({ advance0: 1 });
+    const apply = (input: Record<string, unknown>) =>
+      f.send(0, {
+        command: "apply",
+        requestId: randomUUID(),
+        expectedSp: 1,
+        dependencies: [],
+        action: input,
+      });
+    const stages = [
+      {
+        outcome: { kind: "state", text: "鋼の支度が整っている。" },
+        waitMinutes: 30,
+      },
+      {
+        outcome: { kind, text },
+        waitMinutes: 30,
+        ...(action && {
+          needs: [{ label: "刃研ぎ", count: 1, by: "action" }],
+        }),
+        when: {
+          text: "砥石を持っている",
+          expression: {
+            kind: "has",
+            source: "$actor",
+            role: null,
+            named: "砥石",
+          },
+        },
+      },
+    ];
+    await apply(
+      kind === "state"
+        ? {
+            type: "state",
+            targetId: actor,
+            text: "小刀の稽古を始める",
+            description: text,
+            growth: true,
+            stages,
+          }
+        : {
+            type: "generate",
+            growth: true,
+            stages,
+            plans: [
+              {
+                text: "鋼を整えて小刀に取り組む",
+                operation:
+                  kind === "item"
+                    ? {
+                        type: "create",
+                        label: text,
+                        holder: actor,
+                        basis: "鋼の加工",
+                      }
+                    : {
+                        type: "learn",
+                        person: actor,
+                        text,
+                        basis: "小刀の稽古",
+                      },
+              },
+            ],
+          },
+    );
+    const rows = async () =>
+      (await f.send(0, { command: "search", query: { kind: "self" } }))
+        .pendingStates as Record<string, unknown>[] | undefined;
+    const time = (row: Record<string, unknown>) =>
+      `${new Date(row.dueAt as string).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })}（日本時間）`;
+    const pass = () =>
+      isolated.databases.postgres.query(
+        "UPDATE bot_reservation SET due=due-interval '31 minutes' WHERE world_id=$1",
+        [f.world],
+      );
+    const patrol = () => new BotPlay(runtime).deliverReservations(f.world);
+    const outcome = async () => ({
+      made: (kind === "state"
+        ? (
+            await Promise.all(
+              (
+                await f.store
+                  .context(f.graph)
+                  .relations(actor, "status", "out", Number.MAX_SAFE_INTEGER)
+              ).map((edge) => f.store.context(f.graph).node(edge.target)),
+            )
+          ).map((node) => node!.text)
+        : await readBelongings(f.store.context(f.graph), actor).then(
+            ({ items, skills }) =>
+              kind === "item"
+                ? items.map((item) => item.label)
+                : skills.map((skill) => skill.text),
+          )
+      ).filter((name) => name === text).length,
+      told: (
+        await access.notices(f.people[0]!.id, f.world, actor)
+      ).notices.filter((n) => n.text.includes(`「${text}」が`)).length,
+    });
+    await pass();
+    await patrol();
+    if (action) {
+      const [open] = (await rows())!;
+      expect(open!.next).toContain(
+        "「刃研ぎ」をあと1回行うことが残っています。",
+      );
+      expect(open!.next).toContain("申請する前に、");
+      expect(open!.next).not.toContain(again);
+      expect(
+        (
+          await apply({
+            type: "state",
+            targetId: actor,
+            text: "刃を研ぐ",
+            description: "指に鉄の匂いが残っている。",
+          })
+        ).advanced,
+      ).toMatchObject({ counted: true, provided: 1 });
+    }
+    const settled = kind === "item" ? "完成します" : "成立します";
+    const tail =
+      "条件のほかに、追加の行動・納品はありません。条件を満たしていなければ、満たすまで進みません。この段が進むには、判定時に条件「砥石を持っている」を満たしている必要があります。今満たしているかは、この検索では判定していません。" +
+      again +
+      (kind === "item"
+        ? "品がもう届いていないかは、所持で確かめてください。"
+        : "成果がもう付いていないかを確かめてください。");
+    const [before] = (await rows())!;
+    expect(before!.remainingStages).toBe(0);
+    expect(before!.next).toBe(
+      `${time(before!)}以降に判定し、条件を満たしていれば自動で${settled}。${tail}`,
+    );
+    // 期日の前は、条件を満たしていても進まない。
+    await patrol();
+    expect(await outcome()).toEqual({ made: 0, told: 0 });
+    await pass();
+    const waits = async () => {
+      const [late] = (await rows())!;
+      expect(late!.next).toBe(
+        `${time(late!)}から判定の対象です。予約の記録ではまだ確定していません。条件を満たしていれば自動で${settled}。${tail}`,
+      );
+      expect(await outcome()).toEqual({ made: 0, told: 0 });
+    };
+    await waits();
+    if (!held) {
+      await patrol();
+      await waits();
+      await stone();
+    }
+    await patrol();
+    await patrol();
+    expect(await rows()).toBeUndefined();
+    expect(await outcome()).toEqual({ made: 1, told: 1 });
+  }
+});
+
 test("多段の予約を進めた練習が前の段と同じ状態を付けても予約は続き、成果が別の申請で終われば理由を知らせて取りやめる（#1265、ADR-190）", async () => {
   const centred = "粘土の中心を出す手応えを掴んでいる。";
   const skill = "ろくろで湯のみを挽ける";

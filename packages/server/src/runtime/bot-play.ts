@@ -1788,16 +1788,16 @@ const stageNextText = (
   const must = condition
     ? `この段が進むには、判定時に条件「${condition.text}」を満たしている必要があります。今満たしているかは、この検索では判定していません。`
     : "";
-  const check = later
-    ? rest
-    : `申請する前に、${operations ? "品がもう所持に届いて" : "成果がもう付いて"}いないかを確かめてください。`;
   if (left)
     return (
       `${later ? "" : "最後の段です。"}予約の記録では、${left}ことが残っています。${condition ? "そろい、条件も満たしていると" : "そろうと"}、${settled}。待つだけでは予約は進みません。` +
       must +
       (due > now ? `早くても${japanTime(+due)}より後になります。` : "") +
-      check
+      (later
+        ? rest
+        : `申請する前に、${operations ? "品がもう所持に届いて" : "成果がもう付いて"}いないかを確かめてください。`)
     );
+  // 条件だけを待つ最後の段では、手作業の申請は要らない。条件を満たすための操作まで不要とは書かない。
   if (must)
     return (
       (due > now
@@ -1805,7 +1805,9 @@ const stageNextText = (
         : `${japanTime(+due)}から判定の対象です。予約の記録ではまだ確定していません。条件を満たしていれば自動で${settled}。`) +
       "条件のほかに、追加の行動・納品はありません。条件を満たしていなければ、満たすまで進みません。" +
       must +
-      check
+      (later
+        ? rest
+        : `この予約を申請し直す必要はありません。${operations ? "品がもう届いていないかは、所持で" : "成果がもう付いていないかを"}確かめてください。`)
     );
   return due > now
     ? `${japanTime(+due)}以降に自動で${settled}。この段に操作は要りません。${rest}`
