@@ -11212,6 +11212,28 @@ export class BotPlay {
           false,
           release,
         );
+      // 取りやめの確定の後に納められた品が残っていれば、それも解く。
+      const late =
+        reason && before.release && held.length
+          ? [
+              ...(
+                await this.store.holds(
+                  w.id,
+                  held.map((item) => item.id),
+                )
+              ).keys(),
+            ].sort()
+          : [];
+      if (late.length)
+        await this.#commit(
+          w.id,
+          derivedId(`${releaseId}:${late.join()}`),
+          { context, at: w.at, changes: empty() },
+          directChangeScope(empty()),
+          undefined,
+          false,
+          { release: late },
+        );
       if (next && !reason)
         await this.#reserve(
           db,

@@ -292,13 +292,17 @@ export function comparePlayRequest(
       world === "present" ? "mismatch" : "match",
       `申請は取り消し、世界の確定記録は${world === "present" ? "あり" : "なし"}`,
     );
-  else if (failed)
+  else if (failed) {
+    // 世界だけで確定していた納品は、予約が先に終わっていれば、取り置きを解いて取りやめる（#1753）。
+    const returned = provides && receipts.has(derivedId(id + ":return"));
     add(
       "result",
-      world === "present" ? "mismatch" : "match",
-      `申請は記録の競合で確定せずに終わり、世界の確定記録は${world === "present" ? "あり" : "なし"}`,
+      world === "present" && !returned ? "mismatch" : "match",
+      returned
+        ? "予約が先に終わっていたため納品を取りやめ、先に確定していた取り置きを解いた記録があります"
+        : `申請は記録の競合で確定せずに終わり、世界の確定記録は${world === "present" ? "あり" : "なし"}`,
     );
-  else if (withdrawn && !provision) {
+  } else if (withdrawn && !provision) {
     const left = row.get(withdrawn);
     const released = receipts.has(commits(withdrawn).release);
     // 取り下げより先に成立していれば、応答も成立になる（#1753）。直す前の応答には、食い違いが残る。
@@ -910,6 +914,7 @@ export async function readPlayRequest(
               id,
               committed(before.request),
               derivedId(id + ":escrow-commit"),
+              derivedId(id + ":return"),
               derivedId(id + ":reward"),
               ...before.ids.flatMap((at) => Object.values(commits(at))),
             ],

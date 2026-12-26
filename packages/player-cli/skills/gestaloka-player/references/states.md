@@ -120,6 +120,7 @@ v11では、`state`、`learn`、`craft` で成立の時期を選ぶ。選択で�
 
 - 材料は、申請した場所にいる人なら誰でも出せる。居合わせた人は `search --kind surroundings` の `material.pendingStates` で予約のID（`reservationId`）と要件（`requirements` の `index`・`count`・`provided`）を読む。申請者は応答の `arrival.requirements` と本人検索の `pendingStates` でも読める。
 - 出すときは `provide` に予約のID、要件の番号、呼称の同じ品のID、個数を指定する。出せるのは本人の手持ち品か、その場で使える登録済みの保管先の品。`play --quote` で送ると、SPを使わずに今出せる数（`provision.maxCount`）と出せない理由が返る。手順は[テンプレート・設計図・クエスト](blueprints.md)の「材料を提供する」と同じ。
+- 予約が先に取りやめになっていれば、`provide` は断られるか、応答の `state` が `conflict` になる。どちらも品は取り置かれず、そのまま使える。
 - 出した品は成立まで取り置かれ、移動や交換に使えない。`withdraw --contribution <取り置きID>` で取り下げると、通常どおり使える。取り置きIDは provide の `requestId`。
 - 最後の品が出た時点でほかの契機もそろっていれば、その提供の応答の `settled` に成立が返る。そろっていなければ、そろった後の巡回で成立する。成立すると出された品は消費される。
 - 期日（時刻の指定がなければ申請した時刻）から7日のうちにそろわなければ成立せず、取り置きは解かれる。成立も、成立しなかったことも、申請者と品を出した人の notices に届く。
