@@ -66646,3 +66646,329 @@ test("CLIとHTTPから共有伝言を残し、読み、書き換え、撤去す�
     await app.close();
   }
 }, 120000);
+
+// 粘土と水やりを集める段の予約。人物0が立て、人物1が水をやる。報酬は1回につき銀貨2枚。
+async function clayFixture(
+  clay: number,
+  actions: number,
+  { waitMinutes = 0, rewarded = false, giver = 0 } = {},
+) {
+  const s = await auditFixture();
+  const { f } = s;
+  const db = isolated.databases.postgres;
+  const item = (
+    await f.apply([
+      {
+        type: "create",
+        label: "粘土",
+        holder: f.actors[giver]!,
+        count: 5,
+        basis: "採取",
+      },
+    ])
+  ).changes.nodes.find((node) => node.kind === "existence")!.id;
+  await f.send(0, {
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      targetId: f.place,
+      text: "畝に藍を育てる",
+      description: indigo,
+      growth: true,
+      ...(rewarded && { reward: { itemId: s.coin, count: 2 } }),
+      stages: [
+        {
+          outcome: { kind: "state", text: "藍の苗が根付いている。" },
+          needs: [
+            { label: "粘土", count: clay },
+            { label: watering, count: actions, by: "action" },
+          ],
+          ...(waitMinutes && { waitMinutes }),
+        },
+        {
+          outcome: { kind: "state", text: indigo },
+          needs: [{ label: watering, count: 2, by: "action" }],
+        },
+      ],
+    },
+  });
+  const id = (await s.rows())[0]!.id;
+  const meanwhile = s.water();
+  return {
+    ...s,
+    id,
+    meanwhile,
+    give: (command: Parameters<typeof f.send>[1]) => f.send(giver, command),
+    provide: (count: number) => ({
+      command: "provide" as const,
+      requestId: randomUUID(),
+      reservationId: id,
+      requirement: 0,
+      itemId: item,
+      count,
+    }),
+    // 意図だけを保存して、納品か、その取り下げを中断する。
+    interrupt: (command: Parameters<typeof f.send>[1]) =>
+      expect(
+        beforeQuery(
+          "SELECT id FROM bot_request WHERE id=$1 FOR UPDATE",
+          broken,
+          () => f.send(giver, command),
+        ),
+      ).rejects.toThrow("ここで切断"),
+    // 納品か、その取り下げの途中で、人物1が水をやる。
+    overlap: async (
+      command: Parameters<typeof f.send>[1],
+      how: (typeof midway)[number],
+    ) => {
+      const water = async () => (await f.send(1, meanwhile)).advanced;
+      const run = (sql: string, before: () => unknown) =>
+        beforeQuery(sql, before, () => f.send(giver, command));
+      // 意図を保存した後、世界のロックを取り直す前。水やりの処理も同じ文を送る。
+      const intent = "SELECT id FROM bot_request WHERE id=$1 FOR UPDATE";
+      if (how === "一時停止") {
+        let advanced: ReturnType<typeof water> | undefined;
+        await run(intent, () => {
+          if (advanced) return;
+          advanced = water();
+          return advanced;
+        });
+        return advanced;
+      }
+      await expect(
+        run(
+          how === "意図の保存後の中断"
+            ? intent
+            : "UPDATE reservation_mutation SET mutation=NULL",
+          broken,
+        ),
+      ).rejects.toThrow("ここで切断");
+      return water();
+    },
+    patrol: (minutes = 0) =>
+      new BotPlay(
+        runtime,
+        () => new Date(Date.now() + minutes * 60000),
+      ).deliverReservations(f.world),
+    left: async () => {
+      const context = f.store.context(f.graph);
+      const { rows } = await db.query<{
+        id: string;
+        missing: number;
+        requirements: { provided: number }[];
+        reward: { escrowId: string; remaining: number } | null;
+      }>(
+        "SELECT id,missing,requirements,reward FROM bot_reservation WHERE world_id=$1",
+        [f.world],
+      );
+      const [{ reward, ...row } = { reward: null }] = rows;
+      return {
+        row: {
+          ...row,
+          requirements: rows[0]?.requirements.map(({ provided }) => provided),
+        },
+        held: await context.reserved(item),
+        clay: (await readBelongings(context, f.actors[giver]!)).items.find(
+          ({ id }) => id === item,
+        )?.count,
+        told: (
+          await access.notices(f.people[0]!.id, f.world, f.actors[0])
+        ).notices.filter(({ text }) => text.includes("根付いている")).length,
+        ...(reward && {
+          reward: {
+            // 予約の残り、その取り置き、銀貨の取り置きの合計、人物1が受け取った枚数。
+            remaining: reward.remaining,
+            escrow: (await f.store.holds(f.graph, [reward.escrowId])).get(
+              reward.escrowId,
+            ),
+            reserved: await context.reserved(s.coin),
+            paid: (await readBelongings(context, f.actors[1]!)).items
+              .filter(({ label }) => label === "銀貨")
+              .reduce((sum, { count }) => sum + (count ?? 1), 0),
+          },
+        }),
+      };
+    },
+  };
+}
+const midway = [
+  "一時停止",
+  "意図の保存後の中断",
+  "世界の確定後の中断",
+] as const;
+
+test.each(midway)(
+  "納品の%sと重なった行動は、納品の再開・再送・復旧の後も回数と不足に残り、二重に数えない（ADR-190）",
+  async (how) => {
+    const s = await clayFixture(3, 3);
+    await s.f.send(1, s.water());
+    const command = s.provide(1);
+    const advanced = { counted: true, provided: 2 };
+    expect(await s.overlap(command, how)).toMatchObject(advanced);
+    const kept = {
+      row: { id: s.id, missing: 3, requirements: [1, 2] },
+      held: 1,
+      clay: 5,
+      told: 0,
+    };
+    expect(await s.left()).toEqual(kept);
+    for (let i = 0; i < 2; i++) {
+      await access.botPlay.expire(s.f.world);
+      // 納品の応答は、行動を数える前の時点の内訳を示す。
+      expect(await s.give(command)).toMatchObject({
+        missing: 4,
+        requirements: [{ provided: 1 }, { provided: 1 }],
+      });
+      expect((await s.f.send(1, s.meanwhile)).advanced).toMatchObject(advanced);
+      expect(await s.left()).toEqual(kept);
+    }
+  },
+  90000,
+);
+
+test.each(midway.flatMap((how) => [0, 30].map((wait) => [how, wait] as const)))(
+  "納品の%sと重なった行動で最後の要件がそろうと、段は一度だけ進み、次の段へ回数を持ち越さない（待ち%s分、ADR-190）",
+  async (how, waitMinutes) => {
+    const s = await clayFixture(1, 1, { waitMinutes });
+    const command = s.provide(1);
+    expect(await s.overlap(command, how)).toMatchObject({ provided: 1 });
+    if (waitMinutes)
+      expect(await s.left()).toEqual({
+        row: { id: s.id, missing: 0, requirements: [1, 1] },
+        held: 1,
+        clay: 5,
+        told: 0,
+      });
+    for (let i = 0; i < 2; i++) {
+      await Promise.all([1, 1].map((late) => s.patrol(waitMinutes + late)));
+      await access.botPlay.expire(s.f.world);
+      await s.give(command);
+      await s.f.send(1, s.meanwhile);
+      expect(await s.left()).toEqual({
+        row: {
+          id: derivedId(s.id + ":next"),
+          missing: 2,
+          requirements: [0],
+        },
+        held: 0,
+        clay: 4,
+        told: 1,
+      });
+    }
+  },
+  90000,
+);
+
+test.each(
+  midway.flatMap((how) => [0, 1].map((giver) => [how, giver] as const)),
+)(
+  "報酬つきの予約への納品の%sと重なった行動にも、その場で1回分を払い、残りと取り置きをそろえる（納めたのは人物%s、ADR-190）",
+  async (how, giver) => {
+    const s = await clayFixture(3, 3, { rewarded: true, giver });
+    const command = s.provide(1);
+    expect(await s.overlap(command, how)).toMatchObject({
+      counted: true,
+      provided: 1,
+      message: expect.stringContaining("報酬の「銀貨」を2個受け取りました"),
+    });
+    // 8回分の16枚から、行動と、依頼主以外の納品に2枚ずつ払う。
+    const paid = 2 + 2 * giver;
+    for (let i = 0; i < 2; i++) {
+      expect(await s.left()).toMatchObject({
+        row: { id: s.id, missing: 4, requirements: [1, 1] },
+        held: 0,
+        reward: {
+          remaining: 16 - paid,
+          escrow: 16 - paid,
+          reserved: 16 - paid,
+          paid,
+        },
+      });
+      await access.botPlay.expire(s.f.world);
+      await s.give(command);
+      await s.f.send(1, s.meanwhile);
+    }
+  },
+  90000,
+);
+
+test.each(midway)(
+  "納めた品の取り下げの%sと重なった行動も残る（ADR-190）",
+  async (how) => {
+    const s = await clayFixture(3, 1);
+    const provided = s.provide(2);
+    await s.give(provided);
+    const command = {
+      command: "withdraw" as const,
+      requestId: randomUUID(),
+      contributionId: provided.requestId,
+    };
+    expect(await s.overlap(command, how)).toMatchObject({ provided: 1 });
+    for (let i = 0; i < 2; i++) {
+      expect(await s.left()).toEqual({
+        row: { id: s.id, missing: 3, requirements: [0, 1] },
+        held: 0,
+        clay: 5,
+        told: 0,
+      });
+      await access.botPlay.expire(s.f.world);
+      await s.give(command);
+    }
+  },
+  90000,
+);
+
+test.each([
+  ["判定に成功", 3, "予約がすでに成立したか取りやめになったか"],
+  ["判定に失敗", 18, "判定に失敗しました"],
+] as const)(
+  "%sした行動は、判定の間に納品が中断して予約が期限で終わっても、数えずに成立する（ADR-190）",
+  async (_, roll, reason) => {
+    const s = await clayFixture(3, 3);
+    const command = s.provide(1);
+    let ended = false;
+    vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(roll);
+    mockCraft().mockImplementation(async () => {
+      if (!ended) {
+        ended = true;
+        await s.interrupt(command);
+        await s.patrol(8 * 1440);
+        expect(await s.rows()).toEqual([]);
+      }
+      return { ...craftScores, advance0: 1 };
+    });
+    for (let i = 0; i < 2; i++)
+      expect(await s.f.send(1, s.meanwhile)).toMatchObject({
+        spentSp: 1,
+        outcome: { success: roll === 3 },
+        advanced: { counted: false, message: expect.stringContaining(reason) },
+      });
+    expect(ended).toBe(true);
+    // 終わった予約への納品を、行動が確定して品を取り置くことはない。
+    expect((await s.left()).held).toBe(0);
+  },
+  90000,
+);
+
+test("判定に失敗した行動は、途中の納品を確定しない（ADR-190）", async () => {
+  const s = await clayFixture(3, 3);
+  const command = s.provide(1);
+  await s.interrupt(command);
+  vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(18);
+  expect((await s.f.send(1, s.meanwhile)).advanced).toMatchObject({
+    counted: false,
+    provided: 0,
+  });
+  expect(await s.left()).toMatchObject({
+    row: { missing: 6, requirements: [0, 0] },
+    held: 0,
+  });
+  await s.give(command);
+  expect(await s.left()).toMatchObject({
+    row: { missing: 5, requirements: [1, 0] },
+    held: 1,
+  });
+}, 90000);
