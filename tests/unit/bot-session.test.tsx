@@ -930,6 +930,64 @@ test("通知の未読をプレイヤー情報に示し、通知タブを開い�
   await screen.findByRole("button", { name: "プレイヤー情報" });
 });
 
+test("通知の種類を選んだだけでは読まず、選んだ種類だけを読み、失敗しても前の結果や全部を出さない", async () => {
+  const at = "2026-11-21T04:00:00.000Z",
+    reads: string[] = [];
+  let fail = 0;
+  const reply = (text: string) =>
+    json({ notices: [{ id: scene, at, text, unread: true }] });
+  server.use(
+    http.get("*/api/worlds/:id/notices", () => {
+      reads.push("全部");
+      return reply("木箱が届きました。");
+    }),
+    http.get("*/api/worlds/:id/notices/filtered", ({ request }) => {
+      reads.push(new URL(request.url).searchParams.get("category")!);
+      return fail
+        ? json({ code: "UNAVAILABLE", message: "応答できません" }, fail)
+        : reply("架空の伝言");
+    }),
+  );
+  view.unreadNotices = 2;
+  show();
+  const player = await screen.findByRole("complementary", {
+    name: "プレイヤー情報",
+  });
+  fireEvent.mouseDown(within(player).getByRole("tab", { name: /通知/ }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  await within(player).findByText("木箱が届きました。");
+  const choose = (value: string) =>
+    fireEvent.change(
+      within(player).getByRole("combobox", { name: "通知の種類" }),
+      { target: { value } },
+    );
+  const press = () =>
+    fireEvent.click(within(player).getByRole("button", { name: "通知を読む" }));
+  choose("message");
+  expect(within(player).queryByText("木箱が届きました。")).toBeNull();
+  choose("operator");
+  choose("message");
+  expect(reads).toEqual(["全部"]);
+  press();
+  await within(player).findByText("架空の伝言");
+  expect(reads).toEqual(["全部", "message"]);
+  fail = 503;
+  choose("friend");
+  press();
+  await within(player).findByRole("button", { name: "再試行" });
+  expect(within(player).queryByText("架空の伝言")).toBeNull();
+  expect(reads).toEqual(["全部", "message", "friend"]);
+  // 絞り込みを知らない旧サーバーは404を返す。前の結果も全部も出さない。
+  fail = 404;
+  fireEvent.click(within(player).getByRole("button", { name: "再試行" }));
+  await waitFor(() => expect(reads).toHaveLength(4));
+  expect(reads.at(-1)).toBe("friend");
+  expect(screen.queryByText("架空の伝言")).toBeNull();
+  expect(screen.queryByText("木箱が届きました。")).toBeNull();
+});
+
 test("発言の応答待ちに書き始めた次の入力を消さない", async () => {
   let release!: () => void,
     started = false;

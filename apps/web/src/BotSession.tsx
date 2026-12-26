@@ -38,6 +38,7 @@ import {
   PlayLogRows,
   PlayerPanel,
   NoticeList,
+  type NoticeFilter,
   PlayScreen,
   realTime,
   SessionPanel,
@@ -705,6 +706,13 @@ export function BotSession({
   const notices = $api.useMutation("get", "/api/worlds/{id}/notices", {
     onSuccess: () => void query.refetch(),
   });
+  const filtered = $api.useMutation(
+    "get",
+    "/api/worlds/{id}/notices/filtered",
+    { onSuccess: () => void query.refetch() },
+  );
+  const [category, setCategory] = useState<NoticeFilter>("");
+  const shownNotices = category ? filtered : notices;
   const submit = async (
     body: z.infer<typeof SessionCommand>,
     expectedSp?: number,
@@ -913,10 +921,13 @@ export function BotSession({
     );
   const unreadNotices = view.unreadNotices ?? 0;
   const readNotices = () => {
-    if (!notices.isPending)
-      notices.mutate({
-        params: { path: { id }, query: { actorId: view.viewerId } },
+    if (shownNotices.isPending) return;
+    const target = { path: { id }, query: { actorId: view.viewerId } };
+    if (category)
+      filtered.mutate({
+        params: { ...target, query: { ...target.query, category } },
       });
+    else notices.mutate({ params: target });
   };
   const personName = (id: string) =>
     view.characters.find((c) => c.actorId === id)?.name ?? id;
@@ -1072,10 +1083,17 @@ export function BotSession({
           }}
           notices={{
             unread: unreadNotices,
-            items: notices.data?.notices,
-            loading: notices.isPending,
-            error: notices.error,
+            items: shownNotices.data?.notices,
+            loading: shownNotices.isPending,
+            error: shownNotices.error,
             read: readNotices,
+            category,
+            // 前の分類の結果を残さない。選んだだけでは取得せず、既読にもしない。
+            choose: (next) => {
+              notices.reset();
+              filtered.reset();
+              setCategory(next);
+            },
           }}
           {...(sceneId ? { sceneId } : {})}
           history={

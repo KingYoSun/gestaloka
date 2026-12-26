@@ -1099,6 +1099,14 @@ function StorageInventory({
   );
 }
 
+const noticeCategories = {
+  "": "全部",
+  operator: "運営からの連絡",
+  message: "プレイヤーメッセージ",
+  friend: "フレンド通知",
+};
+export type NoticeFilter = keyof typeof noticeCategories;
+
 export function NoticeList({
   items,
 }: {
@@ -1145,6 +1153,8 @@ export function PlayerPanel({
     loading: boolean;
     error: unknown;
     read: () => void;
+    category: NoticeFilter;
+    choose: (category: NoticeFilter) => void;
   };
 }) {
   const { belongings, own, past } = screen;
@@ -1282,12 +1292,37 @@ export function PlayerPanel({
           </details>
         </Tabs.Content>
         <Tabs.Content value="notices">
+          <label>
+            通知の種類{" "}
+            <select
+              value={notices.category}
+              disabled={notices.loading}
+              onChange={(event) =>
+                notices.choose(event.target.value as NoticeFilter)
+              }
+            >
+              {Object.entries(noticeCategories).map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {notices.category && (
+            <p className="muted">
+              種類を確かめられない通知は「全部」で読めます
+            </p>
+          )}
           {notices.loading && <Notice>通知を読み込んでいます</Notice>}
           {notices.error != null && <Problem error={notices.error} />}
           <NoticeList items={notices.items} />
-          {(notices.error != null || (notices.items && notices.unread > 0)) && (
+          {!notices.loading && (!notices.items || notices.unread > 0) && (
             <Button type="button" onClick={notices.read}>
-              {notices.error != null ? "再試行" : "未読を読む"}
+              {notices.error != null
+                ? "再試行"
+                : notices.items
+                  ? "未読を読む"
+                  : "通知を読む"}
             </Button>
           )}
         </Tabs.Content>

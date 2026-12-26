@@ -22,7 +22,7 @@ import type {
   AppointmentCommand,
   StoryCharacterQuery,
 } from "@gestaloka/contracts";
-import type { NpcModeCommand } from "@gestaloka/contracts";
+import type { NoticeCategory, NpcModeCommand } from "@gestaloka/contracts";
 import { RuntimeControl, RuntimeStopped } from "../runtime/control.js";
 import { PlayerDevices } from "./player-devices.js";
 import { Stories, setupStories } from "./stories.js";
@@ -244,6 +244,7 @@ export class WorldAccess {
       FOR EACH ROW EXECUTE FUNCTION guard_subject_grants();
       CREATE TABLE IF NOT EXISTS api_request (
       id uuid PRIMARY KEY,subject_id uuid NOT NULL REFERENCES world_subject(id),hash text NOT NULL,response jsonb);
+      CREATE INDEX IF NOT EXISTS api_request_recipient ON api_request((response->>'recipientId')) WHERE response ? 'offerId';
       CREATE TABLE IF NOT EXISTS world_event (
       id bigserial PRIMARY KEY,subject_id uuid NOT NULL REFERENCES world_subject(id),
       construction_id uuid NOT NULL REFERENCES world_construction(id),role text NOT NULL,event_key text UNIQUE NOT NULL);
@@ -586,7 +587,12 @@ export class WorldAccess {
     );
     return this.botPlay.setViewers(id, grant.actor_id!, input);
   }
-  async notices(subject: string, id: string, actorId?: string) {
+  async notices(
+    subject: string,
+    id: string,
+    actorId?: string,
+    category?: z.infer<typeof NoticeCategory>,
+  ) {
     const grant = await this.authorize(
       subject,
       id,
@@ -594,7 +600,7 @@ export class WorldAccess {
       this.pool,
       actorId,
     );
-    return this.botPlay.notices(id, grant.actor_id!);
+    return this.botPlay.notices(id, grant.actor_id!, category);
   }
   async inventoryDescription(
     subject: string,

@@ -8268,6 +8268,13 @@ test("CLIでフレンド提案を受領すると遠くの人物と滞在先を�
       };
     };
     const first = await propose();
+    expect(await run(2, "notices", "--category", "friend")).toMatchObject({
+      state: "notices",
+      notices: [{ id: first.received, unread: false }],
+    });
+    expect((await run(2, "notices", "--category", "message")).notices).toEqual(
+      [],
+    );
     expect(
       await run(2, "friend", "decline", "--offer", first.received),
     ).toMatchObject({ result: { state: "declined" } });
@@ -9609,6 +9616,137 @@ test("管理者のお知らせは操作中の人物全員か指定した人物�
       )
     ).rows[0].count,
   ).toBe(2);
+});
+
+test("通知の分類は作った操作の記録だけで決め、20件に絞る前に選び、返した未読だけを既読にする", async () => {
+  const f = await fixture(3),
+    db = isolated.databases.postgres,
+    admin = await auth.person();
+  const [sender, receiver, other] = f.actors as [string, string, string];
+  const act = (i: number, input: object) =>
+    f.friend(i, { requestId: randomUUID(), ...input } as z.infer<
+      typeof FriendCommand
+    >);
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  const get = (i: number, path: string) =>
+    app.inject({
+      url: `/api/worlds/${f.world}/notices${path}`,
+      headers: { cookie: f.people[i]!.cookie },
+    });
+  const read = async (i: number, category?: string) => {
+    const response = await get(
+      i,
+      category ? `/filtered?category=${category}` : "",
+    );
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json().notices as {
+      id: string;
+      text: string;
+      unread: boolean;
+    }[];
+  };
+  const ids = async (i: number, category: string) =>
+    (await read(i, category)).map((n) => n.id).sort();
+  const unread = async (actor: string) =>
+    (
+      await db.query(
+        "SELECT id FROM player_notice WHERE world_id=$1 AND actor_id=$2 AND NOT read ORDER BY id",
+        [f.world, actor],
+      )
+    ).rows.map((row) => row.id as string);
+  try {
+    const { offerId } = await act(0, { action: "propose", targetId: receiver });
+    await act(1, { action: "accept", offerId });
+    const message = {
+      action: "message",
+      targetId: receiver,
+      text: "架空の用件",
+    };
+    const sent = [
+      (await act(0, message)).offerId,
+      (await act(0, { ...message, join: true })).offerId,
+    ].sort();
+    const requestId = randomUUID();
+    await auth.operations.execute(
+      admin.id,
+      requestId,
+      {
+        operation: "notices.send",
+        worldId: f.world,
+        text: "架空のお知らせ",
+        reason: "案内",
+      },
+      { players: access.players },
+    );
+    const told = derivedId(`${requestId}:notice:${receiver}`);
+    // 新しい21件で、分類できる通知を直近20件の外へ出す。本文が伝言に似ていても、根拠がなければ分類しない。
+    await db.query(
+      `INSERT INTO player_notice(id,world_id,actor_id,created_at,text)
+       SELECT gen_random_uuid(),$1,$2,now()+n*interval '1 second',$3 FROM generate_series(1,21) n`,
+      [
+        f.world,
+        receiver,
+        `同じ場所にいる人物0（${sender}）から伝言が届きました。「架空の用件」`,
+      ],
+    );
+    const before = await unread(receiver);
+    expect(before).toHaveLength(25);
+    // 分類の指定がない・知らない・重なった要求は断り、何も既読にしない。
+    for (const query of [
+      "",
+      "?category=",
+      "?category=unknown",
+      "?category=message&category=friend",
+    ])
+      expect((await get(1, "/filtered" + query)).statusCode).toBe(400);
+    expect(await ids(2, "message")).toEqual([]);
+    expect(await unread(other)).toHaveLength(1);
+    expect(await unread(receiver)).toEqual(before);
+
+    expect((await read(1, "message")).map((n) => n.unread)).toEqual([
+      true,
+      true,
+    ]);
+    expect(await unread(receiver)).toEqual(
+      before.filter((id) => !sent.includes(id)),
+    );
+    expect(await ids(1, "operator")).toEqual([told]);
+    expect(await ids(1, "friend")).toEqual([offerId]);
+    expect(await unread(receiver)).toHaveLength(21);
+    // 解除しても、送った時の記録で決まる。
+    await act(1, { action: "remove", targetId: sender });
+    expect(await ids(1, "message")).toEqual(sent);
+    expect(await ids(1, "friend")).toEqual([offerId]);
+    // 退会で送り手の記録が消えると伝言は分類から外れ、指定なしでは読める。お知らせは要求IDだけで分かる。
+    await db.query(
+      "DELETE FROM api_request USING world_subject s WHERE subject_id=s.id AND s.user_id=$1",
+      [f.people[0]!.id],
+    );
+    await db.query("UPDATE operation_request SET result=NULL WHERE id=$1", [
+      requestId,
+    ]);
+    expect(await ids(1, "message")).toEqual([]);
+    expect(await ids(1, "operator")).toEqual([told]);
+    expect((await read(1)).every((n) => n.unread)).toBe(true);
+    // 残る未読1件を先に、続けて新しい順の既読を返す。
+    const rest = await read(1);
+    expect(rest.map((n) => n.unread)).toEqual([true, ...Array(19).fill(false)]);
+    await db.query(
+      "DELETE FROM player_notice WHERE world_id=$1 AND actor_id=$2 AND created_at>now()",
+      [f.world, receiver],
+    );
+    expect((await read(1)).map((n) => n.id)).toEqual(
+      expect.arrayContaining([...sent, told, offerId]),
+    );
+  } finally {
+    await app.close();
+  }
+  expect(f.calls).not.toHaveBeenCalled();
 });
 
 test.each(["出現場所あり", "旧記録", "所在不明"])(

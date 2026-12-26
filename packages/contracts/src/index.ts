@@ -109,6 +109,7 @@ export {
   PlayerReportInput,
   PlayerReportStatus,
   PlayerReportReceipt,
+  NoticeCategory,
   PlayerNotices,
   FriendCommand,
   FriendResult,
