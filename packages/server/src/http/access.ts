@@ -511,6 +511,21 @@ export class WorldAccess {
     );
     return this.botPlay.quote(id, grant.actor_id!, subject, input);
   }
+  async friendAvailable(
+    subject: string,
+    id: string,
+    targetId: string,
+    actorId?: string,
+  ) {
+    const grant = await this.authorize(
+      subject,
+      id,
+      "player",
+      this.pool,
+      actorId,
+    );
+    return this.botPlay.friendAvailable(id, grant.actor_id!, targetId);
+  }
   async friend(
     subject: string,
     id: string,

@@ -101,6 +101,7 @@ import { instantPlaceEdge } from "../../packages/server/src/world/conditions.js"
 import {
   homeChange,
   homeRecords,
+  recordPermanentDeath,
   respawnHomePlace,
 } from "../../packages/server/dist/runtime/death-policy.js";
 import { BotPlay } from "@gestaloka/server/play";
@@ -8291,6 +8292,26 @@ test("CLIでフレンド提案を受領すると遠くの人物と滞在先を�
     expect(await run(0, "players")).toMatchObject({
       items: [{ name: "人物2", place: "離れた場所" }],
     });
+    // 送る前の確認は、送れるかだけを返す。本文を付けても送らず、控えも残さない。
+    const check = (...args: string[]) =>
+      run(0, "friend", "message", "--target", b, "--check", ...args);
+    const saved = await readFile(profile(0), "utf8");
+    const requests = await readdir(`${profile(0)}.requests`);
+    expect(await check("--text", "来ませんか", "--join")).toEqual({
+      state: "friend-check",
+      available: false,
+    });
+    await f.move(2, f.place, Date.now());
+    expect(await check()).toEqual({ state: "friend-check", available: true });
+    expect(
+      await run(0, "friend", "remove", "--target", b, "--check"),
+    ).toMatchObject({
+      message: expect.stringContaining("friend message"),
+    });
+    expect(await readFile(profile(0), "utf8")).toBe(saved);
+    expect(await readdir(`${profile(0)}.requests`)).toEqual(requests);
+    expect(JSON.stringify(await run(2, "notices"))).not.toContain("来ませんか");
+    await f.move(2, f.far, Date.now());
     expect(await run(2, "players")).toMatchObject({
       items: [{ name: "人物0", place: "広場" }],
     });
@@ -8667,6 +8688,124 @@ test("同じ場所の別セッションにいるフレンドへ、場を離れ�
   // 受け手が contact で応じると送り手のセッションへ移り、送り手の場はそのまま続く。
   await f.send(1, { command: "contact", targetId: sender });
   expect(await sessions()).toEqual([before[0], before[0], before[0]]);
+  expect(f.calls).not.toHaveBeenCalled();
+});
+
+test("伝言を今送れるかは直後の送信と一致し、送れない理由も状態の変化も残さない", async () => {
+  // 人物0・1・3・4は広場で別々のセッションにいる。人物2は離れた場所にいる。
+  const f = await fixture(5);
+  const db = isolated.databases.postgres;
+  const [sender, receiver, far, stranger, dead] = f.actors as [
+    string,
+    string,
+    string,
+    string,
+    string,
+  ];
+  const check = (i: number, targetId: string) =>
+    access.friendAvailable(f.people[i]!.id, f.world, targetId, f.actors[i]);
+  const send = (i: number, targetId: string) =>
+    f.friend(i, {
+      requestId: randomUUID(),
+      action: "message",
+      targetId,
+      text: "こちらの卓に来ませんか",
+    });
+  const befriend = async (i: number) => {
+    const { offerId } = await f.friend(0, {
+      requestId: randomUUID(),
+      action: "propose",
+      targetId: f.actors[i]!,
+    });
+    // 提案しただけでは送れない。
+    expect(await check(0, f.actors[i]!)).toEqual({ available: false });
+    await f.friend(i, { requestId: randomUUID(), action: "accept", offerId });
+  };
+  // 全表の内容。確認が通知・要求の控え・在席・手番・SPなどを書けば変わる。
+  const contents = async () => {
+    const { rows } = await db.query<{ name: string }>(
+      "SELECT quote_ident(table_name) AS name FROM information_schema.tables WHERE table_schema=current_schema() ORDER BY 1",
+    );
+    const tables = [];
+    for (const { name } of rows)
+      tables.push([
+        name,
+        (
+          await db.query(
+            `SELECT count(*),md5(string_agg(t::text,'|' ORDER BY t::text)) FROM ${name} t`,
+          )
+        ).rows[0],
+      ]);
+    return tables;
+  };
+  const refused = async (i: number, targetId: string, code: string) => {
+    const before = await contents();
+    expect(await check(i, targetId)).toEqual({ available: false });
+    expect(await contents()).toEqual(before);
+    await expect(send(i, targetId)).rejects.toMatchObject({ code });
+  };
+  const accepted = async (i: number, targetId: string) => {
+    const before = await contents();
+    expect(await check(i, targetId)).toEqual({ available: true });
+    expect(await contents()).toEqual(before);
+    expect(await send(i, targetId)).toMatchObject({ state: "sent" });
+  };
+  for (const i of [1, 2, 4]) await befriend(i);
+  await accepted(0, receiver);
+  await accepted(1, sender);
+  // フレンドでない人物、存在しない人物、本人、離れた場所の人物。
+  for (const target of [stranger, randomUUID(), sender])
+    await refused(0, target, "FRIEND_NOT_AVAILABLE");
+  await refused(0, far, "CONTACT_MISMATCH");
+  // 相手が離席しても、セッションを終えても、同じ場所にいれば送れる。
+  await f.send(1, { command: "finish" });
+  await db.query("DELETE FROM player_waiting WHERE actor_id=$1", [receiver]);
+  await accepted(0, receiver);
+  // 確認の後に隠れた相手には送れず、見つけた相手には送れる。
+  const [location] = await locationRecords(f.store.context(f.graph), receiver);
+  expect(await check(0, receiver)).toEqual({ available: true });
+  await db.query(
+    "INSERT INTO bot_stealth(world_id,actor_id,id,place_id,discovered) VALUES($1,$2,$3,$4,$5)",
+    [f.world, receiver, location!.id, f.place, []],
+  );
+  await refused(0, receiver, "CONTACT_MISMATCH");
+  await db.query("UPDATE bot_stealth SET discovered=$2 WHERE actor_id=$1", [
+    receiver,
+    [sender],
+  ]);
+  await accepted(0, receiver);
+  // 確認の後に、相手が亡くなるか、本人が移るか、フレンドを解除すると送れない。
+  expect(await check(0, dead)).toEqual({ available: true });
+  const changes: Change = { nodes: [], edges: [], revisions: [], endEdges: [] };
+  recordPermanentDeath(changes, dead, Date.now());
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    { commitId: randomUUID(), at: Date.now(), changes },
+  );
+  await refused(0, dead, "CONTACT_MISMATCH");
+  expect(await check(0, receiver)).toEqual({ available: true });
+  await f.move(0, f.far, Date.now());
+  await refused(0, receiver, "CONTACT_MISMATCH");
+  await accepted(0, far);
+  await f.friend(2, {
+    requestId: randomUUID(),
+    action: "remove",
+    targetId: sender,
+  });
+  await refused(0, far, "FRIEND_NOT_AVAILABLE");
+  // 断られた送信は、相手の通知に何も残さない。
+  const sent = await db.query<{ actor_id: string; count: number }>(
+    "SELECT actor_id,count(*)::int AS count FROM player_notice WHERE world_id=$1 AND text LIKE '%こちらの卓%' GROUP BY actor_id",
+    [f.world],
+  );
+  expect(new Map(sent.rows.map((r) => [r.actor_id, r.count]))).toEqual(
+    new Map([
+      [receiver, 3],
+      [sender, 1],
+      [far, 1],
+    ]),
+  );
   expect(f.calls).not.toHaveBeenCalled();
 });
 
@@ -19224,6 +19363,14 @@ test("依存版の不一致と運用停止を理由付きエラーにし、失�
   try {
     await expect(
       f.send(0, { command: "say", text: "運用停止中の入力" }),
+    ).rejects.toMatchObject({ code: "MAINTENANCE" });
+    await expect(
+      access.friendAvailable(
+        f.people[0]!.id,
+        f.world,
+        f.actors[1]!,
+        f.actors[0],
+      ),
     ).rejects.toMatchObject({ code: "MAINTENANCE" });
   } finally {
     await db.query(

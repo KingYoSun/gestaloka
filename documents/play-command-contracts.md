@@ -88,4 +88,6 @@ Web・CLI・botのプレイ操作は `/api/worlds/:id/session` の `PlayerPlayCo
 | `/api/operations` の `worlds.join` / `worlds.resumeJoin`    | 世界への参加と、その本人の人物の作成・復旧                                   | 参加受付・認可・保存済み申請を照合し、人物作成を進める                                                                                                                                          | プレイSP対象外 | 参加1件                       |
 | `/api/operations` の `worlds.edit` / `npcs.decidePromotion` | 管理上のグラフ修正、昇格の判断                                               | 管理権限・必要な版と理由を照合する。MCPも運用APIを使う                                                                                                                                          | プレイSP対象外 | 管理修正または昇格判断1件     |
 
+`/friends` のGETは、伝言を今送れるかを送信と同じ条件で照会し、可否だけを返す。何も書かず、送れない理由も返さない（[ADR-186](adr/ADR-186-friend-message-across-sessions.md)）。
+
 `PlayCommand` の `update`・`create`・`create-batch`・`oppose`・`rename` はサーバー内部の計画用の形式で、公開のプレイ入口は `apply` を受け付ける。旧 `/actions`・`/play/resume`・`POST /scene` は旧形式の書き込みを終了し、通常のプレイ入口を案内する。保存済み受領と確定記録は [ADR-091](adr/ADR-091-typed-world-application.md) の規定で扱う。
