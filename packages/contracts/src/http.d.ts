@@ -17831,9 +17831,15 @@ export interface paths {
                                 worldId: string;
                                 /** Format: uuid */
                                 actorId: string;
-                                /** Format: date-time */
+                                /**
+                                 * Format: date-time
+                                 * @description 秒の小数は3桁（ミリ秒）まで
+                                 */
                                 from: string;
-                                /** Format: date-time */
+                                /**
+                                 * Format: date-time
+                                 * @description 秒の小数は3桁（ミリ秒）まで
+                                 */
                                 to: string;
                                 after?: string;
                             };

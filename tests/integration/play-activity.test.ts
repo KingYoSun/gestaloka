@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { WorldAccess } from "@gestaloka/server/access";
 import type { McpPrincipal } from "../../packages/server/src/http/mcp.js";
 import { ReadSlots } from "../../packages/server/src/runtime/observation.js";
+import { digest } from "../../packages/server/src/runtime/choices.js";
 import { readPlayActivity } from "../../packages/server/src/runtime/play-activity.js";
 import { derivedId } from "../../packages/server/src/world/model.js";
 import { fixtureAuth } from "../support/auth.js";
@@ -126,11 +127,16 @@ async function request(
   );
   return row.id;
 }
-async function notice(w: World, created: string, read = false) {
+async function notice(
+  w: World,
+  created: string,
+  read = false,
+  actor = w.actor,
+) {
   const id = randomUUID();
   await sql(
     "INSERT INTO player_notice(id,world_id,actor_id,created_at,text,read) VALUES($1,$2,$3,$4,'秘密の知らせ',$5)",
-    [id, w.id, w.actor, created, read],
+    [id, w.id, actor, created, read],
   );
   return id;
 }
@@ -335,21 +341,114 @@ test("同時刻とマイクロ秒だけ違う行を境界に置いても、続�
     expect(requests).toEqual(whole.requests);
     expect(notices).toEqual(whole.notices);
   }
-  // 位置は、同じ世界・人物・期間だけに使える。
+  // 位置は、同じ世界・人物・期間で、返したままのものだけに使える。違えばDBへ接続せずに断る。
   const { next } = await read(w, {}, 1);
   const parts = next!.split("/");
+  const change = (values: Record<number, string>) => ({
+    after: Object.assign([...parts], values).join("/"),
+  });
+  // 照合値まで正しく作り直した位置。
+  const forge = (values: Record<number, string>) => {
+    const position: string[] = Object.assign(parts.slice(0, 4), values);
+    return {
+      after: [
+        ...position,
+        digest([
+          "playActivity.read",
+          w.id,
+          w.actor,
+          Date.parse(from),
+          Date.parse(to),
+          ...position,
+        ]),
+      ].join("/"),
+    };
+  };
+  expect(forge({}).after).toBe(next);
+  const connect = vi.spyOn(isolated.databases.postgres, "connect");
   for (const query of [
+    { after: next, worldId: randomUUID() },
     { after: next, actorId: randomUUID() },
-    { after: next, to: "2026-01-10T23:00:00Z" },
+    { after: next, from: "2026-01-10T00:00:00.001Z" },
+    { after: next, to: "2026-01-10T23:59:59.999Z" },
+    { after: "" },
     { after: "壊れた位置" },
-    { after: ["昨日", ...parts.slice(1)].join("/") },
+    { after: parts.slice(0, 4).join("/") },
     { after: [...parts, ""].join("/") },
+    change({ 0: "", 1: "" }),
+    change({ 2: "", 3: "" }),
+    ...[0, 1, 2, 3, 4].map((i) => change({ [i]: "" })),
+    ...["昨日", "0000-01-01T00:00:00.000000Z", from].flatMap((at) => [
+      change({ 0: at }),
+      change({ 2: at }),
+    ]),
+    change({ 1: randomUUID() }),
+    change({ 0: parts[2]!, 2: "2026-01-10T03:00:00.123457Z" }),
+    // 書式と期間は、照合値が合っていても確かめる。
+    forge({ 0: "", 1: "", 2: "", 3: "" }),
+    ...[0, 1, 2, 3].map((i) => forge({ [i]: "" })),
+    ...[
+      "昨日",
+      "0000-01-01T00:00:00.000000Z",
+      "2026-13-10T00:00:00.000000Z",
+      "2026-01-10T00:00:00Z",
+      "2026-01-10T09:00:00.000000+09:00",
+      "2026-01-09T23:59:59.999999Z",
+      "2026-01-11T00:00:00.000000Z",
+    ].flatMap((at) => [forge({ 0: at }), forge({ 2: at })]),
+    forge({ 1: "申請" }),
+    forge({ 3: randomUUID() }),
   ])
     await expect(read(w, query)).rejects.toMatchObject({
       status: 409,
       code: "POSITION_MISMATCH",
     });
+  expect(connect).not.toHaveBeenCalled();
+  // 一方をまだ返していない位置と、期間の最後の時刻は使える。
+  expect(await read(w, forge({ 2: "", 3: "" }))).toMatchObject({
+    requests: { length: times.length - 1 },
+    notices: { length: 5 },
+  });
+  expect(
+    await read(w, forge({ 0: "2026-01-10T23:59:59.999999Z" })),
+  ).toMatchObject({ requests: [], notices: { length: 4 } });
+  // 書き方だけが違う同じ期間なら、続きを読める。
+  expect(
+    await read(w, { after: next, from: "2026-01-10T09:00:00+09:00" }, 1),
+  ).toMatchObject({ requests: { length: 1 }, notices: { length: 1 } });
+  expect(connect).toHaveBeenCalled();
 });
+
+test.each([
+  [3, 0],
+  [0, 3],
+  [1, 3],
+  [3, 1],
+])(
+  "申請%i件と通知%i件で、片方が0件でも先に終わっても、返した位置のまま全件を1回ずつ読む",
+  async (requestCount, noticeCount) => {
+    const w = await world(),
+      time = (i: number) => `2026-01-10T03:00:00.12345${i}Z`;
+    for (let i = 0; i < requestCount; i++) await request(w, time(i));
+    for (let i = 0; i < noticeCount; i++) await notice(w, time(i));
+    const requests: string[] = [],
+      notices: string[] = [];
+    let after: string | undefined,
+      pages = 0;
+    do {
+      const page = await read(w, { after }, 1);
+      requests.push(...page.requests.map(({ receivedAt }) => receivedAt));
+      notices.push(...page.notices.map(({ createdAt }) => createdAt));
+      after = page.next ?? undefined;
+      pages++;
+    } while (after);
+    expect([pages, requests, notices]).toEqual([
+      3,
+      Array.from({ length: requestCount }, (_, i) => time(i)),
+      Array.from({ length: noticeCount }, (_, i) => time(i)),
+    ]);
+  },
+);
 
 test("期間を24時間に限り、記録のない人物を0件と区別する", async () => {
   const w = await world();
@@ -370,6 +469,62 @@ test("期間を24時間に限り、記録のない人物を0件と区別する",
   });
   for (const query of [{ to: from }, { to: "2026-01-11T00:00:00.001Z" }])
     await expect(read(w, query)).rejects.toThrow("24時間以内");
+  // ミリ秒より細かい端は、丸めると違う期間を同じとみなすので断る。
+  for (const query of [
+    { from: "2026-01-10T00:00:00.0001Z" },
+    { to: "2026-01-10T12:00:00.123000Z" },
+    { to: "2026-01-10T12:00:00.1234+09:00" },
+  ])
+    await expect(read(w, query)).rejects.toThrow("秒の小数は3桁");
+  for (const query of [
+    { from: "2026-01-10T00:00:00Z" },
+    { from: "2026-01-10T09:00:00.1+09:00" },
+    { to: "2026-01-10T23:59:59.999Z" },
+  ])
+    expect(await read(w, query)).toMatchObject(query);
+});
+
+test("期間の外にだけ申請か通知がある人物は0件とし、どこにも記録がない人物と区別する", async () => {
+  const w = await world(),
+    other = await world(),
+    [requested, noticed, elsewhere] = [
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+    ];
+  await request(w, "2026-01-09T23:59:59.999999Z", { actor: requested });
+  await notice(w, to, false, noticed);
+  await request(other, from, { actor: elsewhere });
+  await notice(other, from, false, elsewhere);
+  for (const actorId of [requested, noticed]) {
+    const report = await read(w, { actorId });
+    expect(report).toEqual({
+      observedAt: now,
+      completeness: "complete",
+      missing: [],
+      worldId: w.id,
+      actorId,
+      from,
+      to,
+      requests: [],
+      commitsInPeriod: "not-exhaustive",
+      presence: [],
+      notices: [],
+      next: null,
+    });
+  }
+  const missed = async (actorId: string) =>
+    read(w, { actorId }).catch(({ status, code, message }) => ({
+      status,
+      code,
+      message,
+    }));
+  // ほかの世界に記録があることは、答えから分からない。
+  expect(await missed(elsewhere)).toEqual(await missed(randomUUID()));
+  expect(await missed(elsewhere)).toMatchObject({
+    status: 404,
+    code: "ACTOR_NOT_FOUND",
+  });
 });
 
 test("管理者と許可された世界のMCPだけが読め、本文と接続・利用者を返さず、プレイの記録を変えない", async () => {

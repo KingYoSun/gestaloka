@@ -8,13 +8,16 @@ import { digest } from "./choices.js";
 import { readSnapshot, type ReadWithin } from "./observation.js";
 import { committed, readRequestRows, requestState } from "./play-request.js";
 
-// 続きの位置。申請と通知の、最後に返した行の時刻と並び順の値。まだ返していない側は空にする。
+// 続きの位置。申請と通知の、最後に返した行の時刻と並び順の値。まだ返していない側は、どちらも空にする。
 type Key = { at: string; id: string };
+const side = (id: z.ZodType<string>) =>
+  z.union([
+    z.tuple([z.literal(""), z.literal("")]),
+    z.tuple([z.iso.datetime({ precision: 6 }), id]),
+  ]);
 const Position = z.tuple([
-  z.union([z.iso.datetime(), z.literal("")]),
-  z.union([z.uuid(), z.literal("")]),
-  z.union([z.iso.datetime(), z.literal("")]),
-  z.string().regex(/^([0-9a-f]{64})?$/),
+  side(z.uuid()),
+  side(z.string().regex(/^[0-9a-f]{64}$/)),
 ]);
 
 /**
@@ -34,22 +37,39 @@ export async function readPlayActivity(
   limit = 50,
 ): Promise<z.infer<typeof PlayActivityReport>> {
   const { worldId, actorId, from, to, after } = PlayActivityQuery.parse(input);
-  const scope = digest([
-    "playActivity.read",
-    worldId,
-    actorId,
-    Date.parse(from),
-    Date.parse(to),
-  ]);
-  const parts = after?.split("/");
-  const position = Position.safeParse(parts?.slice(0, 4) ?? ["", "", "", ""]);
-  if (!position.success || (parts && (parts[4] !== scope || parts.length > 5)))
+  const period = [new Date(from), new Date(to)] as const;
+  // 続きの位置に、照会の条件と位置の値から作った照合値を付け、取り違えを見つける。鍵はなく作り直せるので、書式と期間も別に確かめる。
+  const position = (values: string[]) =>
+    [
+      ...values,
+      digest([
+        "playActivity.read",
+        worldId,
+        actorId,
+        ...period.map(Number),
+        ...values,
+      ]),
+    ].join("/");
+  const values = after?.split("/").slice(0, 4) ?? ["", "", "", ""];
+  const sides = Position.safeParse([values.slice(0, 2), values.slice(2)]);
+  if (
+    after !== undefined &&
+    (after !== position(values) ||
+      !sides.success ||
+      sides.data.every(([at]) => !at) ||
+      sides.data.some(
+        ([at]) =>
+          at &&
+          (Date.parse(at) < Number(period[0]) ||
+            Date.parse(at) >= Number(period[1])),
+      ))
+  )
     throw new AccessError(
       409,
       "POSITION_MISMATCH",
-      "続きの位置は、同じ世界・人物・期間の照会だけに使えます",
+      "続きの位置は、同じ世界・人物・期間の照会に、前の応答のまま渡してください",
     );
-  const [requestAt, requestId, noticeAt, noticeId] = position.data;
+  const [requestAt = "", requestId = "", noticeAt = "", noticeId = ""] = values;
   const missing: z.infer<typeof PlayActivityReport>["missing"] = [];
   const read = await readSnapshot(pool, async (db) => {
     // 同じ時刻の行も落とさないように、マイクロ秒までの時刻と並び順の値で続きを決める。上限を1件超えて読み、続きの有無を見る。
@@ -66,7 +86,7 @@ export async function readPlayActivity(
          WHERE world_id=$1 AND actor_id=$2 AND ${time}>=greatest($3,nullif($5,'')::timestamptz) AND ${time}<$4
            AND ($5='' OR (${time},${key})>(nullif($5,'')::timestamptz,$6))
          ORDER BY ${time},${key} LIMIT $7`,
-        [worldId, actorId, from, to, last.at, last.id, limit + 1],
+        [worldId, actorId, ...period, last.at, last.id, limit + 1],
       );
       const more = rows.length > limit;
       if (more) missing.push({ item, reason: "truncated" });
@@ -117,12 +137,20 @@ export async function readPlayActivity(
       !after &&
       !requests.items.length &&
       !presence.length &&
-      !notices.items.length
+      !notices.items.length &&
+      // 期間の外にだけ申請か通知がある人物は、0件として返す。
+      !(
+        await db.query<{ recorded: boolean }>(
+          `SELECT EXISTS(SELECT 1 FROM bot_request WHERE world_id=$1 AND actor_id=$2)
+             OR EXISTS(SELECT 1 FROM player_notice WHERE world_id=$1 AND actor_id=$2) AS recorded`,
+          [worldId, actorId],
+        )
+      ).rows[0]!.recorded
     )
       throw new AccessError(
         404,
         "ACTOR_NOT_FOUND",
-        "この世界に、人物の参加・担当や申請の記録がありません",
+        "この世界に、この人物の参加・担当・申請・在席・通知の記録が、期間の外も含めて見つかりません。退会で消えた場合もあります",
       );
     if (undated)
       missing.push({ item: "requests.receivedAt", reason: "not-recorded" });
@@ -146,10 +174,9 @@ export async function readPlayActivity(
       notices: notices.items,
       next:
         requests.more || notices.more
-          ? [requests.last, notices.last]
-              .flatMap(({ at, id }) => [at, id])
-              .concat(scope)
-              .join("/")
+          ? position(
+              [requests.last, notices.last].flatMap(({ at, id }) => [at, id]),
+            )
           : null,
     };
   });

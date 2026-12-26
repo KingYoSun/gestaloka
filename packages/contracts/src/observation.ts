@@ -132,12 +132,19 @@ export const PlayRequestReport = Observation.extend({
   ),
 }).strict();
 
+// 期間の判定はミリ秒で行う。細かい指定を丸めると、違う期間を同じ期間とみなすので断る。
+const Millisecond = z.iso
+  .datetime({ offset: true })
+  .refine((v) => !/\.\d{4}/.test(v), {
+    message: "秒の小数は3桁（ミリ秒）までで指定してください",
+  })
+  .describe("秒の小数は3桁（ミリ秒）まで");
 export const PlayActivityQuery = z
   .object({
     worldId: z.uuid(),
     actorId: z.uuid(),
-    from: z.iso.datetime({ offset: true }),
-    to: z.iso.datetime({ offset: true }),
+    from: Millisecond,
+    to: Millisecond,
     // 前の応答の next。ほかの項目は変えずに渡す。
     after: z.string().max(400).optional(),
   })

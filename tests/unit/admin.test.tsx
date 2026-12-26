@@ -753,6 +753,11 @@ test("人物の記録の照会は、続きを同じ条件で読み、受付・�
     )![0],
   );
   await choose("playActivity.read");
+  // 期間は、ミリ秒までに制限しても日時の欄で選べる。
+  for (const name of ["開始", "終了"])
+    expect(screen.getByLabelText(name).getAttribute("type")).toBe(
+      "datetime-local",
+    );
   fireEvent.change(screen.getByLabelText("世界ID"), { target: { value: A } });
   fireEvent.change(screen.getByLabelText("操作対象ID"), {
     target: { value: A },
