@@ -60780,6 +60780,8 @@ test.each([
 // 報酬つきの予約の残額・世界の取り置き・渡った銀貨を読む（#1747）。依頼主は初めに銀貨を40個持ち、1回に2個を払う。
 async function rewardFixture(count: number) {
   const s = await auditFixture(3);
+  // 人物2は、初めは離れた場所にいる。
+  await s.f.move(2, s.f.place);
   await s.plant(count);
   const context = () => s.f.store.context(s.f.graph);
   const coins = async (i: number) =>
@@ -61217,17 +61219,17 @@ test.each([
         },
       ])
     ).changes.nodes.find((node) => node.kind === "existence")!.id;
-    const [a, b] = [randomUUID(), randomUUID()] as const;
+    const [gone, a, b] = [randomUUID(), randomUUID(), randomUUID()] as const;
+    await s.plant(3, gone, false);
     await s.plant(3, a);
-    const command = await (async () => {
-      const water = s.water();
-      await s.cut(paying, () => s.f.send(1, water));
-      return water;
-    })();
+    mockCraft({ advance1: 1 });
+    const command = s.water();
+    await s.cut(paying, () => s.f.send(1, command));
     if (old)
       await unrecord(s.f.graph, derivedId(command.requestId + ":reward"));
     await s.plant(3, b, true, undefined, { itemId: shell, count: 5 });
-    // 再送では、同じ番号が報酬の違う予約を指す。
+    // 手前の予約が消え、再送では、同じ番号が報酬の違う予約を指す。候補の控えからも支払い元を外す。
+    await s.f.send(0, { command: "withdraw", reservationId: gone });
     await isolated.databases.postgres.query(
       `UPDATE bot_plan SET plan=replace(plan::text,$2,$3)::jsonb WHERE id=$1`,
       [command.requestId, a, b],
