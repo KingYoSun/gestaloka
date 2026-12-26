@@ -99,6 +99,10 @@ try {
       "INSERT INTO player_appointment(id,world_id,actor_id,at,text) VALUES($1,$2,$3,now()+interval '30 days','架空の用件')",
       [randomUUID(), expected.world, actor],
     );
+    await pool.query(
+      "INSERT INTO place_post(id,world_id,place_id,author_id,body) VALUES($1,$2,$1,$3,'架空の伝言')",
+      [randomUUID(), expected.world, actor],
+    );
     console.log(
       JSON.stringify({
         user,
@@ -243,6 +247,15 @@ try {
           )
         ).rowCount,
         0,
+      );
+      assert.deepEqual(
+        (
+          await pool.query(
+            "SELECT body,removed_by FROM place_post WHERE author_id=$1",
+            [input.actor],
+          )
+        ).rows,
+        [{ body: "", removed_by: "author" }],
       );
       assert.equal(
         (
