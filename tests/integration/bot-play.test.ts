@@ -5,7 +5,7 @@ import { execFile, spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
-import { promisify } from "node:util";
+import { inspect, promisify } from "node:util";
 import { readFile, readdir, unlink, writeFile } from "node:fs/promises";
 import {
   beforeAll,
@@ -47356,6 +47356,210 @@ test("セッションを離れたサーバーNPCも時間差の受領を判断�
     items: [expect.objectContaining({ id: item })],
   });
 });
+
+test.each([
+  "形式の不正",
+  "形式の不正と指針の変更",
+  "呼び出しを記録する前の失敗",
+] as const)(
+  "担当NPCの時間差の受領判断が%sで決まらないとき、形式の不正だけを未決で残し、後の依頼と通常の手番へ進む（#1743）",
+  async (failure) => {
+    const f = await serverNpcScene();
+    const db = isolated.databases.postgres;
+    // 送信した入力を、受領の判断は品の名前、通常の手番は「手番」として残す。
+    const sent: string[] = [];
+    let accept: unknown = { accept: true, example: "目印の本文" };
+    let answered = async () => {};
+    const model = new LlmClient(
+      db,
+      {
+        ...modelEnvironment(randomUUID()),
+        LLM_NPC_BASE_URL: "http://spark.test/v1",
+        LLM_NPC_MODEL: "local-test",
+        LLM_NPC_API_KEY: "local-only",
+      },
+      async (_url, init) => {
+        const { model, messages } = JSON.parse(String(init!.body)) as {
+          model: string;
+          messages: { content: string }[];
+        };
+        const input = JSON.parse(messages[1]!.content);
+        const text: string | undefined = input.application?.text;
+        sent.push(text ?? "手番");
+        // 受領の判断に、通常の行動の選択肢と送信形式を混ぜない。
+        if (text)
+          expect(JSON.stringify(messages)).not.toMatch(
+            /availableOperations|workJson|argsJson/,
+          );
+        await answered();
+        return Response.json({
+          id: randomUUID(),
+          model,
+          choices: [
+            {
+              finish_reason: "stop",
+              message: {
+                content: JSON.stringify(
+                  !text
+                    ? { operation: "pass_turn", args: {} }
+                    : text === "赤い札"
+                      ? accept
+                      : { accept: true },
+                ),
+              },
+            },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        });
+      },
+    );
+    await model.ledger.setup();
+    f.calls.mockImplementation((...args) => model.complete(...args));
+    await access.botPlay.tickNpcs(f.world);
+    const { changes } = await f.apply(
+      ["赤い札", "青い札"].map((label) => ({
+        type: "create",
+        holder: f.peer,
+        label,
+        basis: "手渡し用",
+      })),
+    );
+    const until = Date.now() + 3600_000;
+    const ids: string[] = [];
+    for (const [i, { id: item, text }] of changes.nodes
+      .filter((node) => node.kind === "existence")
+      .sort((a, b) => (a.text === "赤い札" ? -1 : b.text === "赤い札" ? 1 : 0))
+      .entries()) {
+      ids.push(randomUUID());
+      expect(
+        await f.send(0, {
+          command: "apply",
+          expectedSp: 0,
+          dependencies: [],
+          requestId: ids[i],
+          action: {
+            type: "direct",
+            text,
+            deferredUntil: new Date(until + i * 1000).toISOString(),
+            operations: [
+              { type: "move", item, from: f.peer, to: f.npc, basis: "渡す" },
+            ],
+          },
+        }),
+      ).toMatchObject({ state: "pending" });
+    }
+    await f.send(0, {
+      command: "say",
+      mode: "voice",
+      text: "札を2枚預けます。",
+    });
+    await f.send(0, { command: "end-turn" });
+    const applications = async () =>
+      (
+        await db.query<{ deadline: Date; approved: string[]; state: string }>(
+          "SELECT deadline,approved,result->>'state' AS state FROM play_application WHERE id=ANY($1::uuid[]) ORDER BY deadline",
+          [ids],
+        )
+      ).rows;
+    const held = async () =>
+      (await readBelongings(f.store.context(f.graph), f.npc)).items
+        .map(({ label }) => label)
+        .filter((label) => label.endsWith("い札"));
+    const open = {
+      deadline: new Date(until),
+      approved: [],
+      state: null,
+    };
+    const setGuidelines = () =>
+      auth.operations.execute(
+        f.admin.id,
+        randomUUID(),
+        {
+          operation: "npcs.guidelines.put",
+          worldId: f.world,
+          actorId: f.npc,
+          expectedVersion: 0,
+          guidelines: [{ when: "札を渡されたとき", consider: "受け取る" }],
+          reason: "隔離試験",
+        },
+        { players: access.players },
+      );
+    const undecided = async () =>
+      (
+        await db.query<{ undecided: Record<string, string> }>(
+          "SELECT undecided FROM play_application WHERE id=$1",
+          [ids[0]],
+        )
+      ).rows[0]!.undecided;
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    sent.length = 0;
+    f.calls.mockClear();
+    if (failure === "呼び出しを記録する前の失敗") {
+      f.calls.mockRejectedValueOnce(new Error("記録前の失敗"));
+      accept = { accept: true };
+      await access.botPlay.tickNpcs(f.world);
+      // 印を付けずに同じ依頼を選び、送っていない判断を送る。
+      expect(sent).toEqual([]);
+      expect((await applications())[0]).toEqual(open);
+      expect(await undecided()).toEqual({});
+      for (let i = 0; i < 4; i++) await access.botPlay.tickNpcs(f.world);
+      expect(sent.filter((text) => text !== "手番")).toEqual([
+        "赤い札",
+        "青い札",
+      ]);
+      expect(await held()).toHaveLength(2);
+      return;
+    }
+    if (failure === "形式の不正と指針の変更") {
+      // 最後の回答を待つ間に指針が変わり、新しい版の判断が先に印を付ける。
+      const { rows } = await db.query<{ assignment_id: string }>(
+        "SELECT assignment_id FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
+        [f.world, f.npc],
+      );
+      const basis = `${rows[0]!.assignment_id}:1`;
+      answered = async () => {
+        if (sent.length !== 4) return;
+        await setGuidelines();
+        await access.botPlay.applications.leaveUndecided(
+          db,
+          ids[0]!,
+          f.npc,
+          basis,
+        );
+      };
+      for (let i = 0; i < 4; i++) await access.botPlay.tickNpcs(f.world);
+      expect(sent.slice(0, 4)).toEqual(Array(4).fill("赤い札"));
+      expect(sent.slice(4).sort()).toEqual(["手番", "青い札"].sort());
+      expect(await undecided()).toEqual({ [f.npc]: basis });
+      expect(await applications()).toMatchObject([open, { state: "accepted" }]);
+      return;
+    }
+    await access.botPlay.tickNpcs(f.world);
+    // 応答の本文はログに出さない。
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect(inspect(errors.mock.calls, { depth: null })).not.toContain("目印");
+    // 形式修正を使い切った後、同じ実行で通常の手番を終える。
+    expect(sent).toEqual([...Array(4).fill("赤い札"), "手番"]);
+    expect((await f.status(0)).actorId).toBe(f.peer);
+    expect(await applications()).toEqual([
+      open,
+      { ...open, deadline: new Date(until + 1000) },
+    ]);
+    const asked = f.calls.mock.calls.length;
+    for (let i = 0; i < 4; i++) await access.botPlay.tickNpcs(f.world);
+    // 次の依頼だけを判断し、保存した回答の再検証も新しい照会もしない。
+    expect(sent.slice(5)).toEqual(["青い札"]);
+    expect(f.calls.mock.calls.length).toBe(asked + 1);
+    expect(await held()).toEqual(["青い札"]);
+    expect(await applications()).toMatchObject([open, { state: "accepted" }]);
+    // 行動指針が変われば判断し直し、正しい回答は1回だけ反映する。
+    accept = { accept: true };
+    await setGuidelines();
+    for (let i = 0; i < 3; i++) await access.botPlay.tickNpcs(f.world);
+    expect(sent.slice(6)).toEqual(["赤い札"]);
+    expect((await held()).sort()).toEqual(["赤い札", "青い札"].sort());
+  },
+);
 
 // 担当NPC宛てのメモはサーバーが受領として確定するので、NPCが却下できる物の受け渡しで確かめる。
 test("担当NPCは時間差で却下した受け渡しの送信者と本文の冒頭を次の手番で読める", async () => {
