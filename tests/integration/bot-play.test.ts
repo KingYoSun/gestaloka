@@ -59675,33 +59675,46 @@ test("対応を記録しない版で中断した申請は、加算の不明と�
       [id],
     );
   };
-  // 支払いの後・結果の保存前に止まり、手番の終了で精算する。
-  const s = await auditFixture();
-  await s.plant(3);
-  const paid = await s.interrupted(1);
-  await forget(paid.requestId);
-  await s.f.send(1, { command: "end-turn" });
-  await access.botPlay.expire(s.f.world);
-  const settled = await s.audit(paid.requestId);
-  expect(settled).toMatchObject({
-    request: { state: "recovered", world: "present", trace: "missing" },
-    payment: { savedRun: "unrecorded", receipt: "present", from: null },
-    reservations: [],
-  });
-  expect(s.verdicts(settled)).toMatchObject({
-    result: "match",
-    counted: "not-recorded",
-    progress: "not-recorded",
-    payment: "not-recorded",
-    payer: "not-recorded",
-    reservation: "not-recorded",
-    escrow: "not-recorded",
-  });
-  // 残額と取り置きの食い違いは、予約を立てた申請の照会に残る。
-  const [row] = await s.rows();
-  expect(s.verdicts(await s.audit(row!.id))).toMatchObject({
-    escrow: "mismatch",
-  });
+  // 支払いの後・結果の保存前に止まり、手番の終了で精算する。支払い元の内部の記録（#1747）は、記録しない版にはない。
+  for (const recorded of [false, true]) {
+    const s = await auditFixture();
+    await s.plant(3);
+    const paid = await s.interrupted(1);
+    await forget(paid.requestId);
+    if (!recorded)
+      await unrecord(s.f.graph, derivedId(paid.requestId + ":reward"));
+    await s.f.send(1, { command: "end-turn" });
+    await access.botPlay.expire(s.f.world);
+    // 支払った申請の照会は、内部の記録があっても、支払い元と候補を不明のままにする。
+    const settled = await s.audit(paid.requestId);
+    expect(settled).toMatchObject({
+      request: { state: "recovered", world: "present", trace: "missing" },
+      payment: { savedRun: "unrecorded", receipt: "present", from: null },
+      reservations: [],
+    });
+    expect(s.verdicts(settled)).toMatchObject({
+      result: "match",
+      counted: "not-recorded",
+      progress: "not-recorded",
+      payment: "not-recorded",
+      payer: "not-recorded",
+      reservation: "not-recorded",
+      escrow: "not-recorded",
+    });
+    // 内部の記録があれば、候補がなくても残額は取り置きに合う。なければ支払い元を決めず、食い違いが予約を立てた申請の照会に残る。
+    const [row] = await s.rows();
+    const planted = await s.audit(row!.id);
+    expect(s.verdicts(planted)).toMatchObject({
+      escrow: recorded ? "match" : "mismatch",
+    });
+    expect(planted.reservations).toMatchObject([
+      {
+        reward: recorded
+          ? { remaining: 6, held: 6 }
+          : { remaining: 8, held: 0 },
+      },
+    ]);
+  }
   // 候補0件で止まり、予約ができた後に再送する。応答は加算なしと示すが、候補の記録があるかで分ける。
   for (const old of [true, false]) {
     const t = await auditFixture();
