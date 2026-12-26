@@ -263,6 +263,25 @@ const unread = {
 /** 取得結果の見出しのうち、入力欄や他の操作と意味が違うもの。「親.項目」は、その中だけで優先する。
  * 「親.項目.値」は、状態の値の文を、その中だけで替える。 */
 export const resultLabels: Record<string, Record<string, string>> = {
+  "playActivity.read": {
+    ...unread,
+    requests: "期間内に受け付けた申請",
+    requestId: "要求ID",
+    attributed:
+      "利用者の記録があるか（なしは、サーバーの処理が作った行を含む）",
+    commitsInPeriod: "期間内の確定（not-exhaustive=すべては示さない）",
+    command: "操作名",
+    template: "申請の種類（成立は示さない）",
+    receivedAt: "受付時刻",
+    world: "世界の確定記録",
+    committedAt: "世界に確定した時刻",
+    presence: "照会時点の在席（接続ごと）",
+    active: "在席の登録",
+    lastSeen: "最後に更新した時刻（解除の時刻とは限らない）",
+    present: "在席とみなすか（登録があり、最終確認が10分以内）",
+    notices: "期間内に作成した通知",
+    read: "既読の印（通知一覧の応答に載せた）",
+  },
   "playRequests.read": {
     ...unread,
     judgment: "判定の成否",

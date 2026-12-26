@@ -23,7 +23,8 @@ export type JudgedTrace = Pick<
 >;
 const judgedTarget = (trace: JudgedTrace | undefined) =>
   trace?.candidates.find(({ number }) => number === trace.selection.number);
-type RequestRow = {
+export type RequestRow = {
+  id: string;
   command: string | null;
   actor_id: string;
   received_at: Date | null;
@@ -98,10 +99,12 @@ const commits = (id: string) => ({
 });
 
 /** 世界の確定ID。設計図の段階を完成させた提供だけは、要求IDでなく段階のIDで確定する。 */
-const committed = (
-  id: string,
-  { command, commit_id, provision }: RequestRow,
-) => {
+export const committed = ({
+  id,
+  command,
+  commit_id,
+  provision,
+}: RequestRow) => {
   if (!provision) return commit_id ?? id;
   const { commit, conflict, mode, requirements, reservationId } = provision;
   if (commit) return commit;
@@ -121,6 +124,51 @@ const committed = (
         : "open";
   return derivedId(`blueprint:${reservationId}:${phase}`);
 };
+
+export const requestState = ({
+  state,
+  recovered,
+  provision,
+}: RequestRow): Report["request"]["state"] =>
+  state === null
+    ? "unfinished"
+    : state === "receiving" || state === "pending"
+      ? "receiving"
+      : state === "cancelled"
+        ? "cancelled"
+        : state === "conflict" || provision?.conflict
+          ? "conflict"
+          : recovered
+            ? "recovered"
+            : "completed";
+
+export async function readRequestRows(
+  db: Pick<pg.PoolClient, "query">,
+  worldId: string,
+  ids: string[],
+) {
+  const { rows } = await db.query<RequestRow>(
+    `SELECT r.id,r.command,r.actor_id,r.received_at,
+        CASE WHEN r.result IS NOT NULL THEN coalesce(r.result->>'state','saved') END AS state,
+        starts_with(r.result#>>'{action,message}',$3) AS recovered,r.result->>'commitId' AS commit_id,
+        (r.result->>'spentSp')::int AS spent,CASE WHEN r.sp_user IS NULL THEN 0 ELSE r.sp_amount END AS charged,
+        CASE WHEN jsonb_typeof(o.v->'success')='boolean' THEN (o.v->>'success')::boolean END AS success,coalesce(o.v ? 'roll',false) AS rolled,
+        CASE WHEN r.command IN ('blueprint-start','draw-configure','draw-table-publish') AND jsonb_typeof(o.v->'accepted')='boolean' THEN (o.v->>'accepted')::boolean END AS reviewed,
+        CASE jsonb_typeof(o.a) WHEN 'number' THEN (o.a#>>'{}')::int WHEN 'null' THEN NULL ELSE -1 END AS selected,
+        r.result->'arrival' IS NOT NULL AS arrival,r.result->'advanced' AS advanced,
+        CASE WHEN r.command='withdraw' THEN r.result->>'reservationId' END AS withdrawn,
+        CASE WHEN m.request IS NOT NULL THEN jsonb_build_object('reservationId',m.reservation,'commit',m.mutation->'commit',
+          'conflict',coalesce(m.result->>'state'='conflict',false),'paid',coalesce(m.result ? 'paid',false),
+          'requirements',m.result->'requirements','mode',m.result#>'{quest,template,mode}',
+          'added',CASE WHEN c.id IS NOT NULL THEN jsonb_build_object('requirement',c.data->'requirement','count',c.data->'count') END) END AS provision
+      FROM bot_request r LEFT JOIN reservation_mutation m ON m.request=r.id AND m.world=r.world_id
+      LEFT JOIN bot_reservation_contribution c ON c.id=r.id AND c.reservation=m.reservation CROSS JOIN LATERAL (SELECT v,CASE WHEN jsonb_typeof(v#>'{setting,advances}')='array' THEN v#>'{setting,advances,0}' ELSE v#>'{setting,advances}' END AS a
+        FROM (SELECT coalesce(r.result->'outcome',r.outcome) AS v) x) o
+      WHERE r.world_id=$1 AND r.id=ANY($2::uuid[])`,
+    [worldId, ids, recoveredMessage],
+  );
+  return rows;
+}
 
 /** 読み取った記録を項目ごとに比べる。記録のない項目は推定せず、理由を付けて unknown にする。 */
 export function comparePlayRequest(
@@ -170,9 +218,10 @@ export function comparePlayRequest(
           ? "pending"
           : "absent";
   const unread = "世界の記録を読めませんでした";
-  const commit = committed(id, request);
+  const commit = committed(request);
   const world = receipted(commit);
-  const waiting = request.state === "receiving" || request.state === "pending";
+  const state = requestState(request);
+  const waiting = state === "receiving";
   const failed = request.state === "conflict" || !!provision?.conflict;
   const provides = request.command === "provide" && !!provision;
   const escrowed = receipts?.has(derivedId(id + ":escrow-commit"));
@@ -716,17 +765,7 @@ export function comparePlayRequest(
     request: {
       command: request.command,
       receivedAt: request.received_at?.toISOString() ?? null,
-      state: !saved
-        ? "unfinished"
-        : waiting
-          ? "receiving"
-          : request.state === "cancelled"
-            ? "cancelled"
-            : failed
-              ? "conflict"
-              : recovered
-                ? "recovered"
-                : "completed",
+      state,
       judgment:
         provision || withdrawn
           ? "none"
@@ -778,28 +817,7 @@ export async function readPlayRequest(
   // 対応の記録に添える世界の控えは、取引の外で先に読んだものを渡す。
   const read = (receipts: Awaited<ReturnType<WorldStore["receipts"]>> = []) =>
     readSnapshot(pool, async (db) => {
-      const request = (
-        await db.query<RequestRow>(
-          `SELECT r.command,r.actor_id,r.received_at,
-            CASE WHEN r.result IS NOT NULL THEN coalesce(r.result->>'state','saved') END AS state,
-            starts_with(r.result#>>'{action,message}',$3) AS recovered,r.result->>'commitId' AS commit_id,
-            (r.result->>'spentSp')::int AS spent,CASE WHEN r.sp_user IS NULL THEN 0 ELSE r.sp_amount END AS charged,
-            CASE WHEN jsonb_typeof(o.v->'success')='boolean' THEN (o.v->>'success')::boolean END AS success,coalesce(o.v ? 'roll',false) AS rolled,
-            CASE WHEN r.command IN ('blueprint-start','draw-configure','draw-table-publish') AND jsonb_typeof(o.v->'accepted')='boolean' THEN (o.v->>'accepted')::boolean END AS reviewed,
-            CASE jsonb_typeof(o.a) WHEN 'number' THEN (o.a#>>'{}')::int WHEN 'null' THEN NULL ELSE -1 END AS selected,
-            r.result->'arrival' IS NOT NULL AS arrival,r.result->'advanced' AS advanced,
-            CASE WHEN r.command='withdraw' THEN r.result->>'reservationId' END AS withdrawn,
-            CASE WHEN m.request IS NOT NULL THEN jsonb_build_object('reservationId',m.reservation,'commit',m.mutation->'commit',
-              'conflict',coalesce(m.result->>'state'='conflict',false),'paid',coalesce(m.result ? 'paid',false),
-              'requirements',m.result->'requirements','mode',m.result#>'{quest,template,mode}',
-              'added',CASE WHEN c.id IS NOT NULL THEN jsonb_build_object('requirement',c.data->'requirement','count',c.data->'count') END) END AS provision
-          FROM bot_request r LEFT JOIN reservation_mutation m ON m.request=r.id AND m.world=r.world_id
-          LEFT JOIN bot_reservation_contribution c ON c.id=r.id AND c.reservation=m.reservation CROSS JOIN LATERAL (SELECT v,CASE WHEN jsonb_typeof(v#>'{setting,advances}')='array' THEN v#>'{setting,advances,0}' ELSE v#>'{setting,advances}' END AS a
-            FROM (SELECT coalesce(r.result->'outcome',r.outcome) AS v) x) o
-          WHERE r.world_id=$1 AND r.id=$2`,
-          [worldId, id, recoveredMessage],
-        )
-      ).rows[0];
+      const request = (await readRequestRows(db, worldId, [id]))[0];
       if (!request)
         throw new AccessError(
           404,
@@ -881,7 +899,7 @@ export async function readPlayRequest(
             source.graph!,
             [
               id,
-              committed(id, before.request),
+              committed(before.request),
               derivedId(id + ":escrow-commit"),
               derivedId(id + ":reward"),
               ...before.ids.flatMap((at) => Object.values(commits(at))),

@@ -725,3 +725,68 @@ test.each<[string, object, [string, string][], string[]]>([
       expect(names).not.toContain(other);
   },
 );
+
+test("人物の記録の照会は、続きを同じ条件で読み、受付・確定・在席・既読の意味を見出しで示す", async () => {
+  const commands: { operation: string; query?: Record<string, unknown> }[] = [];
+  server.use(
+    http.post("*/api/operations", async ({ request }) => {
+      const { command } = (await request.json()) as {
+        command: (typeof commands)[number];
+      };
+      if (command.operation !== "playActivity.read")
+        return json({ result: { items: [], next: null } });
+      commands.push(command);
+      return json({
+        result: {
+          requests: [{ requestId: A, attributed: false, world: "absent" }],
+          commitsInPeriod: "not-exhaustive",
+          presence: [{ lastSeen: "架空の時刻" }],
+          notices: [{ read: true }],
+          next: command.query!.after ? null : "続きの位置",
+        },
+      });
+    }),
+  );
+  show(
+    Object.entries(operations).find(([, groups]) =>
+      JSON.stringify(groups).includes("playActivity.read"),
+    )![0],
+  );
+  await choose("playActivity.read");
+  // 期間は、ミリ秒までに制限しても日時の欄で選べる。
+  for (const name of ["開始", "終了"])
+    expect(screen.getByLabelText(name).getAttribute("type")).toBe(
+      "datetime-local",
+    );
+  fireEvent.change(screen.getByLabelText("世界ID"), { target: { value: A } });
+  fireEvent.change(screen.getByLabelText("操作対象ID"), {
+    target: { value: A },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "取得する" }));
+  const results = await screen.findByRole("region", { name: "取得結果" });
+  await waitFor(() => {
+    for (const details of results.querySelectorAll("details:not([open])")) {
+      (details as HTMLDetailsElement).open = true;
+      fireEvent(details, new Event("toggle"));
+    }
+    const titles = [...results.querySelectorAll("dt")].map(
+      (term) => term.textContent,
+    );
+    expect(titles).toEqual(
+      expect.arrayContaining([
+        "利用者の記録があるか（なしは、サーバーの処理が作った行を含む）",
+        "世界の確定記録",
+        "期間内の確定（not-exhaustive=すべては示さない）",
+        "最後に更新した時刻（解除の時刻とは限らない）",
+        "既読の印（通知一覧の応答に載せた）",
+      ]),
+    );
+  });
+  fireEvent.click(await screen.findByRole("button", { name: /次/ }));
+  await waitFor(() =>
+    expect(commands.at(-1)!.query).toEqual({
+      ...commands[0]!.query,
+      after: "続きの位置",
+    }),
+  );
+});

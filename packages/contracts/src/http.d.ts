@@ -17825,6 +17825,26 @@ export interface paths {
                             id: string;
                         } | {
                             /** @enum {string} */
+                            operation: "playActivity.read";
+                            query: {
+                                /** Format: uuid */
+                                worldId: string;
+                                /** Format: uuid */
+                                actorId: string;
+                                /**
+                                 * Format: date-time
+                                 * @description 秒の小数は3桁（ミリ秒）まで
+                                 */
+                                from: string;
+                                /**
+                                 * Format: date-time
+                                 * @description 秒の小数は3桁（ミリ秒）まで
+                                 */
+                                to: string;
+                                after?: string;
+                            };
+                        } | {
+                            /** @enum {string} */
                             operation: "playOutcomes.read";
                             query: {
                                 /** Format: uuid */

@@ -18,6 +18,7 @@ const base: PlayRequestFacts = {
   worldId: "00000000-0000-4000-8000-0000000000d1",
   id,
   request: {
+    id,
     command: "update",
     actor_id: actor,
     received_at: new Date("2026-12-26T00:00:00Z"),
