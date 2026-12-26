@@ -3230,9 +3230,11 @@ export class BotPlay {
       ${receiptRecallSchema}`,
     );
     // 他のテーブルのDDLロックを持ったまま通知の一覧用の索引を構築しない。
+    // 同時に起動した版が索引を重ねて作ると、名前の重複で起動が落ちる。先に表を押さえて順に作る。
     await defineSchema(
       this.pool,
-      `CREATE INDEX IF NOT EXISTS player_notice_kind ON player_notice(world_id,actor_id,kind,read,created_at DESC,id)`,
+      `LOCK TABLE player_notice IN SHARE ROW EXCLUSIVE MODE;
+      CREATE INDEX IF NOT EXISTS player_notice_kind ON player_notice(world_id,actor_id,kind,read,created_at DESC,id)`,
     );
     await this.applications.setup();
     await this.blueprints.setup();

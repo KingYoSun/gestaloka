@@ -284,10 +284,12 @@ export class WorldAccess {
       `SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
        WHERE i.indrelid='api_request'::regclass AND c.relname='api_request_recipient'`,
     );
+    // 同時に起動した版が索引を重ねて作ると、名前の重複で起動が落ちる。先に表を押さえて順に作る。
     if (!recipientIndex.rowCount)
       await defineSchema(
         this.pool,
-        `CREATE INDEX IF NOT EXISTS api_request_recipient ON api_request((response->>'recipientId')) WHERE response ? 'offerId'`,
+        `LOCK TABLE api_request IN SHARE ROW EXCLUSIVE MODE;
+        CREATE INDEX IF NOT EXISTS api_request_recipient ON api_request((response->>'recipientId')) WHERE response ? 'offerId'`,
       );
     await this.scenes.setup();
     await this.botPlay.setup();
