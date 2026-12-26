@@ -59545,7 +59545,7 @@ test("要求IDの照会は、結果・予約・進捗・SP・報酬の記録を�
   // 同じ要求を再送しても、照会を重ねても、同じ照合になる。
   expect((await s.f.send(1, command)).advanced).toEqual(first.advanced);
   const saved = await s.saved();
-  const graphReads = (["holds", "receipts"] as const).map((name) =>
+  const graphReads = (["heldItems", "receipts"] as const).map((name) =>
     vi.spyOn(access.botPlay.store, name),
   );
   for (let i = 0; i < 2; i++)
@@ -61322,14 +61322,14 @@ test("要求IDの照会は、処理中の食い違いとグラフの読み取り
     holder.release();
   }
   vi.spyOn(console, "error").mockImplementation(() => {});
-  for (const failing of ["holds", "receipts"] as const) {
+  for (const failing of ["heldItems", "receipts"] as const) {
     const broken = vi
       .spyOn(access.botPlay.store, failing)
       .mockRejectedValue(new Error("切断"));
     const later = vi.spyOn(access.botPlay.store, "receipts");
     const { report } = await escrow();
     // 一度読めなければ、続くグラフの読み取りを始めない。
-    expect(later).toHaveBeenCalledTimes(failing === "holds" ? 0 : 1);
+    expect(later).toHaveBeenCalledTimes(failing === "heldItems" ? 0 : 1);
     later.mockRestore();
     broken.mockRestore();
     expect(report).toMatchObject({
@@ -61343,9 +61343,52 @@ test("要求IDの照会は、処理中の食い違いとグラフの読み取り
       progress: "match",
       payment: "read-failed",
       payer: "read-failed",
-      escrow: failing === "holds" ? "read-failed" : "mismatch",
+      escrow: failing === "heldItems" ? "read-failed" : "mismatch",
     });
   }
+}, 90000);
+
+test("要求IDの照会は、取り置きの個数が合っても、品の違いを不一致、品の記録不足を判定不能とし、何も書き換えない（#1750）", async () => {
+  const s = await auditFixture();
+  await s.plant(2);
+  const [planted] = await s.rows();
+  const other = randomUUID();
+  const see = async () => {
+    const saved = await s.saved();
+    const report = await s.audit(planted!.id);
+    expect(await s.saved()).toEqual(saved);
+    for (const hidden of [s.coin, other, "銀貨"])
+      expect(JSON.stringify(report)).not.toContain(hidden);
+    return [s.verdicts(report).escrow, report.reservations[0]!.reward!.held];
+  };
+  // 架空の食い違いを、世界の取り置きだけに作る。
+  const change = (held: object) =>
+    isolated.databases.graph.executeQuery(
+      "MATCH (r:WorldItemReservation {worldId:$world,itemId:$coin}) SET r+=$held",
+      { world: s.f.graph, coin: s.coin, held },
+    );
+  const restore = () =>
+    isolated.databases.graph.executeQuery(
+      "MATCH (r:WorldItemReservation {worldId:$world}) SET r.itemId=$coin,r.quantity=6",
+      { world: s.f.graph, coin: s.coin },
+    );
+  expect(await see()).toEqual(["match", 6]);
+  for (const [held, seen] of [
+    [{ itemId: other }, ["mismatch", 6]],
+    [{ quantity: 5 }, ["mismatch", 5]],
+    [{ itemId: null }, ["not-recorded", 6]],
+    [{ itemId: null, quantity: 5 }, ["not-recorded", 5]],
+  ] as const) {
+    await change(held);
+    expect(await see()).toEqual(seen);
+    await restore();
+    expect(await see()).toEqual(["match", 6]);
+  }
+  await isolated.databases.graph.executeQuery(
+    "MATCH (r:WorldItemReservation {worldId:$world}) DELETE r",
+    { world: s.f.graph },
+  );
+  expect(await see()).toEqual(["mismatch", 0]);
 }, 90000);
 
 test("手番の終了で精算を待つ申請の再送は、見積もり直さずに確定か取消を一度だけ返す（#1736、ADR-242）", async () => {
