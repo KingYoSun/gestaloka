@@ -37,6 +37,8 @@ import {
   FriendCommand,
   AppointmentCommand,
   Appointments,
+  Board,
+  BoardCommand,
   InventoryContents,
   InventoryContentsQuery,
   InventoryBundleCommand,
@@ -856,6 +858,7 @@ async function run() {
     "stories",
     "friend",
     "appointment",
+    "board",
   ].includes(command);
   if (positionals.length > (grouped ? 2 : 1))
     throw new Error("コマンドは1つ指定してください（helpを参照）");
@@ -1446,6 +1449,31 @@ async function run() {
       ...(values.id && { appointmentId: values.id }),
       ...(values.at !== undefined && { at: utcTime(values.at) }),
       ...(values.text !== undefined && { text: values.text }),
+    });
+    return submit(profile, path, input, true, id);
+  }
+  if (command === "board") {
+    const path = `/api/worlds/${profile.worldId}/board`;
+    if (positionals[1] === "list")
+      return {
+        state: "board",
+        ...Board.parse(
+          await http(
+            profile,
+            values.before
+              ? `${path}?before=${z.uuid().parse(values.before)}`
+              : path,
+          ),
+        ),
+      };
+    const id = randomUUID();
+    const input = BoardCommand.parse({
+      requestId: id,
+      action: positionals[1],
+      ...(values.id && { postId: values.id }),
+      ...((values.file || values.text !== undefined) && {
+        text: values.file ? await readFile(values.file, "utf8") : values.text,
+      }),
     });
     return submit(profile, path, input, true, id);
   }
