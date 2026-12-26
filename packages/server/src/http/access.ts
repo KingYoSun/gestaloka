@@ -244,7 +244,6 @@ export class WorldAccess {
       FOR EACH ROW EXECUTE FUNCTION guard_subject_grants();
       CREATE TABLE IF NOT EXISTS api_request (
       id uuid PRIMARY KEY,subject_id uuid NOT NULL REFERENCES world_subject(id),hash text NOT NULL,response jsonb);
-      CREATE INDEX IF NOT EXISTS api_request_recipient ON api_request((response->>'recipientId')) WHERE response ? 'offerId';
       CREATE TABLE IF NOT EXISTS world_event (
       id bigserial PRIMARY KEY,subject_id uuid NOT NULL REFERENCES world_subject(id),
       construction_id uuid NOT NULL REFERENCES world_construction(id),role text NOT NULL,event_key text UNIQUE NOT NULL);
@@ -270,6 +269,11 @@ export class WorldAccess {
       END $$;
       CREATE OR REPLACE TRIGGER construction_notification AFTER UPDATE ON world_construction
       FOR EACH ROW EXECUTE FUNCTION notify_construction();`,
+    );
+    // 他のテーブルのDDLロックを持ったまま通知の照合用の索引を構築しない。
+    await defineSchema(
+      this.pool,
+      `CREATE INDEX IF NOT EXISTS api_request_recipient ON api_request((response->>'recipientId')) WHERE response ? 'offerId'`,
     );
     await this.scenes.setup();
     await this.botPlay.setup();

@@ -3219,13 +3219,17 @@ export class BotPlay {
       -- kindは通知の種類。列を足す前と、旧版のサーバーが書いた通知はNULLになる。
       ALTER TABLE player_notice ADD COLUMN IF NOT EXISTS delivery jsonb, ADD COLUMN IF NOT EXISTS kind text;
       CREATE INDEX IF NOT EXISTS player_notice_actor ON player_notice(world_id,actor_id,created_at);
-      CREATE INDEX IF NOT EXISTS player_notice_kind ON player_notice(world_id,actor_id,kind,read,created_at DESC,id);
       CREATE TABLE IF NOT EXISTS player_appointment (
       id uuid PRIMARY KEY,world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
       actor_id uuid NOT NULL,at timestamptz NOT NULL,text text NOT NULL,notified boolean NOT NULL DEFAULT false);
       CREATE INDEX IF NOT EXISTS player_appointment_actor ON player_appointment(world_id,actor_id,at,id);
       CREATE INDEX IF NOT EXISTS player_appointment_at ON player_appointment(at,id);
       ${receiptRecallSchema}`,
+    );
+    // 他のテーブルのDDLロックを持ったまま通知の一覧用の索引を構築しない。
+    await defineSchema(
+      this.pool,
+      `CREATE INDEX IF NOT EXISTS player_notice_kind ON player_notice(world_id,actor_id,kind,read,created_at DESC,id)`,
     );
     await this.applications.setup();
     await this.blueprints.setup();
