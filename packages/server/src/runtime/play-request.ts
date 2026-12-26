@@ -292,18 +292,26 @@ export function comparePlayRequest(
       world === "present" ? "mismatch" : "match",
       `申請は取り消し、世界の確定記録は${world === "present" ? "あり" : "なし"}`,
     );
-  else if (failed)
+  else if (failed) {
+    // 世界だけで確定していた納品は、予約が先に終わっていれば、取り置きを解いて取りやめる（#1753）。
+    const returned = provides && receipts.has(derivedId(id + ":return"));
     add(
       "result",
-      world === "present" ? "mismatch" : "match",
-      `申請は記録の競合で確定せずに終わり、世界の確定記録は${world === "present" ? "あり" : "なし"}`,
+      world === "present" && !returned ? "mismatch" : "match",
+      returned
+        ? "予約が先に終わっていたため納品を取りやめ、先に確定していた取り置きを解いた記録があります"
+        : `申請は記録の競合で確定せずに終わり、世界の確定記録は${world === "present" ? "あり" : "なし"}`,
     );
-  else if (withdrawn && !provision) {
+  } else if (withdrawn && !provision) {
     const left = row.get(withdrawn);
     const released = receipts.has(commits(withdrawn).release);
-    // 成立した予約は行が消え、取り下げられない。成立の確定があれば、保存できずに残った予約を取り下げている。
+    // 取り下げより先に成立していれば、応答も成立になる（#1753）。直す前の応答には、食い違いが残る。
+    const settled = request.state === "accepted";
     const [verdict, basis] = receipts.has(commits(withdrawn).arrival)
-      ? (["mismatch", "世界では予約の成立が確定済みです"] as const)
+      ? ([
+          settled ? "match" : "mismatch",
+          "世界では予約の成立が確定済みです",
+        ] as const)
       : left
         ? !released && left.reward && "minted" in left.reward
           ? (["not-applicable", "依頼の辞退で、予約は残ります"] as const)
@@ -322,7 +330,12 @@ export function comparePlayRequest(
                 "removed",
                 "予約の行も、終了や解除の記録も残っていません",
               ] as const);
-    add("result", verdict, `応答は取り下げ済みです。${basis}`, withdrawn);
+    add(
+      "result",
+      verdict,
+      `応答は${settled ? "成立" : "取り下げ"}済みです。${basis}`,
+      withdrawn,
+    );
   } else if (request.commit_id || provision)
     add(
       "result",
@@ -901,6 +914,7 @@ export async function readPlayRequest(
               id,
               committed(before.request),
               derivedId(id + ":escrow-commit"),
+              derivedId(id + ":return"),
               derivedId(id + ":reward"),
               ...before.ids.flatMap((at) => Object.values(commits(at))),
             ],

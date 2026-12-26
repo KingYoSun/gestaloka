@@ -36,6 +36,8 @@ import {
   PlayerNotices,
   FriendCommand,
   FriendResult,
+  FriendQuery,
+  FriendAvailability,
   AppointmentCommand,
   AppointmentResult,
   Appointments,
@@ -1187,6 +1189,23 @@ export async function worldRoutes(
         request.params.id,
         request.query.actorId,
         request.query.category,
+      ),
+  );
+  app.get(
+    "/api/worlds/:id/friends",
+    {
+      schema: {
+        params: ResourceId,
+        querystring: FriendQuery,
+        response: { 200: FriendAvailability, ...errors },
+      },
+    },
+    async (request) =>
+      service().friendAvailable(
+        await subject(request),
+        request.params.id,
+        request.query.targetId,
+        request.query.actorId,
       ),
   );
   app.post(

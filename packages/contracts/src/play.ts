@@ -2169,6 +2169,8 @@ export const FriendResult = z.object({
     "sent",
   ]),
 });
+// 伝言を今送れるかだけを返し、送れない理由は区別しない（ADR-186）。
+export const FriendAvailability = z.object({ available: z.boolean() }).strict();
 // 本人だけが読む予定。時刻の前に本人の通知へ一度だけ届ける（ADR-199）。
 const appointmentAt = z.iso.datetime({
   error: "日時は2026-01-31T21:00+09:00のように、ZかUTCとの差を付けて指定する",

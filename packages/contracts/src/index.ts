@@ -114,6 +114,7 @@ export {
   PlayerNotices,
   FriendCommand,
   FriendResult,
+  FriendAvailability,
   AppointmentCommand,
   AppointmentResult,
   Appointments,
@@ -435,6 +436,7 @@ export const EventQuery = z.object({
   after: z.string().regex(/^\d+$/).optional(),
 });
 export const ActorQuery = z.object({ actorId: z.uuid().optional() });
+export const FriendQuery = ActorQuery.extend({ targetId: z.uuid() });
 export const InventoryContentsQuery = ActorQuery.extend({
   containerId: z.uuid(),
   after: z.uuid().optional(),
