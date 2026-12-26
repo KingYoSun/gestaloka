@@ -271,10 +271,16 @@ export class WorldAccess {
       FOR EACH ROW EXECUTE FUNCTION notify_construction();`,
     );
     // 他のテーブルのDDLロックを持ったまま通知の照合用の索引を構築しない。
-    await defineSchema(
-      this.pool,
-      `CREATE INDEX IF NOT EXISTS api_request_recipient ON api_request((response->>'recipientId')) WHERE response ? 'offerId'`,
+    // IF NOT EXISTSは索引があっても表の自動掃除を待つので、この表の索引を先に確かめる。
+    const recipientIndex = await this.pool.query(
+      `SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
+       WHERE i.indrelid='api_request'::regclass AND c.relname='api_request_recipient'`,
     );
+    if (!recipientIndex.rowCount)
+      await defineSchema(
+        this.pool,
+        `CREATE INDEX IF NOT EXISTS api_request_recipient ON api_request((response->>'recipientId')) WHERE response ? 'offerId'`,
+      );
     await this.scenes.setup();
     await this.botPlay.setup();
     await setupInitialPresentations(this.pool);
