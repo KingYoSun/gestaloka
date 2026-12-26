@@ -20,7 +20,13 @@ import { setupServer } from "msw/node";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { Operation } from "@gestaloka/contracts";
 import { App, createAppRouter } from "../../apps/web/src/App.js";
-import { resetSession, getSession } from "../../apps/web/src/api.js";
+import {
+  getSession,
+  openSession,
+  resetSession,
+  ScopeChanged,
+} from "../../apps/web/src/api.js";
+import { operate } from "../../apps/web/src/operations-client.js";
 import { userApp } from "../../apps/web/src/surface.js";
 import {
   catalog,
@@ -655,6 +661,7 @@ test.each<[string, object, string[], string[]]>([
       code?: string;
       message?: string;
     };
+    const asked: object[] = [];
     server.use(
       http.post("*/api/operations", async ({ request }) => {
         const { command } = (await request.json()) as {
@@ -662,6 +669,7 @@ test.each<[string, object, string[], string[]]>([
         };
         if (command.operation !== "playRequests.read")
           return json({ result: { items: [], next: null } });
+        asked.push(command);
         return status
           ? json({ code, message }, status)
           : json({ result: { worldId: A, ...answer } });
@@ -671,7 +679,20 @@ test.each<[string, object, string[], string[]]>([
     await choose("playRequests.read");
     fireEvent.change(screen.getByLabelText("世界ID"), { target: { value: A } });
     fireEvent.change(screen.getByLabelText("ID"), { target: { value: A } });
+    // 登場の照合は、選んだときだけ求める。
+    const wanted =
+      screen.getByLabelText<HTMLInputElement>("発言での登場の照合を指定");
+    expect(wanted.checked).toBe(false);
+    fireEvent.click(wanted);
     fireEvent.click(screen.getByRole("button", { name: "取得する" }));
+    await waitFor(() =>
+      expect(asked[0]).toEqual({
+        operation: "playRequests.read",
+        worldId: A,
+        id: A,
+        appearance: true,
+      }),
+    );
     if (message) {
       // 5xx は自動で2回読み直してから示す。
       await screen.findByText(message, {}, { timeout: 8000 });
@@ -697,6 +718,40 @@ test.each<[string, object, string[], string[]]>([
     });
   },
   10000,
+);
+
+const B = "22222222-2222-4222-8222-222222222222";
+test.each<[string, string, string, number, boolean]>([
+  ["playRequests.read", "PLAY_REQUEST_NOT_FOUND", A, 404, true],
+  ["playActivity.read", "ACTOR_NOT_FOUND", A, 404, true],
+  // 別の操作、別の理由、権限の喪失、別の主体は、開き直しを求める。
+  ["worlds.disableActorRespawn", "ACTOR_NOT_FOUND", A, 404, false],
+  ["worlds.grantDailySp", "ACTOR_NOT_FOUND", A, 404, false],
+  ["playRequests.read", "ACTOR_NOT_FOUND", A, 404, false],
+  ["playRequests.read", "WORLD_NOT_FOUND", A, 404, false],
+  ["playRequests.read", "ADMIN_REQUIRED", A, 403, false],
+  ["playRequests.read", "PLAY_REQUEST_NOT_FOUND", B, 404, false],
+  ["playRequests.read", "AUTH_REQUIRED", A, 401, false],
+])(
+  "照会の該当なしだけがログイン状態を保つ（%s、%s、主体 %s、%i）",
+  async (operation, code, subject, status, kept) => {
+    server.use(
+      http.post("*/api/operations", () =>
+        HttpResponse.json(
+          { code, message: "架空の理由" },
+          { status, headers: { "X-Gestaloka-Subject": subject } },
+        ),
+      ),
+    );
+    await openSession();
+    const failed = await operate({ operation } as never).catch(
+      (error: unknown) => error,
+    );
+    if (kept) {
+      expect(failed).toMatchObject({ status, code, message: "架空の理由" });
+      await expect(openSession()).resolves.toBe(A);
+    } else expect(failed).toBeInstanceOf(ScopeChanged);
+  },
 );
 
 const missing = [{ item: "world", reason: "read-failed" }];

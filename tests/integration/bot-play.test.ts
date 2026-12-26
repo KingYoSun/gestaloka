@@ -59447,12 +59447,12 @@ async function auditFixture() {
   const cut = async (sql: string, work: () => Promise<unknown>) => {
     await expect(beforeQuery(sql, broken, work)).rejects.toThrow("ここで切断");
   };
-  const audit = async (id: string) =>
+  const audit = async (id: string, more: { appearance?: true } = {}) =>
     PlayRequestReport.parse(
       await auth.operations.execute(
         admin,
         randomUUID(),
-        { operation: "playRequests.read", worldId: f.world, id },
+        { operation: "playRequests.read", worldId: f.world, id, ...more },
         { players: access.players },
       ),
     );
@@ -59624,11 +59624,11 @@ test("発言での登場は、抽選前の停止・外れ・当たり・発言�
     instantNpcs,
   });
   const see = async (id: string) => {
-    const report = await s.audit(id);
+    const report = await s.audit(id, { appearance: true });
     const body = JSON.stringify(report);
     for (const hidden of [visitor.name, visitor.description, "通りの向こう"])
       expect(body).not.toContain(hidden);
-    const { draw, stop, speech, entry, sp } = report.appearance;
+    const { draw, stop, speech, entry, sp } = report.appearance!;
     const checks = s.verdicts(report);
     return {
       state: report.request.state,

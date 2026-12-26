@@ -821,7 +821,7 @@ test("要求IDの照会は、対象世界の権限を確かめ、別の世界の
     const call = async (id: string) => {
       const { content, isError } = await client.callTool({
         name: "playRequests_read",
-        arguments: { requestId: randomUUID(), worldId, id },
+        arguments: { requestId: randomUUID(), worldId, id, appearance: true },
       });
       const body = JSON.parse((content as { text: string }[])[0]!.text);
       return isError ? body.code : body.appearance;
@@ -837,6 +837,12 @@ test("要求IDの照会は、対象世界の権限を確かめ、別の世界の
       sp: { reported: null, charged: 0 },
     });
     expect(await call(randomUUID())).toBe("PLAY_REQUEST_NOT_FOUND");
+    // 指定しない照会は、発言の申請でも登場の項目を足さない。
+    const { content: usual } = await client.callTool({
+      name: "playRequests_read",
+      arguments: { requestId: randomUUID(), worldId, id: old },
+    });
+    expect((usual as { text: string }[])[0]!.text).not.toContain("appearance");
     vi.spyOn(console, "error").mockImplementation(() => {});
     const graph = vi
       .spyOn(access.botPlay.store, "receipts")

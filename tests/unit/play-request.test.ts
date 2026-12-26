@@ -1,4 +1,6 @@
 import { describe, expect, test } from "vitest";
+import { z } from "zod";
+import { PlayRequestReport } from "@gestaloka/contracts";
 import { derivedId } from "@gestaloka/server/world";
 import {
   comparePlayRequest,
@@ -865,6 +867,7 @@ describe("発言での登場の照合（#1775）", () => {
         holds: new Map(),
         receipts: new Set([id]),
         entered: 0,
+        appearance: true,
         ...change,
       },
       {
@@ -884,7 +887,7 @@ describe("発言での登場の照合（#1775）", () => {
         ...request,
       },
     );
-    const { draw, stop, speech, entry, sp } = report.appearance;
+    const { draw, stop, speech, entry, sp } = report.appearance!;
     return {
       facts: [draw, stop, speech, entry],
       sp,
@@ -929,6 +932,46 @@ describe("発言での登場の照合（#1775）", () => {
       });
     },
   );
+
+  test("登場の照合を指定しない照会は、発言の申請でも、足す前の契約どおりの応答を返す", () => {
+    // 足す前の版（9b6e5c63）の契約。checks の項目は列挙、最上位は余分な項目を拒む。
+    const checks = PlayRequestReport.shape.checks.element;
+    const before = PlayRequestReport.omit({ appearance: true })
+      .extend({
+        checks: z.array(
+          checks.extend({ item: checks.shape.item.exclude(["appearance"]) }),
+        ),
+      })
+      .strict();
+    const read = (appearance?: true) => ({
+      observedAt: "2026-01-10T00:00:00.000Z",
+      ...comparePlayRequest({
+        ...base,
+        request: {
+          ...base.request,
+          command: "say",
+          say: true,
+          appearance: { designated: true, stop: null, named: null, roll: null },
+        },
+        appearance,
+      }),
+    });
+    const usual = read();
+    expect(before.parse(usual)).toEqual(usual);
+    expect(JSON.stringify(usual)).not.toContain("appearance");
+    // 指定した照会は、ほかの項目を変えずに足すだけにする。
+    const more = PlayRequestReport.parse(read(true));
+    expect(before.safeParse(more).success).toBe(false);
+    const { appearance, ...rest } = more;
+    expect(appearance).toBeDefined();
+    const other = ({ item }: { item: string }) =>
+      item.split(".")[0] !== "appearance";
+    expect({
+      ...rest,
+      missing: rest.missing.filter(other),
+      checks: rest.checks.filter(other),
+    }).toEqual(usual);
+  });
 
   test("登場を指定していない申請は対象外とし、指定したか分からない申請と分ける", () => {
     const outside = [

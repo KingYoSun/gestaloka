@@ -101,6 +101,8 @@ export type PlayRequestFacts = {
   holds: Map<string, number> | undefined;
   /** 世界に確定した発言の出来事にある登場の数。出来事を確かめられなければ undefined。 */
   entered?: number | undefined;
+  /** 登場の照合を応答へ足す。省けば、足す前の版と同じ項目だけを返す（#1775）。 */
+  appearance?: true | undefined;
   /** 処理中か、読んでいる間に記録が変わった。 */
   changing: boolean;
   trace?: JudgedTrace | undefined;
@@ -795,7 +797,7 @@ export function comparePlayRequest(
           : kept.named === 0
             ? false
             : undefined;
-  const draw: Report["appearance"]["draw"] =
+  const draw: NonNullable<Report["appearance"]>["draw"] =
     designated === false
       ? "not-applicable"
       : roll?.repeated
@@ -846,7 +848,7 @@ export function comparePlayRequest(
     ["speech", unseen[speech]],
     ["entry", unseen[entry]],
   ];
-  if (request.say !== false) {
+  if (facts.appearance && request.say !== false) {
     const named = kept?.named ?? 0;
     const entered = entry === "present" ? facts.entered : 0;
     const cancelled = request.state === "cancelled";
@@ -927,7 +929,9 @@ export function comparePlayRequest(
           : [],
       ),
       ...lacking.flatMap(([item, reason]) =>
-        reason ? [{ item: `appearance.${item}`, reason }] : [],
+        facts.appearance && reason
+          ? [{ item: `appearance.${item}`, reason }]
+          : [],
       ),
     ],
     worldId: facts.worldId,
@@ -948,13 +952,15 @@ export function comparePlayRequest(
       ...(request.selected !== -1 && { selected: request.selected }),
       world,
     },
-    appearance: {
-      draw,
-      stop,
-      speech,
-      entry,
-      sp: { reported: request.spent, charged: request.charged },
-    },
+    ...(facts.appearance && {
+      appearance: {
+        draw,
+        stop,
+        speech,
+        entry,
+        sp: { reported: request.spent, charged: request.charged },
+      },
+    }),
     payment: { savedRun, receipt: paid, from: payer },
     reservations: [...roles].map(([reservationId, roles]) => {
       const { current, state } = follow(reservationId);
@@ -990,6 +996,7 @@ export async function readPlayRequest(
   worldId: string,
   id: string,
   source: { observedAt: string; graph: string | null; within: ReadWithin },
+  appearance?: true,
 ): Promise<Report> {
   // 対応の記録に添える世界の控えは、取引の外で先に読んだものを渡す。
   const read = (receipts: Awaited<ReturnType<WorldStore["receipts"]>> = []) =>
@@ -1108,6 +1115,7 @@ export async function readPlayRequest(
       changing:
         before.locked || after.locked || unchanged(before) !== unchanged(after),
       trace: after.trace,
+      appearance,
     }),
   });
 }

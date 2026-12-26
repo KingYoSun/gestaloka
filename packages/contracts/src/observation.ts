@@ -93,7 +93,10 @@ export const PlayRequestReport = Observation.extend({
         })
         .describe("一致するかはchecksのspで示す"),
     })
-    .describe("発言（say）で人物や生き物を登場させる申請の記録"),
+    .optional()
+    .describe(
+      "発言（say）で人物や生き物を登場させる申請の記録。照会でappearanceを指定したときだけ返す",
+    ),
   payment: z
     .object({
       savedRun: z

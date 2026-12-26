@@ -769,10 +769,18 @@ test("登場の申請が履歴に出なくても、要求IDが分かれば個別
     );
   const single = async (id: string, mcp?: McpPrincipal) => {
     const report = PlayRequestReport.parse(
-      await run({ operation: "playRequests.read", worldId: w.id, id }, mcp),
+      await run(
+        {
+          operation: "playRequests.read",
+          worldId: w.id,
+          id,
+          appearance: true,
+        },
+        mcp,
+      ),
     );
     expect(JSON.stringify(report)).not.toContain("秘密");
-    const { draw, stop, speech, entry, sp } = report.appearance;
+    const { draw, stop, speech, entry, sp } = report.appearance!;
     return {
       state: report.request.state,
       facts: [draw, stop, speech, entry],

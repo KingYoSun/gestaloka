@@ -116,6 +116,7 @@ export const labels: Record<string, string> = {
   revoked: "失効済み",
   value: "新しいAPIキー",
   worldId: "世界ID",
+  appearance: "発言での登場の照合",
   budgetUsd: "世界の予算上限（USD）",
   limitUsd: "予算上限（USD）",
   upperCostUsd: "計算済み額と未確定予約額の合計（USD）",
@@ -578,7 +579,11 @@ export function Fields({
         ]),
       );
     const body = Object.entries(properties)
-      .filter(([k, v]) => k !== "operation" && v.const === undefined)
+      // 値が一つに決まる項目は出さない。登場の照合は、付けるかどうかを選ぶ。
+      .filter(
+        ([k, v]) =>
+          k !== "operation" && (v.const === undefined || k === "appearance"),
+      )
       .map(([k, s]) => (
         <Fields
           key={k}
