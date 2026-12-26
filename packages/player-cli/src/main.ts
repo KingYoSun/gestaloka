@@ -33,6 +33,7 @@ import {
   PlayerReportInput,
   PlayerReportStatus,
   PlayerNotices,
+  FriendAvailability,
   FriendCommand,
   AppointmentCommand,
   Appointments,
@@ -881,6 +882,8 @@ async function run() {
     )
   )
     throw new Error("--quote と --expected-sp はプレイ操作に指定してください");
+  if (values.check && !(command === "friend" && positionals[1] === "message"))
+    throw new Error("--check は friend message に指定してください");
   if (command === "version")
     return {
       version: cliVersion,
@@ -1402,6 +1405,16 @@ async function run() {
     );
   }
   if (command === "friend") {
+    if (values.check)
+      return {
+        state: "friend-check",
+        ...FriendAvailability.parse(
+          await http(
+            profile,
+            `/api/worlds/${profile.worldId}/friends?targetId=${z.uuid().parse(values.target)}`,
+          ),
+        ),
+      };
     const id = randomUUID();
     const input = FriendCommand.parse({
       requestId: id,
