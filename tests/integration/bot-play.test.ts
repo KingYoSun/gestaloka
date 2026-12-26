@@ -58527,7 +58527,6 @@ test("二つの段の要件が同じ作業でも、開始は数えず、段の�
   }
 }, 60000);
 
-// 依頼主（人物0）が報酬つきの二段階の予約を立て、別の人（人物1）が進める場面。人物・作物・予約はすべて架空。
 // 接続を借りた処理が、指定した文で始まるSQLを送る直前に、before を挟む。
 async function beforeQuery<T>(
   sql: string | string[],
@@ -58563,6 +58562,8 @@ async function beforeQuery<T>(
     spy.mockRestore();
   }
 }
+
+// 依頼主（人物0）が報酬つきの二段階の予約を立て、別の人（人物1）が進める場面。人物・作物・予約はすべて架空。
 async function auditFixture() {
   const g = await growthFixture(2);
   const { f } = g;
@@ -59060,12 +59061,13 @@ test("支払いが競合で失敗しても控えがある申請は、失敗と�
       [root],
     ),
   );
-  expect(asked).toHaveLength(28);
+  expect(asked).toHaveLength(29);
   expect(new Set(asked)).toEqual(
     new Set([
       command.requestId,
       payment,
       derivedId(command.requestId + ":escrow-commit"),
+      derivedId(command.requestId + ":return"),
       ...stages.flatMap((stage) => [
         derivedId(stage + ":arrival"),
         derivedId(stage + ":release"),
