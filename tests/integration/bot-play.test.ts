@@ -9718,6 +9718,17 @@ test("通知の分類は作った操作の記録だけで決め、20件に絞る
     expect(await ids(1, "operator")).toEqual([told]);
     expect(await ids(1, "friend")).toEqual([offerId]);
     expect(await unread(receiver)).toHaveLength(21);
+    // 知らない状態の記録と、受け手が違う記録は、IDが一致しても根拠にしない。
+    const [odd, foreign] = await unread(receiver);
+    await db.query(
+      `INSERT INTO api_request(id,subject_id,hash,response)
+       SELECT gen_random_uuid(),$1,'架空',jsonb_build_object('offerId',v.id,'recipientId',v.to_id,'state',v.state)
+       FROM (VALUES ($2::uuid,$3::uuid,'unknown'),($2,$3,NULL),($4,$5,'pending'),($4,$5,'sent')) v(id,to_id,state)`,
+      [f.people[2]!.id, odd, receiver, foreign, other],
+    );
+    expect(await ids(1, "friend")).toEqual([offerId]);
+    expect(await ids(1, "message")).toEqual(sent);
+    expect(await unread(receiver)).toHaveLength(21);
     // 解除しても、送った時の記録で決まる。
     await act(1, { action: "remove", targetId: sender });
     expect(await ids(1, "message")).toEqual(sent);
