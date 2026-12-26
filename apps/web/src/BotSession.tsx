@@ -159,6 +159,19 @@ const SearchResult = z.object({
   arriving: z
     .array(z.object({ items: Belongings.shape.items, dueAt: z.iso.datetime() }))
     .optional(),
+  // next は多段の予約だけに付く。ない行は表示しない。
+  pendingStates: z
+    .array(
+      z.object({
+        text: z.string(),
+        request: z.string().optional(),
+        next: z.string().optional(),
+        completedStages: z
+          .array(z.object({ text: z.string(), at: z.iso.datetime() }))
+          .default([]),
+      }),
+    )
+    .default([]),
 });
 const View = z.object({
   sessionId: z.string().optional(),
@@ -433,7 +446,9 @@ function PersonalMaterial({
     appearanceText,
     action,
     arriving,
+    pendingStates,
   } = SearchResult.parse(value);
+  const inProgress = pendingStates.filter((x) => x.next);
   const texts = [
     data.node?.text,
     ...(data.states ?? []).map(
@@ -483,6 +498,26 @@ function PersonalMaterial({
               <li key={i}>
                 {items.map(itemText).join("、")}（
                 <time dateTime={dueAt}>{realTime(dueAt)}</time>）
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {!!inProgress.length && (
+        <section className="mt-3">
+          <h3>段階を踏む予約</h3>
+          <ul className="play-list">
+            {inProgress.map((x, i) => (
+              <li key={i}>
+                {x.request && <p>{x.request}</p>}
+                {x.completedStages.map((stage, j) => (
+                  <p key={j}>
+                    済み：{stage.text}（
+                    <time dateTime={stage.at}>{realTime(stage.at)}</time>）
+                  </p>
+                ))}
+                <p>今の段：{x.text}</p>
+                <p>次にすること：{x.next}</p>
               </li>
             ))}
           </ul>

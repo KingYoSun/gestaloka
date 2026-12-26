@@ -173,6 +173,21 @@ const server = setupServer(
                   dueAt: "2026-11-21T04:00:00.000Z",
                 },
               ],
+              pendingStates: [
+                {
+                  text: "小箱",
+                  request: "木板で小箱を作る",
+                  completedStages: [
+                    {
+                      text: "作業の準備が整っている。",
+                      at: "2026-11-21T03:00:00.000Z",
+                    },
+                  ],
+                  remainingStages: 0,
+                  next: "最後の段です。",
+                },
+                { text: "掲示板の依頼", kind: "commission" },
+              ],
             }
           : {}),
       });
@@ -775,6 +790,15 @@ test("本人の素材を個別表示し、手番終了時に入力・結果・�
   expect(arriving.querySelector("time")?.dateTime).toBe(
     "2026-11-21T04:00:00.000Z",
   );
+  const reserved = screen.getByText("段階を踏む予約").parentElement!;
+  for (const text of [
+    "木板で小箱を作る",
+    "済み：作業の準備が整っている。",
+    "今の段：小箱",
+    "次にすること：最後の段です。",
+  ])
+    expect(reserved.textContent).toContain(text);
+  expect(reserved.textContent).not.toContain("掲示板の依頼");
   const field = screen.getByLabelText("発言・ターンコメント");
   fireEvent.change(field, { target: { value: "記録の方法を提案する" } });
   fireEvent.compositionStart(field);
