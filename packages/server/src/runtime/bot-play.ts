@@ -1111,6 +1111,8 @@ type Plan = {
   growthTarget?: string;
   // 依頼で取り置く報酬。予約と同時に取り置く（ADR-190）。
   reward?: EscrowedReward;
+  // 判定に成功した申請が作る予約。結果の保存前に手番が終わっても、精算で同じ予約を作る（#1748）。
+  reservation?: ReservationSeed;
   context: WorldContext;
   changes: Change;
   at: number;
@@ -1646,6 +1648,12 @@ const outcomeEdges = (changes: Change) =>
       edge.role === "skill" ||
       (edge.kind === "status" && edge.role === "content" && edge.stateOrigin),
   );
+const createsReservation = (
+  input: Extract<Input, { command: "update" }>,
+  { outcome }: Pick<Plan, "outcome">,
+) =>
+  !!(input.waitMinutes || input.when || input.requirements || input.growth) &&
+  !!(outcome as { success?: boolean } | undefined)?.success;
 // 判定に成功した申請から、予約の表に入れる内容を作る。
 async function reservationSeed(
   input: Extract<Input, { command: "update" }>,
@@ -11570,6 +11578,28 @@ export class BotPlay {
             : "") + settled.text,
     };
   }
+  // 依頼は、予約と同時に報酬を取り置く。取り置けなければ報酬のない予約にする（ADR-190）。
+  async #reservePlanned(
+    db: Db,
+    world: string,
+    actor: string,
+    id: string,
+    seed: ReservationSeed,
+    reward: EscrowedReward | undefined,
+  ) {
+    let rewardMessage: string | undefined;
+    const escrowed =
+      reward &&
+      (await this.#escrow(world, id, reward).catch((error: unknown) => {
+        if (!(error instanceof WorldConflict)) throw error;
+        rewardMessage = `報酬は取り置けませんでした（${error.message}）。報酬のない予約になりました`;
+        return undefined;
+      }));
+    return {
+      ...(rewardMessage && { rewardMessage }),
+      arrival: await this.#reserve(db, world, actor, id, seed, escrowed),
+    };
+  }
   // 予約を表へ入れ、申請の応答に載せる期日・条件・要件を返す。
   async #reserve(
     db: Db,
@@ -15435,6 +15465,18 @@ export class BotPlay {
       );
     }
     const dice = receipt ? playDiceMessages(outcome) : [];
+    // 予約を作る申請が世界で確定していれば、通常の完了と同じ予約を作る（#1748）。計画に内容がない旧版の申請では作らない。
+    const reserved =
+      receipt && plan?.reservation
+        ? await this.#reservePlanned(
+            db,
+            world,
+            actor,
+            row.id,
+            plan.reservation,
+            plan.reward,
+          )
+        : undefined;
     const result = {
       state: receipt ? "accepted" : "cancelled",
       ...(receipt
@@ -15448,6 +15490,7 @@ export class BotPlay {
               : { outcome }),
             ...(dice.length ? { dice } : {}),
             ...(plan?.items?.length ? { items: plan.items } : {}),
+            ...reserved,
           }
         : {}),
       spentSp: receipt ? row.sp_amount : 0,
@@ -15488,7 +15531,7 @@ export class BotPlay {
       for (const { id } of rows) await this.#deliverReservation(db, id);
     }
     // 回数を数えずに精算する。成功していれば、進めなかった理由は手番の終了になる。
-    const end = reservationEnd({ outcome });
+    const end = reservationEnd({ outcome, ...reserved });
     await this.#saveResult(db, row.id, result, {
       end: !receipt
         ? "cancelled"
@@ -28557,6 +28600,17 @@ export class BotPlay {
             ),
         )
         .catch(rejected);
+      if (
+        input.command === "update" &&
+        preparedPlan &&
+        createsReservation(input, preparedPlan)
+      )
+        // 確定の前に照合する版を増やさないよう、別に読む。
+        preparedPlan.reservation = await reservationSeed(
+          input,
+          { ...preparedPlan, context: this.store.context(w.id) },
+          actor,
+        );
       const { context, ...planned } = preparedPlan ?? ({} as Plan);
       const saved: Decided = {
         ...(preparedPlan
@@ -30447,11 +30501,9 @@ export class BotPlay {
                     ...(plan.companion ? { companion: plan.companion } : {}),
                     ...(input.command === "update" && plan.reservedState
                       ? {
-                          reservation: await reservationSeed(
-                            input,
-                            plan,
-                            actor,
-                          ),
+                          reservation:
+                            plan.reservation ??
+                            (await reservationSeed(input, plan, actor)),
                         }
                       : {}),
                   },
@@ -30726,31 +30778,19 @@ export class BotPlay {
                 }
                 if (
                   input.command === "update" &&
-                  (input.waitMinutes ||
-                    input.when ||
-                    input.requirements ||
-                    input.growth) &&
-                  (plan.outcome as { success?: boolean } | undefined)?.success
+                  createsReservation(input, plan)
                 ) {
-                  // 依頼は、予約と同時に報酬を取り置く。取り置けなければ報酬のない予約にする（ADR-190）。
-                  const escrowed =
-                    plan.reward &&
-                    (await this.#escrow(
+                  Object.assign(
+                    result,
+                    await this.#reservePlanned(
+                      db,
                       world,
+                      actor,
                       input.requestId,
+                      plan.reservation ??
+                        (await reservationSeed(input, plan, actor)),
                       plan.reward,
-                    ).catch((error: unknown) => {
-                      if (!(error instanceof WorldConflict)) throw error;
-                      result.rewardMessage = `報酬は取り置けませんでした（${error.message}）。報酬のない予約になりました`;
-                      return undefined;
-                    }));
-                  result.arrival = await this.#reserve(
-                    db,
-                    world,
-                    actor,
-                    input.requestId,
-                    await reservationSeed(input, plan, actor),
-                    escrowed,
+                    ),
                   );
                 }
                 // 予約の候補がある申請は、ダイスの判定に成功し、進める予約が決まったときだけ要件の回数を進める。届けば、その場で成立させる（ADR-144）。

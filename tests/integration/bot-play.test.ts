@@ -59613,7 +59613,7 @@ test("要求IDの照会は、結果・予約・進捗・SP・報酬の記録を�
   });
 }, 90000);
 
-test("手番の終了後に回収した申請で、加算されなかった回数と、予約のない取り置きを不一致として示す（#1750、#1747、#1748）", async () => {
+test("手番の終了後に回収した申請で、加算されなかった回数を不一致として示し、作った予約は取り置きと合う（#1750、#1747、#1748）", async () => {
   const s = await auditFixture();
   const settle = async (i: number) => {
     await s.f.send(i, { command: "end-turn" });
@@ -59627,14 +59627,15 @@ test("手番の終了後に回収した申請で、加算されなかった回�
     reservation: "not-recorded",
   });
   await settle(0);
-  const orphan = await s.audit(lost);
-  expect(orphan.request).toMatchObject({ state: "recovered" });
-  expect(s.verdicts(orphan)).toMatchObject({
+  const made = await s.audit(lost);
+  expect(made.request).toMatchObject({ state: "recovered" });
+  expect(s.verdicts(made)).toMatchObject({
     result: "match",
     sp: "match",
-    reservation: "mismatch",
-    escrow: "mismatch",
+    reservation: "match",
+    escrow: "match",
   });
+  await s.f.send(0, { command: "withdraw", reservationId: lost });
 
   // 進める申請が、世界の確定と支払いの後・結果の保存前に止まる。
   await s.plant(2);
@@ -59778,19 +59779,23 @@ test("予約を作りながら別の予約も進める申請は、作った予�
     counted: "match",
     reservation: "match",
   });
-  // 確定の後で止まり、手番の終了で回収すると、作れなかった予約と、数えなかった回数の両方が残る。
+  // 確定の後で止まり、手番の終了で回収すると、予約は作り、回数は数えない（#1748）。
   await s.cut("UPDATE bot_request SET result=$2", () =>
     s.plant(3, lost, true, advances),
   );
   await s.f.send(0, { command: "end-turn" });
   await access.botPlay.expire(s.f.world);
   const settled = await s.audit(lost);
-  expect(settled.reservations).toMatchObject([
-    { reservationId: target, roles: ["target"] },
-  ]);
+  expect(settled.reservations).toHaveLength(2);
+  expect(settled.reservations).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ reservationId: target, roles: ["target"] }),
+      expect.objectContaining({ reservationId: lost, roles: ["created"] }),
+    ]),
+  );
   expect(s.verdicts(settled)).toMatchObject({
     counted: "mismatch",
-    reservation: "mismatch",
+    reservation: "match",
   });
   // 抽選なしの成立は回数を数えないので、同じように回収しても数え漏れとしない。
   const unrolled = randomUUID();
@@ -59825,6 +59830,256 @@ test("予約を作りながら別の予約も進める申請は、作った予�
     request: { state: "recovered", trace: "candidates", judgment: "success" },
   });
   expect(s.verdicts(free).counted).toBe("not-applicable");
+}, 90000);
+
+// 予約を作る申請を、保存の途中の1か所で切る。世界の確定（commit）は、直前で切る（#1748）。
+const reservationCuts = {
+  世界の確定の前: ["commit", ""],
+  報酬の取り置きの前: ["commit", ":escrow-commit"],
+  予約の保存の前: ["sql", "INSERT INTO bot_reservation"],
+  結果の保存の前: ["sql", "UPDATE bot_request SET result=$2"],
+} as const;
+const cutReservation = async (
+  f: Awaited<ReturnType<typeof fixture>>,
+  at: keyof typeof reservationCuts,
+  id: string,
+  work: () => Promise<unknown>,
+) => {
+  const [kind, point] = reservationCuts[at];
+  if (kind === "sql") {
+    await expect(beforeQuery(point, broken, work)).rejects.toThrow(
+      "ここで切断",
+    );
+    return;
+  }
+  const { store } = access.botPlay;
+  const commit = store.commit.bind(store);
+  const target = point ? derivedId(id + point) : id;
+  const spy = vi.spyOn(store, "commit").mockImplementation(async (...args) => {
+    if (args[2].commitId === target) return broken();
+    return commit(...args);
+  });
+  try {
+    await expect(work()).rejects.toThrow("ここで切断");
+  } finally {
+    spy.mockRestore();
+  }
+  expect(await f.store.receiptIds(f.graph, [id])).toEqual(point ? [id] : []);
+};
+// 予約の行・世界の取り置き・日次SPと、申請の保存済みの結果。
+const reservationLedger = async (
+  f: Awaited<ReturnType<typeof fixture>>,
+  id: string,
+  coin?: string,
+) => {
+  const db = isolated.databases.postgres;
+  const { rows } = await db.query<Record<string, unknown>>(
+    "SELECT id,due,text,requirements,missing,stages,operations,changes,condition,premises,place_id,target_ids,reward FROM bot_reservation WHERE world_id=$1",
+    [f.world],
+  );
+  const { rows: requests } = await db.query<{ spent: number }>(
+    "SELECT CASE WHEN sp_user IS NULL THEN 0 ELSE sp_amount END AS spent FROM bot_request WHERE id=$1",
+    [id],
+  );
+  return {
+    rows,
+    spent: requests[0]!.spent,
+    ...(coin && { held: await f.store.context(f.graph).reserved(coin) }),
+  };
+};
+const endTurn = async (f: Awaited<ReturnType<typeof fixture>>) => {
+  await f.send(0, { command: "end-turn" });
+  await access.botPlay.expire(f.world);
+};
+
+test.each(
+  (["報酬の取り置きの前", "予約の保存の前", "結果の保存の前"] as const).flatMap(
+    (at) =>
+      (["再送", "手番の精算", "再送と精算の同時"] as const).map(
+        (next) => [at, next] as const,
+      ),
+  ),
+)(
+  "%sに止まった依頼は、%sで、予約・取り置き・SPがそれぞれ1回分だけできる（#1748）",
+  async (at, next) => {
+    const s = await auditFixture();
+    // 同じ申請を止めずに終えたときの予約。
+    const plain = await auditFixture();
+    const planned = randomUUID();
+    const normal = await plain.plant(2, planned);
+    const expected = await reservationLedger(plain.f, planned, plain.coin);
+    mockCraft({ advance0: 1 });
+
+    const id = randomUUID();
+    const plant = () => s.plant(2, id);
+    await cutReservation(s.f, at, id, plant);
+    expect((await reservationLedger(s.f, id)).rows).toEqual([]);
+    if (next === "再送") await plant();
+    else if (next === "手番の精算") await endTurn(s.f);
+    else {
+      await s.f.send(0, { command: "end-turn" });
+      await Promise.allSettled([
+        access.botPlay.expire(s.f.world),
+        plant(),
+        plant(),
+        access.botPlay.expire(s.f.world),
+      ]);
+    }
+    const made = await reservationLedger(s.f, id, s.coin);
+    expect(made).toMatchObject({
+      rows: [{ id, missing: 2 }],
+      spent: 1,
+      held: 6,
+    });
+    expect(expected).toMatchObject({
+      rows: [{ id: planned, missing: 2 }],
+      spent: 1,
+      held: 6,
+    });
+    const shape = ({
+      requirements,
+      stages,
+      text,
+      reward,
+    }: Record<string, unknown>) => ({
+      requirements,
+      stages: (stages as unknown[]).length,
+      text,
+      reward: {
+        ...(reward as object),
+        itemId: "",
+        heldBy: "",
+        escrowId: "",
+      },
+    });
+    expect(shape(made.rows[0]!)).toEqual(shape(expected.rows[0]!));
+    // 応答も予約と同じ内容を伝え、何度再送しても変わらない。
+    const answer = await plant();
+    expect(answer).toMatchObject({
+      spentSp: 1,
+      arrival: {
+        dueAt: (made.rows[0]!.due as Date).toISOString(),
+        requirements: (normal.arrival as { requirements: unknown[] })
+          .requirements,
+      },
+    });
+    await endTurn(s.f);
+    expect(await plant()).toEqual(answer);
+    expect(await reservationLedger(s.f, id, s.coin)).toEqual(made);
+    // できた予約は、ほかの人の行動で進み、報酬も払う。
+    expect(await s.f.send(1, s.water())).toMatchObject({
+      advanced: { counted: true, reservationId: id, provided: 1 },
+    });
+  },
+  120000,
+);
+
+test.each(["手番の精算", "再送の後の精算"] as const)(
+  "世界で確定する前に止まった依頼は、%sで取り消し、予約も取り置きもSPの消費も残さない（#1748）",
+  async (next) => {
+    const s = await auditFixture();
+    const id = randomUUID();
+    await cutReservation(s.f, "世界の確定の前", id, () => s.plant(2, id));
+    if (next === "再送の後の精算")
+      await cutReservation(s.f, "世界の確定の前", id, () => s.plant(2, id));
+    await endTurn(s.f);
+    const none = { rows: [], spent: 0, held: 0 };
+    expect(await reservationLedger(s.f, id, s.coin)).toEqual(none);
+    const answer = await s.plant(2, id);
+    expect(answer).toMatchObject({ state: "cancelled", spentSp: 0 });
+    expect(answer).not.toHaveProperty("arrival");
+    expect(answer).not.toHaveProperty("outcome");
+    expect((answer.action as { message: string }).message).toContain(
+      "取り消しました",
+    );
+    expect(await reservationLedger(s.f, id, s.coin)).toEqual(none);
+  },
+  90000,
+);
+
+test("時間だけを待つ物品の予約も、確定の後に止まれば精算で作り、確定した結果と応答がそろう（#1748）", async () => {
+  const f = await fixture(1);
+  mockCraft();
+  const id = randomUUID();
+  const order = () =>
+    f.send(0, {
+      command: "apply",
+      requestId: id,
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "generate",
+        waitMinutes: 45,
+        plans: [
+          {
+            text: "器を注文する",
+            operation: {
+              type: "create",
+              holder: f.actors[0]!,
+              label: "色を比べる器",
+              basis: "器を注文する",
+            },
+          },
+        ],
+      },
+    });
+  await cutReservation(f, "結果の保存の前", id, order);
+  await endTurn(f);
+  const { rows, spent } = await reservationLedger(f, id);
+  expect({ rows, spent }).toMatchObject({
+    rows: [{ id, operations: [{ label: "色を比べる器" }], reward: null }],
+    spent: 1,
+  });
+  const due = rows[0]!.due as Date;
+  // 待ち時間は、予約ができた精算の時刻から数える。
+  expect(+due).toBeGreaterThan(Date.now() + 44 * 60000);
+  expect(await order()).toMatchObject({
+    spentSp: 1,
+    outcome: { success: true },
+    arrival: { dueAt: due.toISOString() },
+  });
+  const later = new BotPlay(runtime, () => new Date(+due + 1));
+  await later.deliverReservations(f.world);
+  await later.deliverReservations(f.world);
+  expect(
+    (await readBelongings(f.store.context(f.graph), f.actors[0]!)).items.filter(
+      ({ label }) => label === "色を比べる器",
+    ),
+  ).toHaveLength(1);
+}, 90000);
+
+test("判定に失敗した依頼は、確定の後に止まって精算しても、予約も取り置きも作らない（#1748）", async () => {
+  const s = await auditFixture();
+  const id = randomUUID();
+  vi.mocked(diceRuntime.rollDice).mockReturnValue(100);
+  await cutReservation(s.f, "結果の保存の前", id, () => s.plant(2, id));
+  await endTurn(s.f);
+  const made = await reservationLedger(s.f, id, s.coin);
+  expect(made).toMatchObject({ rows: [], held: 0 });
+  const answer = await s.plant(2, id);
+  expect(answer).toMatchObject({
+    outcome: { success: false },
+    spentSp: made.spent,
+  });
+  expect(answer).not.toHaveProperty("arrival");
+}, 90000);
+
+test("予約の内容を保存していない版の申請は、精算で内容を推測せず、予約を作らない（#1748）", async () => {
+  const s = await auditFixture();
+  const id = randomUUID();
+  await cutReservation(s.f, "結果の保存の前", id, () => s.plant(2, id));
+  const { rowCount } = await isolated.databases.postgres.query(
+    "UPDATE bot_plan SET plan=plan #- '{plan,reservation}' WHERE id=$1 AND plan#>'{plan,reservation}' IS NOT NULL",
+    [id],
+  );
+  expect(rowCount).toBe(1);
+  await endTurn(s.f);
+  expect((await reservationLedger(s.f, id)).rows).toEqual([]);
+  expect(await s.plant(2, id)).not.toHaveProperty("arrival");
+  expect(s.verdicts(await s.audit(id))).toMatchObject({
+    reservation: "mismatch",
+    escrow: "mismatch",
+  });
 }, 90000);
 
 test("支払いが競合で失敗しても控えがある申請は、失敗と控えを両方示し、支払い元を決めない（#1750、#1754）", async () => {
