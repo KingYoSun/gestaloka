@@ -20,12 +20,20 @@ import type {
   ViewersInput,
   FriendCommand,
   AppointmentCommand,
+  BoardCommand,
   StoryCharacterQuery,
 } from "@gestaloka/contracts";
 import type { NpcModeCommand } from "@gestaloka/contracts";
 import { RuntimeControl, RuntimeStopped } from "../runtime/control.js";
 import { PlayerDevices } from "./player-devices.js";
 import { Stories, setupStories } from "./stories.js";
+import { boardPlace } from "../runtime/base-policy.js";
+import {
+  boardCommand,
+  boardPlayer,
+  placeBoardTable,
+} from "../runtime/place-board.js";
+import { acquireWorldLock } from "../runtime/world-lock.js";
 import { McpOrigin } from "./mcp-origin.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -276,6 +284,7 @@ export class WorldAccess {
     await this.players.setup();
     await this.devices.setup();
     await setupStories(this.pool);
+    await defineSchema(this.pool, placeBoardTable);
     await this.pool.query(`INSERT INTO world_controlled_actor(world_id,actor_id)
       SELECT c.world_id,a.actor_id FROM world_access a JOIN world_construction c ON c.id=a.construction_id
       WHERE a.role='player' AND a.actor_id IS NOT NULL AND c.world_id IS NOT NULL ON CONFLICT DO NOTHING`);
@@ -511,6 +520,21 @@ export class WorldAccess {
     );
     return this.botPlay.quote(id, grant.actor_id!, subject, input);
   }
+  async friendAvailable(
+    subject: string,
+    id: string,
+    targetId: string,
+    actorId?: string,
+  ) {
+    const grant = await this.authorize(
+      subject,
+      id,
+      "player",
+      this.pool,
+      actorId,
+    );
+    return this.botPlay.friendAvailable(id, grant.actor_id!, targetId);
+  }
   async friend(
     subject: string,
     id: string,
@@ -568,6 +592,48 @@ export class WorldAccess {
       async (db) => {
         await RuntimeControl.check(db, { userId: subject }, true);
         return this.botPlay.tools.appointment(db, id, actor, input);
+      },
+    );
+  }
+  async #boardActor(subject: string, id: string, actorId?: string) {
+    const grant = await this.authorize(
+      subject,
+      id,
+      "player",
+      this.pool,
+      actorId,
+    );
+    await boardPlayer(this.pool, id, grant.actor_id!);
+    return grant.actor_id!;
+  }
+  /** 今いる場所の共有伝言（ADR-244）。 */
+  async board(subject: string, id: string, before?: string, actorId?: string) {
+    const actor = await this.#boardActor(subject, id, actorId);
+    return this.botPlay.board(id, subject, actor, before);
+  }
+  async boardCommand(
+    subject: string,
+    id: string,
+    input: z.infer<typeof BoardCommand>,
+    actorId?: string,
+  ) {
+    const actor = await this.#boardActor(subject, id, actorId);
+    return this.#accept(
+      subject,
+      input.requestId,
+      { operation: "board", worldId: id, actorId: actor, input },
+      "player",
+      async (db) => {
+        await RuntimeControl.check(db, { userId: subject }, true);
+        // 居場所と拠点の条件が、確かめてから書き込むまでの間に変わらないようにする。撤去はどちらも見ない。
+        // 世界の書き込みを待つ間にNPC化まで待たせないよう、人物の行より先に取る。
+        if (input.action !== "remove") await acquireWorldLock(db, id, "read");
+        await boardPlayer(db, id, actor);
+        return boardCommand(db, id, actor, input, async () => {
+          const { id: graph } = await this.botPlay.world(id, db);
+          return (await boardPlace(this.botPlay.store.context(graph), actor))
+            .id;
+        });
       },
     );
   }

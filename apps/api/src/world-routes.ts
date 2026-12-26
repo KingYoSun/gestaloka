@@ -35,9 +35,14 @@ import {
   PlayerNotices,
   FriendCommand,
   FriendResult,
+  FriendQuery,
+  FriendAvailability,
   AppointmentCommand,
   AppointmentResult,
   Appointments,
+  Board,
+  BoardCommand,
+  BoardResult,
   ViewersInput,
   ViewersResult,
   PlayerReportReceipt,
@@ -157,6 +162,7 @@ export async function worldRoutes(
         "/api/worlds/:id/viewers",
         "/api/worlds/:id/friends",
         "/api/worlds/:id/appointments",
+        "/api/worlds/:id/board",
         "/api/worlds/:id/npc-promotions",
         "/api/worlds/:id/scene/records",
         "/api/worlds/:id/knowledge",
@@ -1164,6 +1170,23 @@ export async function worldRoutes(
         request.query.actorId,
       ),
   );
+  app.get(
+    "/api/worlds/:id/friends",
+    {
+      schema: {
+        params: ResourceId,
+        querystring: FriendQuery,
+        response: { 200: FriendAvailability, ...errors },
+      },
+    },
+    async (request) =>
+      service().friendAvailable(
+        await subject(request),
+        request.params.id,
+        request.query.targetId,
+        request.query.actorId,
+      ),
+  );
   app.post(
     "/api/worlds/:id/friends",
     {
@@ -1210,6 +1233,41 @@ export async function worldRoutes(
     },
     async (request) =>
       service().appointment(
+        await subject(request),
+        request.params.id,
+        request.body,
+        request.query.actorId,
+      ),
+  );
+  app.get(
+    "/api/worlds/:id/board",
+    {
+      schema: {
+        params: ResourceId,
+        querystring: ActorQuery.extend({ before: z.uuid().optional() }),
+        response: { 200: Board, ...errors },
+      },
+    },
+    async (request) =>
+      service().board(
+        await subject(request),
+        request.params.id,
+        request.query.before,
+        request.query.actorId,
+      ),
+  );
+  app.post(
+    "/api/worlds/:id/board",
+    {
+      schema: {
+        params: ResourceId,
+        querystring: ActorQuery,
+        body: BoardCommand,
+        response: { 200: BoardResult, ...errors },
+      },
+    },
+    async (request) =>
+      service().boardCommand(
         await subject(request),
         request.params.id,
         request.body,

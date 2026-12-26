@@ -98,7 +98,8 @@ export function withdrawalRoutes(
         }>(
           `
         SELECT DISTINCT a.actor_id,c.id,c.world_id,c.public_title FROM world_access a JOIN world_subject s ON s.id=a.subject_id
-        JOIN world_construction c ON c.id=a.construction_id WHERE s.user_id=$1 AND a.role='player' AND a.actor_id IS NOT NULL
+        JOIN world_construction c ON c.id=a.construction_id WHERE s.user_id=$1 AND (s.id=s.user_id OR s.token_hash IS NOT NULL)
+        AND a.role='player' AND a.actor_id IS NOT NULL
         AND ($2::uuid IS NULL OR a.actor_id<$2) ORDER BY a.actor_id DESC LIMIT 51`,
           [owner.userId, z.uuid().optional().parse(request.query.actorBefore)],
         )
@@ -122,7 +123,7 @@ export function withdrawalRoutes(
       return authPage(
         reply,
         "退会の申請",
-        "<p>このアカウントで参加するすべての世界が対象です。確定するとログイン・端末の操作・待機を終了し、プロフィールとアイコンを取り下げます。共有した会話や取引、建物は残り、人物の表示は「退会済み」に変わります。</p>" +
+        "<p>このアカウントで参加するすべての世界が対象です。確定するとログイン・端末の操作・待機を終了し、プロフィールとアイコンを取り下げます。共有した会話や取引、建物は残り、人物の表示は「退会済み」に変わります。場所に残した伝言は撤去し、本文を消して、撤去の記録だけを残します。</p>" +
           ((await operations.billing.units(owner.userId)).length ||
           !contractEnded(member?.status ?? null) ||
           (member?.paid_until && member.paid_until > new Date())

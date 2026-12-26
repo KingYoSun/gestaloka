@@ -33,9 +33,12 @@ import {
   PlayerReportInput,
   PlayerReportStatus,
   PlayerNotices,
+  FriendAvailability,
   FriendCommand,
   AppointmentCommand,
   Appointments,
+  Board,
+  BoardCommand,
   InventoryContents,
   InventoryContentsQuery,
   InventoryBundleCommand,
@@ -855,6 +858,7 @@ async function run() {
     "stories",
     "friend",
     "appointment",
+    "board",
   ].includes(command);
   if (positionals.length > (grouped ? 2 : 1))
     throw new Error("コマンドは1つ指定してください（helpを参照）");
@@ -881,6 +885,8 @@ async function run() {
     )
   )
     throw new Error("--quote と --expected-sp はプレイ操作に指定してください");
+  if (values.check && !(command === "friend" && positionals[1] === "message"))
+    throw new Error("--check は friend message に指定してください");
   if (command === "version")
     return {
       version: cliVersion,
@@ -1402,6 +1408,16 @@ async function run() {
     );
   }
   if (command === "friend") {
+    if (values.check)
+      return {
+        state: "friend-check",
+        ...FriendAvailability.parse(
+          await http(
+            profile,
+            `/api/worlds/${profile.worldId}/friends?targetId=${z.uuid().parse(values.target)}`,
+          ),
+        ),
+      };
     const id = randomUUID();
     const input = FriendCommand.parse({
       requestId: id,
@@ -1433,6 +1449,31 @@ async function run() {
       ...(values.id && { appointmentId: values.id }),
       ...(values.at !== undefined && { at: utcTime(values.at) }),
       ...(values.text !== undefined && { text: values.text }),
+    });
+    return submit(profile, path, input, true, id);
+  }
+  if (command === "board") {
+    const path = `/api/worlds/${profile.worldId}/board`;
+    if (positionals[1] === "list")
+      return {
+        state: "board",
+        ...Board.parse(
+          await http(
+            profile,
+            values.before
+              ? `${path}?before=${z.uuid().parse(values.before)}`
+              : path,
+          ),
+        ),
+      };
+    const id = randomUUID();
+    const input = BoardCommand.parse({
+      requestId: id,
+      action: positionals[1],
+      ...(values.id && { postId: values.id }),
+      ...((values.file || values.text !== undefined) && {
+        text: values.file ? await readFile(values.file, "utf8") : values.text,
+      }),
     });
     return submit(profile, path, input, true, id);
   }

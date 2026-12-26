@@ -3,8 +3,10 @@ import type pg from "pg";
 import type { z } from "zod";
 import { AccessError } from "../http/access.js";
 import type { BelongingOp } from "../world/belongings.js";
+import { directPlaces } from "../world/locations.js";
 import { derivedId } from "../world/model.js";
 import type { WorldContext, WorldStore } from "../world/store.js";
+import { isPermanentlyDead } from "./death-policy.js";
 import { commitPlayChange, directChangeScope } from "./play-change-scope.js";
 
 // 拠点の条件（ADR-143）。場所と設置した家具ごとに1件のscriptに持ち、許可・出禁の人物はそこからのstatus/aboutで表す。
@@ -133,6 +135,37 @@ async function enclosing(
     for (const parent of await context.partParents(id, latest))
       if (!known.has(parent)) seen.add(parent);
   return seen;
+}
+
+/**
+ * 共有伝言を読み書きできる、直接いる場所（ADR-244）。同乗やリスポーンのように入場の条件を確かめずに着くこともあるので、
+ * 外側の場所も含め、数に上限を置かずに毎回確かめる。引かれる入場料と定員は入るときだけの条件なので見ない。
+ */
+export async function boardPlace(context: WorldContext, person: string) {
+  if (await isPermanentlyDead(context, person))
+    reject("ACTOR_DEAD", "この人物は死亡しています");
+  const [here] = await directPlaces(context, person);
+  if (!here || (await context.marked(here, "status", "vehicle")).length)
+    reject(
+      "BOARD_PLACE_REQUIRED",
+      "共有伝言は、場所に直接いるときだけ使えます。乗り物からは降りてください",
+    );
+  for (const place of await enclosing(context, here)) {
+    const base = await readPolicy(context, place);
+    if (!base || (await registrants(context, place)).includes(person)) continue;
+    const name = (await context.node(place))?.text ?? "場所";
+    admit(base, person, name, "共有伝言の利用");
+    const { fee } = base.policy;
+    if (
+      fee?.keep &&
+      !(await context.paymentStack(person, fee.seriesId, fee.label, fee.count))
+    )
+      reject(
+        "BASE_FEE_SHORT",
+        `「${name}」で共有伝言を使うには、手持ちの「${fee.label}×${fee.count}」が要ります`,
+      );
+  }
+  return { id: here, text: (await context.node(here))?.text ?? "場所" };
 }
 
 /** 移動元を内側に含まない木へ入るときに、その木の条件を確かめ、払う入場料を返す。 */
