@@ -60080,6 +60080,37 @@ test("判定に失敗した依頼は、確定の後に止まって精算して�
   expect(answer).not.toHaveProperty("arrival");
 }, 90000);
 
+test("止まった間に報酬の品が足りなくなれば、精算は報酬のない予約を作り、照会は取り置きを不一致としない（#1748）", async () => {
+  const s = await auditFixture();
+  const id = randomUUID();
+  await cutReservation(s.f, "報酬の取り置きの前", id, () => s.plant(2, id));
+  await s.f.apply([{ type: "update", id: s.coin, count: 5 }]);
+  await endTurn(s.f);
+  expect(await reservationLedger(s.f, id, s.coin)).toMatchObject({
+    rows: [{ id, reward: null, missing: 2 }],
+    spent: 1,
+    held: 0,
+  });
+  expect(
+    await s.f.store.receiptIds(s.f.graph, [derivedId(id + ":escrow-commit")]),
+  ).toEqual([]);
+  const answer = await s.plant(2, id);
+  expect(answer).toMatchObject({
+    spentSp: 1,
+    rewardMessage: expect.stringContaining(
+      "報酬のない予約になりました",
+    ) as unknown,
+    arrival: { reservationId: id },
+  });
+  expect(answer.arrival).not.toHaveProperty("reward");
+  expect(s.verdicts(await s.audit(id))).toMatchObject({
+    result: "match",
+    sp: "match",
+    reservation: "match",
+    escrow: "not-applicable",
+  });
+}, 90000);
+
 test("予約の内容を保存していない版の申請は、精算で内容を推測せず、予約を作らない（#1748）", async () => {
   const s = await auditFixture();
   const id = randomUUID();
