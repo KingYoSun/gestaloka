@@ -2,6 +2,7 @@ import { itemDefinitionId } from "../../packages/server/src/world/model.js";
 import { judgmentShortId } from "../../packages/server/src/world/judgment-semantic.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
+import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -8317,6 +8318,179 @@ test("CLIでフレンド提案を受領すると遠くの人物と滞在先を�
     await app.close();
   }
 }, 120000);
+
+test("退会で消すのは本人が参加した人物だけで、担当しただけの人物と後任の担当は変わらない", async () => {
+  const f = await fixture(4);
+  // 前の担当者、今の担当者、担当NPCになった人物の本人。0番は、担当がすべて終わった後まで残る無関係の人。
+  const former = 1,
+    current = 2,
+    self = 3;
+  const npc = f.actors[self]!,
+    db = isolated.databases.postgres;
+  const run = (input: Record<string, unknown>) =>
+    auth.operations.execute(
+      f.admin.id,
+      randomUUID(),
+      { worldId: f.world, reason: "担当の試験", ...input } as Parameters<
+        typeof auth.operations.execute
+      >[2],
+      { players: access.players },
+    );
+  for (const [i, person] of f.people.entries())
+    await access.appointment(
+      person.id,
+      f.world,
+      AppointmentCommand.parse({
+        action: "add",
+        requestId: randomUUID(),
+        at: new Date(Date.now() + 86400000).toISOString(),
+        text: "先の予定",
+      }),
+      f.actors[i],
+    );
+  await run({ operation: "notices.send", text: "運営からのお知らせ" });
+  for (const i of [former, current, self])
+    await db.query(
+      "INSERT INTO player_friend(id,world_id,proposer,recipient,accepted) VALUES($1,$2,$3,$4,true)",
+      [randomUUID(), f.world, f.actors[0], f.actors[i]],
+    );
+  for (const i of [self, former, current])
+    await run({
+      operation: "npcs.put",
+      actorId: npc,
+      controller: "bot",
+      userId: f.people[i]!.id,
+    });
+
+  const state = async (i: number) => ({
+    name: (await f.store.context(f.graph).node(f.actors[i]!))?.text,
+    ...(
+      await db.query(
+        `SELECT (SELECT count(*)::int FROM player_appointment WHERE actor_id=$1) AS appointments,
+          (SELECT count(*)::int FROM player_notice WHERE actor_id=$1) AS notices,
+          (SELECT count(*)::int FROM player_friend WHERE recipient=$1) AS friends`,
+        [f.actors[i]],
+      )
+    ).rows[0],
+  });
+  const kept = (i: number) => ({
+    name: `人物${i}`,
+    appointments: 1,
+    notices: 1,
+    friends: i ? 1 : 0,
+  });
+  const erased = {
+    name: "退会済み",
+    appointments: 0,
+    notices: 0,
+    friends: 0,
+  };
+  // 使える参加と担当の数。退会した人のものだけがなくなる。
+  const seats = async (i: number) =>
+    (
+      await db.query(
+        `SELECT count(*)::int AS n FROM world_access a JOIN world_subject s ON s.id=a.subject_id
+         WHERE s.user_id=$1 AND s.active`,
+        [f.people[i]!.id],
+      )
+    ).rows[0].n as number;
+  const controller = async () =>
+    (
+      await db.query(
+        "SELECT controller,user_id FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
+        [f.world, npc],
+      )
+    ).rows[0];
+
+  // 退会の確認画面も、消去する人物だけを挙げる。
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  const listed = async (i: number) =>
+    (
+      await app.inject({
+        url: "/auth/withdraw",
+        headers: { cookie: f.people[i]!.cookie },
+      })
+    ).body.match(/人物\d(?=（)/g);
+  try {
+    for (const i of [former, current, self])
+      expect(await listed(i)).toEqual([`人物${i}`]);
+  } finally {
+    await app.close();
+  }
+
+  // 認証の保存先とグラフの接続だけを差し替え、受付と削除処理の実物を動かす。
+  // @ts-expect-error 運営用のNodeスクリプトには型宣言がない。
+  const { Withdrawals } = await import("../../infra/production/withdrawal.mjs");
+  const neo4j = createRequire(resolve("packages/server/package.json"))(
+    "neo4j-driver",
+  ) as { driver: () => unknown };
+  vi.spyOn(neo4j, "driver").mockReturnValue({
+    session: () => f.store.driver.session(),
+    close: async () => {},
+  });
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    new Response(null, { status: 404 }),
+  );
+  const target = Object.assign(Object.create(Withdrawals.prototype), {
+    engine: { pool: db, env: {} },
+    images: () => ({}),
+  });
+  const tables = ["checkpoint_writes", "checkpoint_blobs", "checkpoints"];
+  const missing = (
+    await db.query(
+      "SELECT t FROM unnest($1::text[]) t WHERE to_regclass(t) IS NULL",
+      [tables],
+    )
+  ).rows.map(({ t }) => t as string);
+  for (const table of missing)
+    await db.query(`CREATE TABLE ${table}(thread_id text)`);
+  try {
+    const hide = (i: number) => target.hide(db, f.people[i]!.id, []);
+    // 復元後の再適用と同じ経路で消す。
+    const erase = (i: number) =>
+      target.erase(
+        {
+          user_id: f.people[i]!.id,
+          identity_id: randomUUID(),
+          keep: [],
+          rules: [],
+        },
+        true,
+      );
+    const running = { controller: "bot", user_id: f.people[current]!.id };
+
+    // 担当を外れた人の退会。受付、削除、再実行のどれでも、後任の担当と元の人物は変わらない。
+    for (const step of [hide, erase, erase]) {
+      await step(former);
+      expect(await state(self)).toEqual(kept(self));
+      expect(await controller()).toEqual(running);
+      expect(await seats(former)).toBe(0);
+      // 今の担当者と元のプレイヤーは、自分の人物への参加と担当の登録を1つずつ持つ。
+      expect(await seats(current)).toBe(2);
+    }
+    expect(await state(former)).toEqual(erased);
+
+    // 担当中の人の退会。担当だけが外れる。
+    await hide(current);
+    await erase(current);
+    expect(await state(self)).toEqual(kept(self));
+    expect(await state(current)).toEqual(erased);
+    expect(await controller()).toEqual({ controller: null, user_id: null });
+
+    // 自分の人物の担当を兼ねたことがある本人の退会では、その人物を消す。
+    await hide(self);
+    await erase(self);
+    expect(await state(self)).toEqual(erased);
+    expect(await state(0)).toEqual(kept(0));
+  } finally {
+    for (const table of missing) await db.query(`DROP TABLE ${table}`);
+  }
+}, 60000);
 
 test("登録した予定は時刻の近い順に読め、30分前に本人の通知へ一度だけ届く", async () => {
   const f = await fixture(2);

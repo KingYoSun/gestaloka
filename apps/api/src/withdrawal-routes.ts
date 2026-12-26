@@ -98,7 +98,8 @@ export function withdrawalRoutes(
         }>(
           `
         SELECT DISTINCT a.actor_id,c.id,c.world_id,c.public_title FROM world_access a JOIN world_subject s ON s.id=a.subject_id
-        JOIN world_construction c ON c.id=a.construction_id WHERE s.user_id=$1 AND a.role='player' AND a.actor_id IS NOT NULL
+        JOIN world_construction c ON c.id=a.construction_id WHERE s.user_id=$1 AND (s.id=s.user_id OR s.token_hash IS NOT NULL)
+        AND a.role='player' AND a.actor_id IS NOT NULL
         AND ($2::uuid IS NULL OR a.actor_id<$2) ORDER BY a.actor_id DESC LIMIT 51`,
           [owner.userId, z.uuid().optional().parse(request.query.actorBefore)],
         )
