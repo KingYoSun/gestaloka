@@ -884,7 +884,7 @@ test("欲求とSPの残りを、どのタブでもプレイヤーの名前の下
   });
 });
 
-test("通知の未読をプレイヤー情報に示し、通知タブを開いたときだけ既読にする", async () => {
+test("通知の未読をプレイヤー情報に示し、「通知を読む」を押したときだけ既読にする", async () => {
   view.actorId = peer;
   const reads: (string | null)[] = [];
   const at = "2026-11-21T04:00:00.000Z";
@@ -921,6 +921,11 @@ test("通知の未読をプレイヤー情報に示し、通知タブを開い�
       ctrlKey: false,
     },
   );
+  const press = await within(dialog).findByRole("button", {
+    name: "通知を読む",
+  });
+  expect(reads).toEqual([]);
+  fireEvent.click(press);
   const body = await within(dialog).findByText("木箱が届きました。");
   expect(body.parentElement?.querySelector("time")?.dateTime).toBe(at);
   await within(dialog).findByRole("tab", { name: "通知" });
@@ -928,6 +933,121 @@ test("通知の未読をプレイヤー情報に示し、通知タブを開い�
   expect(posted).toEqual([]);
   fireEvent.click(within(dialog).getByRole("button", { name: "閉じる" }));
   await screen.findByRole("button", { name: "プレイヤー情報" });
+});
+
+test("通知タブの開閉と種類の選択では読まず、押したときに選んだ種類だけを読み、失敗しても前の結果や全部を出さない", async () => {
+  const at = "2026-11-21T04:00:00.000Z",
+    reads: string[] = [];
+  let answer = () => Promise.resolve(200),
+    supported: unknown = ["operator", "message", "friend"],
+    checks = 0;
+  const reply = (text: string) =>
+    json({ notices: [{ id: scene, at, text, unread: true }] });
+  server.use(
+    http.get("*/api/session", () => {
+      checks++;
+      return json({ id: user, noticeCategories: supported });
+    }),
+    http.get("*/api/worlds/:id/notices", () => {
+      reads.push("全部");
+      view.unreadNotices = 0;
+      return reply("木箱が届きました。");
+    }),
+    http.get("*/api/worlds/:id/notices/filtered", async ({ request }) => {
+      reads.push(new URL(request.url).searchParams.get("category")!);
+      const status = await answer();
+      if (status !== 200)
+        return json({ code: "UNAVAILABLE", message: "応答できません" }, status);
+      view.unreadNotices = 2;
+      return reply("架空の伝言");
+    }),
+  );
+  view.unreadNotices = 3;
+  show();
+  const player = await screen.findByRole("complementary", {
+    name: "プレイヤー情報",
+  });
+  const open = (name: RegExp) =>
+    fireEvent.mouseDown(within(player).getByRole("tab", { name }), {
+      button: 0,
+      ctrlKey: false,
+    });
+  const select = () =>
+    within(player).getByRole<HTMLSelectElement>("combobox", {
+      name: "通知の種類",
+    });
+  const choose = (value: string) =>
+    fireEvent.change(select(), { target: { value } });
+  const press = () =>
+    fireEvent.click(within(player).getByRole("button", { name: "通知を読む" }));
+  const unread = (count: number) =>
+    within(player).findByRole(
+      "tab",
+      { name: new RegExp(`通知.*未読.*${count}件`) },
+      { timeout: 5000 },
+    );
+  // 開く・種類を選ぶ・別のタブへ移って開き直す。どれも取得しない。
+  open(/通知/);
+  expect(select().value).toBe("");
+  choose("message");
+  choose("operator");
+  open(/プロフィール/);
+  open(/通知/);
+  expect(select().value).toBe("operator");
+  choose("message");
+  await unread(3);
+  expect(reads).toEqual([]);
+  // 取得中は種類を変えられず、別のタブへ移って開き直しても重ねて取得しない。
+  let release!: (status: number) => void;
+  answer = () => new Promise<number>((resolve) => (release = resolve));
+  press();
+  await waitFor(() => expect(reads).toEqual(["message"]));
+  expect(select().disabled).toBe(true);
+  open(/プロフィール/);
+  open(/通知/);
+  expect(select().disabled).toBe(true);
+  release(200);
+  await within(player).findByText("架空の伝言");
+  await unread(2);
+  expect(reads).toEqual(["message"]);
+  // 読める未読が残っていても残っていなくても、ボタンは同じ。
+  within(player).getByRole("button", { name: "通知を読む" });
+  // 失敗したときは、選んだ種類のままエラーだけを示す。
+  choose("friend");
+  expect(within(player).queryByText("架空の伝言")).toBeNull();
+  answer = () => Promise.resolve(503);
+  press();
+  await within(player).findByText("応答できません");
+  expect(reads).toEqual(["message", "friend"]);
+  expect(within(player).queryByText("架空の伝言")).toBeNull();
+  // 旧版のサーバーは対応する種類を返さない。形が違う応答も、対応を確かめられない。絞り込みも「全部」も送らず、画面と応答待ちの控えを残す。
+  const held = `gestaloka:${user}:pending:${world}:session`;
+  localStorage.setItem(held, "架空の控え");
+  for (const [category, value] of [
+    ["friend", undefined],
+    ["message", "message"],
+    ["friend", null],
+    ["message", { message: true }],
+    ["system", ["operator", "message", "friend"]],
+  ] as const) {
+    supported = value;
+    choose(category);
+    const before = checks;
+    press();
+    await within(player).findByText(/この種類での絞り込みを使えません/);
+    expect(checks).toBe(before + 1);
+  }
+  expect(reads).toEqual(["message", "friend"]);
+  expect(localStorage.getItem(held)).toBe("架空の控え");
+  localStorage.removeItem(held);
+  expect(select().value).toBe("system");
+  await unread(2);
+  // 「全部」に戻しても、押すまで取得しない。
+  choose("");
+  expect(reads).toHaveLength(2);
+  press();
+  await within(player).findByText("木箱が届きました。");
+  expect(reads).toEqual(["message", "friend", "全部"]);
 });
 
 test("発言の応答待ちに書き始めた次の入力を消さない", async () => {

@@ -3,10 +3,12 @@ import { Check, Copy, Inbox, PenLine } from "lucide-react";
 import { z } from "zod";
 import {
   keepPreviousData,
+  useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import {
+  BrowserSessionStatus,
   ChooseCommand,
   ItemOutcome,
   PlayerPlayCommand,
@@ -17,7 +19,7 @@ import {
 } from "@gestaloka/contracts";
 import type { paths } from "@gestaloka/contracts/http";
 import { useView } from "./analytics.js";
-import { $api, ApiFailure, errorMessage, pendingKey } from "./api.js";
+import { $api, api, ApiFailure, errorMessage, pendingKey } from "./api.js";
 import { usePending } from "./forms.js";
 import { Button } from "./components/ui/button.js";
 import { Textarea } from "./components/ui/textarea.js";
@@ -38,6 +40,7 @@ import {
   PlayLogRows,
   PlayerPanel,
   NoticeList,
+  type NoticeFilter,
   PlayScreen,
   realTime,
   SessionPanel,
@@ -705,6 +708,29 @@ export function BotSession({
   const notices = $api.useMutation("get", "/api/worlds/{id}/notices", {
     onSuccess: () => void query.refetch(),
   });
+  const filtered = useMutation({
+    mutationFn: async (query: {
+      actorId: string;
+      category: Exclude<NoticeFilter, "">;
+    }) => {
+      // 旧版のサーバーでは絞り込みの経路がなく、本人を示さない404で画面が閉じる。本人を示す応答で先に確かめる。
+      const status = BrowserSessionStatus.safeParse(
+        (await api.GET("/api/session")).data,
+      );
+      if (!status.data?.noticeCategories?.includes(query.category))
+        throw new Error(
+          "今のサーバーでは、この種類での絞り込みを使えません。「全部」を選ぶと読めます。",
+        );
+      return (
+        await api.GET("/api/worlds/{id}/notices/filtered", {
+          params: { path: { id }, query },
+        })
+      ).data;
+    },
+    onSuccess: () => void query.refetch(),
+  });
+  const [category, setCategory] = useState<NoticeFilter>("");
+  const shownNotices = category ? filtered : notices;
   const submit = async (
     body: z.infer<typeof SessionCommand>,
     expectedSp?: number,
@@ -913,10 +939,10 @@ export function BotSession({
     );
   const unreadNotices = view.unreadNotices ?? 0;
   const readNotices = () => {
-    if (!notices.isPending)
-      notices.mutate({
-        params: { path: { id }, query: { actorId: view.viewerId } },
-      });
+    if (shownNotices.isPending) return;
+    const { viewerId: actorId } = view;
+    if (category) filtered.mutate({ actorId, category });
+    else notices.mutate({ params: { path: { id }, query: { actorId } } });
   };
   const personName = (id: string) =>
     view.characters.find((c) => c.actorId === id)?.name ?? id;
@@ -1072,10 +1098,17 @@ export function BotSession({
           }}
           notices={{
             unread: unreadNotices,
-            items: notices.data?.notices,
-            loading: notices.isPending,
-            error: notices.error,
+            items: shownNotices.data?.notices,
+            loading: shownNotices.isPending,
+            error: shownNotices.error,
             read: readNotices,
+            category,
+            // 前の分類の結果を残さない。選んだだけでは取得せず、既読にもしない。
+            choose: (next) => {
+              notices.reset();
+              filtered.reset();
+              setCategory(next);
+            },
           }}
           {...(sceneId ? { sceneId } : {})}
           history={

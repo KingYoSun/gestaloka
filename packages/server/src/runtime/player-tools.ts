@@ -28,6 +28,7 @@ import { operatorDecision } from "./operator-decision.js";
 import { instantProfile, observedAppearance } from "./search-appearances.js";
 import { defineSchema } from "../schema.js";
 import { RuntimeControl } from "./control.js";
+import type { NoticeKind } from "./notice-category.js";
 import { japanTime } from "./state-lifetime.js";
 
 // 予定を知らせる時刻は開始の30分前。1人が1つの世界に置ける、これからの予定は20件まで（ADR-199）。
@@ -118,14 +119,15 @@ export class PlayerTools {
     actor: string | null,
     id: string,
     text: string,
+    kind: NoticeKind,
   ) {
     if (!actor) return;
     await db.query(
       `WITH inserted AS (
-         INSERT INTO player_notice(id,world_id,actor_id,created_at,text)
-         VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING actor_id
+         INSERT INTO player_notice(id,world_id,actor_id,created_at,text,kind)
+         VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING actor_id
        ) SELECT pg_notify('gestaloka_turn',$2::text||':'||actor_id::text) FROM inserted`,
-      [id, world, actor, this.now(), text],
+      [id, world, actor, this.now(), text, kind],
     );
   }
   // 本人のこれからの予定を、時刻の近い順に返す（ADR-199）。
@@ -229,6 +231,7 @@ export class PlayerTools {
           row.actor_id,
           randomUUID(),
           `登録した予定のお知らせです。${japanTime(+row.at)}「${row.text}」`,
+          "system",
         );
       await db.query(
         `DELETE FROM player_appointment WHERE id IN (
@@ -660,6 +663,7 @@ export class PlayerTools {
           row.actor_id,
           derivedId(`promotion:${id}:location-pending`),
           reason,
+          "system",
         );
         return { id, state: "pending", reason };
       }
@@ -850,6 +854,7 @@ export class PlayerTools {
       row.actor_id,
       derivedId(`promotion:${id}:notice`),
       notice,
+      "system",
     );
     await db.query(
       "UPDATE npc_promotion SET state=$2,npc_id=$3,decided_by=$4,profile_chat_id=$5 WHERE id=$1",

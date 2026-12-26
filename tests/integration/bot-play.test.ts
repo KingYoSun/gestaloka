@@ -30,6 +30,7 @@ import {
   ItemOutcome,
   NpcTaskChoice,
   NpcTaskCommand,
+  NoticeCategory,
   NpcTaskWait,
   PlayCommand,
   type ExtensionLaw,
@@ -8271,6 +8272,13 @@ test("CLIでフレンド提案を受領すると遠くの人物と滞在先を�
       };
     };
     const first = await propose();
+    expect(await run(2, "notices", "--category", "friend")).toMatchObject({
+      state: "notices",
+      notices: [{ id: first.received, unread: false }],
+    });
+    expect((await run(2, "notices", "--category", "message")).notices).toEqual(
+      [],
+    );
     expect(
       await run(2, "friend", "decline", "--offer", first.received),
     ).toMatchObject({ result: { state: "declined" } });
@@ -9923,6 +9931,326 @@ test("管理者のお知らせは操作中の人物全員か指定した人物�
       )
     ).rows[0].count,
   ).toBe(2);
+});
+
+test("通知の分類は作った操作の記録だけで決め、20件に絞る前に選び、返した未読だけを既読にする", async () => {
+  const f = await fixture(3),
+    db = isolated.databases.postgres,
+    admin = await auth.person();
+  const [sender, receiver, other] = f.actors as [string, string, string];
+  const act = (i: number, input: object) =>
+    f.friend(i, { requestId: randomUUID(), ...input } as z.infer<
+      typeof FriendCommand
+    >);
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  const get = (i: number, path: string) =>
+    app.inject({
+      url: `/api/worlds/${f.world}/notices${path}`,
+      headers: { cookie: f.people[i]!.cookie },
+    });
+  const read = async (i: number, category?: string) => {
+    const response = await get(
+      i,
+      category ? `/filtered?category=${category}` : "",
+    );
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json().notices as {
+      id: string;
+      text: string;
+      unread: boolean;
+    }[];
+  };
+  const ids = async (i: number, category: string) =>
+    (await read(i, category)).map((n) => n.id).sort();
+  const unread = async (actor: string) =>
+    (
+      await db.query(
+        "SELECT id FROM player_notice WHERE world_id=$1 AND actor_id=$2 AND NOT read ORDER BY id",
+        [f.world, actor],
+      )
+    ).rows.map((row) => row.id as string);
+  try {
+    const { offerId } = await act(0, { action: "propose", targetId: receiver });
+    await act(1, { action: "accept", offerId });
+    const message = {
+      action: "message",
+      targetId: receiver,
+      text: "架空の用件",
+    };
+    const sent = [
+      (await act(0, message)).offerId,
+      (await act(0, { ...message, join: true })).offerId,
+    ].sort();
+    const requestId = randomUUID();
+    await auth.operations.execute(
+      admin.id,
+      requestId,
+      {
+        operation: "notices.send",
+        worldId: f.world,
+        text: "架空のお知らせ",
+        reason: "案内",
+      },
+      { players: access.players },
+    );
+    const told = derivedId(`${requestId}:notice:${receiver}`);
+    // 新しい21件で、分類できる通知を直近20件の外へ出す。本文が伝言に似ていても、根拠がなければ分類しない。
+    await db.query(
+      `INSERT INTO player_notice(id,world_id,actor_id,created_at,text)
+       SELECT gen_random_uuid(),$1,$2,now()+n*interval '1 second',$3 FROM generate_series(1,21) n`,
+      [
+        f.world,
+        receiver,
+        `同じ場所にいる人物0（${sender}）から伝言が届きました。「架空の用件」`,
+      ],
+    );
+    // 作った時に種類を保存する。ここから先は、列を足す前の通知として記録だけで確かめる。
+    expect(
+      Object.fromEntries(
+        (
+          await db.query(
+            "SELECT id,kind FROM player_notice WHERE world_id=$1 AND actor_id=$2 AND kind IS NOT NULL",
+            [f.world, receiver],
+          )
+        ).rows.map((row) => [row.id, row.kind]),
+      ),
+    ).toEqual({
+      [told]: "operator",
+      [offerId]: "friend",
+      ...Object.fromEntries(sent.map((id) => [id, "message"])),
+    });
+    await db.query("UPDATE player_notice SET kind=NULL WHERE world_id=$1", [
+      f.world,
+    ]);
+    const before = await unread(receiver);
+    expect(before).toHaveLength(25);
+    // Webは、本人を示すこの応答で、絞り込める種類を先に確かめる。
+    const session = await app.inject({
+      url: "/api/session",
+      headers: { cookie: f.people[1]!.cookie },
+    });
+    expect(session.headers["x-gestaloka-subject"]).toBe(f.people[1]!.id);
+    expect(session.json()).toEqual({
+      id: f.people[1]!.id,
+      noticeCategories: ["operator", "message", "friend", "system"],
+    });
+    // 分類の指定がない・知らない・重なった要求は断り、何も既読にしない。
+    for (const query of [
+      "",
+      "?category=",
+      "?category=unknown",
+      "?category=message&category=friend",
+    ])
+      expect((await get(1, "/filtered" + query)).statusCode).toBe(400);
+    expect(await ids(2, "message")).toEqual([]);
+    expect(await unread(other)).toHaveLength(1);
+    expect(await unread(receiver)).toEqual(before);
+
+    expect((await read(1, "message")).map((n) => n.unread)).toEqual([
+      true,
+      true,
+    ]);
+    expect(await unread(receiver)).toEqual(
+      before.filter((id) => !sent.includes(id)),
+    );
+    expect(await ids(1, "operator")).toEqual([told]);
+    expect(await ids(1, "friend")).toEqual([offerId]);
+    expect(await ids(1, "system")).toEqual([]);
+    expect(await unread(receiver)).toHaveLength(21);
+    // 知らない状態の記録と、受け手が違う記録は、IDが一致しても根拠にしない。
+    const [odd, foreign] = await unread(receiver);
+    await db.query(
+      `INSERT INTO api_request(id,subject_id,hash,response)
+       SELECT gen_random_uuid(),$1,'架空',jsonb_build_object('offerId',v.id,'recipientId',v.to_id,'state',v.state)
+       FROM (VALUES ($2::uuid,$3::uuid,'unknown'),($2,$3,NULL),($4,$5,'pending'),($4,$5,'sent')) v(id,to_id,state)`,
+      [f.people[2]!.id, odd, receiver, foreign, other],
+    );
+    expect(await ids(1, "friend")).toEqual([offerId]);
+    expect(await ids(1, "message")).toEqual(sent);
+    expect(await unread(receiver)).toHaveLength(21);
+    // 解除しても、送った時の記録で決まる。
+    await act(1, { action: "remove", targetId: sender });
+    expect(await ids(1, "message")).toEqual(sent);
+    expect(await ids(1, "friend")).toEqual([offerId]);
+    // 退会で送り手の記録が消えると伝言は分類から外れ、指定なしでは読める。お知らせは要求IDだけで分かる。
+    await db.query(
+      "DELETE FROM api_request USING world_subject s WHERE subject_id=s.id AND s.user_id=$1",
+      [f.people[0]!.id],
+    );
+    await db.query("UPDATE operation_request SET result=NULL WHERE id=$1", [
+      requestId,
+    ]);
+    expect(await ids(1, "message")).toEqual([]);
+    expect(await ids(1, "operator")).toEqual([told]);
+    expect((await read(1)).every((n) => n.unread)).toBe(true);
+    // 残る未読1件を先に、続けて新しい順の既読を返す。
+    const rest = await read(1);
+    expect(rest.map((n) => n.unread)).toEqual([true, ...Array(19).fill(false)]);
+    await db.query(
+      "DELETE FROM player_notice WHERE world_id=$1 AND actor_id=$2 AND created_at>now()",
+      [f.world, receiver],
+    );
+    expect((await read(1)).map((n) => n.id)).toEqual(
+      expect.arrayContaining([...sent, told, offerId]),
+    );
+  } finally {
+    await app.close();
+  }
+  expect(f.calls).not.toHaveBeenCalled();
+});
+
+test("ほかのプレイヤーからの新しいメモだけを伝言と同じ分類に入れ、NPCのメモと更新の申請結果は入れない", async () => {
+  const f = await fixture(),
+    db = isolated.databases.postgres;
+  const [sender, receiver] = f.actors as [string, string];
+  const read = async (category?: "message" | "system") =>
+    (
+      await access.notices(f.people[1]!.id, f.world, receiver, category)
+    ).notices.map((n) => n.id);
+  const unread = async () =>
+    (
+      await db.query(
+        "SELECT id FROM player_notice WHERE world_id=$1 AND actor_id=$2 AND NOT read ORDER BY id",
+        [f.world, receiver],
+      )
+    ).rows.map((row) => row.id as string);
+  const memo = async (i: number) => {
+    const sent = await f.send(i, {
+      command: "memo",
+      text: "架空のメモ",
+      participants: [receiver],
+      dependencies: [],
+    });
+    expect(sent).toMatchObject({ state: "accepted" });
+    return derivedId(
+      `application:${String(sent.applicationId)}:memo:${receiver}`,
+    );
+  };
+  await setNpc(f, 2, "bot");
+  const fromPlayer = await memo(0),
+    fromNpc = await memo(2);
+  const { request } = await memoRevision(
+    f,
+    "架空のメモの更新",
+    [sender, receiver],
+    60_000,
+  );
+  const revised = await f.send(0, request);
+  await f.send(1, {
+    command: "receive",
+    applicationId: revised.applicationId,
+    accept: true,
+  });
+  const results = ["opened", "result"].map((step) =>
+    derivedId(
+      `application:${String(revised.applicationId)}:${step}:${receiver}`,
+    ),
+  );
+  const rest = [fromNpc, ...results].sort();
+  expect(await unread()).toEqual([fromPlayer, ...rest].sort());
+  expect(await read("message")).toEqual([fromPlayer]);
+  expect(await unread()).toEqual(rest);
+  expect((await read("system")).sort()).toEqual(rest);
+  expect(await unread()).toEqual([]);
+  // 種類のない通知では、送った時の立場が分かるプレイヤーのメモだけを入れる。
+  await db.query(
+    "UPDATE player_notice SET kind=NULL,read=false WHERE world_id=$1",
+    [f.world],
+  );
+  expect(await read("system")).toEqual([]);
+  expect(await read("message")).toEqual([fromPlayer]);
+  expect(await unread()).toEqual(rest);
+  // 後からNPCの担当になった人物は、担当を外しても、送った時の立場を確かめられない。
+  await setNpc(f, 0, "server");
+  expect(await read("message")).toEqual([]);
+  await db.query(
+    "UPDATE bot_npc SET controller=NULL,user_id=NULL WHERE world_id=$1 AND actor_id=$2",
+    [f.world, sender],
+  );
+  expect(await read("message")).toEqual([]);
+  expect(await unread()).toEqual(rest);
+  expect((await read()).sort()).toEqual([fromPlayer, ...rest].sort());
+});
+
+test("保存した種類と、種類のない通知の記録を合わせて、重ならない20件を選ぶ", async () => {
+  const f = await fixture(1),
+    db = isolated.databases.postgres,
+    actor = f.actors[0]!;
+  await db.query("DELETE FROM player_notice WHERE world_id=$1", [f.world]);
+  // 新しい順に並べる。recorded は伝言の記録があることを表す。
+  const add = async (
+    minutesAgo: number,
+    kind: string | null,
+    { recorded = false, read = false, delivery = false } = {},
+  ) => {
+    const id = randomUUID();
+    await db.query(
+      "INSERT INTO player_notice(id,world_id,actor_id,created_at,text,read,kind,delivery) VALUES($1,$2,$3,now()-$4*interval '1 minute','架空',$5,$6,$7)",
+      [id, f.world, actor, minutesAgo, read, kind, delivery ? "{}" : null],
+    );
+    if (recorded)
+      await db.query(
+        "INSERT INTO api_request(id,subject_id,hash,response) VALUES(gen_random_uuid(),$1,'架空',jsonb_build_object('offerId',$2::text,'recipientId',$3::text,'state','sent'))",
+        [f.people[0]!.id, id, actor],
+      );
+    return id;
+  };
+  const read = async (category?: "message" | "system") =>
+    (
+      await access.notices(f.people[0]!.id, f.world, actor, category)
+    ).notices.map((n) => n.id);
+  const unread = async () =>
+    (
+      await db.query(
+        "SELECT id FROM player_notice WHERE world_id=$1 AND NOT read ORDER BY created_at DESC",
+        [f.world],
+      )
+    ).rows.map((row) => row.id as string);
+  const seen = await add(1, "message", { read: true });
+  // 種類は「システム」と保存され、記録は伝言を指す。保存した側だけに出す。
+  const conflict = await add(2, "system", { recorded: true });
+  const unknown = await add(3, null);
+  const mixed: string[] = [];
+  for (let i = 0; i < 24; i++)
+    mixed.push(
+      await add(
+        10 + i,
+        i % 3 ? "message" : null,
+        // 種類のない通知には記録がある。種類のある通知の半分は、記録とも一致する。
+        { recorded: i % 3 === 0 || i % 2 === 0 },
+      ),
+    );
+  const arrived = await add(50, null, { delivery: true });
+  expect(await read("message")).toEqual(mixed.slice(0, 20));
+  expect(await unread()).toEqual([
+    conflict,
+    unknown,
+    ...mixed.slice(20),
+    arrived,
+  ]);
+  // 20件に満たない未読は、新しい既読より先に並ぶ。
+  expect(await read("message")).toEqual([
+    ...mixed.slice(20),
+    seen,
+    ...mixed.slice(0, 15),
+  ]);
+  expect(await unread()).toEqual([conflict, unknown, arrived]);
+  expect(await read("system")).toEqual([conflict, arrived]);
+  expect(await unread()).toEqual([unknown]);
+  expect((await read())[0]).toBe(unknown);
+  expect(await unread()).toEqual([]);
+  // 保存した種類の新しい既読だけで20件あっても、種類のない古い未読を先に返す。
+  for (let i = 0; i < 20; i++) await add(0, "message", { read: true });
+  const late = await add(60, null, { recorded: true });
+  const page = await read("message");
+  expect(page).toHaveLength(20);
+  expect(page[0]).toBe(late);
+  expect(await unread()).toEqual([]);
 });
 
 test.each(["出現場所あり", "旧記録", "所在不明"])(
@@ -65884,10 +66212,14 @@ test("共有伝言を変えられるのは投稿者と運営だけで、撤去�
   await put(2, f.place);
   await registerStorage(f, registrant, f.place);
   const context = { players: access.players };
-  const run = (input: Record<string, unknown>, user = f.admin.id) =>
+  const run = (
+    input: Record<string, unknown>,
+    user = f.admin.id,
+    request = randomUUID(),
+  ) =>
     auth.operations.execute(
       user,
-      randomUUID(),
+      request,
       Operation.parse({ worldId: f.world, ...input }),
       context,
     );
@@ -65957,12 +66289,21 @@ test("共有伝言を変えられるのは投稿者と運営だけで、撤去�
     text: "書き換え",
     edited: { by: "author" },
   });
-  await run({
-    operation: "boards.edit",
-    postId,
-    text: "運営の文",
-    reason: "表に出さない理由",
-  });
+  const [editing, removing, telling] = [
+    randomUUID(),
+    randomUUID(),
+    randomUUID(),
+  ];
+  await run(
+    {
+      operation: "boards.edit",
+      postId,
+      text: "運営の文",
+      reason: "表に出さない理由",
+    },
+    f.admin.id,
+    editing,
+  );
   const seen = (await read(1)).posts[0]!;
   expect(seen).toMatchObject({
     text: "運営の文",
@@ -65970,17 +66311,91 @@ test("共有伝言を変えられるのは投稿者と運営だけで、撤去�
     edited: { by: "operator" },
   });
   const second = (await post(0, "二つ目")).postId;
-  await run({
-    operation: "boards.remove",
-    postId: second,
-    reason: "表に出さない理由",
+  await run(
+    {
+      operation: "boards.remove",
+      postId: second,
+      reason: "表に出さない理由",
+    },
+    f.admin.id,
+    removing,
+  );
+  // 書き換えと撤去の自動の知らせは、運営が送るお知らせと分けて、ゲームの出来事として保存する。
+  await run(
+    {
+      operation: "notices.send",
+      actorIds: [author],
+      text: "架空のお知らせ",
+      reason: "案内",
+    },
+    f.admin.id,
+    telling,
+  );
+  const edited = derivedId(`${editing}:board-notice`),
+    removed = derivedId(`${removing}:board-notice`),
+    told = derivedId(`${telling}:notice:${author}`);
+  const stored = async () =>
+    Object.fromEntries(
+      (
+        await db.query(
+          "SELECT id,kind,read FROM player_notice WHERE id=ANY($1::uuid[])",
+          [[edited, removed, told]],
+        )
+      ).rows.map(({ id, kind, read }) => [id, [kind, read]]),
+    );
+  const readNotices = async (category?: z.infer<typeof NoticeCategory>) =>
+    Object.fromEntries(
+      (
+        await access.notices(f.people[0]!.id, f.world, author, category)
+      ).notices.map((notice) => [notice.id, notice]),
+    );
+  const system = {
+    [edited]: ["system", false],
+    [removed]: ["system", false],
+  };
+  expect(await stored()).toEqual({ ...system, [told]: ["operator", false] });
+  for (const category of ["message", "friend"] as const)
+    expect(await readNotices(category)).toEqual({});
+  expect(Object.keys(await readNotices("operator"))).toEqual([told]);
+  expect(await stored()).toEqual({ ...system, [told]: ["operator", true] });
+  const changed = {
+    [edited]: expect.objectContaining({
+      unread: true,
+      text: expect.stringContaining("書き換えました"),
+    }),
+    [removed]: expect.objectContaining({
+      unread: true,
+      text: expect.stringContaining("撤去しました"),
+    }),
+  };
+  const listing = await readNotices("system");
+  expect(listing).toMatchObject(changed);
+  expect(listing).not.toHaveProperty(told);
+  expect(await stored()).toEqual({
+    [edited]: ["system", true],
+    [removed]: ["system", true],
+    [told]: ["operator", true],
   });
-  const notices = (
-    await access.notices(f.people[0]!.id, f.world, f.actors[0])
-  ).notices.map((notice) => notice.text);
-  for (const text of ["書き換えました", "撤去しました"])
-    expect(notices).toContainEqual(expect.stringContaining(text));
-  expect(notices.join()).not.toContain("表に出さない理由");
+  // 種類を保存しない旧版が書いた知らせは、どの種類にも入れず、指定なしの一覧だけに出す。
+  await db.query(
+    "UPDATE player_notice SET kind=NULL,read=false WHERE id=ANY($1::uuid[])",
+    [[edited, removed]],
+  );
+  for (const category of NoticeCategory.options) {
+    const page = await readNotices(category);
+    for (const id of [edited, removed]) expect(page).not.toHaveProperty(id);
+  }
+  expect(await stored()).toMatchObject({
+    [edited]: [null, false],
+    [removed]: [null, false],
+  });
+  const notices = await readNotices();
+  expect(notices).toMatchObject(changed);
+  expect(await stored()).toMatchObject({
+    [edited]: [null, true],
+    [removed]: [null, true],
+  });
+  expect(JSON.stringify(notices)).not.toContain("表に出さない理由");
 
   // 本人の書き換えと撤去が重なっても、撤去の後に本文は戻らない。
   const erased = await Promise.allSettled([
