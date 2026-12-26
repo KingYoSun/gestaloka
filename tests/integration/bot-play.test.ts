@@ -32169,6 +32169,137 @@ test("拠点の条件は登録者だけがbase-configureで決め、外から木
   expect(await coins(f.far)).toBe(2);
 });
 
+test("外から木へ入る移動では、外側の場所がいくつあっても、枝分かれや輪があっても、境界の条件をすべて確かめる", async () => {
+  const f = await fixture(2);
+  const [owner, guest] = f.actors as [string, string];
+  const context = () => f.store.context(f.graph);
+  const count = 80;
+  const id = (name: string | number) => derivedId(`${f.world}:nested:${name}`);
+  const inner = id(0),
+    outer = id(count - 1),
+    [side, shared, series, purse, sample] = [
+      "side",
+      "shared",
+      "series",
+      "purse",
+      "sample",
+    ].map(id) as [string, string, string, string, string];
+  const coin = { kind: "existence" as const, text: "銅貨", seriesId: series };
+  const changes: Change = {
+    nodes: [
+      ...Array.from({ length: count }, (_, i) => ({
+        id: id(i),
+        kind: "existence" as const,
+        text: `部屋${i}`,
+      })),
+      { id: side, kind: "existence", text: "離れ" },
+      { id: shared, kind: "existence", text: "街" },
+      { ...coin, id: purse, count: 5 },
+      { ...coin, id: sample, count: 1 },
+    ],
+    edges: [
+      [guest, purse],
+      [owner, sample],
+    ].map(([source, target]) => ({
+      id: randomUUID(),
+      kind: "has" as const,
+      source: source!,
+      target: target!,
+      period: { from: 0 },
+    })),
+    revisions: [],
+    endEdges: [],
+  };
+  const part = (place: string, ...parents: string[]) =>
+    mark(
+      changes,
+      place,
+      "外側の一部",
+      parents.map((parent) => ({ id: parent, text: "part-of" })),
+    );
+  // 番号の大きい部屋ほど外側にある。いちばん内側は離れの一部でもあり、いちばん外側は途中の部屋へも戻る。
+  part(inner, id(1), side);
+  for (let i = 1; i < count - 1; i++) part(id(i), id(i + 1));
+  part(outer, id(40), shared);
+  part(f.place, shared);
+  await f.store.commit(await f.store.claim(f.graph, randomUUID()), context(), {
+    commitId: randomUUID(),
+    at: 0,
+    management: {
+      editorId: f.admin.id,
+      reason: "深い入れ子の試験",
+      requestHash: "0".repeat(64),
+    },
+    changes,
+  });
+  for (const place of [outer, side, shared])
+    await registerStorage(f, owner, place);
+  const configure = (placeId: string, input: Record<string, unknown>) =>
+    f.send(0, { command: "base-configure", placeId, ...input });
+  const enter = async (place: string, i = 1, requestId = randomUUID()) => {
+    await giveTurn(f, i);
+    return f.send(i, { ...locate(f.actors[i]!, place), requestId });
+  };
+  const state = async () => ({
+    at: await directPlaces(context(), guest),
+    ...Object.fromEntries(
+      await Promise.all(
+        Object.entries({ guest, outer }).map(async ([name, holder]) => [
+          name,
+          (await readBelongings(context(), holder)).items
+            .filter((item) => item.label === "銅貨")
+            .reduce((sum, item) => sum + (item.count ?? 1), 0),
+        ]),
+      ),
+    ),
+  });
+  const refused = async (code: string, place: string) => {
+    await expect(enter(inner)).rejects.toMatchObject({
+      code,
+      message: expect.stringContaining(`「${place}」`),
+    });
+    expect(await state()).toEqual({ at: [f.place], guest: 5, outer: 0 });
+  };
+
+  // 移動元と共通の外側は、出禁でも確かめない。
+  await configure(shared, { ban: [guest] });
+  await configure(outer, { ban: [guest] });
+  await refused("BASE_BANNED", `部屋${count - 1}`);
+  await configure(outer, { ban: [], access: "invited" });
+  await refused("BASE_INVITED_ONLY", `部屋${count - 1}`);
+  await configure(outer, {
+    allow: [guest],
+    fee: { itemId: sample, count: 6, keep: true },
+  });
+  await refused("BASE_FEE_SHORT", `部屋${count - 1}`);
+  await configure(outer, { fee: { itemId: sample, count: 5, keep: true } });
+  await configure(side, { ban: [guest] });
+  await refused("BASE_BANNED", "離れ");
+
+  // 条件を解けば入れる。持っていれば入れる品は引かず、出る移動では何も確かめない。
+  await configure(side, { ban: [] });
+  await enter(inner);
+  expect(await state()).toEqual({ at: [inner], guest: 5, outer: 0 });
+  await enter(f.place);
+
+  // 入場料は1回だけ引き、再送や木の内側どうしの移動では引かない。
+  await configure(outer, { fee: { itemId: sample, count: 2 } });
+  const requestId = randomUUID();
+  await enter(inner, 1, requestId);
+  await f.send(1, { ...locate(guest, inner), requestId });
+  expect(await state()).toEqual({ at: [inner], guest: 3, outer: 2 });
+  await configure(outer, { ban: [guest] });
+  for (const place of [id(70), inner]) {
+    await enter(place);
+    expect(await state()).toEqual({ at: [place], guest: 3, outer: 2 });
+  }
+
+  // 登録者は、許可がなく入場料が足りなくても入れる。
+  await enter(inner, 0);
+  expect(await directPlaces(context(), owner)).toEqual([inner]);
+  expect(await state()).toEqual({ at: [inner], guest: 3, outer: 2 });
+}, 120000);
+
 test("他者が保管先に登録した場所で昇格したNPCは、登録者の承認後にその場所をホームにする", async () => {
   const f = await fixture(2),
     source = randomUUID();
