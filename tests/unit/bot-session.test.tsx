@@ -2645,6 +2645,121 @@ test.each([
   15000,
 );
 
+// 旧版のサーバーが、経路のない要求へ認証より前に返す404。
+const routeMissing = (
+  request: Request,
+  headers: Record<string, string> = {},
+) => {
+  const { pathname, search } = new URL(request.url);
+  return HttpResponse.json(
+    {
+      message: `Route ${request.method}:${pathname}${search} not found`,
+      error: "Not Found",
+      statusCode: 404,
+    },
+    { status: 404, headers },
+  );
+};
+const heldTurn = `gestaloka:${user}:pending:${world}:session`;
+const showCompanion12 = async () => {
+  view.companions = [{ targetId: peer, name: "渡し守", mode: "follow" }];
+  serveCompanion({ remainingSp: 12, items: [], skills: [] });
+  show();
+  const dialog = await openCompanion();
+  await within(dialog).findByText("SP 残り12");
+  localStorage.setItem(heldTurn, "架空の控え");
+};
+
+test("サーバーだけが同行NPCの詳細の経路を持たない旧版に戻ると、詳細だけを閉じ、保留の控えを残して操作を続けられる", async () => {
+  await showCompanion12();
+  let asked = 0,
+    resume!: () => void;
+  const delayed = new Promise<void>((resolve) => (resume = resolve));
+  server.use(
+    http.get(companionPath, ({ request }) => {
+      asked++;
+      return routeMissing(request);
+    }),
+    // 画面の照会が遅れ、一覧がまだ残っている。
+    http.get("*/api/worlds/:id/session", async () => {
+      await delayed;
+      return json(view);
+    }),
+  );
+  const closed = () =>
+    waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), {
+      timeout: 7000,
+    });
+  await closed();
+  expect(show12()).toBe(false);
+  await open("渡し守の詳細");
+  await waitFor(() => expect(asked).toBe(2));
+  await closed();
+  await open("操作");
+  fireEvent.change(await screen.findByLabelText("発言・ターンコメント"), {
+    target: { value: "旅を続ける" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "発言する" }));
+  await waitFor(() =>
+    expect(posted.map(({ command }) => command)).toEqual(["say"]),
+  );
+  expect(localStorage.getItem(heldTurn)).toBe("架空の控え");
+  expect(screen.getByLabelText("セッションのチャット")).toBeTruthy();
+  resume();
+}, 15000);
+
+test.each<[string, string, (request: Request) => Response]>([
+  [
+    "参加の取り消し",
+    companionPath,
+    () => json({ code: "WORLD_NOT_FOUND", message: "" }, 404),
+  ],
+  [
+    "権限の喪失",
+    companionPath,
+    () => json({ code: "FORBIDDEN", message: "" }, 403),
+  ],
+  [
+    "ログインの失効",
+    companionPath,
+    () =>
+      HttpResponse.json({ code: "UNAUTHORIZED", message: "" }, { status: 401 }),
+  ],
+  [
+    "本文を読めない404",
+    companionPath,
+    () => new HttpResponse("{", { status: 404 }),
+  ],
+  [
+    "別の要求の経路なし",
+    companionPath,
+    () => routeMissing(new Request("http://localhost/api/other")),
+  ],
+  [
+    "別の利用者を示す経路なし",
+    companionPath,
+    (request) => routeMissing(request, { "X-Gestaloka-Subject": peer }),
+  ],
+  [
+    "ほかの経路の経路なし",
+    "*/api/worlds/:id/session",
+    (request) => routeMissing(request),
+  ],
+])(
+  "詳細を開いている間の%sでは、プレイ画面を閉じて保留の控えも消す",
+  async (_, path, refuse) => {
+    await showCompanion12();
+    server.use(http.get(path, ({ request }) => refuse(request)));
+    await waitFor(
+      () => expect(screen.queryByLabelText("セッションのチャット")).toBeNull(),
+      { timeout: 7000 },
+    );
+    expect(show12()).toBe(false);
+    expect(localStorage.getItem(heldTurn)).toBeNull();
+  },
+  15000,
+);
+
 test("コマンド欄はJSONとコマンドの形式を検証し、入力中の発言と分けて送る", async () => {
   show();
   await open("操作");

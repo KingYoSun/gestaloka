@@ -45,7 +45,7 @@ import {
 } from "./player-icons.js";
 import { RichText } from "./RichText.js";
 import { Notice, Problem } from "./presentation.js";
-import { $api, api } from "./api.js";
+import { $api, api, ApiFailure } from "./api.js";
 import { PlayLogSoundSettings, usePlayLogSound } from "./play-log-sound.js";
 import { Book } from "./Book.js";
 import { itemDescriptionKey } from "./BookEdit.js";
@@ -1402,16 +1402,11 @@ const watchVisibility = (change: () => void) => {
 };
 
 // 本人の同行NPC。同行を終えると画面の照会で一覧から消え、開いている詳細も閉じる（ADR-245）。
-// 背面では照会が止まるので、背面に回った時点で詳細の内容を消し、戻ってから読み直す。
 function Companions({
   world,
   actor,
   companions,
 }: InventoryViewer & Pick<Screen, "companions">) {
-  const visible = useSyncExternalStore(
-    watchVisibility,
-    () => document.visibilityState !== "hidden",
-  );
   if (!companions.length) return null;
   return (
     <>
@@ -1422,27 +1417,54 @@ function Companions({
             <span>
               {name}（{mode === "wait" ? "待機中" : "追従中"}）
             </span>
-            <Dialog.Root>
-              <Dialog.Trigger asChild>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  aria-label={`${name}の詳細`}
-                >
-                  詳細
-                </Button>
-              </Dialog.Trigger>
-              <PanelDialog title={name}>
-                {visible && (
-                  <CompanionInfo world={world} actor={actor} npc={targetId} />
-                )}
-              </PanelDialog>
-            </Dialog.Root>
+            <CompanionDialog
+              world={world}
+              actor={actor}
+              npc={targetId}
+              name={name}
+            />
           </li>
         ))}
       </ul>
     </>
+  );
+}
+
+// 背面では照会が止まるので、背面に回った時点で詳細の内容を消し、戻ってから読み直す。
+function CompanionDialog({
+  world,
+  actor,
+  npc,
+  name,
+}: InventoryViewer & { npc: string; name: string }) {
+  const [open, setOpen] = useState(false);
+  const visible = useSyncExternalStore(
+    watchVisibility,
+    () => document.visibilityState !== "hidden",
+  );
+  return (
+    <Dialog.Root open={open} onOpenChange={setOpen}>
+      <Dialog.Trigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-label={`${name}の詳細`}
+        >
+          詳細
+        </Button>
+      </Dialog.Trigger>
+      <PanelDialog title={name}>
+        {visible && (
+          <CompanionInfo
+            world={world}
+            actor={actor}
+            npc={npc}
+            close={() => setOpen(false)}
+          />
+        )}
+      </PanelDialog>
+    </Dialog.Root>
   );
 }
 
@@ -1451,18 +1473,25 @@ function CompanionInfo({
   world,
   actor,
   npc,
-}: InventoryViewer & { npc: string }) {
+  close,
+}: InventoryViewer & { npc: string; close: () => void }) {
   const query = useQuery({
     queryKey: ["companion", world, actor, npc],
     queryFn: async ({ signal }) =>
       (
-        await api.GET("/api/worlds/{id}/companion", {
-          params: {
-            path: { id: world },
-            query: { actorId: actor, targetId: npc },
-          },
-          signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
-        })
+        await api
+          .GET("/api/worlds/{id}/companion", {
+            params: {
+              path: { id: world },
+              query: { actorId: actor, targetId: npc },
+            },
+            signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+          })
+          .catch((error: unknown) => {
+            // 404がここへ届くのは、旧版のサーバーに経路がないときだけ。
+            if (error instanceof ApiFailure && error.status === 404) close();
+            throw error;
+          })
       ).data!,
     refetchInterval: 5000,
     retry: false,
