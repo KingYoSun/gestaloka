@@ -62386,7 +62386,8 @@ test.each(["候補の順が変わる", "段が進む"] as const)(
     ]);
     await s.change();
     const before = await s.state();
-    const target = change === "段が進む" ? nextStage(s.a) : s.b;
+    // 段が進んだ予約は期日が新しくなり、どちらの変化でも b が先頭に並ぶ。
+    const target = s.b;
     const rolls = s.rolls();
     expect(await s.send()).toMatchObject({
       spentSp: 1,
@@ -62410,55 +62411,30 @@ test.each(["候補の順が変わる", "段が進む"] as const)(
   120000,
 );
 
-// 前の段の状態は、続く技能の段がどちらも前提にする。二段目への練習を出目だけ残して止め、その間に三段目へ進める。
+// 一段目の状態は、品が届く二段目と、三段目がどちらも前提にする。二段目への世話を出目だけ残して止め、その間に三段目へ進める。
 test.each(["判定が終えると返した", "申請者が終えると指定した"] as const)(
   "段が進んだ後に出目だけを使う再送は、%s前の段の成果を、続く段の前提として扱う（#1265、ADR-243）",
   async (ending) => {
-    const t = await traceFixture();
-    const centred = "粘土の中心を出す手応えを掴んでいる。";
-    const [first, last] = [
-      "粘土を均一に練れる",
-      "ろくろで湯のみを挽ける",
-    ] as const;
-    const plan = t.apply({
-      type: "generate",
-      growth: true,
+    const t = await traceFixture(2);
+    const rooted = "藍の苗が根付いている。";
+    const stage = (kind: string, text: string) => ({
+      outcome: { kind, text },
+      needs: [{ label: watering, count: 1, by: "action" }],
+    });
+    const first = await t.plant(1, watering, {
       stages: [
-        ["state", centred, 1],
-        ["skill", first, 1],
-        ["skill", last, 1],
-      ].map(([kind, text, count]) => ({
-        outcome: { kind, text },
-        needs: [{ label: "ろくろの稽古", count, by: "action" }],
-      })),
-      plans: [
-        {
-          text: "ろくろを回し始める",
-          operation: {
-            type: "learn",
-            person: t.actor,
-            text: last,
-            basis: "ろくろの稽古",
-          },
-        },
+        stage("state", rooted),
+        stage("item", "藍の葉"),
+        stage("state", indigo),
       ],
     });
-    await t.f.send(0, plan);
-    t.say({ advance0: 1 });
-    const practise = () =>
-      t.apply({
-        type: "state",
-        targetId: t.actor,
-        text: "ろくろで粘土を挽く",
-        description: "粘土を挽く稽古をしている。",
-      });
-    const context = () => t.f.store.context(t.f.graph);
-    expect((await t.f.send(0, practise())).advanced).toMatchObject({
-      counted: true,
-      reservationId: plan.requestId,
-    });
-    const second = nextStage(plan.requestId),
+    const second = nextStage(first),
       third = nextStage(second);
+    expect((await t.f.send(1, t.water())).advanced).toMatchObject({
+      counted: true,
+      reservationId: first,
+    });
+    const context = () => t.f.store.context(t.f.graph);
     const premises = async (id: string) =>
       (
         await t.db.query<{ premises: string[] }>(
@@ -62470,18 +62446,25 @@ test.each(["判定が終えると返した", "申請者が終えると指定し�
     expect(others).toEqual([]);
     expect(
       (await context().node((await context().edge(outcome!))!.target))!.text,
-    ).toBe(centred);
+    ).toBe(rooted);
     const requested = ending === "申請者が終えると指定した";
+    const water = t.water();
     const command = requested
-      ? t.apply({
-          type: "state",
-          operation: "end",
-          targetId: t.actor,
-          text: "長く土に触れず、手応えを忘れる",
-          endStateIds: [outcome],
-        })
-      : practise();
-    await stopAt("出目の保存後", t, () => t.f.send(0, command));
+      ? {
+          ...water,
+          action: {
+            ...water.action,
+            effects: [
+              {
+                targetId: t.f.place,
+                states: [{ text: "畝の土が湿っている。" }],
+                endStateIds: [outcome],
+              },
+            ],
+          },
+        }
+      : water;
+    await stopAt("出目の保存後", t, () => t.f.send(1, command));
     const saved = await t.db.query<{ trace: object; planned: boolean }>(
       "SELECT checkpoint->'trace' AS trace,plan IS NOT NULL AS planned FROM bot_plan WHERE id=$1",
       [command.requestId],
@@ -62505,30 +62488,35 @@ test.each(["判定が終えると返した", "申請者が終えると指定し�
       );
       expect(rowCount).toBe(1);
     }
-    // 止まっている間に、ほかの行動で二段目の回数がそろった形にし、期日の処理で三段目へ進める。
-    const filled = await t.db.query(
-      "UPDATE bot_reservation SET requirements=jsonb_set(requirements,'{0,provided}',requirements#>'{0,count}'),missing=0 WHERE id=$1",
-      [second],
-    );
-    expect(filled.rowCount).toBe(1);
-    await access.botPlay.deliverReservations(t.f.world);
+    // 止まっている間に、依頼主の世話で品が届き、三段目へ進む。
+    expect((await t.f.send(0, t.water())).advanced).toMatchObject({
+      counted: true,
+      reservationId: second,
+    });
     expect(await premises(second)).toBeUndefined();
-    expect(await premises(third)).toContain(outcome);
-    const { advanced, spentSp } = await t.f.send(0, command);
+    expect(await premises(third)).toEqual([outcome]);
+    const { advanced, spentSp } = await t.f.send(1, command);
     expect(spentSp).toBe(1);
     expect(advanced).toMatchObject({ counted: false, reservationId: second });
-    const kept = (await context().edge(outcome!))!.period.until;
-    if (requested) expect(kept).toBeDefined();
-    else expect(kept).toBeUndefined();
-    // 三段目は数えられていない。前提が残っていれば、次の練習で成立する。
-    expect((await t.f.send(0, practise())).advanced).toMatchObject({
+    const until = (await context().edge(outcome!))!.period.until;
+    if (requested) expect(until).toBeDefined();
+    else expect(until).toBeUndefined();
+    // 三段目は数えられていない。前提が残っていれば、次の世話で成立する。
+    expect((await t.f.send(0, t.water())).advanced).toMatchObject({
       counted: true,
       reservationId: third,
     });
-    await access.botPlay.deliverReservations(t.f.world);
-    expect(
-      (await readBelongings(context(), t.actor)).skills.map(({ text }) => text),
-    ).toEqual([requested ? first : last]);
+    expect(await premises(third)).toBeUndefined();
+    const states = await context().relations(
+      t.f.place,
+      "status",
+      "out",
+      Number.MAX_SAFE_INTEGER,
+    );
+    const texts = await Promise.all(
+      states.map(async ({ target }) => (await context().node(target))!.text),
+    );
+    expect(texts.includes(indigo)).toBe(!requested);
   },
   120000,
 );
