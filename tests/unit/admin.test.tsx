@@ -2,6 +2,7 @@
 import {
   beforeAll,
   beforeEach,
+  onTestFinished,
   afterEach,
   afterAll,
   test,
@@ -1024,3 +1025,101 @@ test("人物の記録の照会は、続きを同じ条件で読み、受付・�
     }),
   );
 });
+
+// jobs.list は自動でも取り直す。
+test.each(["playSessions.list", "jobs.list"])(
+  "%s は、更新に失敗した間は前回の結果と取得時刻を示してコピーを止め、取り直せれば元に戻る",
+  async (operation) => {
+    let answer: string | number = "架空の古い値";
+    let asked = 0;
+    server.use(
+      http.post("*/api/operations", async ({ request }) => {
+        const { command } = (await request.json()) as {
+          command: { operation: string };
+        };
+        if (command.operation !== operation)
+          return json({ result: { items: [], next: null } });
+        asked++;
+        return typeof answer === "string"
+          ? json({ result: { items: [{ id: answer }], next: null } })
+          : json(
+              { code: "READ_FAILED", message: "架空の読み取り失敗" },
+              answer,
+            );
+      }),
+    );
+    const copied = vi.fn();
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: copied },
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(navigator, "clipboard");
+    });
+    show(
+      Object.entries(operations).find(([, groups]) =>
+        JSON.stringify(groups).includes(operation),
+      )![0],
+    );
+    await choose(operation);
+    const world = screen.queryByLabelText("世界ID");
+    if (world) fireEvent.change(world, { target: { value: A } });
+    fireEvent.click(screen.getByRole("button", { name: "取得する" }));
+    const again = async (next: typeof answer) => {
+      answer = next;
+      const before = asked;
+      fireEvent.click(screen.getByRole("button", { name: "更新する" }));
+      await waitFor(() => expect(asked).toBeGreaterThan(before));
+    };
+    const sees = (value: string, stale: boolean) =>
+      waitFor(
+        () => {
+          const shown = screen.getByRole("region", { name: "取得結果" });
+          expect(shown.textContent).toContain(value);
+          expect(shown.querySelector("h2")!.textContent).toBe(
+            stale ? "前回の結果" : "取得結果",
+          );
+          expect(!!screen.queryByText("架空の読み取り失敗")).toBe(stale);
+          expect(shown.textContent!.includes("に取得した前回の結果")).toBe(
+            stale,
+          );
+          expect(
+            screen.getByRole<HTMLButtonElement>("button", {
+              name: "結果をコピー",
+            }).disabled,
+          ).toBe(stale);
+        },
+        { timeout: 8000 },
+      );
+    const time = () =>
+      screen
+        .getByRole("region", { name: "取得結果" })
+        .querySelector("[role=status]")!.textContent;
+    const copy = () =>
+      fireEvent.click(screen.getByRole("button", { name: "結果をコピー" }));
+    await sees("架空の古い値", false);
+    const got = Date.now();
+    await again(503);
+    await sees("架空の古い値", true);
+    copy();
+    expect(copied).not.toHaveBeenCalled();
+    // 時刻は、失敗した更新ではなく、成功した取得の時刻のまま。
+    const first = time();
+    expect(
+      [got, got - 1000, got - 2000].some((at) =>
+        first!.includes(new Date(at).toLocaleString()),
+      ),
+    ).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    await again(503);
+    await sees("架空の古い値", true);
+    expect(time()).toBe(first);
+    await again("架空の新しい値");
+    await sees("架空の新しい値", false);
+    expect(screen.queryByText(/架空の古い値/)).toBeNull();
+    copy();
+    expect(copied).toHaveBeenCalledOnce();
+    expect(copied.mock.calls[0]![0]).toContain("架空の新しい値");
+  },
+  30000,
+);
