@@ -20,7 +20,13 @@ import { setupServer } from "msw/node";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { Operation } from "@gestaloka/contracts";
 import { App, createAppRouter } from "../../apps/web/src/App.js";
-import { resetSession, getSession } from "../../apps/web/src/api.js";
+import {
+  getSession,
+  openSession,
+  resetSession,
+  ScopeChanged,
+} from "../../apps/web/src/api.js";
+import { operate } from "../../apps/web/src/operations-client.js";
 import { userApp } from "../../apps/web/src/surface.js";
 import {
   catalog,
@@ -597,6 +603,234 @@ test("付与と予約の照会は、状態・技能の件数を展開し、確�
   ])
     expect(titles).not.toContain(other);
 });
+
+// 登場の申請の照合（#1775）。0 SP・記録不足・一部の読み取り失敗・該当なし・照会不能を、画面の文で見分ける。
+const zero = {
+  draw: "stopped",
+  stop: "ITEM_POLICY_REJECTED",
+  speech: "present",
+  entry: "absent",
+  sp: { reported: 0, charged: 0 },
+};
+test.each<[string, object, string[], string[]]>([
+  ["正常な0 SP", { appearance: zero, missing: [] }, ["0"], []],
+  [
+    "記録不足",
+    {
+      appearance: {
+        ...zero,
+        draw: "unknown",
+        stop: null,
+        sp: { reported: null, charged: 0 },
+      },
+      missing: [{ item: "appearance.draw", reason: "not-recorded" }],
+    },
+    ["未設定・未記録"],
+    ["unknown", "appearance.draw", "not-recorded"],
+  ],
+  [
+    "世界の記録だけの読み取り失敗",
+    {
+      appearance: { ...zero, speech: "unavailable", entry: "unavailable" },
+      missing: [{ item: "appearance.entry", reason: "read-failed" }],
+    },
+    ["0"],
+    ["stopped", "unavailable", "appearance.entry", "read-failed"],
+  ],
+  [
+    "該当なし",
+    {
+      status: 404,
+      code: "PLAY_REQUEST_NOT_FOUND",
+      message: "申請の記録がありません",
+    },
+    [],
+    [],
+  ],
+  [
+    "照会不能",
+    { status: 503, code: "READ_FAILED", message: "読み取れませんでした" },
+    [],
+    [],
+  ],
+])(
+  "登場の申請の照合は、%sを画面で見分けられる",
+  async (_name, answer, reported, shown) => {
+    const { status, code, message } = answer as {
+      status?: number;
+      code?: string;
+      message?: string;
+    };
+    const asked: object[] = [];
+    server.use(
+      http.post("*/api/operations", async ({ request }) => {
+        const { command } = (await request.json()) as {
+          command: { operation: string };
+        };
+        if (command.operation !== "playRequests.read")
+          return json({ result: { items: [], next: null } });
+        asked.push(command);
+        return status
+          ? json({ code, message }, status)
+          : json({ result: { worldId: A, ...answer } });
+      }),
+    );
+    show("jobs");
+    await choose("playRequests.read");
+    fireEvent.change(screen.getByLabelText("世界ID"), { target: { value: A } });
+    fireEvent.change(screen.getByLabelText("ID"), { target: { value: A } });
+    // 登場の照合は、選んだときだけ求める。
+    const wanted =
+      screen.getByLabelText<HTMLInputElement>("発言での登場の照合を指定");
+    expect(wanted.checked).toBe(false);
+    fireEvent.click(wanted);
+    fireEvent.click(screen.getByRole("button", { name: "取得する" }));
+    await waitFor(() =>
+      expect(asked[0]).toEqual({
+        operation: "playRequests.read",
+        worldId: A,
+        id: A,
+        appearance: true,
+      }),
+    );
+    if (message) {
+      // 5xx は自動で2回読み直してから示す。
+      await screen.findByText(message, {}, { timeout: 8000 });
+      expect(screen.queryByRole("region", { name: "取得結果" })).toBeNull();
+      return;
+    }
+    const results = await screen.findByRole("region", { name: "取得結果" });
+    await waitFor(() => {
+      for (const details of results.querySelectorAll("details:not([open])")) {
+        (details as HTMLDetailsElement).open = true;
+        fireEvent(details, new Event("toggle"));
+      }
+      const values = (title: string) =>
+        [...results.querySelectorAll("dt")]
+          .filter((term) => term.textContent === title)
+          .map((term) => term.nextElementSibling!.textContent);
+      expect(values("応答の消費SP")).toEqual(reported);
+      expect(values("計上したSP")).toEqual(["0"]);
+      const texts = [...results.querySelectorAll("dd")].map(
+        (value) => value.textContent,
+      );
+      expect(texts).toEqual(expect.arrayContaining(shown));
+    });
+  },
+  10000,
+);
+
+const B = "22222222-2222-4222-8222-222222222222";
+test.each<[string, string, string, number, boolean]>([
+  ["playRequests.read", "PLAY_REQUEST_NOT_FOUND", A, 404, true],
+  ["playActivity.read", "ACTOR_NOT_FOUND", A, 404, true],
+  // 別の操作、別の理由、権限の喪失、別の主体は、開き直しを求める。
+  ["worlds.disableActorRespawn", "ACTOR_NOT_FOUND", A, 404, false],
+  ["worlds.grantDailySp", "ACTOR_NOT_FOUND", A, 404, false],
+  ["playRequests.read", "ACTOR_NOT_FOUND", A, 404, false],
+  ["playRequests.read", "WORLD_NOT_FOUND", A, 404, false],
+  ["playRequests.read", "ADMIN_REQUIRED", A, 403, false],
+  ["playRequests.read", "PLAY_REQUEST_NOT_FOUND", B, 404, false],
+  ["playRequests.read", "AUTH_REQUIRED", A, 401, false],
+])(
+  "照会の該当なしだけがログイン状態を保つ（%s、%s、主体 %s、%i）",
+  async (operation, code, subject, status, kept) => {
+    server.use(
+      http.post("*/api/operations", () =>
+        HttpResponse.json(
+          { code, message: "架空の理由" },
+          { status, headers: { "X-Gestaloka-Subject": subject } },
+        ),
+      ),
+    );
+    await openSession();
+    const failed = await operate({ operation } as never).catch(
+      (error: unknown) => error,
+    );
+    if (kept) {
+      expect(failed).toMatchObject({ status, code, message: "架空の理由" });
+      await expect(openSession()).resolves.toBe(A);
+    } else expect(failed).toBeInstanceOf(ScopeChanged);
+  },
+);
+
+test.each([
+  ["playRequests.read", "PLAY_REQUEST_NOT_FOUND", "ID"],
+  ["playActivity.read", "ACTOR_NOT_FOUND", "操作対象ID"],
+])(
+  "%s は、該当なしの後に前の結果・コピー・ページ操作を出さず、同じ条件で読み直せる",
+  async (operation, code, target) => {
+    const missed = [404, code, "架空の該当なし"] as const,
+      failed = [503, "READ_FAILED", "架空の読み取り失敗"] as const;
+    let answer: string | typeof missed | typeof failed = missed;
+    const asked: unknown[] = [];
+    server.use(
+      http.post("*/api/operations", async ({ request }) => {
+        const { command } = (await request.json()) as {
+          command: { operation: string };
+        };
+        if (command.operation !== operation)
+          return json({ result: { items: [], next: null } });
+        asked.push(command);
+        return typeof answer === "string"
+          ? json({ result: { worldId: answer, next: "架空の続き" } })
+          : json({ code: answer[1], message: answer[2] }, answer[0]);
+      }),
+    );
+    show(
+      Object.entries(operations).find(([, groups]) =>
+        JSON.stringify(groups).includes(operation),
+      )![0],
+    );
+    await choose(operation);
+    for (const name of ["世界ID", target])
+      fireEvent.change(screen.getByLabelText(name), { target: { value: A } });
+    const again = async (next: typeof answer) => {
+      answer = next;
+      const before = asked.length;
+      fireEvent.click(screen.getByRole("button", { name: "更新する" }));
+      await waitFor(() => expect(asked.length).toBeGreaterThan(before));
+      expect(asked.at(-1)).toEqual(asked[0]);
+    };
+    const sees = async (
+      message: string | null,
+      result: string | null,
+      gone: string[] = [],
+    ) => {
+      await waitFor(
+        () => {
+          for (const { 2: text } of [missed, failed])
+            expect(!!screen.queryByText(text)).toBe(text === message);
+          const shown = screen.queryByRole("region", { name: "取得結果" });
+          expect(!!shown).toBe(result !== null);
+          if (result) expect(shown!.textContent).toContain(result);
+          for (const id of gone)
+            expect(shown?.textContent ?? "").not.toContain(id);
+        },
+        { timeout: 8000 },
+      );
+      for (const name of ["結果をコピー", "先頭を取得", "次のページを取得"])
+        expect(!!screen.queryByRole("button", { name })).toBe(result !== null);
+    };
+    const old = "架空の古い値",
+      fresh = "架空の新しい値";
+    // 最初から該当なしでも、同じ条件で読み直せる。
+    fireEvent.click(screen.getByRole("button", { name: "取得する" }));
+    await sees(missed[2], null);
+    await again(old);
+    await sees(null, old);
+    // 成功から直接の失敗では、前の結果を残す。
+    await again(failed);
+    await sees(failed[2], old);
+    await again(missed);
+    await sees(missed[2], null);
+    await again(failed);
+    await sees(failed[2], null);
+    await again(fresh);
+    await sees(null, fresh, [old]);
+  },
+  20000,
+);
 
 const missing = [{ item: "world", reason: "read-failed" }];
 test.each<[string, object, [string, string][], string[]]>([

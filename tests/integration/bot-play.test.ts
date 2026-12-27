@@ -59655,12 +59655,12 @@ async function auditFixture() {
   const cut = async (sql: string, work: () => Promise<unknown>) => {
     await expect(beforeQuery(sql, broken, work)).rejects.toThrow("ここで切断");
   };
-  const audit = async (id: string) =>
+  const audit = async (id: string, more: { appearance?: true } = {}) =>
     PlayRequestReport.parse(
       await auth.operations.execute(
         admin,
         randomUUID(),
-        { operation: "playRequests.read", worldId: f.world, id },
+        { operation: "playRequests.read", worldId: f.world, id, ...more },
         { players: access.players },
       ),
     );
@@ -59868,6 +59868,144 @@ test("手番の終了後に回収した申請で、加算されなかった回�
     reservation: "match",
     escrow: "mismatch",
   });
+}, 90000);
+
+test("発言での登場は、抽選前の停止・外れ・当たり・発言ごとの拒否・確定後の中断と精算を、発言の確定と分けて照合し、何も書き換えない（#1775）", async () => {
+  const s = await auditFixture();
+  const { f } = s;
+  const visitor = { name: "青い帽子の行商人", description: "布の荷を背負う。" };
+  const say = (instantNpcs = [visitor]) => ({
+    command: "say",
+    requestId: randomUUID(),
+    text: "通りの向こうへ声をかける",
+    instantNpcs,
+  });
+  const see = async (id: string) => {
+    const report = await s.audit(id, { appearance: true });
+    const body = JSON.stringify(report);
+    for (const hidden of [visitor.name, visitor.description, "通りの向こう"])
+      expect(body).not.toContain(hidden);
+    const { draw, stop, speech, entry, sp } = report.appearance!;
+    const checks = s.verdicts(report);
+    return {
+      state: report.request.state,
+      facts: [draw, stop, speech, entry],
+      sp: [sp.reported, sp.charged],
+      checks: [checks.result, checks.sp, checks.appearance],
+    };
+  };
+  const ask = async (command: ReturnType<typeof say>) => {
+    await f.send(0, command);
+    return see(command.requestId);
+  };
+  const settle = async () => {
+    await f.send(0, { command: "end-turn" });
+    await access.botPlay.expire(f.world);
+  };
+  const matched = {
+    state: "completed",
+    sp: [0, 0],
+    checks: ["match", "match", "match"],
+  };
+  expect(await ask(say([]))).toEqual({
+    ...matched,
+    facts: ["not-applicable", null, "not-applicable", "not-applicable"],
+    checks: ["match", "match", "not-applicable"],
+  });
+  for (const [appearanceConflict, code] of [
+    [1, "ITEM_POLICY_REJECTED"],
+    [0.5, "JUDGMENT_UNAVAILABLE"],
+  ] as const) {
+    mockCraft({ appearanceConflict });
+    expect(await ask(say())).toEqual({
+      ...matched,
+      facts: ["stopped", code, "present", "absent"],
+    });
+  }
+  mockCraft();
+  vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(18);
+  // 後の申請が同じ試みの再利用にならないよう、別の人物にする。
+  const other = { name: "赤い襟巻きの旅人", description: "杖をついている。" };
+  expect(await ask(say([other]))).toEqual({
+    ...matched,
+    facts: ["lost", null, "present", "absent"],
+    sp: [1, 1],
+  });
+
+  // 発言ごと断られた申請。理由のコードは、選択式にだけ残る。
+  mockCraft({ registered: 1 });
+  const refused = { code: "PERSON_REFERENCE_REQUIRED" };
+  const direct = say();
+  await expect(f.send(0, direct)).rejects.toMatchObject(refused);
+  const choice = await chosen(f, 0, {
+    requestId: randomUUID(),
+    template: "appear",
+    picks: {
+      design: "compose",
+      title: visitor.name,
+      property: visitor.description,
+      subject: f.place,
+    },
+    evidence: [],
+  });
+  await expect(
+    access.botCommand(f.people[0]!.id, f.world, choice),
+  ).rejects.toMatchObject(refused);
+  for (const [id, code] of [
+    [direct.requestId, null],
+    [choice.requestId, refused.code],
+  ] as const)
+    expect(await see(id)).toEqual({
+      state: "unfinished",
+      facts: ["unknown", code, "absent", "absent"],
+      sp: [null, 0],
+      checks: ["not-recorded", "not-recorded", "not-recorded"],
+    });
+  mockCraft();
+  await settle();
+
+  // 世界に確定した後、結果の保存前に止まる。回収では、個体をその場に加えない。
+  const late = say();
+  await s.cut("UPDATE bot_request SET result=$2", () => f.send(0, late));
+  const confirmed = ["won", null, "present", "present"];
+  expect(await see(late.requestId)).toEqual({
+    state: "unfinished",
+    facts: confirmed,
+    sp: [null, 1],
+    checks: ["not-recorded", "not-recorded", "not-recorded"],
+  });
+  await settle();
+  expect(await see(late.requestId)).toEqual({
+    state: "recovered",
+    facts: confirmed,
+    sp: [1, 1],
+    checks: ["match", "match", "mismatch"],
+  });
+  // 抽選の後、世界に確定する前に止まり、手番の終了で取り消す。
+  const early = say();
+  const interrupted = vi
+    .spyOn(f.store, "commit")
+    .mockRejectedValueOnce(new Error("確定前に中断"));
+  await expect(f.send(0, early)).rejects.toThrow("確定前に中断");
+  interrupted.mockRestore();
+  expect(await see(early.requestId)).toMatchObject({
+    state: "unfinished",
+    facts: ["won", null, "absent", "absent"],
+    sp: [null, 1],
+  });
+  await settle();
+  expect(await see(early.requestId)).toEqual({
+    ...matched,
+    state: "cancelled",
+    facts: ["won", null, "absent", "absent"],
+  });
+
+  const won = say();
+  const appeared = { ...matched, facts: confirmed, sp: [1, 1] };
+  expect(await ask(won)).toEqual(appeared);
+  const saved = await s.saved();
+  expect(await see(won.requestId)).toEqual(appeared);
+  expect(await s.saved()).toEqual(saved);
 }, 90000);
 
 test("対応を記録しない版で中断した申請は、加算の不明と加算なし、候補の不明と0件を分け、支払いの控えを残す（#1750、#1754）", async () => {
