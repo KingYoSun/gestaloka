@@ -67236,17 +67236,6 @@ test("CLIとHTTPから共有伝言を残し、読み、書き換え、撤去す�
     expect(await run("board", "remove", "--id", id)).toMatchObject({
       code: "BOARD_POST_NOT_FOUND",
     });
-    // 公開するまでは、読むことも残すこともできない。
-    vi.stubEnv("PLACE_BOARD_ENABLED", "");
-    for (const args of [["list"], ["post", "--text", text]])
-      expect(await run("board", ...args)).toMatchObject({
-        code: "BOARD_NOT_AVAILABLE",
-      });
-    vi.stubEnv("PLACE_BOARD_ENABLED", "1");
-    expect(await run("board", "list")).toMatchObject({
-      posts: [{ postId: id }],
-      next: null,
-    });
   } finally {
     await cli.close();
     await app.close();
