@@ -6892,6 +6892,27 @@ test("公開交換は売り手の退出中も系列を照合し、最後の在�
     }),
   );
   expect(f.calls).not.toHaveBeenCalled();
+  // 担当の設定を通さずに同じ人物を使える人にも、本人の取引は見せない。
+  const successor = f.people[2 - winner]!.id;
+  const subject = randomUUID();
+  await isolated.databases.postgres.query(
+    "INSERT INTO world_subject(id,user_id) VALUES($1,$2)",
+    [subject, successor],
+  );
+  for (const actor of [seller, f.actors[winner + 1]!]) {
+    await isolated.databases.postgres.query(
+      "INSERT INTO world_access(subject_id,construction_id,role,actor_id) VALUES($1,$2,'player',$3)",
+      [subject, f.world, actor],
+    );
+    expect(
+      await access.tradeReceipt(
+        successor,
+        f.world,
+        orders[winner]!.requestId,
+        actor,
+      ),
+    ).toBeUndefined();
+  }
   // 出品の後に担当が替わって戻った人には、成立した側だったかを決められないので見せない。
   await assign(f, 0, f.admin.id);
   await assign(f, 0);
