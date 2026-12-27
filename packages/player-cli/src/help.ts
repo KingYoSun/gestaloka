@@ -83,6 +83,7 @@ export const playerOptions = {
   payment: { type: "string" },
   "table-version": { type: "string" },
   request: { type: "string" },
+  trade: { type: "boolean" },
   icon: { type: "string" },
   character: { type: "string" },
   clear: { type: "boolean" },
@@ -187,6 +188,11 @@ const commands = {
     "add --at <ZかUTCとの差を付けたISO日時> --text <用件> | list | change --id <予定ID> [--at <日時>] [--text <用件>] | cancel --id <予定ID>",
     "約束の日時と用件を、本人の予定として登録する。開始の30分前に、日時（日本時間）と用件が本人の notices に一度だけ届く。開始まで30分を切ってから登録した予定は、すぐに届く。知らせる時刻は応答と list の notifyAt で確かめられる。list は、これからの予定を時刻の近い順に返す。change で日時を変えると、新しい日時の30分前に知らせる。cancel で取り消した予定は知らせない。開始時刻を過ぎた予定は list から消える。過去の日時と、ZもUTCとの差もない日時は登録できない。用件は200字まで、これからの予定は1人20件まで。予定は本人だけが読め、約束の相手への連絡や、相手の承諾の確認は行わない。手番と通常枠は使わず、セッションの外でも使える。",
     "appointment add --at 2026-01-31T21:00+09:00 --text '川岸でミナと落ち合う'",
+  ],
+  board: [
+    "list [--before <伝言ID>] | post (--text <本文> | --file <本文ファイル>) | edit --id <伝言ID> (--text <本文> | --file <本文ファイル>) | remove --id <伝言ID>",
+    "今いる場所の共有伝言を、新しい順に20件ずつ読み、500字までの伝言を残す。書き換えと撤去ができるのは、残した本人と運営だけで、保管先の登録者でも他人の伝言は変えられない。出禁の人と、必要な許可や許可証のない人は、中にいても読み書きできない。書き換えにも同じ条件が要り、撤去は離れた後や出禁の後でも、残したときに返る伝言のIDでできる。撤去した伝言は本文が消え、誰がいつ撤去したかの記録が一覧に残る。手番と通常枠、SPは使わない。",
+    "board post --text '北の橋は夜だけ通れます。'",
   ],
   viewers: [
     "--target <ID> [--to <all|self|人物ID,...>] [--group <種類>] | --order <技能ID,...>",
@@ -301,9 +307,9 @@ const commands = {
     "icon --file portrait.png",
   ],
   "request-result": [
-    "--request <要求ID>",
-    "本人が送った要求の結果を、要求の種類を問わず照会する。stateは、確定済みがconfirmed、判定中や確定待ちがpending、取り消されたものがcancelled、結果が保存されていないものがunresolved。抽選した申請はoutcomeに成否と出目、sp.spentに消費SPが出る。相手の返事を待つ申請は受領結果を返す。手番後も使える。",
-    "request-result --request @12ab34cd",
+    "--request <要求ID> [--trade]",
+    "本人が送った要求の結果を、要求の種類を問わず照会する。stateは、確定済みがconfirmed、判定中や確定待ちがpending、取り消されたものがcancelled、結果が保存されていないものがunresolved。抽選した申請はoutcomeに成否と出目、sp.spentに消費SPが出る。相手の返事を待つ申請は受領結果を返す。--tradeを付けると、成立した売買1件の相手・品目・数量・総額・単価・成立時刻を、申請した側も承認した側も同じ申請IDで読める。記録から決まらない項目は「記録なし」と出る。手番後も使える。",
+    "request-result --request @12ab34cd --trade",
   ],
   recover: [
     "[--request <要求ID>]",

@@ -26,6 +26,7 @@ export const ownExchangeNotices = (user: string) =>
 export const unreadNotices = `SELECT id,created_at FROM player_notice WHERE world_id=$1 AND actor_id=$2 AND NOT read
   UNION ALL SELECT e.id,e.created_at ${ownExchangeNotices("$3")} AND NOT e.read`;
 
+// 公開交換の成立の文。買い手の応答に残り、成立時の条件を確かめるのにも使う。
 export const exchangeMessage = (offer: z.infer<typeof ExchangeOffer>) =>
   `${offer.itemLabel}×${offer.count}と${offer.paymentLabel}×${offer.paymentCount}の交換が成立しました`;
 
