@@ -4220,8 +4220,14 @@ export class BotPlay {
     }
     timing?.mark("loadSessionAndReceipt");
     const current = await this.current(world_id, actor_id);
+    const basis = `${claim.assignment_id}:${claim.guidelines_version}`;
     const deferred = !current?.data.receiving
-      ? await this.applications.nextReceipt(this.pool, world_id, actor_id)
+      ? await this.applications.nextReceipt(
+          this.pool,
+          world_id,
+          actor_id,
+          basis,
+        )
       : undefined;
     if (deferred && !paused()) {
       const requestId = derivedId(
@@ -4272,7 +4278,34 @@ export class BotPlay {
             ],
             read,
             npc,
-          );
+          ).catch(async (error: unknown) => {
+            if (!(error instanceof ResponseFormatError)) throw error;
+            // 形式修正を使い切った回答は、次の巡回でも変わらない。承認にも却下にもせず、後続の依頼と本人の手番へ進む（#1743）。
+            // 例外は応答の本文を持つので、分類だけを残す。
+            console.error(
+              "サーバー担当NPCが時間差の受領を判断できませんでした",
+              world_id,
+              actor_id,
+              deferred.id,
+              error.missingBody ? "本文なし" : "形式の不正",
+            );
+            await RuntimeControl.runWhenActive(this.pool, async (db) => {
+              await db.query(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1,225))",
+                [world_id],
+              );
+              // 判断の間に担当や指針が変わっていれば、新しい担当が付けた印を上書きしない。
+              await this.npcWork.lock(db, choice.orchestration!);
+              await this.applications.leaveUndecided(
+                db,
+                deferred.id,
+                actor_id,
+                basis,
+              );
+              await NpcOrchestrator.wake(db, world_id, [actor_id]);
+            });
+          });
+          if (!reply) return false;
           try {
             await this.#submitNpc(
               npc,
@@ -4294,7 +4327,7 @@ export class BotPlay {
         world.id,
         npc.user_id,
       );
-      // 受領が拒否されても、本人の手番は続けて処理する。
+      // 受領が拒否されるか、判断できなくても、本人の手番は続けて処理する。
       if (received) return;
     }
     // 待機の期限を過ぎた同行は、先導者が同席していれば期限を延ばし、いなければ本人が終える（ADR-176）。
