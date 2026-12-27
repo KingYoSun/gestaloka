@@ -60942,6 +60942,249 @@ test.each(
   120000,
 );
 
+// 報酬を付けられる申請の受付は2つある。どちらも、銀貨40枚から3回分を取り置く（#1748）。
+const rewardedRoutes = {
+  場所を育てる依頼: (
+    s: Awaited<ReturnType<typeof auditFixture>>,
+    id: ReturnType<typeof randomUUID>,
+    count: number,
+  ) => s.plant(2, id, true, undefined, { itemId: s.coin, count }),
+  品を作る依頼: (
+    s: Awaited<ReturnType<typeof auditFixture>>,
+    id: ReturnType<typeof randomUUID>,
+    count: number,
+  ) =>
+    s.f.send(0, {
+      command: "apply",
+      requestId: id,
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "generate",
+        growth: true,
+        reward: { itemId: s.coin, count },
+        plans: [
+          {
+            text: "木の椀を削り出す",
+            operation: {
+              type: "create",
+              label: "木の椀",
+              holder: s.f.actors[0]!,
+              basis: "木を削って椀にする",
+            },
+          },
+        ],
+        stages: [
+          {
+            outcome: { kind: "state", text: "椀の形を粗く削り終えている。" },
+            needs: [{ label: "椀の粗削り", count: 2, by: "action" }],
+          },
+          {
+            outcome: { kind: "item", text: "木の椀", count: 1 },
+            needs: [{ label: "椀の仕上げ", count: 1, by: "action" }],
+          },
+        ],
+      },
+    }),
+} as const;
+type RewardedRoute = keyof typeof rewardedRoutes;
+const routeNames = Object.keys(rewardedRoutes) as RewardedRoute[];
+// 予約・取り置き・SPが1回分だけで、保存した結果と応答が同じ予約を示す。
+const expectOnce = async (
+  s: Awaited<ReturnType<typeof auditFixture>>,
+  id: string,
+  count: number,
+  answer: Record<string, unknown>,
+) => {
+  const made = await reservationLedger(s.f, id, s.coin);
+  expect(made).toMatchObject({
+    rows: [{ id, reward: { itemId: s.coin, count, remaining: count * 3 } }],
+    spent: 1,
+    held: count * 3,
+  });
+  expect(made.rows).toHaveLength(1);
+  expect(answer).toMatchObject({
+    spentSp: 1,
+    arrival: {
+      reservationId: id,
+      reward: { itemId: s.coin, count, remaining: count * 3 },
+    },
+  });
+  expect(answer).not.toHaveProperty("rewardMessage");
+  const { rows } = await isolated.databases.postgres.query(
+    "SELECT result->'arrival'->>'reservationId' AS reservation,(result->>'spentSp')::int AS spent,EXISTS(SELECT 1 FROM bot_plan p WHERE p.id=r.id) AS planned FROM bot_request r WHERE id=$1",
+    [id],
+  );
+  expect(rows).toEqual([{ reservation: id, spent: 1, planned: false }]);
+  return made;
+};
+
+test.each(
+  routeNames.flatMap((route) =>
+    (["node", "reserved"] as const).map((read) => [route, read] as const),
+  ),
+)(
+  "%sの再送が報酬の品を読む途中（%sの前）で、精算が取り置きまで済ませても、再送は断られず精算の結果を返す（#1748）",
+  async (route, read) => {
+    const s = await auditFixture();
+    const id = randomUUID();
+    const send = () => rewardedRoutes[route](s, id, 2);
+    await cutReservation(s.f, "報酬の取り置きの前", id, send);
+    await s.f.send(0, { command: "end-turn" });
+    // 再送が品を読む直前に、精算を最後まで通す。精算の読み取りでは止めない。
+    let settled = false;
+    const original = WorldContext.prototype[read] as (
+      ...args: unknown[]
+    ) => Promise<never>;
+    const spy = vi
+      .spyOn(WorldContext.prototype, read)
+      .mockImplementation(async function (
+        this: WorldContext,
+        ...args: unknown[]
+      ) {
+        if (args[0] === s.coin && !settled) {
+          settled = true;
+          await access.botPlay.expire(s.f.world);
+          expect(
+            await s.f.store.receiptIds(s.f.graph, [
+              derivedId(id + ":escrow-commit"),
+            ]),
+          ).toHaveLength(1);
+        }
+        return original.apply(this, args);
+      });
+    let answer: Awaited<ReturnType<typeof send>>;
+    try {
+      answer = await send();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(settled).toBe(true);
+    const made = await expectOnce(s, id, 2, answer);
+    expect(await send()).toEqual(answer);
+    expect(await reservationLedger(s.f, id, s.coin)).toEqual(made);
+  },
+  90000,
+);
+
+test.each(
+  routeNames.flatMap((route) =>
+    (["予約の保存の前", "結果の保存の前"] as const).map(
+      (at) => [route, at] as const,
+    ),
+  ),
+)(
+  "%sが%sに止まり、自分の取り置きで残りの品が1回分に足りなくても、手番の中の再送で予約が1件できる（#1748）",
+  async (route, at) => {
+    const s = await auditFixture();
+    const id = randomUUID();
+    const send = () => rewardedRoutes[route](s, id, 13);
+    await cutReservation(s.f, at, id, send);
+    expect(await reservationLedger(s.f, id, s.coin)).toMatchObject({
+      rows: [],
+      held: 39,
+    });
+    const answer = await send();
+    const made = await expectOnce(s, id, 13, answer);
+    await endTurn(s.f);
+    expect(await send()).toEqual(answer);
+    expect(await reservationLedger(s.f, id, s.coin)).toEqual(made);
+  },
+  90000,
+);
+
+test("自分の取り置きのほかで報酬の品が足りない申請は、新規も、内容か本人が違う再送も、未確定の再送も、今までどおり断る（#1748）", async () => {
+  const short = { code: "REWARD_SHORT" };
+  for (const route of routeNames) {
+    // ほかの依頼の取り置きで足りない新規の申請。
+    const s = await auditFixture();
+    const id = randomUUID();
+    const send = (request = id, count = 13) =>
+      rewardedRoutes[route](s, request, count);
+    await cutReservation(s.f, "結果の保存の前", id, send);
+    const before = await s.saved();
+    const fresh = randomUUID();
+    await expect(send(fresh)).rejects.toMatchObject(short);
+    // 同じ要求IDでも、内容か本人が違えば復旧の対象にしない。
+    await expect(send(id, 14)).rejects.toMatchObject(short);
+    await expect(send(id, 1)).rejects.toMatchObject({
+      code: "REQUEST_CONFLICT",
+    });
+    await expect(
+      s.f.send(1, {
+        command: "apply",
+        requestId: id,
+        expectedSp: 1,
+        dependencies: [],
+        action: {
+          type: "state",
+          targetId: s.f.place,
+          text: "畝に藍を育てる",
+          description: indigo,
+          growth: true,
+          reward: { itemId: s.coin, count: 13 },
+        },
+      }),
+    ).rejects.toMatchObject({ code: "ITEM_ACCESS_REQUIRED" });
+    expect((await s.saved()).rows).toEqual(before.rows);
+    await endTurn(s.f);
+    await expectOnce(s, id, 13, await send());
+
+    // 世界で確定する前に止まった申請。
+    const open = await auditFixture();
+    const undecided = randomUUID();
+    const again = () => rewardedRoutes[route](open, undecided, 13);
+    await cutReservation(open.f, "世界の確定の前", undecided, again);
+    await open.f.apply([{ type: "update", id: open.coin, count: 5 }]);
+    await expect(again()).rejects.toMatchObject(short);
+    expect(await reservationLedger(open.f, undecided, open.coin)).toMatchObject(
+      { rows: [], held: 0 },
+    );
+  }
+}, 120000);
+
+test.each(
+  routeNames.flatMap((route) =>
+    (["足りないまま", "補ってから"] as const).map(
+      (stock) => [route, stock] as const,
+    ),
+  ),
+)(
+  "%sが取り置く前に止まり、ほかで品が減れば、手番の中の再送は断り、%s精算した結果で予約を作る（#1748）",
+  async (route, stock) => {
+    const s = await auditFixture();
+    const id = randomUUID();
+    const send = () => rewardedRoutes[route](s, id, 13);
+    await cutReservation(s.f, "報酬の取り置きの前", id, send);
+    await s.f.apply([{ type: "update", id: s.coin, count: 5 }]);
+    await expect(send()).rejects.toMatchObject({ code: "REWARD_SHORT" });
+    expect(await reservationLedger(s.f, id, s.coin)).toMatchObject({
+      rows: [],
+      spent: 1,
+      held: 0,
+    });
+    if (stock === "補ってから")
+      await s.f.apply([{ type: "update", id: s.coin, count: 40 }]);
+    await endTurn(s.f);
+    const answer = await send();
+    if (stock === "補ってから") {
+      await expectOnce(s, id, 13, answer);
+      return;
+    }
+    expect(await reservationLedger(s.f, id, s.coin)).toMatchObject({
+      rows: [{ id, reward: null }],
+      spent: 1,
+      held: 0,
+    });
+    expect(answer).toMatchObject({
+      rewardMessage: expect.stringContaining(
+        "報酬のない予約になりました",
+      ) as unknown,
+    });
+  },
+  90000,
+);
+
 test.each(["手番の精算", "再送の後の精算"] as const)(
   "世界で確定する前に止まった依頼は、%sで取り消し、予約も取り置きもSPの消費も残さない（#1748）",
   async (next) => {
