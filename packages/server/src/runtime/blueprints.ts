@@ -191,6 +191,35 @@ export async function deliveryPlan(
   }
   throw new Error("届け先がありません");
 }
+// 残額を決められない予約を進めない理由。
+export const rewardUnsettled =
+  "報酬の残りを確かめられないため、個別の照合が終わるまでこの予約は進みません";
+// 世界は読めたが、その予約に残る報酬を決められない（#1747）。世界の障害とは分け、その予約だけを止める。
+export class RewardUnsettled extends WorldConflict {
+  constructor() {
+    super("報酬の残りを確かめられないため、予約を進めも取りやめもできません");
+  }
+}
+// 払った後の報酬。取り置きの新しいIDは、前の取り置きと支払いの確定のIDから決まる。
+const paidReward = <T extends Reward>(
+  reward: T,
+  commitId: string,
+  units: number,
+) => {
+  const amount = Math.min(units * reward.count, reward.remaining);
+  return {
+    amount,
+    reward: !amount
+      ? reward
+      : {
+          ...reward,
+          ...("escrowId" in reward && {
+            escrowId: derivedId(`${reward.escrowId}:${commitId}`),
+          }),
+          remaining: reward.remaining - amount,
+        },
+  };
+};
 // 報酬を払う確定の計画。払った後の取り置きを、新しいIDで残りの個数だけ置き直す。ops は同じ確定で行う品の移動。
 export async function rewardPayment(
   context: Context,
@@ -201,8 +230,7 @@ export async function rewardPayment(
   to: string,
   ops: BelongingOp[] = [],
 ) {
-  const amount = Math.min(units * reward.count, reward.remaining);
-  const rest = reward.remaining - amount;
+  const { amount, reward: left } = paidReward(reward, commitId, units);
   if ("minted" in reward) {
     // 系列品は、本人の手にある同じ系列・呼称の束を増やす。なければ新しく作る（ADR-193）。
     const stack =
@@ -248,10 +276,10 @@ export async function rewardPayment(
       changes: plan.changes,
       at: plan.at,
       reservations: { release: [] },
-      reward: { ...reward, remaining: rest },
+      reward: left,
     };
   }
-  const escrowId = derivedId(`${reward.escrowId}:${commitId}`);
+  const { escrowId, remaining } = left as EscrowedReward;
   const plan = await deliveryPlan(context, commitId, at, to, [
     ...ops,
     ...(amount
@@ -273,15 +301,17 @@ export async function rewardPayment(
     at: plan.at,
     reservations: {
       release: amount ? [reward.escrowId] : [],
-      ...(amount &&
-        rest && {
-          add: { id: escrowId, itemId: reward.itemId, count: rest },
+      ...(amount && {
+        ...(remaining && {
+          add: { id: escrowId, itemId: reward.itemId, count: remaining },
         }),
+        payment: { itemId: reward.itemId, count: amount, remaining },
+      }),
     },
-    reward: amount ? { ...reward, escrowId, remaining: rest } : reward,
+    reward: left,
   };
 }
-export const rewardMessage = (reward: Reward, amount: number) =>
+export const rewardMessage = (reward: { label: string }, amount: number) =>
   amount ? `報酬の「${reward.label}」を${amount}個受け取りました。` : "";
 // 材料を集めている予約。設計図の段階はクエストのIDを予約のIDにし、状態の予約は申請した場所で受け付ける。
 // 依頼（reward のある予約）は、納めた品を依頼主へ渡し、その場で報酬を払う（ADR-190）。
@@ -840,8 +870,176 @@ export class Blueprints {
     };
   }
 
-  // 予約に残る、意図だけを保存した納品か取り下げを確定する。
+  // 予約の行へ保存する前に止まった、納品・取り下げと報酬の支払いを反映する。残額を決められなければ false を返す。
   async pending(db: Db, world: string, w: World, reservation: string) {
+    await this.finish(db, world, w, reservation);
+    return this.settlePayments(db, world, w, reservation);
+  }
+  // 報酬の残りを決められない予約。行も世界も変えずに調べ、抽選の前に止める（#1747）。
+  async unsettled(world: string, w: World, reservations: string[]) {
+    const read = async (ids: string[]) =>
+      (
+        await this.pool.query<{
+          id: string;
+          reward: EscrowedReward;
+          last: boolean;
+        }>(
+          `SELECT id,reward,coalesce(jsonb_array_length(stages),0)=0 AS last FROM bot_reservation r
+           WHERE id=ANY($2::uuid[]) AND reward ? 'escrowId' AND (reward->>'remaining')::int>0
+             AND NOT EXISTS (SELECT 1 FROM reservation_mutation WHERE world=$1 AND reservation=r.id AND mutation IS NOT NULL)`,
+          [world, ids],
+        )
+      ).rows;
+    const unknown = (
+      await Promise.all(
+        (await read(reservations)).map(async ({ id, reward, last }) =>
+          (await this.remainder(w, id, reward, last))
+            ? []
+            : [{ id, escrowId: reward.escrowId }],
+        ),
+      )
+    ).flat();
+    if (!unknown.length) return new Set<string>();
+    // 読む間に進んだ支払い・納品・成立を、決められないとは扱わない。
+    const now = new Map(
+      (await read(unknown.map(({ id }) => id))).map((row) => [
+        row.id,
+        row.reward.escrowId,
+      ]),
+    );
+    return new Set(
+      unknown
+        .filter(({ id, escrowId }) => now.get(id) === escrowId)
+        .map(({ id }) => id),
+    );
+  }
+  // 世界の取り置きと支払いの記録から決まる、今の残額。決められなければ undefined。
+  private async remainder(
+    w: World,
+    reservation: string,
+    reward: EscrowedReward,
+    last: boolean,
+    unrecorded?: string,
+  ) {
+    // 残額の根拠にするのは、品と個数も合う取り置きだけ。IDだけが合うもの（false）は、取り置きがない（undefined）ことにしない。
+    const kept = ({ escrowId, itemId, remaining }: EscrowedReward) =>
+      this.store.holdMatches(w.id, { id: escrowId, itemId, count: remaining });
+    let known = await kept(reward);
+    let settled = reward;
+    while (settled.remaining && known === undefined) {
+      const paid = await this.store.rewardPaid(w.id, {
+        escrowId: settled.escrowId,
+      });
+      let next: EscrowedReward | undefined;
+      if (paid?.itemId === reward.itemId)
+        next = {
+          ...settled,
+          escrowId: paid.next ?? settled.escrowId,
+          remaining: paid.remaining,
+        };
+      else if (unrecorded) {
+        // 記録がなくても、一部払いなら、新しい取り置きのIDが前のIDと支払いの確定から決まる。その取り置きが残るときだけ採る。
+        const { reward: left } = paidReward(settled, unrecorded, 1);
+        if (left.remaining && (await kept(left)) !== undefined) next = left;
+      }
+      if (!next) break;
+      settled = next;
+      if (settled.remaining) known = await kept(settled);
+    }
+    if (known === false) return undefined;
+    if (settled.remaining && !known) {
+      // 取り置きを解くのは、支払い、取りやめ、最後の段の成立だけ。後の2つが解いていれば、行の残額が解いた個数になる。
+      const ended = await this.store.receiptIds(
+        w.id,
+        [":release", ...(last ? [":arrival"] : [])].map((end) =>
+          derivedId(reservation + end),
+        ),
+      );
+      // どちらもなければ、残りが1回分でも決めない。記録を始める前の全額払いの控えからは、どの取り置きを解いたかが分からない。
+      if (!ended.length) return undefined;
+    }
+    return settled;
+  }
+  // 予約の残額と取り置き先を、世界で確定した支払いに合わせる（#1747）。今の取り置きから、支払いの記録を順にたどる。
+  // 残額を決められなければ行を変えずに false を返す。世界を読めなければ、その失敗を投げる。
+  // unrecorded は、支払いの記録を始める前の版が確定した支払い。
+  async settlePayments(
+    db: Db,
+    world: string,
+    w: World,
+    reservation: string,
+    unrecorded?: string,
+  ) {
+    const read = async () => {
+      const row = (
+        await db.query<{ reward: Reward | null; last: boolean }>(
+          "SELECT reward,coalesce(jsonb_array_length(stages),0)=0 AS last FROM bot_reservation WHERE id=$1 FOR UPDATE",
+          [reservation],
+        )
+      ).rows[0];
+      const reward = row?.reward;
+      return reward?.remaining && "escrowId" in reward
+        ? { reward, last: row!.last }
+        : undefined;
+    };
+    let row = await read();
+    if (!row) return true;
+    const { escrowId, itemId, remaining } = row.reward;
+    if (
+      (await this.store.holdMatches(w.id, {
+        id: escrowId,
+        itemId,
+        count: remaining,
+      })) === undefined
+    ) {
+      // 途中の納品は、止まった行動より先に確定している。
+      await this.finish(db, world, w, reservation);
+      row = await read();
+      if (!row) return true;
+    }
+    const { reward, last } = row;
+    const settled = await this.remainder(
+      w,
+      reservation,
+      reward,
+      last,
+      unrecorded,
+    );
+    if (!settled) return false;
+    if (settled !== reward)
+      await db.query("UPDATE bot_reservation SET reward=$2 WHERE id=$1", [
+        reservation,
+        JSON.stringify(settled),
+      ]);
+    return true;
+  }
+  // 止まった申請が前に払った報酬を、結果を保存して計画を消す前に、払った予約の残額へ反映する（#1747）。
+  // 支払いの記録がなければ、候補それぞれを世界の取り置きと照合する。
+  async settlePayer(
+    db: Db,
+    world: string,
+    w: World,
+    request: string,
+    candidates: string[],
+  ) {
+    const commitId = derivedId(request + ":reward");
+    if (!(await this.store.receiptIds(w.id, [commitId])).length) return;
+    const paid = await this.store.rewardPaid(w.id, { commitId });
+    const { rows } = await db.query<{ id: string }>(
+      `SELECT id FROM bot_reservation WHERE id=ANY($2::uuid[]) AND world_id=$1
+       UNION SELECT id FROM bot_reservation WHERE reward->>'escrowId'=$3 AND world_id=$1 ORDER BY id`,
+      [world, candidates, paid?.escrowId ?? null],
+    );
+    for (const { id } of rows)
+      await this.settlePayments(db, world, w, id, paid ? undefined : commitId);
+  }
+  // 予約に残る、意図だけを保存した納品か取り下げを確定する。
+  private async finish(db: Db, world: string, w: World, reservation: string) {
+    // 期限の巡回と互いに待ち合わないよう、予約の行を先に取る。
+    const { rowCount: kept } = await db.query(
+      "SELECT 1 FROM bot_reservation WHERE id=$1 FOR UPDATE",
+      [reservation],
+    );
     const { rows } = await db.query<{ request: string; mutation: Mutation }>(
       "SELECT request,mutation FROM reservation_mutation WHERE world=$1 AND reservation=$2 AND mutation IS NOT NULL FOR UPDATE",
       [world, reservation],
@@ -874,7 +1072,8 @@ export class Blueprints {
       added &&
       !quest &&
       !(mutation.reward && "minted" in mutation.reward) &&
-      (await this.reservationEnded(db, w, reservation)) &&
+      // 意図を保存してから確定するまでの間に、取り下げや期限の巡回で予約が終わることがある（#1753）。
+      (!kept || (await this.cancelled(w.id, reservation))) &&
       (!confirmed || !released.includes(added.id));
     if (refused && confirmed) await this.returnHold(w, added.id);
     try {
@@ -981,15 +1180,6 @@ export class Blueprints {
     );
   }
 
-  // 意図を保存してから確定するまでの間に、取り下げや期限の巡回で予約が終わることがある（#1753）。
-  // 行を持ったまま確かめ、取り置きを記録するまで巡回に終えさせない。
-  private async reservationEnded(db: Db, w: World, reservation: string) {
-    const { rowCount } = await db.query(
-      "SELECT 1 FROM bot_reservation WHERE id=$1 FOR UPDATE",
-      [reservation],
-    );
-    return !rowCount || (await this.cancelled(w.id, reservation));
-  }
   // 取りやめが世界で確定した予約は、通知の保存に失敗して行が残っていても成立しない。
   private async cancelled(world: string, reservation: string) {
     return !!(await this.store.receipt(
@@ -1255,7 +1445,8 @@ export class Blueprints {
         : input.command === "withdraw"
           ? withdrawn?.reservation
           : input.questId;
-    if (reservation) await this.pending(db, world, w, reservation);
+    const settled =
+      !reservation || (await this.pending(db, world, w, reservation));
     const saved = (
       await db.query<{ result: Result }>(
         "SELECT result FROM reservation_mutation WHERE request=$1",
@@ -1264,6 +1455,10 @@ export class Blueprints {
     ).rows[0]?.result;
     if (saved) return this.result(saved, actor);
     if (input.command === "provide") {
+      if (!settled)
+        reject(
+          `${rewardUnsettled}。納品は受け付けていません。品は手元に残っています`,
+        );
       const target =
         (await this.materials(db, world, input.reservationId)) ??
         reject("材料を集めている予約を指定してください");

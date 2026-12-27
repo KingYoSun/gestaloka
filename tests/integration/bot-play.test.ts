@@ -59675,8 +59675,8 @@ async function beforeQuery<T>(
 }
 
 // 依頼主（人物0）が報酬つきの二段階の予約を立て、別の人（人物1）が進める場面。人物・作物・予約はすべて架空。
-async function auditFixture() {
-  const g = await growthFixture(2);
+async function auditFixture(players = 2) {
+  const g = await growthFixture(players);
   const { f } = g;
   const db = isolated.databases.postgres;
   const admin = (await auth.person()).id;
@@ -59702,6 +59702,7 @@ async function auditFixture() {
     requestId = randomUUID(),
     rewarded = true,
     advances?: { reservationId: string; requirement: number },
+    reward = { itemId: coin, count: 2 },
   ) =>
     f.send(0, {
       command: "apply",
@@ -59715,7 +59716,7 @@ async function auditFixture() {
         text: "畝に藍を育てる",
         description: indigo,
         growth: true,
-        ...(rewarded && { reward: { itemId: coin, count: 2 } }),
+        ...(rewarded && { reward }),
         stages: [
           {
             outcome: { kind: "state", text: "藍の苗が根付いている。" },
@@ -59941,9 +59942,9 @@ test("手番の終了後に回収した申請で、加算されなかった回�
     counted: "mismatch",
     payment: "mismatch",
     payer: "not-recorded",
-    escrow: "mismatch",
+    escrow: "match",
   });
-  // 予約の残額は巻き戻り、世界の取り置きだけが減っている。判定の対象は示し、支払い元とはしない。
+  // 回数は精算で進めないが、残額は世界の取り置きに合わせる（#1747）。判定の対象は示し、支払い元とはしない。
   const [row] = await s.rows();
   expect(unpaid).toMatchObject({
     request: { state: "recovered", judgment: "success" },
@@ -59952,7 +59953,7 @@ test("手番の終了後に回収した申請で、加算されなかった回�
   });
   expect(s.verdicts(await s.audit(row!.id))).toMatchObject({
     reservation: "match",
-    escrow: "mismatch",
+    escrow: "match",
   });
 }, 90000);
 
@@ -60106,33 +60107,46 @@ test("対応を記録しない版で中断した申請は、加算の不明と�
       [id],
     );
   };
-  // 支払いの後・結果の保存前に止まり、手番の終了で精算する。
-  const s = await auditFixture();
-  await s.plant(3);
-  const paid = await s.interrupted(1);
-  await forget(paid.requestId);
-  await s.f.send(1, { command: "end-turn" });
-  await access.botPlay.expire(s.f.world);
-  const settled = await s.audit(paid.requestId);
-  expect(settled).toMatchObject({
-    request: { state: "recovered", world: "present", trace: "missing" },
-    payment: { savedRun: "unrecorded", receipt: "present", from: null },
-    reservations: [],
-  });
-  expect(s.verdicts(settled)).toMatchObject({
-    result: "match",
-    counted: "not-recorded",
-    progress: "not-recorded",
-    payment: "not-recorded",
-    payer: "not-recorded",
-    reservation: "not-recorded",
-    escrow: "not-recorded",
-  });
-  // 残額と取り置きの食い違いは、予約を立てた申請の照会に残る。
-  const [row] = await s.rows();
-  expect(s.verdicts(await s.audit(row!.id))).toMatchObject({
-    escrow: "mismatch",
-  });
+  // 支払いの後・結果の保存前に止まり、手番の終了で精算する。支払い元の内部の記録（#1747）は、記録しない版にはない。
+  for (const recorded of [false, true]) {
+    const s = await auditFixture();
+    await s.plant(3);
+    const paid = await s.interrupted(1);
+    await forget(paid.requestId);
+    if (!recorded)
+      await unrecord(s.f.graph, derivedId(paid.requestId + ":reward"));
+    await s.f.send(1, { command: "end-turn" });
+    await access.botPlay.expire(s.f.world);
+    // 支払った申請の照会は、内部の記録があっても、支払い元と候補を不明のままにする。
+    const settled = await s.audit(paid.requestId);
+    expect(settled).toMatchObject({
+      request: { state: "recovered", world: "present", trace: "missing" },
+      payment: { savedRun: "unrecorded", receipt: "present", from: null },
+      reservations: [],
+    });
+    expect(s.verdicts(settled)).toMatchObject({
+      result: "match",
+      counted: "not-recorded",
+      progress: "not-recorded",
+      payment: "not-recorded",
+      payer: "not-recorded",
+      reservation: "not-recorded",
+      escrow: "not-recorded",
+    });
+    // 内部の記録があれば、候補がなくても残額は取り置きに合う。なければ支払い元を決めず、食い違いが予約を立てた申請の照会に残る。
+    const [row] = await s.rows();
+    const planted = await s.audit(row!.id);
+    expect(s.verdicts(planted)).toMatchObject({
+      escrow: recorded ? "match" : "mismatch",
+    });
+    expect(planted.reservations).toMatchObject([
+      {
+        reward: recorded
+          ? { remaining: 6, held: 6 }
+          : { remaining: 8, held: 0 },
+      },
+    ]);
+  }
   // 候補0件で止まり、予約ができた後に再送する。応答は加算なしと示すが、候補の記録があるかで分ける。
   for (const old of [true, false]) {
     const t = await auditFixture();
@@ -61195,14 +61209,1441 @@ test.each([
   90000,
 );
 
-test("報酬を払った途中の段は、保存に失敗したまま手番が終わっても、古い残額を次の段へ引き継がない（#1753、#1747）", async () => {
+// 報酬つきの予約の残額・世界の取り置き・渡った銀貨を読む（#1747）。依頼主は初めに銀貨を40個持ち、1回に2個を払う。
+async function rewardFixture(count: number) {
+  const s = await auditFixture(3);
+  // 人物2は、初めは離れた場所にいる。
+  await s.f.move(2, s.f.place);
+  await s.plant(count);
+  const context = () => s.f.store.context(s.f.graph);
+  const coins = async (i: number) =>
+    (await readBelongings(context(), s.f.actors[i]!)).items
+      .filter((item) => item.label === "銀貨")
+      .reduce((sum, item) => sum + (item.count ?? 1), 0);
+  const patrol = (minutes: number) =>
+    new BotPlay(
+      runtime,
+      () => new Date(Date.now() + minutes * 60000),
+    ).deliverReservations(s.f.world);
+  return {
+    ...s,
+    settle: async (i: number) => {
+      await s.f.send(i, { command: "end-turn" });
+      await access.botPlay.expire(s.f.world);
+    },
+    withdraw: async () =>
+      s.f.send(0, {
+        command: "withdraw",
+        requestId: randomUUID(),
+        reservationId: (await s.rows())[0]!.id,
+      }),
+    expireReservation: () => patrol(8 * 24 * 60),
+    // 依頼主と、進める2人が手に持つ銀貨。
+    ledgerCoins: async () => [await coins(0), await coins(1), await coins(2)],
+    // 予約がなければ remaining は null。held は世界に残る取り置き、left は依頼主の銀貨。
+    ledger: async () => {
+      const { rows } = await isolated.databases.postgres.query<{
+        reward: { remaining: number; escrowId: string };
+        provided: number;
+      }>(
+        "SELECT reward,(requirements->0->>'provided')::int AS provided FROM bot_reservation WHERE world_id=$1",
+        [s.f.world],
+      );
+      const reward = rows[0]?.reward;
+      const held = await context().reserved(s.coin);
+      if (reward)
+        expect(
+          (await s.f.store.holds(s.f.graph, [reward.escrowId])).get(
+            reward.escrowId,
+          ) ?? 0,
+        ).toBe(held);
+      return {
+        remaining: reward?.remaining ?? null,
+        provided: rows[0]?.provided ?? null,
+        held,
+        left: await coins(0),
+        paid: [await coins(1), await coins(2)],
+      };
+    },
+  };
+}
+const paying = "UPDATE bot_reservation SET reward";
+
+test.each([
+  ["手番の精算の後", "次の支払い"],
+  ["手番の精算の後", "取り下げ"],
+  ["手番の精算の後", "期限切れ"],
+  ["精算より前", "次の支払い"],
+  ["精算より前", "取り下げ"],
+  ["精算より前", "期限切れ"],
+] as const)(
+  "報酬の支払いの後に止まっても、%sの%sは、支払い済みの分を除いた残額で一度だけ行う（#1747）",
+  async (when, next) => {
+    const s = await rewardFixture(2);
+    const command = await s.interrupted(1);
+    // 世界では2個を払い終え、予約の行だけが払う前に戻っている。
+    expect(await s.f.store.context(s.f.graph).reserved(s.coin)).toBe(4);
+    if (when === "手番の精算の後") {
+      await s.settle(1);
+      // 残額だけを合わせ、回数は精算で進めない（ADR-242）。
+      expect(await s.ledger()).toEqual({
+        remaining: 4,
+        provided: 0,
+        held: 4,
+        left: 38,
+        paid: [2, 0],
+      });
+    }
+    if (next === "次の支払い")
+      expect(await s.f.send(2, s.water())).toMatchObject({
+        advanced: {
+          counted: true,
+          provided: 1,
+          message: expect.stringContaining(
+            "報酬の「銀貨」を2個受け取りました",
+          ) as unknown,
+        },
+      });
+    else if (next === "取り下げ")
+      expect(await s.withdraw()).toMatchObject({
+        state: "withdrawn",
+        message: expect.stringContaining(
+          "払わなかった報酬の「銀貨」4個の取り置きを解きました",
+        ) as unknown,
+      });
+    else await s.expireReservation();
+    const after =
+      next === "次の支払い"
+        ? { remaining: 2, provided: 1, held: 2, left: 36, paid: [2, 2] }
+        : { remaining: null, provided: null, held: 0, left: 38, paid: [2, 0] };
+    expect(await s.ledger()).toEqual(after);
+    // 止まった申請を再送しても、払い直さず、残額を二度減らさない。精算前なら、1回だけ数える。
+    const resent = await s.f.send(1, command);
+    expect(resent).toMatchObject({ spentSp: 1 });
+    const counted = when === "精算より前" && next === "次の支払い";
+    // 2回目がそろえば次の段へ進む。
+    expect(await s.ledger()).toEqual({
+      ...after,
+      ...(counted && { provided: 0 }),
+    });
+    await s.f.send(1, command);
+    await s.settle(1);
+    expect(await s.ledger()).toEqual({
+      ...after,
+      ...(counted && { provided: 0 }),
+    });
+  },
+  120000,
+);
+
+test.each(["再送", "手番の精算"] as const)(
+  "報酬の支払いの後に止まった間に、依頼主が段を進めても、%sの後まで次の段の残額が取り置きと合う（#1747）",
+  async (next) => {
+    const s = await rewardFixture(1);
+    const command = await s.interrupted(1);
+    await s.f.send(0, s.water());
+    const after = {
+      remaining: 2,
+      provided: 0,
+      held: 2,
+      left: 38,
+      paid: [2, 0],
+    };
+    expect(await s.ledger()).toEqual(after);
+    if (next === "再送") {
+      // 次の段が最後の1回なので、数えれば成立して残りを解く。支払いは前の1回だけ。
+      await s.f.send(1, command);
+      expect(await s.ledger()).toEqual({
+        ...after,
+        remaining: null,
+        provided: null,
+        held: 0,
+      });
+      return;
+    }
+    await s.settle(1);
+    expect(await s.ledger()).toEqual(after);
+    expect(await s.withdraw()).toMatchObject({ state: "withdrawn" });
+    expect(await s.ledger()).toMatchObject({ held: 0, left: 38, paid: [2, 0] });
+  },
+  120000,
+);
+
+test.each(["再送", "手番の精算", "取り下げ", "期限切れ"] as const)(
+  "最後の1回分を払った後に止まった予約は、%sで、解いた品があると伝えずに終える（#1747）",
+  async (next) => {
+    const s = await rewardFixture(1);
+    await s.f.send(1, s.water());
+    const command = s.water();
+    await s.cut(paying, () => s.f.send(2, command));
+    if (next === "再送") await s.f.send(2, command);
+    else if (next === "手番の精算") {
+      await s.settle(2);
+      expect(await s.ledger()).toEqual({
+        remaining: 0,
+        provided: 0,
+        held: 0,
+        left: 36,
+        paid: [2, 2],
+      });
+      await s.withdraw();
+    } else if (next === "取り下げ") await s.withdraw();
+    else await s.expireReservation();
+    expect(await s.ledger()).toEqual({
+      remaining: null,
+      provided: null,
+      held: 0,
+      left: 36,
+      paid: [2, 2],
+    });
+    const { notices } = await access.notices(
+      s.f.people[0]!.id,
+      s.f.world,
+      s.f.actors[0]!,
+    );
+    expect(JSON.stringify(notices)).not.toContain("取り置きを解きました");
+  },
+  120000,
+);
+
+test("2人の支払いが続けて止まっても、確定した順に反映し、残りだけを一度返す（#1747）", async () => {
+  const s = await rewardFixture(3);
+  const commands = [await s.interrupted(1), await s.interrupted(2)];
+  expect(await s.f.store.context(s.f.graph).reserved(s.coin)).toBe(4);
+  expect(await s.withdraw()).toMatchObject({ state: "withdrawn" });
+  await Promise.all([
+    s.f.send(1, commands[0]!),
+    s.f.send(2, commands[1]!),
+    access.botPlay.expire(s.f.world),
+    s.expireReservation(),
+  ]);
+  expect(await s.ledger()).toEqual({
+    remaining: null,
+    provided: null,
+    held: 0,
+    left: 36,
+    paid: [2, 2],
+  });
+}, 120000);
+
+// 直す前の版が精算まで終えた状態。申請の計画は消え、予約の残額は払う前のまま残る。
+const settledBefore = (id: string) =>
+  isolated.databases.postgres.query(
+    `WITH gone AS (DELETE FROM bot_plan WHERE id=$1)
+     UPDATE bot_request SET result='{"state":"accepted"}',creation_pending=NULL WHERE id=$1`,
+    [id],
+  );
+
+// 予約ごとの残額と、世界に残る取り置きの合計。
+const balances = async (s: Awaited<ReturnType<typeof rewardFixture>>) => ({
+  rows: Object.fromEntries(
+    (
+      await isolated.databases.postgres.query<{
+        id: string;
+        remaining: number;
+      }>(
+        "SELECT id,(reward->>'remaining')::int AS remaining FROM bot_reservation WHERE world_id=$1",
+        [s.f.world],
+      )
+    ).rows.map(({ id, remaining }) => [id, remaining]),
+  ),
+  held: await s.f.store.context(s.f.graph).reserved(s.coin),
+});
+const paidReceipt = async (graph: string, commitId: string) => {
+  const { records } = await isolated.databases.graph.executeQuery(
+    "MATCH (r:WorldRewardPayment {worldId:$graph,commitId:$commitId}) RETURN properties(r) AS row",
+    { graph, commitId },
+  );
+  expect(records).toHaveLength(1);
+  const row = records[0]!.get("row") as { data: string; rewardPaid: string };
+  // 控えの一覧が返す内容は変えない。
+  expect(row.data).not.toContain(
+    (JSON.parse(row.rewardPaid) as { escrowId: string }).escrowId,
+  );
+  return row;
+};
+// 支払いを記録する前の版が確定した控えに変える。
+const unrecord = async (graph: string, commitId: string) => {
+  await paidReceipt(graph, commitId);
+  await isolated.databases.graph.executeQuery(
+    "MATCH (r:WorldReceipt {worldId:$graph,commitId:$commitId}) REMOVE r:WorldRewardPayment,r.rewardEscrow,r.rewardPaid",
+    { graph, commitId },
+  );
+};
+
+// 巡回は、件数をまとめた失敗の cause に元の理由を持つことがある（#1746）。
+const unsettledReward = (error: Error) =>
+  [error, error.cause as Error | undefined].some((e) =>
+    e?.message.includes("報酬の残りを確かめられない"),
+  );
+
+test.each([
+  ["記録のある控え", false],
+  ["記録を始める前の控え", true],
+] as const)(
+  "%sは、別の予約の支払いが後に何件残っていても、対象の予約の残額を決める（#1747）",
+  async (_, old) => {
+    const s = await rewardFixture(3);
+    const command = await s.interrupted(1);
+    const commit = derivedId(command.requestId + ":reward");
+    if (old) await unrecord(s.f.graph, commit);
+    // 別の予約から払って止まった申請を、後の時刻で12件残す。
+    const { records } = await isolated.databases.graph.executeQuery(
+      "MATCH (r:WorldReceipt {worldId:$graph,commitId:$commit}) RETURN properties(r) AS row",
+      { graph: s.f.graph, commit },
+    );
+    const row = records[0]!.get("row") as { data: string };
+    for (let i = 0; i < 12; i++) {
+      const id = randomUUID();
+      const commitId = derivedId(id + ":reward");
+      await isolated.databases.postgres.query(
+        `WITH r AS (INSERT INTO bot_request(id,actor_id,world_id,hash,command) VALUES($1,$2,$3,'','update') RETURNING id)
+         INSERT INTO bot_plan(id,plan) SELECT id,$4 FROM r`,
+        [
+          id,
+          s.f.actors[2],
+          s.f.world,
+          { trace: { candidates: [{ id: randomUUID(), index: 0 }] } },
+        ],
+      );
+      const escrowId = randomUUID();
+      await isolated.databases.graph.executeQuery(
+        `CREATE (r:WorldReceipt) SET r=$row ${old ? "" : ",r:WorldRewardPayment"}`,
+        {
+          row: {
+            ...row,
+            commitId,
+            data: JSON.stringify({
+              ...(JSON.parse(row.data) as object),
+              commitId,
+              committedAt: new Date(Date.now() + i).toISOString(),
+            }),
+            ...(!old && {
+              rewardEscrow: escrowId,
+              rewardPaid: JSON.stringify({
+                escrowId,
+                next: randomUUID(),
+                itemId: s.coin,
+                count: 2,
+                remaining: 2,
+              }),
+            }),
+          },
+        },
+      );
+    }
+    await s.settle(1);
+    expect(await s.ledger()).toEqual({
+      remaining: 6,
+      provided: 0,
+      held: 6,
+      left: 38,
+      paid: [2, 0],
+    });
+    expect(await s.withdraw()).toMatchObject({
+      message: expect.stringContaining("6個の取り置きを解きました") as unknown,
+    });
+    expect(await s.ledger()).toMatchObject({ held: 0, left: 38 });
+  },
+  120000,
+);
+
+test.each(["一部", "全額"] as const)(
+  "候補の記録が別の予約を指していても、支払いの記録から、%sを払った予約だけの残額を減らす（#1747）",
+  async (paid) => {
+    const s = await rewardFixture(paid === "一部" ? 2 : 1);
+    const [payer] = await s.rows();
+    let command = await s.interrupted(1);
+    if (paid === "全額") {
+      await s.f.send(1, command);
+      command = s.water();
+      await s.cut(paying, () => s.f.send(2, command));
+    }
+    const { rows } = await isolated.databases.postgres.query<{ id: string }>(
+      "SELECT id FROM bot_reservation WHERE world_id=$1",
+      [s.f.world],
+    );
+    const id = rows[0]!.id;
+    if (paid === "一部") expect(id).toBe(payer!.id);
+    await s.plant(2);
+    const other = (await s.rows()).find((row) => row.id !== id)!;
+    // 旧版への切り戻しを挟むと、候補が1件でも、別の予約が支払い元になり得る（ADR-243）。
+    await isolated.databases.postgres.query(
+      `UPDATE bot_plan SET plan=jsonb_set(plan,'{trace,candidates,0,id}',to_jsonb($2::text)) WHERE id=$1`,
+      [command.requestId, other.id],
+    );
+    await s.settle(paid === "一部" ? 1 : 2);
+    const left = paid === "一部" ? 4 : 0;
+    expect(await balances(s)).toEqual({
+      rows: { [id]: left, [other.id]: 6 },
+      held: left + 6,
+    });
+  },
+  120000,
+);
+
+test("支払いの記録があれば、直す前の版が精算まで終えた後でも、残額を決めて取り下げられる（#1747）", async () => {
+  const s = await rewardFixture(3);
+  const commands = [await s.interrupted(1), await s.interrupted(2)];
+  for (const { requestId } of commands) await settledBefore(requestId);
+  expect(await s.withdraw()).toMatchObject({
+    message: expect.stringContaining("4個の取り置きを解きました") as unknown,
+  });
+  expect(await s.ledger()).toMatchObject({
+    remaining: null,
+    held: 0,
+    left: 36,
+    paid: [2, 2],
+  });
+}, 120000);
+
+test("支払いをたどれない予約は、残額を推測せず、ほかの支払いの有無によらず、どの経路でも段を進めない（#1747）", async () => {
+  const s = await rewardFixture(2);
+  const [payer] = await s.rows();
+  const command = await s.interrupted(1);
+  await unrecord(s.f.graph, derivedId(command.requestId + ":reward"));
+  await settledBefore(command.requestId);
+  await s.plant(2);
+  const other = (await s.rows()).find(({ id }) => id !== payer!.id)!;
+  const withdraw = (reservationId: string) =>
+    s.f.send(0, {
+      command: "withdraw",
+      requestId: randomUUID(),
+      reservationId,
+    });
+  const unchanged = {
+    rows: { [payer!.id]: 6, [other.id]: 6 },
+    held: 10,
+  };
+  await expect(withdraw(payer!.id)).rejects.toThrow(
+    "報酬の残りを確かめられない",
+  );
+  expect(await balances(s)).toEqual(unchanged);
+  // 壊れていない予約は、6個すべてを返して終わる。
+  expect(await withdraw(other.id)).toMatchObject({
+    state: "withdrawn",
+    message: expect.stringContaining("6個の取り置きを解きました") as unknown,
+  });
+  // 巡回は、その予約の失敗として扱えるよう、世界の障害と分けて伝える（#1746）。
+  await expect(s.expireReservation()).rejects.toSatisfy(unsettledReward);
+  expect(await balances(s)).toEqual({ rows: { [payer!.id]: 6 }, held: 4 });
+  expect(
+    await s.f.store.receiptIds(
+      s.f.graph,
+      [":arrival", ":release"].map((end) => derivedId(payer!.id + end)),
+    ),
+  ).toEqual([]);
+}, 120000);
+
+test.each(["再送", "手番の精算"] as const)(
+  "残額不明の予約だけを巡回で残し、同じ巡回で後続の報酬を返し、%sで残額が決まれば次の巡回で一度だけ終える（#1747、#1746）",
+  async (next) => {
+    const s = await rewardFixture(2);
+    const [payer] = await s.rows();
+    const command = await s.interrupted(1);
+    // 支払いを記録する前の版が、払った後に止まった状態。止まった申請が戻るまで、残額を決められない。
+    await unrecord(s.f.graph, derivedId(command.requestId + ":reward"));
+    await s.plant(2);
+    const other = (await s.rows()).find(({ id }) => id !== payer!.id)!;
+    const db = isolated.databases.postgres;
+    const state = async () => ({
+      ...(await balances(s)),
+      provided: (
+        await db.query<{ provided: number }>(
+          "SELECT (requirements->0->>'provided')::int AS provided FROM bot_reservation WHERE world_id=$1",
+          [s.f.world],
+        )
+      ).rows.map(({ provided }) => provided),
+      coins: await s.ledgerCoins(),
+      sp: (await access.botPlay.dailySp(s.f.world, s.f.actors[1]!)).remaining,
+      notices: (
+        await db.query<{ actor_id: string; text: string }>(
+          "SELECT actor_id,text FROM player_notice WHERE world_id=$1 AND text LIKE '%銀貨%' ORDER BY id",
+          [s.f.world],
+        )
+      ).rows,
+      ended: (
+        await s.f.store.receiptIds(
+          s.f.graph,
+          [payer!, other].flatMap(({ id }) =>
+            [":arrival", ":release"].map((end) => derivedId(id + end)),
+          ),
+        )
+      ).length,
+    });
+    const before = await state();
+    expect(before).toMatchObject({
+      rows: { [payer!.id]: 6, [other.id]: 6 },
+      held: 10,
+      provided: [0, 0],
+      coins: [38, 2, 0],
+      notices: [],
+      ended: 0,
+    });
+    await expect(s.expireReservation()).rejects.toSatisfy(unsettledReward);
+    const freed = (count: number) => ({
+      actor_id: s.f.actors[0],
+      text: expect.stringContaining(
+        `払わなかった報酬の「銀貨」${count}個の取り置きを解きました`,
+      ) as unknown,
+    });
+    const passed = await state();
+    expect(passed).toEqual({
+      ...before,
+      rows: { [payer!.id]: 6 },
+      held: 4,
+      provided: [0],
+      notices: [freed(6)],
+      ended: 1,
+    });
+    // 重なる巡回と続く巡回でも、残した予約も終えた予約も動かさない。
+    await Promise.allSettled([s.expireReservation(), s.expireReservation()]);
+    await expect(s.expireReservation()).rejects.toSatisfy(unsettledReward);
+    expect(await state()).toEqual(passed);
+
+    if (next === "再送")
+      for (let i = 0; i < 2; i++)
+        expect(await s.f.send(1, command)).toMatchObject({ spentSp: 1 });
+    else await s.settle(1);
+    const settled = await state();
+    expect(settled.rows).toEqual({ [payer!.id]: 4 });
+    expect(settled).toMatchObject({
+      held: 4,
+      provided: [next === "再送" ? 1 : 0],
+      coins: [38, 2, 0],
+      ended: 1,
+    });
+    await s.expireReservation();
+    const done = await state();
+    // 部分一致では残った予約を見逃すので、0件であることを直接確かめる。
+    expect(done.rows).toEqual({});
+    expect(done).toMatchObject({
+      held: 0,
+      provided: [],
+      coins: [38, 2, 0],
+      ended: 2,
+    });
+    expect(done.notices).toHaveLength(settled.notices.length + 1);
+    expect(done.notices).toContainEqual(freed(4));
+    // 終えた後の巡回・再送・精算でも増えない。
+    await Promise.all([s.expireReservation(), s.expireReservation()]);
+    await s.f.send(1, command);
+    await s.settle(1);
+    expect(await state()).toEqual(done);
+  },
+  120000,
+);
+
+test.each([
+  ["記録のある控え", false],
+  ["記録を始める前の控え", true],
+] as const)(
+  "%sがある再送は、報酬の違う別の予約が選ばれても、今の候補の品と個数を受け取ったと伝えない（#1747）",
+  async (_, old) => {
+    const s = await auditFixture();
+    const shell = (
+      await s.f.apply([
+        {
+          type: "create",
+          label: "貝貨",
+          holder: s.f.actors[0]!,
+          count: 30,
+          basis: "初期設定",
+        },
+      ])
+    ).changes.nodes.find((node) => node.kind === "existence")!.id;
+    const [gone, a, b] = [randomUUID(), randomUUID(), randomUUID()] as const;
+    await s.plant(3, gone, false);
+    await s.plant(3, a);
+    mockCraft({ advance1: 1 });
+    const command = s.water();
+    await s.cut(paying, () => s.f.send(1, command));
+    if (old)
+      await unrecord(s.f.graph, derivedId(command.requestId + ":reward"));
+    await s.plant(3, b, true, undefined, { itemId: shell, count: 5 });
+    // 手前の予約が消え、再送では、同じ番号が報酬の違う予約を指す。候補の控えからも支払い元を外す。
+    await s.f.send(0, { command: "withdraw", reservationId: gone });
+    await isolated.databases.postgres.query(
+      `UPDATE bot_plan SET plan=replace(plan::text,$2,$3)::jsonb WHERE id=$1`,
+      [command.requestId, a, b],
+    );
+    const { advanced } = await s.f.send(1, command);
+    expect(advanced).toMatchObject({ counted: true, reservationId: b });
+    const { message } = advanced as { message: string };
+    expect(message).not.toContain("貝貨");
+    expect(message).toContain(
+      old
+        ? "報酬は、前の処理で受け取り済みです。"
+        : "報酬の「銀貨」を2個受け取りました。",
+    );
+    const { items } = await readBelongings(
+      s.f.store.context(s.f.graph),
+      s.f.actors[1]!,
+    );
+    expect(
+      items
+        .filter(({ label }) => label === "銀貨" || label === "貝貨")
+        .map(({ label, count }) => [label, count]),
+    ).toEqual([["銀貨", 2]]);
+    const { rows } = await isolated.databases.postgres.query(
+      "SELECT id,(reward->>'remaining')::int AS remaining FROM bot_reservation WHERE world_id=$1",
+      [s.f.world],
+    );
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        // 控えに記録がなく、候補からも外れた支払い元は、減らさずに残す。
+        { id: a, remaining: old ? 8 : 6 },
+        { id: b, remaining: 20 },
+      ]),
+    );
+  },
+  120000,
+);
+
+test.each([
+  ["結果を保存済み", undefined],
+  [
+    "行動が世界で確定し、結果が未保存",
+    "UPDATE bot_reservation SET requirements=jsonb_set",
+  ],
+  ["支払いも世界で確定し、結果が未保存", paying],
+] as const)(
+  "選択式の同じ要求の再送は、%sなら、候補の順が変わっても見積もり直さず、別の予約に加算も支払いもしない（#1747）",
+  async (stage, sql) => {
+    const s = await auditFixture();
+    const { f } = s;
+    const db = isolated.databases.postgres;
+    const shell = (
+      await f.apply([
+        {
+          type: "create",
+          label: "貝貨",
+          holder: f.actors[0]!,
+          count: 30,
+          basis: "初期設定",
+        },
+      ])
+    ).changes.nodes.find((node) => node.kind === "existence")!.id;
+    const [a, b] = [randomUUID(), randomUUID()] as const;
+    // 今の段の2回と、次の段の1回分を取り置く。
+    await s.plant(2, a);
+    await s.plant(2, b, true, undefined, { itemId: shell, count: 5 });
+    // 期日の近い順が、候補の順になる。
+    const first = async (id: string) => {
+      await db.query(
+        "UPDATE bot_reservation SET due=(SELECT max(due) FROM bot_reservation WHERE world_id=$1)+(CASE WHEN id=$2 THEN 0 ELSE 1 END)*interval '1 minute' WHERE world_id=$1",
+        [f.world, id],
+      );
+    };
+    await first(a);
+    const context = () => f.store.context(f.graph);
+    const reward = (id: string) => derivedId(id + ":reward");
+    const state = async (request: string) => {
+      const { rows } = await db.query<{
+        id: string;
+        provided: number;
+        reward: { remaining: number; escrowId: string };
+      }>(
+        "SELECT id,(requirements->0->>'provided')::int AS provided,reward FROM bot_reservation WHERE world_id=$1",
+        [f.world],
+      );
+      const holds = await f.store.holds(
+        f.graph,
+        rows.map((row) => row.reward.escrowId),
+      );
+      const { items } = await readBelongings(context(), f.actors[1]!);
+      const count = (label: string) =>
+        items
+          .filter((item) => item.label === label)
+          .reduce((sum, item) => sum + (item.count ?? 1), 0);
+      return {
+        rows: Object.fromEntries(
+          rows.map(({ id, provided, reward: { remaining, escrowId } }) => [
+            id === a ? "a" : id === b ? "b" : id,
+            { provided, remaining, held: holds.get(escrowId) ?? 0 },
+          ]),
+        ),
+        reserved: [
+          await context().reserved(s.coin),
+          await context().reserved(shell),
+        ],
+        received: [count("銀貨"), count("貝貨")],
+        sp: (await access.botPlay.dailySp(f.world, f.actors[1]!)).remaining,
+        receipts: await f.store.receiptIds(f.graph, [request, reward(request)]),
+        paid: await f.store.rewardPaid(f.graph, { commitId: reward(request) }),
+      };
+    };
+    const command = await chosen(f, 1, s.select());
+    const start = await state(command.requestId);
+    const other = { provided: 0, remaining: 15, held: 15 };
+    expect(start).toMatchObject({
+      rows: { a: { provided: 0, remaining: 6, held: 6 }, b: other },
+      received: [0, 0],
+      receipts: [],
+    });
+    const saved = sql
+      ? await s.cut(sql, () => s.submit(command, 1))
+      : await s.submit(command, 1);
+    const before = await state(command.requestId);
+    const paid = stage !== "行動が世界で確定し、結果が未保存";
+    expect(before).toMatchObject({
+      rows: {
+        a: !sql
+          ? { provided: 1, remaining: 4, held: 4 }
+          : { provided: 0, remaining: 6, held: paid ? 0 : 6 },
+        b: other,
+      },
+      reserved: [paid ? 4 : 6, 15],
+      received: [paid ? 2 : 0, 0],
+      sp: start.sp - 1,
+    });
+    expect(before.receipts.toSorted()).toEqual(
+      [command.requestId, ...(paid ? [reward(command.requestId)] : [])].sort(),
+    );
+    // 別の予約が先頭の候補になる。
+    await first(b);
+    const decide = vi.mocked(runtime.agent.model.decide);
+    decide.mockClear();
+    const rolls = vi.mocked(diceRuntime.rollDice).mock.calls.length;
+    const resent = await s.submit(command, 1);
+    expect(resent).toMatchObject({
+      spentSp: 1,
+      outcome: { success: true },
+      advanced: {
+        counted: true,
+        reservationId: a,
+        provided: 1,
+        message: expect.stringContaining(
+          "報酬の「銀貨」を2個受け取りました",
+        ) as unknown,
+      },
+    });
+    if (saved) expect(resent.advanced).toEqual(saved.advanced);
+    const after = await state(command.requestId);
+    expect(after).toMatchObject({
+      rows: { a: { provided: 1, remaining: 4, held: 4 }, b: other },
+      reserved: [4, 15],
+      received: [2, 0],
+      sp: start.sp - 1,
+      paid: { itemId: s.coin, count: 2, remaining: 4 },
+    });
+    if (paid) expect(after.paid).toEqual(before.paid);
+    // もう一度送っても、手番の精算が来ても変わらない。
+    expect((await s.submit(command, 1)).advanced).toEqual(resent.advanced);
+    await f.send(1, { command: "end-turn" });
+    await access.botPlay.expire(f.world);
+    expect(await state(command.requestId)).toEqual(after);
+    expect(decide).not.toHaveBeenCalled();
+    expect(vi.mocked(diceRuntime.rollDice).mock.calls).toHaveLength(rolls);
+    // 順が本当に変わったことを、新しい要求で確かめる。
+    const next = await chosen(f, 1, s.select());
+    expect(await s.submit(next, 1)).toMatchObject({
+      advanced: { counted: true, reservationId: b },
+    });
+  },
+  120000,
+);
+
+test.each(
+  (["品", "個数"] as const).flatMap((part) =>
+    (["取り下げ", "期限切れ", "次の支払い", "納品"] as const).map(
+      (next) => [part, next] as const,
+    ),
+  ),
+)(
+  "取り置きのIDが合っても%sが違えば、残りが1回分でも全額払いと見なさず、%sで解きも払いもしない（#1747）",
+  async (part, next) => {
+    const s = await auditFixture();
+    const { f } = s;
+    const db = isolated.databases.postgres;
+    const wood = (
+      await f.apply([
+        {
+          type: "create",
+          label: "薪",
+          holder: f.actors[1]!,
+          count: 9,
+          basis: "初期設定",
+        },
+      ])
+    ).changes.nodes.find((node) => node.kind === "existence")!.id;
+    if (next !== "納品") await s.plant(1);
+    else
+      await f.send(0, {
+        command: "apply",
+        requestId: randomUUID(),
+        expectedSp: 1,
+        dependencies: [],
+        action: {
+          type: "state",
+          targetId: f.place,
+          text: "薪を積む手伝いを頼む",
+          description: "店の裏に薪が積まれている。",
+          growth: true,
+          reward: { itemId: s.coin, count: 2 },
+          stages: ["薪が半分積まれている。", "店の裏に薪が積まれている。"].map(
+            (text) => ({
+              outcome: { kind: "state", text },
+              needs: [{ label: "薪", count: 1 }],
+            }),
+          ),
+        },
+      });
+    const [row] = await s.rows();
+    // 架空の食い違い。行は残り1回分（2個）で、世界の取り置きは個数か品だけが違う。
+    const { rows } = await db.query<{ escrow: string }>(
+      "UPDATE bot_reservation SET reward=jsonb_set(reward,'{remaining}','2') WHERE id=$1 RETURNING reward->>'escrowId' AS escrow",
+      [row!.id],
+    );
+    const { records } = await isolated.databases.graph.executeQuery(
+      "MATCH (r:WorldItemReservation {worldId:$world,id:$id}) SET r.quantity=toInteger($count),r.itemId=$item RETURN r.id",
+      {
+        world: f.graph,
+        id: rows[0]!.escrow,
+        count: part === "品" ? 2 : 3,
+        item: part === "品" ? f.place : s.coin,
+      },
+    );
+    expect(records).toHaveLength(1);
+    const helper = async (label: string) =>
+      (await readBelongings(f.store.context(f.graph), f.actors[1]!)).items.find(
+        (item) => item.label === label,
+      )?.count ?? 0;
+    const state = async () => ({
+      reward: (
+        await db.query<{ reward: unknown }>(
+          "SELECT reward FROM bot_reservation WHERE id=$1",
+          [row!.id],
+        )
+      ).rows,
+      hold: (
+        await isolated.databases.graph.executeQuery(
+          "MATCH (r:WorldItemReservation {worldId:$world}) RETURN r.id AS id,r.itemId AS item,toFloat(r.quantity) AS count",
+          { world: f.graph },
+        )
+      ).records.map((record) => record.toObject()),
+      paid: await helper("銀貨"),
+      wood: await helper("薪"),
+      ended: await f.store.receiptIds(
+        f.graph,
+        [":release", ":arrival"].map((end) => derivedId(row!.id + end)),
+      ),
+    });
+    const before = await state();
+    expect(before).toMatchObject({
+      hold: [{ id: rows[0]!.escrow }],
+      paid: 0,
+      wood: 9,
+      ended: [],
+    });
+    const requestId = randomUUID();
+    if (next === "取り下げ")
+      await expect(
+        f.send(0, { command: "withdraw", requestId, reservationId: row!.id }),
+      ).rejects.toThrow("報酬の残りを確かめられない");
+    else if (next === "期限切れ")
+      await expect(
+        new BotPlay(
+          runtime,
+          () => new Date(Date.now() + 8 * 86400000),
+        ).deliverReservations(f.world),
+      ).rejects.toSatisfy(unsettledReward);
+    else if (next === "納品")
+      await expect(
+        f.send(1, {
+          command: "provide",
+          requestId,
+          reservationId: row!.id,
+          requirement: 0,
+          itemId: wood,
+          count: 1,
+        }),
+      ).rejects.toThrow("納品は受け付けていません");
+    else {
+      await f.send(1, s.water(requestId));
+      expect(
+        await f.store.receiptIds(f.graph, [derivedId(requestId + ":reward")]),
+      ).toEqual([]);
+    }
+    expect(await state()).toEqual(before);
+  },
+  60000,
+);
+
+// 全額を払った予約と、支払いなしに取り置きだけを失った予約は、記録のない控えからは区別できない。
+test.each([
+  ["全額を払った控えに記録がなく、申請の結果が未保存なら", "paid", 1],
+  ["全額を払った控えに記録がなく、申請が精算済みなら", "settled", 1],
+  ["残りが1回分で、支払いの控えが一つもなければ", "lost", 1],
+  ["残りが3回分で、支払いの控えが一つもなければ", "lost", 2],
+  ["残りが1回分で、同じ品を同じ個数だけ別の予約が払っていても", "other", 1],
+] as const)(
+  "%s、取り置きがないことから全額払いと推測せず、残額を変えない（#1747）",
+  async (_, kind, units) => {
+    const s = await rewardFixture(units);
+    const db = isolated.databases.postgres;
+    let id: string;
+    if (kind === "paid" || kind === "settled") {
+      await s.f.send(1, s.water());
+      const command = s.water();
+      await s.cut(paying, () => s.f.send(2, command));
+      await unrecord(s.f.graph, derivedId(command.requestId + ":reward"));
+      if (kind === "settled") await settledBefore(command.requestId);
+      else await s.settle(2);
+      id = (await s.rows())[0]!.id;
+    } else {
+      if (units === 1) await s.f.send(1, s.water());
+      id = (await s.rows())[0]!.id;
+      // 架空の食い違い。支払いも取りやめもなく、世界の取り置きだけがない。
+      const { records } = await isolated.databases.graph.executeQuery(
+        "MATCH (r:WorldItemReservation {worldId:$graph}) WITH r,r.id AS id DELETE r RETURN id",
+        { graph: s.f.graph },
+      );
+      expect(records).toHaveLength(1);
+      if (kind === "other") {
+        await s.plant(2);
+        const other = (await s.rows()).find((row) => row.id !== id)!.id;
+        // 判定の候補の先頭を、払う予約にする。
+        await db.query(
+          "UPDATE bot_reservation SET due=due+interval '1 day' WHERE id=$1",
+          [id],
+        );
+        const command = await s.interrupted(2);
+        await unrecord(s.f.graph, derivedId(command.requestId + ":reward"));
+        // 控えの候補が、払っていない予約だけを指していても、その予約の支払いとしない。
+        await db.query(
+          "UPDATE bot_plan SET plan=replace(plan::text,$2,$3)::jsonb WHERE id=$1",
+          [command.requestId, other, id],
+        );
+        await s.settle(2);
+        expect((await balances(s)).rows[other]).toBe(6);
+        expect(await s.f.store.context(s.f.graph).reserved(s.coin)).toBe(4);
+      }
+    }
+    const state = async () => ({
+      ...(await balances(s)),
+      reward: (
+        await db.query("SELECT reward FROM bot_reservation WHERE id=$1", [id])
+      ).rows,
+    });
+    const before = await state();
+    expect(before.rows[id]).toBe(units === 1 ? 2 : 6);
+    await expect(
+      s.f.send(0, {
+        command: "withdraw",
+        requestId: randomUUID(),
+        reservationId: id,
+      }),
+    ).rejects.toThrow("報酬の残りを確かめられない");
+    if (kind !== "other")
+      await expect(s.expireReservation()).rejects.toSatisfy(unsettledReward);
+    expect(await state()).toEqual(before);
+    expect(
+      await s.f.store.receiptIds(
+        s.f.graph,
+        [":arrival", ":release"].map((end) => derivedId(id + end)),
+      ),
+    ).toEqual([]);
+  },
+  120000,
+);
+
+// 架空の食い違い。支払いも取りやめもなく、その予約の取り置きだけが世界から消える。返す関数で元に戻す。
+const loseEscrow = async (graph: string, reservation: string) => {
+  const { rows } = await isolated.databases.postgres.query<{ id: string }>(
+    "SELECT reward->>'escrowId' AS id FROM bot_reservation WHERE id=$1",
+    [reservation],
+  );
+  const { records } = await isolated.databases.graph.executeQuery(
+    "MATCH (r:WorldItemReservation {worldId:$graph,id:$id}) WITH r,properties(r) AS row DELETE r RETURN row",
+    { graph, id: rows[0]!.id },
+  );
+  expect(records).toHaveLength(1);
+  const row = records[0]!.get("row") as Record<string, unknown>;
+  return () =>
+    isolated.databases.graph.executeQuery(
+      "CREATE (r:WorldItemReservation) SET r=$row",
+      { row },
+    );
+};
+// 残額を決められなくする予約（a）と、壊れていない予約（b）。a の期日が先で、候補の先頭になる。
+async function unsettledFixture() {
   const s = await auditFixture();
-  await s.plant(1);
+  const { f } = s;
+  const db = isolated.databases.postgres;
+  const [a, b] = [randomUUID(), randomUUID()] as const;
+  await s.plant(2, a);
+  await s.plant(2, b);
+  await db.query(
+    "UPDATE bot_reservation SET due=due+interval '1 minute' WHERE id=$1",
+    [b],
+  );
+  const context = () => f.store.context(f.graph);
+  return {
+    ...s,
+    a,
+    b,
+    lose: () => loseEscrow(f.graph, a),
+    // 選択式の申請は、直接の申請とは別の形で受け付ける。
+    request: (
+      i: number,
+      command: Awaited<ReturnType<typeof chosen>> | ReturnType<typeof s.water>,
+    ) =>
+      command.command === "choose" ? s.submit(command, i) : f.send(i, command),
+    rolls: () => vi.mocked(diceRuntime.rollDice).mock.calls.length,
+    // 予約の行と、実行した人の銀貨・SP、確定と支払いの控え。
+    state: async (i: number, request: string) => ({
+      rows: Object.fromEntries(
+        (
+          await db.query<{ id: string; provided: number; remaining: number }>(
+            "SELECT id,(requirements->0->>'provided')::int AS provided,(reward->>'remaining')::int AS remaining FROM bot_reservation WHERE world_id=$1",
+            [f.world],
+          )
+        ).rows.map(({ id, ...row }) => [id === a ? "a" : "b", row]),
+      ),
+      coins: (await readBelongings(context(), f.actors[i]!)).items
+        .filter(({ label }) => label === "銀貨")
+        .reduce((sum, item) => sum + (item.count ?? 1), 0),
+      sp: (await access.botPlay.dailySp(f.world, f.actors[i]!)).remaining,
+      receipts: (
+        await f.store.receiptIds(f.graph, [
+          request,
+          derivedId(request + ":reward"),
+        ])
+      ).length,
+    }),
+  };
+}
+const held = "報酬の残りを確かめられないため";
+
+test("報酬の残りを決められない予約は、見積もりと直接の申請の候補から外して理由を伝え、ほかの予約と行動は進める（#1747）", async () => {
+  const s = await unsettledFixture();
+  await s.lose();
+  const preview = await s.quote(s.select(), 1);
+  const notes = preview.notes!.join("\n");
+  expect(notes).toContain(held);
+  // 当たると案内するのは、壊れていない予約だけ。
+  expect(notes).toContain("次の予約の要件に当たります");
+  const direct = s.water();
+  const start = await s.state(1, direct.requestId);
+  expect(await s.f.send(1, direct)).toMatchObject({
+    spentSp: 1,
+    advanced: { counted: true, reservationId: s.b, provided: 1 },
+  });
+  expect(await s.state(1, direct.requestId)).toEqual({
+    rows: { a: start.rows.a, b: { provided: 1, remaining: 4 } },
+    coins: 2,
+    sp: start.sp - 1,
+    receipts: 2,
+  });
+  // 残りがその予約だけでも、行動は進み、数えない理由が出る。依頼主本人の行動でも数えない。
+  await s.f.send(0, {
+    command: "withdraw",
+    requestId: randomUUID(),
+    reservationId: s.b,
+  });
+  for (const i of [0, 1]) {
+    const command = s.water();
+    const before = await s.state(i, command.requestId);
+    const { advanced, ...result } = await s.f.send(i, command);
+    expect(result).toMatchObject({ spentSp: 1, outcome: { success: true } });
+    expect(advanced).toMatchObject({
+      counted: false,
+      message: expect.stringContaining(held) as unknown,
+    });
+    expect((advanced as { message: string }).message).not.toContain("false");
+    expect(await s.state(i, command.requestId)).toEqual({
+      ...before,
+      sp: before.sp - 1,
+      receipts: 1,
+    });
+  }
+}, 120000);
+
+test.each(["明示した指定", "見積もりで進むと案内した選択"] as const)(
+  "%sの予約の残額を抽選の前に決められなければ、0 SPで止めて抽選も確定もせず、選び直せば進める（#1747）",
+  async (kind) => {
+    const s = await unsettledFixture();
+    const explicit = kind === "明示した指定";
+    const i = explicit ? 0 : 1;
+    const command = explicit
+      ? { ...s.water(), advances: { reservationId: s.a, requirement: 0 } }
+      : await chosen(s.f, 1, s.select());
+    await s.lose();
+    const before = await s.state(i, command.requestId);
+    const rolls = s.rolls();
+    await expect(s.request(i, command)).rejects.toMatchObject({
+      code: explicit ? "ADVANCE_UNSETTLED" : "CHOICE_CHANGED",
+    });
+    expect(s.rolls()).toBe(rolls);
+    expect(await s.state(i, command.requestId)).toEqual(before);
+    // 予約を外すか見積もり直せば、行動とほかの予約は進む。
+    expect(
+      await s.request(
+        i,
+        explicit ? s.water() : await chosen(s.f, 1, s.select()),
+      ),
+    ).toMatchObject({
+      spentSp: 1,
+      advanced: { counted: true, reservationId: s.b },
+    });
+    expect((await s.state(i, command.requestId)).rows.a).toEqual(before.rows.a);
+  },
+  120000,
+);
+
+test.each(
+  (["明示した指定", "選択式", "直接の申請"] as const).flatMap((kind) =>
+    (["同じ実行の中", "再送の前"] as const).map(
+      (when) => [kind, when] as const,
+    ),
+  ),
+)(
+  "%sの行動が世界で確定した後（%s）に残額を決められなくなれば、行動とSPを保ち、その予約も別の予約も数えず払わない（#1747）",
+  async (kind, when) => {
+    const s = await unsettledFixture();
+    const i = kind === "明示した指定" ? 0 : 1;
+    const command =
+      kind === "選択式"
+        ? await chosen(s.f, 1, s.select())
+        : {
+            ...s.water(),
+            ...(i === 0 && {
+              advances: { reservationId: s.a, requirement: 0 },
+            }),
+          };
+    const send = () => s.request(i, command);
+    const start = await s.state(i, command.requestId);
+    let result;
+    if (when === "同じ実行の中") {
+      let lost = false;
+      result = await beforeQuery(
+        "SELECT 1 FROM bot_reservation WHERE id=$1 AND (requirements",
+        async () => {
+          if (lost) return;
+          lost = true;
+          await s.lose();
+        },
+        send,
+      );
+      expect(lost).toBe(true);
+    } else {
+      await s.cut("UPDATE bot_reservation SET requirements=jsonb_set", send);
+      await s.lose();
+      vi.mocked(runtime.agent.model.decide).mockClear();
+      const rolls = s.rolls();
+      result = await send();
+      expect(s.rolls()).toBe(rolls);
+      expect(runtime.agent.model.decide).not.toHaveBeenCalled();
+    }
+    expect(result).toMatchObject({
+      spentSp: 1,
+      outcome: { success: true },
+      advanced: {
+        counted: false,
+        reservationId: s.a,
+        message: expect.stringContaining(held) as unknown,
+      },
+    });
+    const after = { ...start, sp: start.sp - 1, receipts: 1 };
+    expect(await s.state(i, command.requestId)).toEqual(after);
+    // もう一度送っても、手番の精算が来ても変わらない。
+    expect((await send()).advanced).toEqual(result.advanced);
+    await s.f.send(i, { command: "end-turn" });
+    await access.botPlay.expire(s.f.world);
+    expect(await s.state(i, command.requestId)).toEqual(after);
+  },
+  120000,
+);
+
+// 直接の申請は再送のたびに候補を引き直す。残額不明を理由に、判定の番号が指す予約を変えない。
+test.each([
+  "確定した後に候補の順が変わる",
+  "出目だけを保存した後に候補の順が変わる",
+  "確定した後に、判定の前に外した予約が戻る",
+] as const)(
+  "直接の申請が%sときも、残額を決められない予約をはさんで別の予約に振り替えない（#1747）",
+  async (change) => {
+    const s = await unsettledFixture();
+    const db = isolated.databases.postgres;
+    const command = s.water();
+    const send = () => s.f.send(1, command);
+    const start = await s.state(1, command.requestId);
+    const counting = "UPDATE bot_reservation SET requirements=jsonb_set";
+    if (change !== "確定した後に、判定の前に外した予約が戻る") {
+      const drawn = change === "出目だけを保存した後に候補の順が変わる";
+      if (drawn) {
+        // 計画の保存は取引の外で、プールから直接流れる。
+        const query = db.query.bind(db) as (...args: unknown[]) => unknown;
+        const stopped = vi.spyOn(db, "query").mockImplementation(((
+          ...args: unknown[]
+        ) => {
+          if (String(args[0]).includes("INSERT INTO bot_plan(id,plan)"))
+            throw new Error("ここで切断");
+          return query(...args);
+        }) as never);
+        await expect(send()).rejects.toThrow("ここで切断");
+        stopped.mockRestore();
+      } else await s.cut(counting, send);
+      const { rows } = await db.query(
+        "SELECT p.plan IS NOT NULL AS planned,r.creation_rolls IS NOT NULL AS rolled FROM bot_plan p JOIN bot_request r ON r.id=p.id WHERE p.id=$1",
+        [command.requestId],
+      );
+      expect(rows).toEqual([{ planned: !drawn, rolled: true }]);
+      const rolls = s.rolls();
+      await s.lose();
+      await db.query(
+        "UPDATE bot_reservation SET due=due-interval '1 hour' WHERE id=$1",
+        [s.b],
+      );
+      expect(await send()).toMatchObject({
+        spentSp: 1,
+        advanced: {
+          counted: false,
+          reservationId: s.a,
+          message: expect.stringContaining(held) as unknown,
+        },
+      });
+      expect(s.rolls()).toBe(rolls);
+      const after = { ...start, sp: start.sp - 1, receipts: 1 };
+      expect(await s.state(1, command.requestId)).toEqual(after);
+      // もう一度送っても、手番の精算が来ても変わらない。
+      await send();
+      await s.f.send(1, { command: "end-turn" });
+      await access.botPlay.expire(s.f.world);
+      expect(await s.state(1, command.requestId)).toEqual(after);
+      return;
+    }
+    const back = await s.lose();
+    await s.cut(counting, send);
+    // 個別の照合で取り置きが戻る。
+    await back();
+    expect(await send()).toMatchObject({
+      spentSp: 1,
+      advanced: { counted: true, reservationId: s.b, provided: 1 },
+    });
+    expect(await s.state(1, command.requestId)).toEqual({
+      rows: { a: start.rows.a, b: { provided: 1, remaining: 4 } },
+      coins: 2,
+      sp: start.sp - 1,
+      receipts: 2,
+    });
+  },
+  120000,
+);
+
+test.each(["明示した指定", "選択式", "直接の申請"] as const)(
+  "%sの出目を残して確定の前に止まった間に残額を決められなくなれば、案内した分は止めてSPを戻し、直接の申請は数えずに進める（#1747）",
+  async (kind) => {
+    const s = await unsettledFixture();
+    const i = kind === "明示した指定" ? 0 : 1;
+    const command =
+      kind === "選択式"
+        ? await chosen(s.f, 1, s.select())
+        : {
+            ...s.water(),
+            ...(i === 0 && {
+              advances: { reservationId: s.a, requirement: 0 },
+            }),
+          };
+    const send = () => s.request(i, command);
+    const start = await s.state(i, command.requestId);
+    const commit = vi
+      .spyOn(access.botPlay.store, "commit")
+      .mockImplementationOnce(() => {
+        throw new Error("ここで切断");
+      });
+    await expect(send()).rejects.toThrow("ここで切断");
+    commit.mockRestore();
+    expect(
+      (
+        await isolated.databases.postgres.query(
+          "SELECT 1 FROM bot_plan WHERE id=$1 AND plan IS NOT NULL",
+          [command.requestId],
+        )
+      ).rowCount,
+    ).toBe(1);
+    await s.lose();
+    const rolls = s.rolls();
+    if (kind === "直接の申請") {
+      expect(await send()).toMatchObject({
+        spentSp: 1,
+        advanced: { counted: false, reservationId: s.a },
+      });
+    } else
+      await expect(send()).rejects.toMatchObject({
+        code: i === 0 ? "ADVANCE_UNSETTLED" : "CHOICE_CHANGED",
+      });
+    expect(s.rolls()).toBe(rolls);
+    await s.f.send(i, { command: "end-turn" });
+    await access.botPlay.expire(s.f.world);
+    expect(await s.state(i, command.requestId)).toEqual(
+      kind === "直接の申請"
+        ? { ...start, sp: start.sp - 1, receipts: 1 }
+        : start,
+    );
+  },
+  120000,
+);
+
+const receivedCoins = "報酬の「銀貨」を2個受け取りました。";
+const receivedBefore = "報酬は、前の処理で受け取り済みです。";
+
+test.each([
+  ["記録のある控え", "取り下げ", false],
+  ["記録のある控え", "残額不明", false],
+  ["記録を始める前の控え", "残額不明", true],
+] as const)(
+  "%sがある再送は、%sで回数を数えられなくても、受け取った報酬を分けて伝え、払い直さない（#1747）",
+  async (_, reason, old) => {
+    const s = await rewardFixture(reason === "残額不明" ? 3 : 1);
+    const command = await s.interrupted(1);
+    const [row] = await s.rows();
+    if (old)
+      await unrecord(s.f.graph, derivedId(command.requestId + ":reward"));
+    if (reason === "取り下げ") await s.withdraw();
+    else if (old)
+      // 支払いの後に置き直した取り置きまで失うと、残額をたどれない。
+      await isolated.databases.graph.executeQuery(
+        "MATCH (r:WorldItemReservation {worldId:$graph}) DELETE r",
+        { graph: s.f.graph },
+      );
+    else {
+      // 続く支払いで置き直した取り置きを失う。
+      const paid = await s.f.store.rewardPaid(s.f.graph, {
+        commitId: derivedId(command.requestId + ":reward"),
+      });
+      const { records } = await isolated.databases.graph.executeQuery(
+        "MATCH (r:WorldItemReservation {worldId:$graph,id:$id}) WITH r,r.id AS id DELETE r RETURN id",
+        { graph: s.f.graph, id: paid!.next! },
+      );
+      expect(records).toHaveLength(1);
+    }
+    const coins = async () => (await s.ledgerCoins()).join();
+    const before = await coins();
+    const { advanced, spentSp } = await s.f.send(1, command);
+    expect(spentSp).toBe(1);
+    expect(advanced).toMatchObject({
+      counted: false,
+      // 取り下げた予約は候補にもう出ない。
+      ...(reason === "残額不明" && { reservationId: row!.id }),
+    });
+    const { message } = advanced as { message: string };
+    expect(message.split(old ? receivedBefore : receivedCoins)).toHaveLength(2);
+    expect(message).not.toContain(old ? receivedCoins : receivedBefore);
+    expect(await coins()).toBe(before);
+    expect((await s.f.send(1, command)).advanced).toEqual(advanced);
+    expect(await coins()).toBe(before);
+  },
+  120000,
+);
+
+const rewardNotices = async (s: Awaited<ReturnType<typeof rewardFixture>>) =>
+  (
+    await isolated.databases.postgres.query<{ actor: string; text: string }>(
+      "SELECT actor_id AS actor,text FROM player_notice WHERE world_id=$1 AND (text LIKE '%個受け取りました%' OR text LIKE '%受け取り済み%')",
+      [s.f.world],
+    )
+  ).rows;
+
+test.each([
+  ["記録のある控え", "精算だけ"],
+  ["記録のある控え", "精算と再送の同時"],
+  ["記録のある控え", "知らせの保存の失敗"],
+  ["記録を始める前の控え", "精算だけ"],
+] as const)(
+  "%sがある申請を手番の終了で精算すると、結果に受け取った報酬を残し、受取人だけに一度知らせる（%s、#1747）",
+  async (kind, route) => {
+    const s = await rewardFixture(3);
+    const command = await s.interrupted(1);
+    const old = kind === "記録を始める前の控え";
+    if (old)
+      await unrecord(s.f.graph, derivedId(command.requestId + ":reward"));
+    const saved = async () =>
+      (
+        await isolated.databases.postgres.query<{
+          result: { action: { message: string } } | null;
+        }>("SELECT result FROM bot_request WHERE id=$1", [command.requestId])
+      ).rows[0]!.result;
+    const before = await s.ledgerCoins();
+    if (route === "知らせの保存の失敗") {
+      let failed = 0;
+      await beforeQuery(
+        "WITH inserted AS (",
+        () => {
+          failed++;
+          broken();
+        },
+        async () => {
+          await s.f.send(1, { command: "end-turn" }).catch(() => undefined);
+          await access.botPlay.expire(s.f.world).catch(() => undefined);
+        },
+      );
+      expect(failed).toBeGreaterThan(0);
+      // 知らせだけが欠けた結果は残さない。
+      expect(await saved()).toBeNull();
+      expect(await rewardNotices(s)).toEqual([]);
+      await access.botPlay.expire(s.f.world);
+    } else if (route === "精算と再送の同時") {
+      await s.f.send(1, { command: "end-turn" });
+      await Promise.all([
+        access.botPlay.expire(s.f.world),
+        s.f.send(1, command),
+        s.f.send(1, command),
+      ]);
+    } else await s.settle(1);
+    const text = old ? receivedBefore : receivedCoins;
+    const notices = [
+      {
+        actor: s.f.actors[1],
+        text: `手番の終了までに結果を保存できなかった行動について、${text}`,
+      },
+    ];
+    expect(await rewardNotices(s)).toEqual(notices);
+    expect((await saved())!.action.message.split(text)).toHaveLength(2);
+    // 精算の後の再送は同じ結果を返し、知らせも支払いも増えない。
+    for (let n = 0; n < 2; n++)
+      expect(await s.f.send(1, command)).toMatchObject({
+        state: "accepted",
+        action: { message: expect.stringContaining(text) as unknown },
+      });
+    await access.botPlay.expire(s.f.world);
+    expect(await rewardNotices(s)).toEqual(notices);
+    expect(await s.ledgerCoins()).toEqual(before);
+  },
+  120000,
+);
+
+test("支払いの記録が残り0までつながれば、払った申請が精算済みでも、払い終えたと確かめて取り下げられる（#1747）", async () => {
+  const s = await rewardFixture(1);
+  await s.f.send(1, s.water());
+  const command = s.water();
+  await s.cut(paying, () => s.f.send(2, command));
+  await settledBefore(command.requestId);
+  const answer = await s.withdraw();
+  expect(answer).toMatchObject({ state: "withdrawn" });
+  expect(answer.message).not.toContain("取り置きを解きました");
+  expect(await s.ledger()).toMatchObject({
+    remaining: null,
+    held: 0,
+    left: 36,
+    paid: [2, 2],
+  });
+}, 120000);
+
+test("報酬を払った途中の段は、保存に失敗したまま手番が終わっても、実際の残額を次の段へ引き継ぐ（#1753、#1747）", async () => {
+  const s = await rewardFixture(1);
   const before = await s.rows();
   await s.cut(settling, () => s.f.send(1, s.water()));
-  await s.f.send(1, { command: "end-turn" });
-  await access.botPlay.expire(s.f.world);
-  expect(await s.rows()).toEqual(before);
+  await s.settle(1);
+  expect(await s.rows()).toEqual([{ id: derivedId(before[0]!.id + ":next") }]);
+  expect(await s.ledger()).toEqual({
+    remaining: 2,
+    provided: 0,
+    held: 2,
+    left: 38,
+    paid: [2, 0],
+  });
 }, 90000);
 
 test("手作業を待つ最後の段は、期日を過ぎても付与の前なら取り下げられ、後から品も完成の知らせも届かない（#1753）", async () => {
@@ -66162,11 +67603,10 @@ test("最後の支払いと成立が確定し保存だけ失敗した予約は�
   // 予約の行に残額が残っていても、払い終えた報酬を解いたとは伝えない（#1753）。
   expect(notice).not.toContain("取り置きを解きました");
   expect(await held()).toBe(0);
-  const effects = {
+  // 巡回が残額を支払いの記録に合わせてから終えるので、解いた報酬はないと決まる（#1747）。
+  expect((await outcomes(f)).effects).toEqual({
     state: { settled: { direct: 1, retried: 1 } },
-    rewardRelease: { unknown: { "not-recorded": 1 } },
-  };
-  expect((await outcomes(f)).effects).toEqual(effects);
+  });
   // 処理の控えがない通知では、文が解いたと伝えていなければ、払い終えたとみなす。
   const state = { settled: { notRecorded: 2 } };
   await db.query("UPDATE player_notice SET delivery=NULL");
@@ -66179,7 +67619,10 @@ test("最後の支払いと成立が確定し保存だけ失敗した予約は�
       "払わなかった報酬の「銀貨」2個の取り置きを解きました。search で",
     ],
   );
-  expect((await outcomes(f)).effects).toEqual({ ...effects, state });
+  expect((await outcomes(f)).effects).toEqual({
+    state,
+    rewardRelease: { unknown: { "not-recorded": 1 } },
+  });
 });
 
 test("世界に確定した状態の予約は、巡回でも取り下げでも完了を解消に数え、不成立と伝えた記録は矛盾に数える", async () => {
