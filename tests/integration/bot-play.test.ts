@@ -7058,6 +7058,7 @@ test("公開交換の成立は成立時の売り手本人だけに申請IDを添
   expect(await s.read(0, 2, "message")).toEqual([]);
   expect(await s.read(0, 2, "system")).toEqual([
     { text: s.text(0, next), unread: true },
+    { text: "人物あての知らせ", unread: false },
   ]);
   expect(await s.waiting(0, 2)).toBeNull();
   expect(await s.saved(0)).toEqual([
