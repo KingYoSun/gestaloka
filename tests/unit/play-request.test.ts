@@ -14,7 +14,8 @@ const id = "00000000-0000-4000-8000-000000000001",
   b = "00000000-0000-4000-8000-00000000000b",
   owner = "00000000-0000-4000-8000-0000000000f1",
   actor = "00000000-0000-4000-8000-0000000000f2",
-  escrow = "00000000-0000-4000-8000-0000000000e1";
+  escrow = "00000000-0000-4000-8000-0000000000e1",
+  coin = "00000000-0000-4000-8000-0000000000c1";
 const reward = derivedId(id + ":reward");
 const base: PlayRequestFacts = {
   worldId: "00000000-0000-4000-8000-0000000000d1",
@@ -49,7 +50,7 @@ const base: PlayRequestFacts = {
         count: 2,
         remaining: 6,
         label: "銀貨",
-        itemId: escrow,
+        itemId: coin,
         heldBy: owner,
         escrowId: escrow,
       },
@@ -58,6 +59,7 @@ const base: PlayRequestFacts = {
   notices: [],
   receipts: new Set([id, reward]),
   holds: new Map([[escrow, 6]]),
+  heldItems: new Map([[escrow, coin]]),
   changing: false,
 };
 const create = { reservationId: id, reward: 2 };
@@ -441,6 +443,60 @@ describe("要求IDの照合（#1750）", () => {
     expect(compare({ ...halted, changing: true }).verdicts.escrow).toBe(
       "changing",
     );
+  });
+
+  test("取り置きの個数が合っても、品が違えば不一致、品を確かめられなければ判定不能とする", () => {
+    const row = base.reservations[0]!;
+    const other = "00000000-0000-4000-8000-0000000000c2";
+    // 予約の行に品の記録がない、架空の旧記録。
+    const unnamed = {
+      reservations: [{ ...row, reward: { ...row.reward!, itemId: undefined } }],
+    } as unknown as Partial<PlayRequestFacts>;
+    const held = (count: number, item: string | null) => ({
+      holds: new Map([[escrow, count]]),
+      heldItems: new Map([[escrow, item]]),
+    });
+    const gone = { holds: new Map(), heldItems: new Map() };
+    const paidOut = {
+      reservations: [{ ...row, reward: { ...row.reward!, remaining: 0 } }],
+    } as unknown as Partial<PlayRequestFacts>;
+    const [different, unnamable] = ["品と違います", "同じ品かを確かめられ"];
+    for (const [change, verdict, told] of [
+      [held(6, coin), "match", undefined],
+      [held(6, other), "mismatch", different],
+      [{ ...held(6, other), changing: true }, "changing", different],
+      [held(5, coin), "mismatch", undefined],
+      [held(5, other), "mismatch", different],
+      [held(6, null), "not-recorded", unnamable],
+      // 個数も違えば、判定不能のまま、個数の差を根拠に残す。
+      [held(5, null), "not-recorded", unnamable],
+      [unnamed, "not-recorded", unnamable],
+      [{ ...unnamed, ...held(5, coin) }, "not-recorded", unnamable],
+      // 取り置き自体がなければ、品の不一致とも判定不能とも示さない。
+      [gone, "mismatch", undefined],
+      [{ ...unnamed, ...gone }, "mismatch", undefined],
+      // 全額を払うと、取り置きは残らず、残額も0個になる。
+      [{ ...paidOut, ...gone }, "match", undefined],
+      [{ holds: undefined, heldItems: new Map() }, "read-failed", undefined],
+    ] as const) {
+      const { report, verdicts, basis } = compare(change);
+      expect(verdicts.escrow).toBe(verdict);
+      for (const text of [different, unnamable])
+        expect(basis.escrow!.includes(text)).toBe(text === told);
+      if (change.holds)
+        expect(basis.escrow).toContain(
+          `世界の取り置きは${change.holds.get(escrow) ?? 0}個`,
+        );
+      expect(report.missing).toEqual(
+        ["match", "mismatch"].includes(verdict)
+          ? expect.not.arrayContaining([
+              expect.objectContaining({ item: `escrow:${b}` }),
+            ])
+          : expect.arrayContaining([{ item: `escrow:${b}`, reason: verdict }]),
+      );
+      for (const hidden of [coin, other, escrow, "銀貨"])
+        expect(JSON.stringify(report)).not.toContain(hidden);
+    }
   });
 
   test("結果の保存前・処理中・読み取り失敗を、不一致や控えなしと区別する", () => {

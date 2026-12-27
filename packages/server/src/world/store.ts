@@ -3422,15 +3422,22 @@ export class WorldStore {
     return result.records.map((r) => JSON.parse(r.get("data")) as Receipt);
   }
 
-  /** 取り置きのIDごとの個数。解いたか、ない取り置きは含めない。 */
+  /** 取り置きのIDごとの個数。 */
   async holds(worldId: string, ids: string[], config: QueryConfig = {}) {
+    const held = await this.heldItems(worldId, ids, config);
+    return new Map(held.map(({ id, count }) => [id, count]));
+  }
+
+  /** 取り置きの品と個数。解いたか、ない取り置きは含めない。品の記録がなければ null。 */
+  async heldItems(worldId: string, ids: string[], config: QueryConfig = {}) {
     const { records } = await this.driver.executeQuery(
-      "UNWIND $ids AS id MATCH (r:WorldItemReservation {worldId:$worldId,id:id}) RETURN r.id AS id,toFloat(r.quantity) AS quantity",
+      "UNWIND $ids AS id MATCH (r:WorldItemReservation {worldId:$worldId,id:id}) RETURN r.id AS id,r.itemId AS itemId,toFloat(r.quantity) AS count",
       { worldId, ids },
       config,
     );
-    return new Map(
-      records.map((r) => [r.get("id") as string, r.get("quantity") as number]),
+    return records.map(
+      (r) =>
+        r.toObject() as { id: string; itemId: string | null; count: number },
     );
   }
 

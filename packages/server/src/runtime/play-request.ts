@@ -4,7 +4,7 @@ import { PlayRequestReport, type MissingReason } from "@gestaloka/contracts";
 import { AccessError } from "../http/access.js";
 import { derivedId } from "../world/model.js";
 import type { WorldStore } from "../world/store.js";
-import type { Reward } from "./blueprints.js";
+import type { EscrowedReward, Reward } from "./blueprints.js";
 import { recoveredMessage } from "./bot-play.js";
 import { readSnapshot, type ReadWithin } from "./observation.js";
 import {
@@ -96,6 +96,8 @@ export type PlayRequestFacts = {
   reservations: ReservationRow[];
   /** 予約の終了を本人へ知らせた記録のID。 */
   notices: string[];
+  /** 世界の取り置きの品。品の記録がなければ null。 */
+  heldItems: Map<string, string | null>;
   /** 世界の確定記録と取り置き。読めなければ undefined。 */
   receipts: Set<string> | undefined;
   holds: Map<string, number> | undefined;
@@ -713,7 +715,12 @@ export function comparePlayRequest(
     (r) => r.reward && "escrowId" in r.reward,
   );
   for (const { id: at, reward } of rewarded) {
-    const held = holds?.get((reward as { escrowId: string }).escrowId) ?? 0;
+    const { escrowId, itemId, remaining } = reward as EscrowedReward;
+    const held = holds?.get(escrowId) ?? 0;
+    // 個数が合っても、同じ品とは限らない。取り置きがなければ、比べる品もない。
+    const heldItem = facts.heldItems.get(escrowId);
+    const unsure = holds?.has(escrowId) && !(heldItem && itemId);
+    const other = !!heldItem && !!itemId && heldItem !== itemId;
     const settled = Object.values(commits(at)).some((commit) =>
       receipts?.has(commit),
     );
@@ -721,11 +728,13 @@ export function comparePlayRequest(
       "escrow",
       !holds
         ? "read-failed"
-        : held === reward!.remaining
-          ? "match"
-          : "mismatch",
+        : unsure
+          ? "not-recorded"
+          : held !== remaining || other
+            ? "mismatch"
+            : "match",
       holds
-        ? `予約の残額は${reward!.remaining}個、世界の取り置きは${held}個${settled ? "。世界では予約の成立か解除が確定済みで、予約の行が残っています" : ""}${at !== id && paid === "present" && !payer ? "。この申請の報酬をこの予約から払ったかは不明です" : ""}`
+        ? `予約の残額は${remaining}個、世界の取り置きは${held}個${other ? "。取り置きの品が、予約の報酬の品と違います" : unsure ? "。取り置きか予約に品の記録がなく、同じ品かを確かめられません" : ""}${settled ? "。世界では予約の成立か解除が確定済みで、予約の行が残っています" : ""}${at !== id && paid === "present" && !payer ? "。この申請の報酬をこの予約から払ったかは不明です" : ""}`
         : unread,
       at,
     );
@@ -992,7 +1001,7 @@ export function comparePlayRequest(
 /** 記録を書き換えずに読む。グラフを挟んで前後に読み、変わっていれば処理の途中として扱う。 */
 export async function readPlayRequest(
   pool: Pick<pg.Pool, "connect">,
-  store: Pick<WorldStore, "receipts" | "holds">,
+  store: Pick<WorldStore, "receipts" | "heldItems">,
   worldId: string,
   id: string,
   source: { observedAt: string; graph: string | null; within: ReadWithin },
@@ -1059,11 +1068,11 @@ export async function readPlayRequest(
     });
   const before = await read();
   // 取り置きを先に読む。解いた後に読めば、続けて読む確定記録で処理の途中と分かる。
-  const holds =
+  const held =
     source.graph === null
       ? undefined
       : await source.within((config) =>
-          store.holds(
+          store.heldItems(
             source.graph!,
             [
               id,
@@ -1075,6 +1084,7 @@ export async function readPlayRequest(
             config,
           ),
         );
+  const holds = held && new Map(held.map(({ id, count }) => [id, count]));
   const receipts =
     source.graph === null
       ? undefined
@@ -1106,6 +1116,7 @@ export async function readPlayRequest(
       request: before.request,
       reservations: before.reservations,
       notices: before.notices,
+      heldItems: new Map(held?.map(({ id, itemId }) => [id, itemId])),
       receipts: receipts && new Set(receipts.map((r) => r.commitId)),
       holds,
       entered:
