@@ -1,4 +1,4 @@
-import { explain, selectedBasis, selection } from "./selection.js";
+import { explain, measuring, selectedBasis, selection } from "./selection.js";
 import type {
   BelongingOp,
   ItemUse,
@@ -422,6 +422,11 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
         (!!products.length && !payments.length && gather !== !!parts.length)));
   // 名称と性質は申請者が書くので、世界の決まりの書き換えと、手掛かりのない桁違いの作用だけを断る。
   const written = !scope || !!scope.proposal;
+  const amount = increase
+    ? increase.count - increase.before
+    : products.length === 1
+      ? (products[0]!.count ?? 1)
+      : 1;
   let workCheck: Review | undefined;
   if (tested || supply) {
     const means = scope?.sources?.get(
@@ -434,13 +439,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       ? scope.proposal?.property
       : products.length === 1 && products[0]!.basis;
     // 現在地から得る個数は excess で確かめる。ここに混ぜると、取り分けの答えがぶれる。
-    const count = supply
-      ? 1
-      : increase
-        ? increase.count - increase.before
-        : products.length === 1
-          ? (products[0]!.count ?? 1)
-          : 1;
+    const count = supply ? 1 : amount;
     const task = {
       作りたい品: increase?.label ?? label,
       ...(count > 1 && { 作る個数: count }),
@@ -576,6 +575,28 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       "成功すると手元から減る別の品や代価、または使用分のうち手元に残る分が書かれている",
       "失う品はすべてconsumeにあり、残る分の記載もない。道具として使うだけ、使わない在庫が残るだけ、その場で新たに得る、材料の出どころや個数が書かれていないだけの場合も含む",
     );
+  // 見積もりに示す、まだ照合していない素材の条件。上の質問と同じ分岐で選ぶ。採取と購入は素材を加工しない。
+  const unchecked: string[] = [];
+  if (selectedCraft && !gather && !payments.length) {
+    const goal = `「${increase?.label ?? label}」`;
+    const made = goal + (amount > 1 ? `を${amount}個` : "を");
+    const names = [...new Set(parts.map((m) => `「${m.label}」`))];
+    unchecked.push(
+      products[0]?.summons
+        ? `選んだ材料か技能が、「${products[0].summons}」を呼び出す元になるか`
+        : parts.length
+          ? `${names.join("、")}${names.length > 1 ? "のどれか" : ""}が${goal}の本体になるか`
+          : `材料を使わずに${made}得られるか`,
+    );
+    if (parts.length && amount > 1)
+      unchecked.push(`選んだ材料の量で${made}作れるか`);
+    if (questions.materialConflict)
+      for (const { label, leaves } of consume)
+        if (leaves)
+          unchecked.push(`使った「${label}」から「${leaves}」が残るか`);
+  }
+  if (selectedCraft && questions.lawMaterial)
+    unchecked.push("選んだ法則が求める材料の種類と個数に合うか");
   // 選択式の製作は本人への1品で、本人以外への作用や追加の操作を生成しない。
   if (
     selectedCraft &&
@@ -781,6 +802,13 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     state,
     consume,
     reading,
+    materialNote:
+      unchecked.length &&
+      `素材の条件のうち、まだ照合していないのは次の点です。${unchecked.join("／")}。` +
+        (parts.length ? "選んだ個数が手元で使えることは確認済みです。" : "") +
+        (parts.length && amount > 1
+          ? "必要な個数は見積もりでは分かりません。"
+          : ""),
     bonuses,
     workCheck,
     questions,
@@ -811,6 +839,7 @@ export async function judgeCraft(
     state,
     consume: declared,
     reading,
+    materialNote,
     bonuses,
     workCheck,
     questions,
@@ -821,6 +850,9 @@ export async function judgeCraft(
     label,
     checkMethod,
   } = prepareCraft(input, pool);
+  const preview = measuring();
+  if (preview && materialNote)
+    preview.notes = [...(preview.notes ?? []), materialNote];
   if (!model.decision && state.law)
     lawUnavailable("運営者にJevの設定を依頼してください。");
   if (!model.decision)

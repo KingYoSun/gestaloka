@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { defaultDice } from "@gestaloka/contracts";
+import { defaultDice, type SelectionPreview } from "@gestaloka/contracts";
 import { expect, test, vi } from "vitest";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
 import { craftFits, judgeCraft } from "../../packages/server/src/llm/craft.js";
 import { withExtension } from "../../packages/server/src/llm/checks.js";
 import {
+  Measured,
   selection,
   type Evidence,
 } from "../../packages/server/src/llm/selection.js";
@@ -1145,6 +1146,79 @@ test("製作の拡張は同じ照会で条件・成果と必須の技能・材�
       judgeCraft(model(matches), "x", pool, { ...input, facts }),
     ).rejects.toMatchObject({ code: "LAW_CONDITION_UNMET" });
   }
+});
+
+test("見積もりは、送信後に尋ねる素材の条件だけを未照合として示し、採取と購入には添えない", async () => {
+  const pool = withExtension(
+    defaultDice,
+    { ...blend, requireMaterial: true },
+    input.actor,
+  );
+  const ask = async (
+    change: Partial<Parameters<typeof judgeCraft>[3]>,
+    picks: Record<string, string> = {},
+    dice = defaultDice,
+  ) => {
+    const preview = {
+      evidence: [],
+      notes: ["先に入れた案内"],
+    } as unknown as SelectionPreview;
+    const m = model({ lawMaterial: 1, lawCondition: 1, lawOutcome: 1 });
+    const scope = {
+      actor: input.actor,
+      template: "craft",
+      picks: { product: "compose", ...picks },
+      evidence: [],
+    };
+    const judge = () => judgeCraft(m, "notes", dice, { ...input, ...change });
+    await expect(
+      selection.run({ ...scope, preview }, judge),
+    ).rejects.toBeInstanceOf(Measured);
+    expect(m.decide).not.toHaveBeenCalled();
+    await selection.run(scope, judge);
+    const asked = Object.assign({}, ...m.decide.mock.calls.map((c) => c[3]));
+    const [first, ...notes] = preview.notes!;
+    expect(first).toBe("先に入れた案内");
+    return { notes: notes.join(), asked };
+  };
+  const three = { product: { ...input.product, count: 3 } };
+  const one = await ask({});
+  expect(one.notes).toBe(
+    "素材の条件のうち、まだ照合していないのは次の点です。「青い鉱石」が「青い顔料」の本体になるか。選んだ個数が手元で使えることは確認済みです。",
+  );
+  expect(one.asked).toHaveProperty("feasible");
+  const all = await ask(
+    {
+      ...three,
+      consume: [
+        { ...item, leaves: "白い砂" },
+        { id: "clay", label: "粘土", count: 2 },
+      ],
+    },
+    { leaves: "sand", lawMaterial: item.id },
+    pool,
+  );
+  expect(all.notes).toContain(
+    "「青い鉱石」、「粘土」のどれかが「青い顔料」の本体になるか／選んだ材料の量で「青い顔料」を3個作れるか／使った「青い鉱石」から「白い砂」が残るか／選んだ法則が求める材料の種類と個数に合うか。",
+  );
+  expect(all.notes).toContain("必要な個数は見積もりでは分かりません");
+  expect(all.asked).toMatchObject({
+    feasible: { instructions: expect.stringContaining("作る個数") },
+    materialConflict: {},
+    lawMaterial: {},
+  });
+  // 端材は残品の照合を尋ねないので、未照合にも数えない。
+  const scrap = await ask(
+    { consume: [{ ...item, leaves: "青い鉱石の端材" }] },
+    { leaves: "part" },
+  );
+  expect(scrap.notes).toBe(one.notes);
+  expect(scrap.asked).not.toHaveProperty("materialConflict");
+  expect((await ask({ ...three, consume: [] })).notes).toBe(
+    "素材の条件のうち、まだ照合していないのは次の点です。材料を使わずに「青い顔料」を3個得られるか。",
+  );
+  for (const purpose of ["source", "payment"] as const)
+    expect((await ask({ consume: [{ ...item, purpose }] })).notes).toBe("");
 });
 
 test("技能習得の法則では選んだ現物と技能だけを照合し、使い切る指定を補わない", async () => {

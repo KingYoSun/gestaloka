@@ -27331,7 +27331,7 @@ export class BotPlay {
         ...(advances ? [advances, progress ?? null] : []),
       ]);
       preview.notes = [
-        ...supply,
+        ...(preview.notes ?? []),
         ...(await this.#submitNotes(
           world,
           this.store.context(w.id),
