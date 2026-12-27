@@ -10,6 +10,12 @@ import type {
 import { AccessError } from "../http/access.js";
 import { RuntimeControl } from "./control.js";
 import { homeApprovalMs, type HomeRequest } from "./death-policy.js";
+import {
+  exchangeMessage,
+  exchangeNoticeTable,
+  noticeSeller,
+  offeredBySeller,
+} from "./exchange-notice.js";
 import { memoKind, type NoticeKind } from "./notice-category.js";
 import { NpcOrchestrator } from "./npc-orchestrator.js";
 import { japanTime } from "./state-lifetime.js";
@@ -402,7 +408,8 @@ export class PlayApplications {
     CREATE INDEX IF NOT EXISTS play_application_sender ON play_application(world_id,sender) WHERE result IS NULL;
     CREATE INDEX IF NOT EXISTS play_application_recipients ON play_application USING gin(recipients) WHERE result IS NULL;
     CREATE INDEX IF NOT EXISTS play_application_place ON play_application(world_id,place) WHERE result IS NULL;
-    CREATE INDEX IF NOT EXISTS play_application_deadline ON play_application(deadline) WHERE result IS NULL;`,
+    CREATE INDEX IF NOT EXISTS play_application_deadline ON play_application(deadline) WHERE result IS NULL;
+    ${exchangeNoticeTable}`,
     );
   }
 
@@ -990,6 +997,7 @@ export class PlayApplications {
       );
     const context = this.store.context(w.id),
       prior = await this.store.receipt(w.id, request);
+    const own = !!row && (await offeredBySeller(db, world, offer, !!prior));
     if (!prior) {
       if (
         row &&
@@ -1126,14 +1134,10 @@ export class PlayApplications {
         );
       }
     }
-    const text = `${offer.itemLabel}×${offer.count}と${offer.paymentLabel}×${offer.paymentCount}の交換が成立しました`;
-    await this.notice(
-      db,
-      world,
-      `${request}:exchange`,
-      row ? [offer.sellerId, buyer] : [buyer],
-      text,
-    );
+    const text = exchangeMessage(offer);
+    // 成立時の売り手本人を確かめられなければ、売り手には知らせない。
+    if (own) await noticeSeller(db, world, offer, request, this.now());
+    await this.notice(db, world, `${request}:exchange`, [buyer], text);
     return {
       sellerId: offer.sellerId,
       result: {

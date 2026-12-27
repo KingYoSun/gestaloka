@@ -108,7 +108,8 @@ export async function readPlayActivity(
     // 通知のIDは返さない。並び順には、元のIDに戻せない値を使う。
     const notices = await page<{ read: boolean }>(
       "notices",
-      "player_notice",
+      `(SELECT id,world_id,actor_id,created_at,read FROM player_notice
+        UNION ALL SELECT id,world_id,actor_id,created_at,read FROM exchange_notice) n`,
       "created_at",
       "encode(sha256(convert_to(id::text,'UTF8')),'hex')",
       "read",

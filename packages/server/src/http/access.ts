@@ -494,7 +494,7 @@ export class WorldAccess {
     }
     return Object.assign(
       await this.playCharacters(id, result, connectionId),
-      (await this.botPlay.unread(id, grant.actor_id!)) as Record<
+      (await this.botPlay.unread(id, grant.actor_id!, subject)) as Record<
         string,
         unknown
       >,
@@ -686,7 +686,7 @@ export class WorldAccess {
       this.pool,
       actorId,
     );
-    return this.botPlay.notices(id, grant.actor_id!, category);
+    return this.botPlay.notices(id, grant.actor_id!, subject, category);
   }
   async inventoryDescription(
     subject: string,
@@ -1207,7 +1207,9 @@ export class WorldAccess {
         ),
       ),
       ...history,
-      ...(await stage("unread", () => this.botPlay.unread(id, viewerId))),
+      ...(await stage("unread", () =>
+        this.botPlay.unread(id, viewerId, subject),
+      )),
     };
     if (!screen) return this.playCharacters(id, result, connectionId);
     const characters = new Map<

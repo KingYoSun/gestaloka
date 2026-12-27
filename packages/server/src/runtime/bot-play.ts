@@ -277,6 +277,11 @@ import {
   seedEnvironments,
 } from "./environment.js";
 import {
+  exchangeMessage,
+  ownExchangeNotices,
+  unreadNotices,
+} from "./exchange-notice.js";
+import {
   boardPlace,
   configureBase,
   feeMoves,
@@ -3346,8 +3351,8 @@ export class BotPlay {
       noticeKey: connected
         ? ((
             await db.query<{ id: string }>(
-              "SELECT id FROM player_notice WHERE world_id=$1 AND actor_id=$2 AND NOT read ORDER BY created_at DESC,id LIMIT 1",
-              [world, actor],
+              `SELECT id FROM (${unreadNotices}) n ORDER BY created_at DESC,id LIMIT 1`,
+              [world, actor, user],
             )
           ).rows[0]?.id ?? null)
         : null,
@@ -11660,6 +11665,7 @@ export class BotPlay {
   async unread(
     world: string,
     actor: string,
+    user: string,
   ): Promise<{
     unreadNotices?: number;
     noticeMessage?: string;
@@ -11670,8 +11676,8 @@ export class BotPlay {
     const count = Number(
       (
         await this.pool.query<{ count: string }>(
-          "SELECT count(*) FROM player_notice WHERE world_id=$1 AND actor_id=$2 AND NOT read",
-          [world, actor],
+          `SELECT count(*) FROM (${unreadNotices}) n`,
+          [world, actor, user],
         )
       ).rows[0]!.count,
     );
@@ -11696,41 +11702,58 @@ export class BotPlay {
   async notices(
     world: string,
     actor: string,
+    user: string,
     category?: z.infer<typeof NoticeCategory>,
   ) {
     const old =
       category && (await noticeEvidence(this.pool, world, actor, category));
     // 保存した種類を優先し、種類のない通知だけを記録で補う。両者は重ならない。
     const part = (where: string) =>
-      `(SELECT id,created_at,text,read FROM player_notice
+      `(SELECT id,created_at,text,read,NULL::jsonb AS offer,NULL::uuid AS request FROM player_notice
         WHERE world_id=$1 AND actor_id=$2 ${where} ORDER BY read,created_at DESC,id LIMIT 20)`;
-    const source = category
+    const values = [
+      world,
+      actor,
+      ...(category ? [category] : []),
+      ...(old?.values ?? []),
+    ];
+    let source = category
       ? part("AND kind=$3") +
         (old ? ` UNION ALL ${part(`AND kind IS NULL AND ${old.sql}`)}` : "")
       : part("");
-    const page = PlayerNotices.parse({
-      notices: (
-        await this.pool.query<{
-          id: string;
-          at: Date;
-          text: string;
-          unread: boolean;
-        }>(
-          `SELECT id,created_at AS at,text,NOT read AS unread FROM (${source}) page
-          ORDER BY read,created_at DESC,id LIMIT 20`,
-          [
-            world,
-            actor,
-            ...(category ? [category] : []),
-            ...(old?.values ?? []),
-          ],
-        )
-      ).rows.map((row) => ({ ...row, at: row.at.toISOString() })),
-    });
-    await this.pool.query(
-      "UPDATE player_notice SET read=true WHERE id=ANY($1::uuid[])",
-      [page.notices.filter((n) => n.unread).map((n) => n.id)],
+    if (!category || category === "system")
+      source += ` UNION ALL (SELECT e.id,e.created_at,NULL,e.read,(SELECT offer FROM play_application WHERE id=e.offer_id),e.request_id
+        ${ownExchangeNotices(`$${values.push(user)}`)} ORDER BY e.read,e.created_at DESC,e.id LIMIT 20)`;
+    const { rows } = await this.pool.query<{
+      id: string;
+      at: Date;
+      text: string | null;
+      unread: boolean;
+      offer: Parameters<typeof exchangeMessage>[0] | null;
+      request: string | null;
+    }>(
+      `SELECT id,created_at AS at,text,NOT read AS unread,offer,request FROM (${source}) page
+      ORDER BY read,created_at DESC,id LIMIT 20`,
+      values,
     );
+    const page = PlayerNotices.parse({
+      notices: rows.map(({ at, text, offer, request, ...row }) => ({
+        ...row,
+        at: at.toISOString(),
+        text: offer ? `${exchangeMessage(offer)}（申請ID: ${request}）` : text,
+      })),
+    });
+    for (const [table, sold] of [
+      ["player_notice", false],
+      ["exchange_notice", true],
+    ] as const) {
+      const ids = rows.filter((n) => n.unread && !!n.offer === sold);
+      if (ids.length)
+        await this.pool.query(
+          `UPDATE ${table} SET read=true WHERE id=ANY($1::uuid[])`,
+          [ids.map((n) => n.id)],
+        );
+    }
     return page;
   }
   // actor を渡すと、その人物がいるセッションだけを進める。画面や待機の取得はこの形で呼び、
