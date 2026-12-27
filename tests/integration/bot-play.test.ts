@@ -7028,6 +7028,9 @@ async function sellerNoticeShops() {
   const unread = async (i: number, by = i) =>
     (await access.botPlay.unread(f.world, f.actors[i]!, f.people[by]!.id))
       .unreadNotices;
+  const trade = async (i: number, id: string, by = i) =>
+    (await access.tradeReceipt(f.people[by]!.id, f.world, id, f.actors[i]))
+      ?.trade;
   // 保存した申請IDと既読。人物あての通知に残っていないことも確かめる。
   const saved = async (i: number) => {
     expect(
@@ -7057,6 +7060,7 @@ async function sellerNoticeShops() {
     read,
     waiting,
     unread,
+    trade,
     saved,
     text,
   };
@@ -7068,9 +7072,16 @@ test("公開交換の成立は成立時の売り手本人だけに申請IDを添
   const sold = await s.buy(first);
   // 買い手の通知は今までどおりで、申請IDは付かない。
   expect(await s.read(1)).toEqual([{ text: s.text(0), unread: true }]);
+  // 通知の申請IDで、買い手と同じ取引を照会できる。照会では既読にならない。
+  expect(await s.trade(0, sold)).toEqual({
+    ...(await s.trade(1, sold)),
+    role: "seller",
+    counterpart: "人物1",
+  });
   expect(await s.saved(0)).toEqual([{ id: sold, read: false }]);
 
   await s.assign(0, 2);
+  expect(await s.trade(0, sold, 2)).toBeUndefined();
   // 後任には、一覧・種類別・未読件数・待受のどれにも出ず、読んでも既読にならない。
   for (const category of [undefined, "system"] as const)
     expect(await s.read(0, 2, category)).toEqual([]);
@@ -7189,7 +7200,11 @@ test("公開交換の再送は売り手へ二重に知らせず、停止中に�
   await s.assign(0, 0);
   await resend(away);
   expect(await s.saved(0)).toEqual([{ id: kept.requestId, read: false }]);
+  // 照会でも、買い手だけが読める。
+  expect(await s.trade(0, away.requestId)).toBeUndefined();
+  expect(await s.trade(1, away.requestId)).toMatchObject({ role: "buyer" });
   await s.assign(0, 3);
+  expect(await s.trade(0, away.requestId, 3)).toBeUndefined();
   expect(await s.saved(0)).toEqual([{ id: kept.requestId, read: false }]);
   expect(await s.read(0, 3)).toEqual([]);
   // 買い手には、どの成立も一度だけ届く。
