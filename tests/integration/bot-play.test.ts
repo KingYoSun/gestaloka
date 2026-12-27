@@ -7135,11 +7135,17 @@ test("公開交換の再送は売り手へ二重に知らせず、停止中に�
   const later = await interrupt(await s.offer(0, 2));
   await s.assign(0, 3);
   await resend(later);
+  // 別の担当の間に成立した分は、出品した本人に戻ってから再送しても知らせない。
+  const away = await interrupt(offerId);
+  await s.assign(0, 0);
+  await resend(away);
+  expect(await s.saved(0)).toEqual([{ id: kept.requestId, read: false }]);
+  await s.assign(0, 3);
   expect(await s.saved(0)).toEqual([{ id: kept.requestId, read: false }]);
   expect(await s.read(0, 3)).toEqual([]);
   // 買い手には、どの成立も一度だけ届く。
   expect(await s.read(1)).toEqual(
-    Array.from({ length: 3 }, () => ({ text: s.text(0), unread: true })),
+    Array.from({ length: 4 }, () => ({ text: s.text(0), unread: true })),
   );
 }, 120000);
 
