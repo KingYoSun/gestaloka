@@ -61820,8 +61820,12 @@ test.each(
 );
 
 // 直接の申請は再送のたびに候補を引き直す。残額不明を理由に、判定の番号が指す予約を変えない。
-test.each(["候補の順が変わる", "判定の前に外した予約が戻る"] as const)(
-  "直接の申請が確定した後に%sときも、残額を決められない予約をはさんで別の予約に振り替えない（#1747）",
+test.each([
+  "確定した後に候補の順が変わる",
+  "出目だけを保存した後に候補の順が変わる",
+  "確定した後に、判定の前に外した予約が戻る",
+] as const)(
+  "直接の申請が%sときも、残額を決められない予約をはさんで別の予約に振り替えない（#1747）",
   async (change) => {
     const s = await unsettledFixture();
     const db = isolated.databases.postgres;
@@ -61829,8 +61833,15 @@ test.each(["候補の順が変わる", "判定の前に外した予約が戻る"
     const send = () => s.f.send(1, command);
     const start = await s.state(1, command.requestId);
     const counting = "UPDATE bot_reservation SET requirements=jsonb_set";
-    if (change === "候補の順が変わる") {
-      await s.cut(counting, send);
+    if (change !== "確定した後に、判定の前に外した予約が戻る") {
+      const drawn = change === "出目だけを保存した後に候補の順が変わる";
+      await s.cut(drawn ? "INSERT INTO bot_plan(id,plan)" : counting, send);
+      const { rows } = await db.query(
+        "SELECT p.plan IS NOT NULL AS planned,r.creation_rolls IS NOT NULL AS rolled FROM bot_plan p JOIN bot_request r ON r.id=p.id WHERE p.id=$1",
+        [command.requestId],
+      );
+      expect(rows).toEqual([{ planned: !drawn, rolled: true }]);
+      const rolls = s.rolls();
       await s.lose();
       await db.query(
         "UPDATE bot_reservation SET due=due-interval '1 hour' WHERE id=$1",
@@ -61844,11 +61855,14 @@ test.each(["候補の順が変わる", "判定の前に外した予約が戻る"
           message: expect.stringContaining(held) as unknown,
         },
       });
-      expect(await s.state(1, command.requestId)).toEqual({
-        ...start,
-        sp: start.sp - 1,
-        receipts: 1,
-      });
+      expect(s.rolls()).toBe(rolls);
+      const after = { ...start, sp: start.sp - 1, receipts: 1 };
+      expect(await s.state(1, command.requestId)).toEqual(after);
+      // もう一度送っても、手番の精算が来ても変わらない。
+      await send();
+      await s.f.send(1, { command: "end-turn" });
+      await access.botPlay.expire(s.f.world);
+      expect(await s.state(1, command.requestId)).toEqual(after);
       return;
     }
     const back = await s.lose();

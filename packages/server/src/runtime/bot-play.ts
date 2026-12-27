@@ -25793,7 +25793,7 @@ export class BotPlay {
         format: number | null;
         trace: ReservationTrace | null;
       }>(
-        `SELECT p.plan IS NOT NULL AS planned,(p.plan->>'format')::int AS format,coalesce(p.plan->'trace',p.checkpoint->'trace') AS trace
+        `SELECT p.plan IS NOT NULL AS planned,(p.plan->>'format')::int AS format,CASE WHEN p.plan IS NULL THEN p.checkpoint->'trace' ELSE p.plan->'trace' END AS trace
           FROM bot_plan p JOIN bot_request r ON r.id=p.id
           WHERE p.id=$1 AND (p.plan IS NOT NULL OR r.creation_rolls IS NOT NULL)`,
         [request],
@@ -30946,7 +30946,13 @@ export class BotPlay {
                     Partial<CreationRoll> | undefined;
                   let chosen = advanceChoice(input.advances, judged?.setting);
                   // 判定で選んだ予約の残額を決められなければ、候補の並びが変わっていても、別の予約に振り替えない（#1747）。
-                  const target = decided?.trace && judgedTarget(decided.trace);
+                  // 計画があればその記録だけ、出目だけを使うときはその出目と共に残した記録だけを見る。今回の受付内容で代えない。
+                  const past = decided
+                    ? decided.trace
+                    : pending?.rolls
+                      ? pending.checkpoint?.trace
+                      : undefined;
+                  const target = past && judgedTarget(past);
                   if (
                     target &&
                     target.id !== chosen?.reservationId &&
