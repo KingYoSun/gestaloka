@@ -62410,6 +62410,129 @@ test.each(["候補の順が変わる", "段が進む"] as const)(
   120000,
 );
 
+// 前の段の状態は、続く技能の段がどちらも前提にする。二段目への練習を出目だけ残して止め、その間に三段目へ進める。
+test.each(["判定が終えると返した", "申請者が終えると指定した"] as const)(
+  "段が進んだ後に出目だけを使う再送は、%s前の段の成果を、続く段の前提として扱う（#1265、ADR-243）",
+  async (ending) => {
+    const t = await traceFixture();
+    const centred = "粘土の中心を出す手応えを掴んでいる。";
+    const [first, last] = [
+      "粘土を均一に練れる",
+      "ろくろで湯のみを挽ける",
+    ] as const;
+    const plan = t.apply({
+      type: "generate",
+      growth: true,
+      stages: [
+        ["state", centred, 1],
+        ["skill", first, 1],
+        ["skill", last, 1],
+      ].map(([kind, text, count]) => ({
+        outcome: { kind, text },
+        needs: [{ label: "ろくろの稽古", count, by: "action" }],
+      })),
+      plans: [
+        {
+          text: "ろくろを回し始める",
+          operation: {
+            type: "learn",
+            person: t.actor,
+            text: last,
+            basis: "ろくろの稽古",
+          },
+        },
+      ],
+    });
+    await t.f.send(0, plan);
+    t.say({ advance0: 1 });
+    const practise = () =>
+      t.apply({
+        type: "state",
+        targetId: t.actor,
+        text: "ろくろで粘土を挽く",
+        description: "粘土を挽く稽古をしている。",
+      });
+    const context = () => t.f.store.context(t.f.graph);
+    expect((await t.f.send(0, practise())).advanced).toMatchObject({
+      counted: true,
+      reservationId: plan.requestId,
+    });
+    const second = nextStage(plan.requestId),
+      third = nextStage(second);
+    const premises = async (id: string) =>
+      (
+        await t.db.query<{ premises: string[] }>(
+          "SELECT premises FROM bot_reservation WHERE id=$1",
+          [id],
+        )
+      ).rows[0]?.premises;
+    const [outcome, ...others] = (await premises(second))!;
+    expect(others).toEqual([]);
+    expect(
+      (await context().node((await context().edge(outcome!))!.target))!.text,
+    ).toBe(centred);
+    const requested = ending === "申請者が終えると指定した";
+    const command = requested
+      ? t.apply({
+          type: "state",
+          operation: "end",
+          targetId: t.actor,
+          text: "長く土に触れず、手応えを忘れる",
+          endStateIds: [outcome],
+        })
+      : practise();
+    await stopAt("出目の保存後", t, () => t.f.send(0, command));
+    const saved = await t.db.query<{ trace: object; planned: boolean }>(
+      "SELECT checkpoint->'trace' AS trace,plan IS NOT NULL AS planned FROM bot_plan WHERE id=$1",
+      [command.requestId],
+    );
+    expect(saved.rows).toEqual([
+      {
+        planned: false,
+        trace: {
+          candidates: [{ id: second, index: 0 }],
+          chosen: 1,
+          fits: [true],
+        },
+      },
+    ]);
+    if (!requested) {
+      // 判定が、頼まれていないのに前の段の成果を終えると返した例。
+      const { rowCount } = await t.db.query(
+        `UPDATE bot_request SET creation_rolls=jsonb_set(creation_rolls,'{0,setting,ops}',
+          coalesce(creation_rolls#>'{0,setting,ops}','[]'::jsonb)||$2::jsonb) WHERE id=$1 AND creation_rolls#>'{0,setting}' IS NOT NULL`,
+        [command.requestId, JSON.stringify([{ op: "end", id: outcome }])],
+      );
+      expect(rowCount).toBe(1);
+    }
+    // 止まっている間に、ほかの行動で二段目の回数がそろった形にし、期日の処理で三段目へ進める。
+    const filled = await t.db.query(
+      "UPDATE bot_reservation SET requirements=jsonb_set(requirements,'{0,provided}',requirements#>'{0,count}'),missing=0 WHERE id=$1",
+      [second],
+    );
+    expect(filled.rowCount).toBe(1);
+    await access.botPlay.deliverReservations(t.f.world);
+    expect(await premises(second)).toBeUndefined();
+    expect(await premises(third)).toContain(outcome);
+    const { advanced, spentSp } = await t.f.send(0, command);
+    expect(spentSp).toBe(1);
+    expect(advanced).toMatchObject({ counted: false, reservationId: second });
+    const kept = (await context().edge(outcome!))!.period.until;
+    if (requested) expect(kept).toBeDefined();
+    else expect(kept).toBeUndefined();
+    // 三段目は数えられていない。前提が残っていれば、次の練習で成立する。
+    expect((await t.f.send(0, practise())).advanced).toMatchObject({
+      counted: true,
+      reservationId: third,
+    });
+    await access.botPlay.deliverReservations(t.f.world);
+    expect(
+      (await readBelongings(context(), t.actor)).skills.map(({ text }) => text),
+    ).toEqual([requested ? first : last]);
+  },
+  120000,
+);
+
 test("同じ申請がHTTPで同時に届き、照合の回答が失われていても、一度だけ確定して同じ結果を返す（#1736、ADR-242）", async () => {
   const g = await growthFixture();
   mockCraft();
