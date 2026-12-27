@@ -25,6 +25,7 @@ import {
   PlayResponse,
   PlayRequestResult,
   PlacePeoplePage,
+  CompanionDetails,
   SpectatingView,
   InventoryContents,
   InventoryContentsQuery,
@@ -816,6 +817,22 @@ export async function worldRoutes(
     },
     async (request) =>
       service().placePeople(
+        await subject(request),
+        request.params.id,
+        request.query,
+      ),
+  );
+  app.get(
+    "/api/worlds/:id/companion",
+    {
+      schema: {
+        params: ResourceId,
+        querystring: FriendQuery,
+        response: { 200: CompanionDetails, ...errors },
+      },
+    },
+    async (request) =>
+      service().companionDetails(
         await subject(request),
         request.params.id,
         request.query,

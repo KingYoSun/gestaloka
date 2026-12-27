@@ -101,6 +101,7 @@ export {
   SkillRequestResult,
   PlayRequestResult,
   PlacePeoplePage,
+  CompanionDetails,
   SpectatingView,
   BelongingOp,
   type SeriesPayment,

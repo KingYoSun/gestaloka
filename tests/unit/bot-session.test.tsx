@@ -101,6 +101,7 @@ const server = setupServer(
         past: [],
         place: view.place,
         belongings: view.belongings,
+        companions: view.companions,
       },
     });
   }),
@@ -2459,6 +2460,105 @@ test("移動前に追従するNPCを確認し、手番外でもその場に残�
   );
   expect(posted.map(({ command }) => command)).toEqual(["companion-wait"]);
 });
+
+const companionPath = "*/api/worlds/:id/companion";
+const serveCompanion = (details: object) =>
+  server.use(
+    http.get(companionPath, ({ request }) => {
+      const query = new URL(request.url).searchParams;
+      expect(query.get("actorId")).toBe(actor);
+      expect(query.get("targetId")).toBe(peer);
+      return json(details);
+    }),
+  );
+const openCompanion = async () => {
+  await open("渡し守の詳細");
+  return screen.findByRole("dialog", { name: "渡し守" });
+};
+
+test("同行NPCの残りSP・所持品・技能を開いている間だけ読み、0と空と説明の欠落を分けて示す", async () => {
+  view.companions = [{ targetId: peer, name: "渡し守", mode: "wait" }];
+  serveCompanion({ remainingSp: 0, items: [], skills: [] });
+  show();
+  const dialog = await openCompanion();
+  await within(dialog).findByText("SP 残り0");
+  within(dialog).getByText("所持品はありません");
+  within(dialog).getByText("技能の記録がありません");
+  screen.getByText("渡し守（待機中）");
+  serveCompanion({
+    remainingSp: 12,
+    items: [{ id: scene, label: "黒パン", count: 2 }],
+    skills: [
+      { id: user, name: "舟こぎ", text: "川を渡る" },
+      { id: world, name: "無題の技", text: "" },
+    ],
+  });
+  // 閉じて開き直すと、前の内容ではなく読み直した内容を示す。
+  fireEvent.click(within(dialog).getByRole("button", { name: "閉じる" }));
+  const again = await openCompanion();
+  expect(within(again).queryByText("SP 残り0")).toBeNull();
+  await within(again).findByText("SP 残り12");
+  within(again).getByText("黒パン ×2");
+  within(again).getByText("川を渡る");
+  expect(
+    within(again).getByText("無題の技").closest("details")!.textContent,
+  ).toContain("説明の記録がありません");
+  expect(within(again).queryAllByRole("textbox")).toEqual([]);
+});
+
+test("詳細を開いたまま同行を終えると、同行NPCの一覧と内容が消え、遅れて届いた応答も示さない", async () => {
+  view.companions = [{ targetId: peer, name: "渡し守", mode: "follow" }];
+  let answer!: () => void;
+  const late = new Promise<void>((resolve) => (answer = resolve));
+  server.use(
+    http.get(companionPath, async () => {
+      await late;
+      return json({ remainingSp: 12, items: [], skills: [] });
+    }),
+  );
+  show();
+  await openCompanion();
+  view.companions = [];
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), {
+    timeout: 5000,
+  });
+  answer();
+  await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  expect(screen.queryByText("SP 残り12")).toBeNull();
+  expect(screen.queryByText("同行NPC")).toBeNull();
+});
+
+test.each([
+  [
+    "同行を終えた",
+    () => json({ code: "COMPANION_REQUIRED", message: "" }, 409),
+  ],
+  ["通信が切れた", () => HttpResponse.error()],
+])(
+  "画面の照会が失敗し続けても、%s後の読み直しで同行NPCの内容を消し、プレイ画面は閉じない",
+  async (_, failure) => {
+    view.companions = [{ targetId: peer, name: "渡し守", mode: "follow" }];
+    serveCompanion({ remainingSp: 12, items: [], skills: [] });
+    show();
+    const dialog = await openCompanion();
+    await within(dialog).findByText("SP 残り12");
+    server.use(
+      http.get(companionPath, failure),
+      http.get("*/api/worlds/:id/session", () =>
+        json({ code: "INTERNAL_ERROR", message: "更新に失敗しました" }, 500),
+      ),
+    );
+    await within(dialog).findByText(
+      /残りSP・所持品・技能を取得できません/,
+      {},
+      { timeout: 7000 },
+    );
+    expect(within(dialog).queryByText("SP 残り12")).toBeNull();
+    expect(within(dialog).queryByText("所持品はありません")).toBeNull();
+    expect(screen.getByLabelText("セッションのチャット")).toBeTruthy();
+  },
+  15000,
+);
 
 test("コマンド欄はJSONとコマンドの形式を検証し、入力中の発言と分けて送る", async () => {
   show();

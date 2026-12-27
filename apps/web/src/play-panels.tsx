@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import {
   keepPreviousData,
   useInfiniteQuery,
+  useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import {
@@ -115,6 +116,15 @@ export const PlayScreen = z.object({
   placeId: z.uuid().optional(),
   neighbors: z.array(z.object({ id: z.string(), label: z.string() })),
   environment: z.object({ series: z.string(), text: z.string() }).optional(),
+  companions: z
+    .array(
+      z.object({
+        targetId: z.uuid(),
+        name: z.string(),
+        mode: z.enum(["follow", "wait"]),
+      }),
+    )
+    .default([]),
   past: z.array(z.object({ sceneId: z.string(), startedAt: z.string() })),
   applications: z.array(DeferredApplication).default([]),
   exchangeOffers: z.array(ExchangeOffer).default([]),
@@ -516,6 +526,22 @@ function TextList({ items, empty }: { items: Entry[]; empty: string }) {
 type InventoryViewer = { world: string; actor: string };
 type Skill = z.infer<typeof Belongings>["skills"][number];
 
+function SkillText({ name, text }: Pick<Skill, "name" | "text">) {
+  const body = text ? (
+    <RichText text={text} />
+  ) : (
+    <p className="muted">説明の記録がありません</p>
+  );
+  return name ? (
+    <details>
+      <summary>{name}</summary>
+      {body}
+    </details>
+  ) : (
+    body
+  );
+}
+
 // 技能は本人が決めた順で届き、種類を付けた技能はまとまっている。種類ごとに見出しを置き、
 // 種類の中で動かし、端から先へ動かすと種類ごと入れ替える。
 function SkillList({
@@ -562,14 +588,7 @@ function SkillList({
           <ul className="play-list">
             {row.map(({ id, name, text, group }, index) => (
               <li key={id ?? text}>
-                {name ? (
-                  <details>
-                    <summary>{name}</summary>
-                    <RichText text={text} />
-                  </details>
-                ) : (
-                  <RichText text={text} />
-                )}
+                <SkillText name={name} text={text} />
                 {id && (
                   <div className="flex items-center gap-1">
                     <Button
@@ -1370,7 +1389,112 @@ export function SessionPanel({
         turn={turn}
         turnStartedAt={turnStartedAt}
       />
+      <Companions
+        world={world}
+        actor={screen.own.actorId}
+        companions={screen.companions}
+      />
       <SessionPlace {...screen} world={world} actor={screen.own.actorId} />
+    </>
+  );
+}
+
+// 本人の同行NPC。同行を終えると画面の照会で一覧から消え、開いている詳細も閉じる（ADR-245）。
+function Companions({
+  world,
+  actor,
+  companions,
+}: InventoryViewer & Pick<Screen, "companions">) {
+  if (!companions.length) return null;
+  return (
+    <>
+      <h2>同行NPC</h2>
+      <ul>
+        {companions.map(({ targetId, name, mode }) => (
+          <li key={targetId} className="session-place">
+            <span>
+              {name}（{mode === "wait" ? "待機中" : "追従中"}）
+            </span>
+            <Dialog.Root>
+              <Dialog.Trigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  aria-label={`${name}の詳細`}
+                >
+                  詳細
+                </Button>
+              </Dialog.Trigger>
+              <PanelDialog title={name}>
+                <CompanionInfo world={world} actor={actor} npc={targetId} />
+              </PanelDialog>
+            </Dialog.Root>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+// 画面の照会が止まっていても古い内容を残さないよう、開いている間は読み直し、一度でも読めなければ消す。
+function CompanionInfo({
+  world,
+  actor,
+  npc,
+}: InventoryViewer & { npc: string }) {
+  const query = useQuery({
+    queryKey: ["companion", world, actor, npc],
+    queryFn: async ({ signal }) =>
+      (
+        await api.GET("/api/worlds/{id}/companion", {
+          params: {
+            path: { id: world },
+            query: { actorId: actor, targetId: npc },
+          },
+          signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+        })
+      ).data!,
+    refetchInterval: 5000,
+    retry: false,
+    gcTime: 0,
+    networkMode: "always",
+  });
+  if (query.error)
+    return (
+      <Problem
+        error={
+          new Error(
+            "残りSP・所持品・技能を取得できません。開いている間は自動で読み直します。",
+          )
+        }
+      />
+    );
+  if (!query.data) return <p role="status">同行NPCの情報を読み込み中…</p>;
+  const { remainingSp, items, skills } = query.data;
+  return (
+    <>
+      <p className="muted">
+        {realTime(new Date(query.dataUpdatedAt).toISOString())} 時点
+      </p>
+      <p>SP 残り{remainingSp}</p>
+      <h3>所持品</h3>
+      <TextList
+        items={items.map((item) => ({ text: itemText(item) }))}
+        empty="所持品はありません"
+      />
+      <h3>技能</h3>
+      {skills.length ? (
+        <ul className="play-list">
+          {skills.map((skill) => (
+            <li key={skill.id}>
+              <SkillText {...skill} />
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="muted">技能の記録がありません</p>
+      )}
     </>
   );
 }

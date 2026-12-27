@@ -2361,6 +2361,16 @@ export const PlacePeoplePage = z.object({
   people: z.array(SceneCharacter),
   next: id.nullable(),
 });
+// 同行NPCの持ち主が読む、残りSP・所持品・技能。ここにない項目は返さない（ADR-245）。
+export const CompanionDetails = z.object({
+  remainingSp: z.number(),
+  items: z.array(
+    z.object({ id, label: z.string(), count: z.number().optional() }),
+  ),
+  skills: z.array(
+    z.object({ id, name: z.string().optional(), text: z.string() }),
+  ),
+});
 export const WaitingCommand = z.object({ active: z.boolean() }).strict();
 const TurnTransition = z.object({
   type: z.enum([

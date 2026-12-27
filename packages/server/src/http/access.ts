@@ -48,6 +48,7 @@ import {
   type WorldCommand,
   PlayerStatus,
   PlayRun,
+  type FriendQuery,
   type PlacePeoplePage,
   type SpectatingView,
   type ReceiptResult,
@@ -171,6 +172,16 @@ function spectatingLines(payload: SpectatingChat) {
     lines.push({ text: receiptMessages[payload.receiptResult.outcome] });
   if (payload.transition) lines.push({ text: payload.transition.message });
   return lines;
+}
+
+// 世界が更新されたら、画面の読み取りをやり直す。
+async function reread<T>(read: () => Promise<T>) {
+  for (let attempt = 1; ; attempt++)
+    try {
+      return await read();
+    } catch (error) {
+      if (!(error instanceof WorldConflict) || attempt >= 3) throw error;
+    }
 }
 
 export class WorldAccess {
@@ -919,6 +930,23 @@ export class WorldAccess {
     };
   }
 
+  async companionDetails(
+    subject: string,
+    id: string,
+    { actorId, targetId }: z.infer<typeof FriendQuery>,
+  ) {
+    const grant = await this.authorize(
+      subject,
+      id,
+      "player",
+      this.pool,
+      actorId,
+    );
+    return reread(() =>
+      this.botPlay.companionDetails(id, grant.actor_id!, targetId),
+    );
+  }
+
   private async botStatusActor(
     subject: string,
     id: string,
@@ -959,24 +987,19 @@ export class WorldAccess {
       actorId,
       connectionId,
     );
-    // 世界が更新されたら画面の読み取りをやり直す。期限処理と配達は再実行しない。
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return await this.#readBotStatus(
-          subject,
-          id,
-          viewerId,
-          screen,
-          sceneId,
-          connectionId,
-          after,
-          before,
-        );
-      } catch (error) {
-        if (!screen || !(error instanceof WorldConflict) || attempt >= 3)
-          throw error;
-      }
-    }
+    const read = () =>
+      this.#readBotStatus(
+        subject,
+        id,
+        viewerId,
+        screen,
+        sceneId,
+        connectionId,
+        after,
+        before,
+      );
+    // 期限処理と配達は再実行しない。
+    return screen ? reread(read) : read();
   }
   // 旧版の隠密の行為判定は成否だけを返し、出目は別に保存していた。
   async #restoreStealthRolls(
