@@ -25872,7 +25872,7 @@ export class BotPlay {
           : derivedId(input.requestId + ":reward"),
       ))
     )
-      reject(...refusal);
+      reject(refusal[0], refusal[1]);
     return {
       ...advances,
       reservation: row?.text ?? "",
