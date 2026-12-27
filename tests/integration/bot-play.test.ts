@@ -59380,6 +59380,29 @@ async function beforeQuery<T>(
   }
 }
 
+// 再送で判定の番号を今の候補に当てていた、直す前の版の結果。受付時の記録と、数えた先の予約が違う。
+const retargeted = async <T>(
+  request: string,
+  index: number,
+  to: string,
+  work: () => Promise<T>,
+) => {
+  const db = isolated.databases.postgres;
+  const { rows } = await db.query<{ from: string }>(
+    `UPDATE bot_plan p SET plan=jsonb_set(p.plan,$2::text[],to_jsonb($3::text)) FROM bot_plan o
+     WHERE p.id=$1 AND o.id=p.id RETURNING o.plan#>>$2::text[] AS from`,
+    [request, ["trace", "candidates", String(index), "id"], to],
+  );
+  expect(rows).toHaveLength(1);
+  const result = await work();
+  const saved = await db.query(
+    "UPDATE bot_request SET reservation=jsonb_set(reservation,$2::text[],to_jsonb($3::text)) WHERE id=$1 AND result IS NOT NULL",
+    [request, ["candidates", String(index), "id"], rows[0]!.from],
+  );
+  expect(saved.rowCount).toBe(1);
+  return result;
+};
+
 // 依頼主（人物0）が報酬つきの二段階の予約を立て、別の人（人物1）が進める場面。人物・作物・予約はすべて架空。
 async function auditFixture() {
   const g = await growthFixture(2);
@@ -59730,10 +59753,12 @@ test("再送で対象が変わった申請は、判定の対象と、数えて�
   await s.cut("UPDATE bot_reservation SET requirements=jsonb_set", () =>
     s.f.send(1, command),
   );
-  // 止まっている間に依頼主が段を終え、再送は次の段を数えて払う。
+  // 止まっている間に依頼主が段を終え、再送が次の段を数えて払った、直す前の版の結果。
   await s.f.send(0, s.water());
   const paid = derivedId(target + ":next");
-  expect(await s.f.send(1, command)).toMatchObject({
+  expect(
+    await retargeted(command.requestId, 0, paid, () => s.f.send(1, command)),
+  ).toMatchObject({
     advanced: { counted: true, reservationId: paid },
   });
   const report = await s.audit(command.requestId);
@@ -59846,7 +59871,7 @@ test("支払いが競合で失敗しても控えがある申請は、失敗と�
   });
   await expect(s.f.send(1, command)).rejects.toThrow("接続を失う");
   lost.mockRestore();
-  // 手前の予約が消え、同じ番号が別の予約を指す。前の支払いは、再送の控えの確認と確定の間に届く。
+  // 直す前の版で、手前の予約が消え、同じ番号が別の予約を指す。前の支払いは、再送の控えの確認と確定の間に届く。
   await s.f.send(0, { command: "withdraw", reservationId: gone });
   const claim = store.claim.bind(store);
   const claimed = vi
@@ -59859,7 +59884,9 @@ test("支払いが競合で失敗しても控えがある申請は、失敗と�
       }
       return claim(...args);
     });
-  const { advanced } = await s.f.send(1, command);
+  const { advanced } = await retargeted(command.requestId, 1, b, () =>
+    s.f.send(1, command),
+  );
   claimed.mockRestore();
   expect(late).toBeUndefined();
   expect(advanced).toMatchObject({
@@ -61747,7 +61774,7 @@ test("断られた申請は選んだ番号を残さず、同じ要求の決め�
   });
 }, 90000);
 
-test("保存した判定を使う再送は受付時の対象を残し、使えない判定の決め直しは今の対象に直す（ADR-243）", async () => {
+test("保存した判定を使う再送は受付時の対象だけを進め、使えない判定の決め直しは今の対象に直す（ADR-243）", async () => {
   for (const at of ["出目の保存後", "計画の保存後", "旧い形式の計画"]) {
     const t = await traceFixture(2);
     const first = await t.plant(1);
@@ -61788,8 +61815,14 @@ test("保存した判定を使う再送は受付時の対象を残し、使え�
     expect(await t.read(command.requestId), at).toMatchObject({
       candidates: [{ reservationId: redone ? nextStage(first) : first }],
       selection: { number: 1 },
-      count: { asSelected: redone, reservationId: nextStage(first) },
-      end: "counted",
+      count: redone
+        ? {
+            status: "counted",
+            asSelected: true,
+            reservationId: nextStage(first),
+          }
+        : { status: "not_counted", asSelected: null, reservationId: first },
+      end: redone ? "counted" : "closed",
     });
   }
 }, 90000);
@@ -61908,7 +61941,9 @@ test("利用内訳は、実際の申請の行から、対象・加算・加算�
     return { ...craftScores, advance0: 1 };
   });
   await t.f.send(0, t.water());
-  await t.f.send(1, command);
+  await retargeted(command.requestId, 0, nextStage(first), () =>
+    t.f.send(1, command),
+  );
   expect(await t.read(command.requestId)).toMatchObject({
     candidates: [{ reservationId: first }],
     count: { asSelected: false },
@@ -61961,12 +61996,12 @@ test.each([
           world: { request: "present" },
           payment: { receipt: "present", from: null, unknown: "unrecorded" },
         });
-        // 依頼主の行動は払わずに段を終え、再送の対象を次の段へ変える。
+        // 依頼主の行動は払わずに段を終える。再送は次の段を数えず、払い直しもしない。
         if (shifted) await t.f.send(0, t.water());
         if (resume === "再送") await t.f.send(1, command);
         else await t.settle(1);
         const label = `${resume} ${shifted}`;
-        const run = resume === "再送" ? "reused" : "none";
+        const run = resume === "再送" && !shifted ? "reused" : "none";
         const record = await t.read(command.requestId);
         expect(record, label).toMatchObject({
           candidates: [{ reservationId: first, fit: "match" }],
@@ -61979,9 +62014,9 @@ test.each([
         });
         if (resume === "再送")
           expect(record!.count, label).toMatchObject({
-            status: "counted",
-            asSelected: !shifted,
-            reservationId: shifted ? nextStage(first) : first,
+            status: shifted ? "not_counted" : "counted",
+            asSelected: shifted ? null : true,
+            reservationId: first,
           });
         else
           expect(record, label).toMatchObject({
@@ -62052,14 +62087,14 @@ test.each(["再送", "手番の終了"])(
   60000,
 );
 
-test("支払いの前に対象が変わった再送は、受付時の対象と、加算して払った予約を別々に示す（ADR-243）", async () => {
+test("直す前の版の再送が別の予約に数えて払った結果は、受付時の対象と、加算して払った予約を別々に示す（ADR-243）", async () => {
   const t = await traceFixture(2);
   const first = await t.plant(1, watering, await t.coins());
   const command = t.water();
   await cutBefore(beforeCount, () => t.f.send(1, command));
   await t.f.send(0, t.water());
-  await t.f.send(1, command);
   const next = nextStage(first);
+  await retargeted(command.requestId, 0, next, () => t.f.send(1, command));
   expect(await t.read(command.requestId)).toMatchObject({
     candidates: [{ reservationId: first }],
     count: { status: "counted", asSelected: false, reservationId: next },
@@ -62079,7 +62114,7 @@ test.each(["確定の入口", "確定の中", "違う内容"])(
   async (route) => {
     const t = await traceFixture(2);
     const reward = await t.coins();
-    // 手前の予約を取り下げると、同じ番号が別の予約を指す。
+    // 直す前の版では、手前の予約を取り下げると、同じ番号が別の予約を指した。
     const gone = await t.plant(3, "畝の草を抜いて束ねる");
     const a = await t.plant(3, watering, reward);
     const b = await t.plant(3, watering, reward);
@@ -62131,7 +62166,10 @@ test.each(["確定の入口", "確定の中", "違う内容"])(
             }
             return claim(...args);
           });
-    const result = await t.f.send(1, command);
+    const resend = () => t.f.send(1, command);
+    const result = await (same
+      ? resend()
+      : retargeted(command.requestId, 1, b, resend));
     spy.mockRestore();
     expect(late).toBeUndefined();
     const after = await rewards();
@@ -62170,6 +62208,206 @@ test.each(["確定の入口", "確定の中", "違う内容"])(
     });
   },
   60000,
+);
+
+// 出目だけ、計画、世界の確定、支払いのそれぞれを残して止まる。
+const stopAt = async (
+  at: "出目の保存後" | "計画の保存後" | "世界の確定後" | "支払いの後",
+  t: Awaited<ReturnType<typeof traceFixture>>,
+  work: () => Promise<unknown>,
+) => {
+  if (at === "世界の確定後") return cutBefore(beforeCount, work);
+  if (at === "支払いの後") return cutBefore(beforeResult, work);
+  const query = t.db.query.bind(t.db) as (...args: unknown[]) => unknown;
+  const stopped =
+    at === "計画の保存後"
+      ? vi
+          .spyOn(t.f.store, "commit")
+          .mockRejectedValueOnce(new Error("ここで中断"))
+      : vi.spyOn(t.db, "query").mockImplementation(((...args: unknown[]) => {
+          if (String(args[0]).includes("INSERT INTO bot_plan(id,plan)"))
+            throw new Error("ここで中断");
+          return query(...args);
+        }) as never);
+  await expect(work()).rejects.toThrow("ここで中断");
+  stopped.mockRestore();
+};
+// 二つの予約（a が先）を立て、人物1の直接の申請を a に当てる。変化の後で、予約と本人の持ち分を読み直す。
+async function replayFixture(change: string) {
+  const t = await traceFixture(2);
+  const reward = await t.coins();
+  const a = await t.plant(change === "段が進む" ? 1 : 2, watering, reward);
+  const b = await t.plant(2, watering, reward);
+  const command = t.water();
+  const stages = [a, nextStage(a), b];
+  return {
+    ...t,
+    a,
+    b,
+    command,
+    send: () => t.f.send(1, command),
+    change: async () => {
+      if (change === "候補の順が変わる") {
+        const { rowCount } = await t.db.query(
+          "UPDATE bot_reservation SET due=due-interval '1 hour' WHERE id=$1",
+          [b],
+        );
+        expect(rowCount).toBe(1);
+      } else if (change === "段が進む") await t.f.send(0, t.water());
+      else if (change === "取り下げ")
+        await t.f.send(0, { command: "withdraw", reservationId: a });
+    },
+    rolls: () => vi.mocked(diceRuntime.rollDice).mock.calls.length,
+    sp: async () =>
+      (await access.botPlay.dailySp(t.f.world, t.f.actors[1]!)).remaining,
+    state: async () => ({
+      rows: (
+        await t.db.query<{ id: string; provided: number; remaining: number }>(
+          "SELECT id,(requirements->0->>'provided')::int AS provided,(reward->>'remaining')::int AS remaining FROM bot_reservation WHERE id=ANY($1::uuid[]) ORDER BY array_position($1::uuid[],id)",
+          [stages],
+        )
+      ).rows,
+      coins: (
+        await readBelongings(t.f.store.context(t.f.graph), t.f.actors[1]!)
+      ).items
+        .filter(({ label }) => label === "銀貨")
+        .reduce((sum, item) => sum + (item.count ?? 1), 0),
+    }),
+  };
+}
+
+// 支払いの後に取り下げる組は、払った後の取り置きを読み直す #1747 の範囲。
+test.each(
+  (["出目の保存後", "計画の保存後", "世界の確定後", "支払いの後"] as const)
+    .flatMap((at) =>
+      (["なし", "候補の順が変わる", "段が進む", "取り下げ"] as const).map(
+        (change) => [at, change] as const,
+      ),
+    )
+    .filter(([at, change]) => at !== "支払いの後" || change !== "取り下げ"),
+)(
+  "直接の申請の再送は、判定した時の予約と段だけを進める（%s、変化は%s、ADR-243）",
+  async (at, change) => {
+    const s = await replayFixture(change);
+    const { a, b } = s;
+    const sp = await s.sp();
+    await stopAt(at, s, s.send);
+    const plan = await s.db.query(
+      "SELECT p.plan IS NOT NULL AS planned,r.creation_rolls IS NOT NULL AS rolled FROM bot_plan p JOIN bot_request r ON r.id=p.id WHERE p.id=$1",
+      [s.command.requestId],
+    );
+    expect(plan.rows).toEqual([
+      { planned: at !== "出目の保存後", rolled: true },
+    ]);
+    await s.change();
+    const before = await s.state();
+    const paid = at === "支払いの後";
+    const ended = change === "段が進む" || change === "取り下げ";
+    expect(before.coins).toBe(paid ? 2 : 0);
+    expect(before.rows.map(({ id }) => id)).toEqual([
+      ...(change === "段が進む" ? [nextStage(a)] : ended ? [] : [a]),
+      b,
+    ]);
+    const rolls = s.rolls();
+    const { advanced, spentSp } = await s.send();
+    expect(spentSp).toBe(1);
+    expect(advanced).toMatchObject({ counted: !ended, reservationId: a });
+    if (ended)
+      expect((advanced as { message: string }).message).toContain(
+        "この行動が当たる予約は数えていません。予約がすでに成立したか取りやめになったか、回数が必要数に届いていました。",
+      );
+    const after = ended
+      ? before
+      : {
+          rows: before.rows.map((row) =>
+            row.id === a
+              ? { id: a, provided: 1, remaining: row.remaining - 2 }
+              : row,
+          ),
+          coins: 2,
+        };
+    expect(await s.state()).toEqual(after);
+    const record = await s.read(s.command.requestId);
+    expect(record).toMatchObject({
+      kind: "candidates",
+      candidates: [{ reservationId: a }, { reservationId: b }],
+      selection: { by: "judgment", number: 1 },
+      judgment: "success",
+      count: {
+        status: ended ? "not_counted" : "counted",
+        asSelected: ended ? null : true,
+        reservationId: a,
+      },
+      end: ended ? "closed" : "counted",
+      payment: {
+        savedRun: ended ? "none" : paid ? "reused" : "created",
+        receipt: paid || !ended ? "present" : "absent",
+        from: ended || paid ? null : a,
+      },
+    });
+    // 予約を進めた行動は、段が進んだ後の再送でも、対象の場所に新しい状態を残さない。
+    if (change === "段が進む") {
+      const context = s.f.store.context(s.f.graph);
+      const states = await context.relations(
+        s.f.place,
+        "status",
+        "out",
+        Number.MAX_SAFE_INTEGER,
+      );
+      const texts = await Promise.all(
+        states.map(async ({ target }) => (await context.node(target))!.text),
+      );
+      expect(texts).toContain("藍の苗が根付いている。");
+      expect(texts).not.toContain("畝の土が湿っている。");
+    }
+    // 何度送っても、手番の精算が来ても変わらない。
+    for (let i = 0; i < 2; i++)
+      expect((await s.send()).advanced).toEqual(advanced);
+    await s.settle(1);
+    expect((await s.send()).advanced).toEqual(advanced);
+    expect(await s.state()).toEqual(after);
+    expect(await s.read(s.command.requestId)).toEqual(record);
+    expect(s.rolls()).toBe(rolls);
+    expect(await s.sp()).toBe(sp - 1);
+  },
+  120000,
+);
+
+test.each(["候補の順が変わる", "段が進む"] as const)(
+  "判定の記録がない旧版の計画の再送は、これまでどおり今の候補を進め、当時の選択とは比べない（%s、ADR-243）",
+  async (change) => {
+    const s = await replayFixture(change);
+    await stopAt("世界の確定後", s, s.send);
+    await s.db.query("UPDATE bot_plan SET plan=plan-'trace' WHERE id=$1", [
+      s.command.requestId,
+    ]);
+    await s.db.query("UPDATE bot_request SET reservation=NULL WHERE id=$1", [
+      s.command.requestId,
+    ]);
+    await s.change();
+    const before = await s.state();
+    const target = change === "段が進む" ? nextStage(s.a) : s.b;
+    const rolls = s.rolls();
+    expect(await s.send()).toMatchObject({
+      spentSp: 1,
+      advanced: { counted: true, reservationId: target, provided: 1 },
+    });
+    expect(s.rolls()).toBe(rolls);
+    expect(await s.state()).toEqual({
+      rows: before.rows.map((row) =>
+        row.id === target
+          ? { ...row, provided: 1, remaining: row.remaining - 2 }
+          : row,
+      ),
+      coins: 2,
+    });
+    expect(await s.read(s.command.requestId)).toMatchObject({
+      kind: "missing",
+      candidates: [],
+      count: { status: "counted", asSelected: null, reservationId: target },
+    });
+  },
+  120000,
 );
 
 test("同じ申請がHTTPで同時に届き、照合の回答が失われていても、一度だけ確定して同じ結果を返す（#1736、ADR-242）", async () => {
