@@ -5,7 +5,7 @@ import { execFile, spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
-import { promisify } from "node:util";
+import { inspect, promisify } from "node:util";
 import { readFile, readdir, unlink, writeFile } from "node:fs/promises";
 import {
   beforeAll,
@@ -47680,6 +47680,210 @@ test("セッションを離れたサーバーNPCも時間差の受領を判断�
   });
 });
 
+test.each([
+  "形式の不正",
+  "形式の不正と指針の変更",
+  "呼び出しを記録する前の失敗",
+] as const)(
+  "担当NPCの時間差の受領判断が%sで決まらないとき、形式の不正だけを未決で残し、後の依頼と通常の手番へ進む（#1743）",
+  async (failure) => {
+    const f = await serverNpcScene();
+    const db = isolated.databases.postgres;
+    // 送信した入力を、受領の判断は品の名前、通常の手番は「手番」として残す。
+    const sent: string[] = [];
+    let accept: unknown = { accept: true, example: "目印の本文" };
+    let answered = async () => {};
+    const model = new LlmClient(
+      db,
+      {
+        ...modelEnvironment(randomUUID()),
+        LLM_NPC_BASE_URL: "http://spark.test/v1",
+        LLM_NPC_MODEL: "local-test",
+        LLM_NPC_API_KEY: "local-only",
+      },
+      async (_url, init) => {
+        const { model, messages } = JSON.parse(String(init!.body)) as {
+          model: string;
+          messages: { content: string }[];
+        };
+        const input = JSON.parse(messages[1]!.content);
+        const text: string | undefined = input.application?.text;
+        sent.push(text ?? "手番");
+        // 受領の判断に、通常の行動の選択肢と送信形式を混ぜない。
+        if (text)
+          expect(JSON.stringify(messages)).not.toMatch(
+            /availableOperations|workJson|argsJson/,
+          );
+        await answered();
+        return Response.json({
+          id: randomUUID(),
+          model,
+          choices: [
+            {
+              finish_reason: "stop",
+              message: {
+                content: JSON.stringify(
+                  !text
+                    ? { operation: "pass_turn", args: {} }
+                    : text === "赤い札"
+                      ? accept
+                      : { accept: true },
+                ),
+              },
+            },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        });
+      },
+    );
+    await model.ledger.setup();
+    f.calls.mockImplementation((...args) => model.complete(...args));
+    await access.botPlay.tickNpcs(f.world);
+    const { changes } = await f.apply(
+      ["赤い札", "青い札"].map((label) => ({
+        type: "create",
+        holder: f.peer,
+        label,
+        basis: "手渡し用",
+      })),
+    );
+    const until = Date.now() + 3600_000;
+    const ids: string[] = [];
+    for (const [i, { id: item, text }] of changes.nodes
+      .filter((node) => node.kind === "existence")
+      .sort((a, b) => (a.text === "赤い札" ? -1 : b.text === "赤い札" ? 1 : 0))
+      .entries()) {
+      ids.push(randomUUID());
+      expect(
+        await f.send(0, {
+          command: "apply",
+          expectedSp: 0,
+          dependencies: [],
+          requestId: ids[i],
+          action: {
+            type: "direct",
+            text,
+            deferredUntil: new Date(until + i * 1000).toISOString(),
+            operations: [
+              { type: "move", item, from: f.peer, to: f.npc, basis: "渡す" },
+            ],
+          },
+        }),
+      ).toMatchObject({ state: "pending" });
+    }
+    await f.send(0, {
+      command: "say",
+      mode: "voice",
+      text: "札を2枚預けます。",
+    });
+    await f.send(0, { command: "end-turn" });
+    const applications = async () =>
+      (
+        await db.query<{ deadline: Date; approved: string[]; state: string }>(
+          "SELECT deadline,approved,result->>'state' AS state FROM play_application WHERE id=ANY($1::uuid[]) ORDER BY deadline",
+          [ids],
+        )
+      ).rows;
+    const held = async () =>
+      (await readBelongings(f.store.context(f.graph), f.npc)).items
+        .map(({ label }) => label)
+        .filter((label) => label.endsWith("い札"));
+    const open = {
+      deadline: new Date(until),
+      approved: [],
+      state: null,
+    };
+    const setGuidelines = () =>
+      auth.operations.execute(
+        f.admin.id,
+        randomUUID(),
+        {
+          operation: "npcs.guidelines.put",
+          worldId: f.world,
+          actorId: f.npc,
+          expectedVersion: 0,
+          guidelines: [{ when: "札を渡されたとき", consider: "受け取る" }],
+          reason: "隔離試験",
+        },
+        { players: access.players },
+      );
+    const undecided = async () =>
+      (
+        await db.query<{ undecided: Record<string, string> }>(
+          "SELECT undecided FROM play_application WHERE id=$1",
+          [ids[0]],
+        )
+      ).rows[0]!.undecided;
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    sent.length = 0;
+    f.calls.mockClear();
+    if (failure === "呼び出しを記録する前の失敗") {
+      f.calls.mockRejectedValueOnce(new Error("記録前の失敗"));
+      accept = { accept: true };
+      await access.botPlay.tickNpcs(f.world);
+      // 印を付けずに同じ依頼を選び、送っていない判断を送る。
+      expect(sent).toEqual([]);
+      expect((await applications())[0]).toEqual(open);
+      expect(await undecided()).toEqual({});
+      for (let i = 0; i < 4; i++) await access.botPlay.tickNpcs(f.world);
+      expect(sent.filter((text) => text !== "手番")).toEqual([
+        "赤い札",
+        "青い札",
+      ]);
+      expect(await held()).toHaveLength(2);
+      return;
+    }
+    if (failure === "形式の不正と指針の変更") {
+      // 最後の回答を待つ間に指針が変わり、新しい版の判断が先に印を付ける。
+      const { rows } = await db.query<{ assignment_id: string }>(
+        "SELECT assignment_id FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
+        [f.world, f.npc],
+      );
+      const basis = `${rows[0]!.assignment_id}:1`;
+      answered = async () => {
+        if (sent.length !== 4) return;
+        await setGuidelines();
+        await access.botPlay.applications.leaveUndecided(
+          db,
+          ids[0]!,
+          f.npc,
+          basis,
+        );
+      };
+      for (let i = 0; i < 4; i++) await access.botPlay.tickNpcs(f.world);
+      expect(sent.slice(0, 4)).toEqual(Array(4).fill("赤い札"));
+      expect(sent.slice(4).sort()).toEqual(["手番", "青い札"].sort());
+      expect(await undecided()).toEqual({ [f.npc]: basis });
+      expect(await applications()).toMatchObject([open, { state: "accepted" }]);
+      return;
+    }
+    await access.botPlay.tickNpcs(f.world);
+    // 応答の本文はログに出さない。
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect(inspect(errors.mock.calls, { depth: null })).not.toContain("目印");
+    // 形式修正を使い切った後、同じ実行で通常の手番を終える。
+    expect(sent).toEqual([...Array(4).fill("赤い札"), "手番"]);
+    expect((await f.status(0)).actorId).toBe(f.peer);
+    expect(await applications()).toEqual([
+      open,
+      { ...open, deadline: new Date(until + 1000) },
+    ]);
+    const asked = f.calls.mock.calls.length;
+    for (let i = 0; i < 4; i++) await access.botPlay.tickNpcs(f.world);
+    // 次の依頼だけを判断し、保存した回答の再検証も新しい照会もしない。
+    expect(sent.slice(5)).toEqual(["青い札"]);
+    expect(f.calls.mock.calls.length).toBe(asked + 1);
+    expect(await held()).toEqual(["青い札"]);
+    expect(await applications()).toMatchObject([open, { state: "accepted" }]);
+    // 行動指針が変われば判断し直し、正しい回答は1回だけ反映する。
+    accept = { accept: true };
+    await setGuidelines();
+    for (let i = 0; i < 3; i++) await access.botPlay.tickNpcs(f.world);
+    expect(sent.slice(6)).toEqual(["赤い札"]);
+    expect((await held()).sort()).toEqual(["赤い札", "青い札"].sort());
+  },
+);
+
 // 担当NPC宛てのメモはサーバーが受領として確定するので、NPCが却下できる物の受け渡しで確かめる。
 test("担当NPCは時間差で却下した受け渡しの送信者と本文の冒頭を次の手番で読める", async () => {
   const f = await serverNpcScene();
@@ -48238,9 +48442,13 @@ test("NPCの選択処理が失敗しても別世界のNPCを処理し、次の�
   const attempted: string[] = [];
   const failure = new Error("モデルとの通信に失敗");
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  // 同じ巡回では、ほかの試験が残した出現個体も動く。失敗させるのは、この試験の2人だけにする。
   scenes[1]!.calls.mockImplementation(async (id, _role, messages) => {
-    attempted.push(JSON.parse(String(messages[1]!.content)).actorId);
-    if (attempted.length === 1) throw failure;
+    const { actorId } = JSON.parse(String(messages[1]!.content));
+    if (scenes.some((f) => f.npc === actorId)) {
+      attempted.push(actorId);
+      if (attempted.length === 1) throw failure;
+    }
     return answer(id, { command: "end-turn" });
   });
 
@@ -59137,6 +59345,92 @@ test("見積もりは照合の時点を添え、手番・SP・技能枠で止ま
   ]);
 });
 
+test("製作と増量の見積もりは未照合の素材条件を停止理由と分けて示し、素材を加工しない見積もりには添えない", async () => {
+  const { f, actor, item } = await needFixture();
+  const reed = await item("葦の茎", 6);
+  const mat = await item("葦の敷物", 1);
+  const { changes } = await f.apply([
+    { type: "learn", person: actor, text: "葦編み", basis: "練習した" },
+  ]);
+  const skill = changes.edges.find((e) => e.role === "skill")!.target;
+  const decide = mockCraft();
+  const quote = (template: string, picks: Record<string, string>) =>
+    access.botChoices(f.people[0]!.id, f.world, {
+      requestId: randomUUID(),
+      template,
+      picks,
+      evidence: [],
+    });
+  const basket = {
+    product: "compose",
+    title: "葦のかご",
+    property: "軽い荷を入れて運べる。",
+    plan: "now",
+  };
+  const process = { ...basket, method: "process", material: reed };
+  const material = (text: string) =>
+    expect.stringMatching(
+      new RegExp(
+        `^素材の条件のうち、まだ照合していないのは次の点です。${text}`,
+      ),
+    );
+  const review = expect.stringContaining("照合は送信後");
+  const body = "「葦の茎」が「葦のかご」の本体になるか";
+  for (const [template, picks, notes] of [
+    ["craft", { ...process, quantity: "2" }, [material(body + "。")]],
+    [
+      "craft",
+      { ...process, quantity: "2", count: "3" },
+      [material(body + "／選んだ材料の量で「葦のかご」を3個作れるか。")],
+    ],
+    [
+      "craft",
+      { ...process, quantity: "2", plan: "stages" },
+      [material(body + "。")],
+    ],
+    [
+      "craft",
+      { ...basket, method: "skill", skill },
+      [material("材料を使わずに「葦のかご」を得られるか。")],
+    ],
+    [
+      "increase-count",
+      { item: mat, means: reed, quantity: "2" },
+      [material("「葦の茎」が「葦の敷物」の本体になるか／.*2個作れるか。")],
+    ],
+    ["craft", { ...basket, method: "gather" }, []],
+    [
+      "craft",
+      {
+        product: mat,
+        method: "buy",
+        material: reed,
+        quantity: "1",
+        plan: "now",
+      },
+      [],
+    ],
+    ["state", { target: f.place, effect: "arrange", plan: "now" }, []],
+  ] as [string, Record<string, string>, string[]][]) {
+    const preview = await quote(template, picks);
+    expect(preview).toMatchObject({ ready: true, expectedSp: 1 });
+    expect(preview.notes).toEqual([...notes, review]);
+  }
+  // 送信すると止まると分かっている理由は、別の項目のまま残る。
+  const { resetsAt } = await access.botPlay.dailySp(f.world, actor);
+  await isolated.databases.postgres.query(
+    `INSERT INTO bot_request(id,actor_id,world_id,hash,sp_user,sp_reset)
+      SELECT gen_random_uuid(),$1,$2,'material-notes-sp',$3,$4 FROM generate_series(1,100)`,
+    [actor, f.world, f.people[0]!.id, resetsAt],
+  );
+  expect((await quote("craft", { ...process, quantity: "2" })).notes).toEqual([
+    material(body + "。"),
+    review,
+    expect.stringContaining("利用可能残量は0"),
+  ]);
+  expect(decide).not.toHaveBeenCalled();
+});
+
 // 二段階の予約を畑に立て、世話で進める場面。人物・作物・予約はすべて架空。
 async function growthFixture(players = 1) {
   const f = await fixture(players);
@@ -59770,12 +60064,12 @@ async function auditFixture() {
   const cut = async (sql: string, work: () => Promise<unknown>) => {
     await expect(beforeQuery(sql, broken, work)).rejects.toThrow("ここで切断");
   };
-  const audit = async (id: string) =>
+  const audit = async (id: string, more: { appearance?: true } = {}) =>
     PlayRequestReport.parse(
       await auth.operations.execute(
         admin,
         randomUUID(),
-        { operation: "playRequests.read", worldId: f.world, id },
+        { operation: "playRequests.read", worldId: f.world, id, ...more },
         { players: access.players },
       ),
     );
@@ -59868,7 +60162,7 @@ test("要求IDの照会は、結果・予約・進捗・SP・報酬の記録を�
   // 同じ要求を再送しても、照会を重ねても、同じ照合になる。
   expect((await s.f.send(1, command)).advanced).toEqual(first.advanced);
   const saved = await s.saved();
-  const graphReads = (["holds", "receipts"] as const).map((name) =>
+  const graphReads = (["heldItems", "receipts"] as const).map((name) =>
     vi.spyOn(access.botPlay.store, name),
   );
   for (let i = 0; i < 2; i++)
@@ -59983,6 +60277,144 @@ test("手番の終了後に回収した申請で、加算されなかった回�
     reservation: "match",
     escrow: "mismatch",
   });
+}, 90000);
+
+test("発言での登場は、抽選前の停止・外れ・当たり・発言ごとの拒否・確定後の中断と精算を、発言の確定と分けて照合し、何も書き換えない（#1775）", async () => {
+  const s = await auditFixture();
+  const { f } = s;
+  const visitor = { name: "青い帽子の行商人", description: "布の荷を背負う。" };
+  const say = (instantNpcs = [visitor]) => ({
+    command: "say",
+    requestId: randomUUID(),
+    text: "通りの向こうへ声をかける",
+    instantNpcs,
+  });
+  const see = async (id: string) => {
+    const report = await s.audit(id, { appearance: true });
+    const body = JSON.stringify(report);
+    for (const hidden of [visitor.name, visitor.description, "通りの向こう"])
+      expect(body).not.toContain(hidden);
+    const { draw, stop, speech, entry, sp } = report.appearance!;
+    const checks = s.verdicts(report);
+    return {
+      state: report.request.state,
+      facts: [draw, stop, speech, entry],
+      sp: [sp.reported, sp.charged],
+      checks: [checks.result, checks.sp, checks.appearance],
+    };
+  };
+  const ask = async (command: ReturnType<typeof say>) => {
+    await f.send(0, command);
+    return see(command.requestId);
+  };
+  const settle = async () => {
+    await f.send(0, { command: "end-turn" });
+    await access.botPlay.expire(f.world);
+  };
+  const matched = {
+    state: "completed",
+    sp: [0, 0],
+    checks: ["match", "match", "match"],
+  };
+  expect(await ask(say([]))).toEqual({
+    ...matched,
+    facts: ["not-applicable", null, "not-applicable", "not-applicable"],
+    checks: ["match", "match", "not-applicable"],
+  });
+  for (const [appearanceConflict, code] of [
+    [1, "ITEM_POLICY_REJECTED"],
+    [0.5, "JUDGMENT_UNAVAILABLE"],
+  ] as const) {
+    mockCraft({ appearanceConflict });
+    expect(await ask(say())).toEqual({
+      ...matched,
+      facts: ["stopped", code, "present", "absent"],
+    });
+  }
+  mockCraft();
+  vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(18);
+  // 後の申請が同じ試みの再利用にならないよう、別の人物にする。
+  const other = { name: "赤い襟巻きの旅人", description: "杖をついている。" };
+  expect(await ask(say([other]))).toEqual({
+    ...matched,
+    facts: ["lost", null, "present", "absent"],
+    sp: [1, 1],
+  });
+
+  // 発言ごと断られた申請。理由のコードは、選択式にだけ残る。
+  mockCraft({ registered: 1 });
+  const refused = { code: "PERSON_REFERENCE_REQUIRED" };
+  const direct = say();
+  await expect(f.send(0, direct)).rejects.toMatchObject(refused);
+  const choice = await chosen(f, 0, {
+    requestId: randomUUID(),
+    template: "appear",
+    picks: {
+      design: "compose",
+      title: visitor.name,
+      property: visitor.description,
+      subject: f.place,
+    },
+    evidence: [],
+  });
+  await expect(
+    access.botCommand(f.people[0]!.id, f.world, choice),
+  ).rejects.toMatchObject(refused);
+  for (const [id, code] of [
+    [direct.requestId, null],
+    [choice.requestId, refused.code],
+  ] as const)
+    expect(await see(id)).toEqual({
+      state: "unfinished",
+      facts: ["unknown", code, "absent", "absent"],
+      sp: [null, 0],
+      checks: ["not-recorded", "not-recorded", "not-recorded"],
+    });
+  mockCraft();
+  await settle();
+
+  // 世界に確定した後、結果の保存前に止まる。回収では、個体をその場に加えない。
+  const late = say();
+  await s.cut("UPDATE bot_request SET result=$2", () => f.send(0, late));
+  const confirmed = ["won", null, "present", "present"];
+  expect(await see(late.requestId)).toEqual({
+    state: "unfinished",
+    facts: confirmed,
+    sp: [null, 1],
+    checks: ["not-recorded", "not-recorded", "not-recorded"],
+  });
+  await settle();
+  expect(await see(late.requestId)).toEqual({
+    state: "recovered",
+    facts: confirmed,
+    sp: [1, 1],
+    checks: ["match", "match", "mismatch"],
+  });
+  // 抽選の後、世界に確定する前に止まり、手番の終了で取り消す。
+  const early = say();
+  const interrupted = vi
+    .spyOn(f.store, "commit")
+    .mockRejectedValueOnce(new Error("確定前に中断"));
+  await expect(f.send(0, early)).rejects.toThrow("確定前に中断");
+  interrupted.mockRestore();
+  expect(await see(early.requestId)).toMatchObject({
+    state: "unfinished",
+    facts: ["won", null, "absent", "absent"],
+    sp: [null, 1],
+  });
+  await settle();
+  expect(await see(early.requestId)).toEqual({
+    ...matched,
+    state: "cancelled",
+    facts: ["won", null, "absent", "absent"],
+  });
+
+  const won = say();
+  const appeared = { ...matched, facts: confirmed, sp: [1, 1] };
+  expect(await ask(won)).toEqual(appeared);
+  const saved = await s.saved();
+  expect(await see(won.requestId)).toEqual(appeared);
+  expect(await s.saved()).toEqual(saved);
 }, 90000);
 
 test("対応を記録しない版で中断した申請は、加算の不明と加算なし、候補の不明と0件を分け、支払いの控えを残す（#1750、#1754）", async () => {
@@ -61645,14 +62077,14 @@ test("要求IDの照会は、処理中の食い違いとグラフの読み取り
     holder.release();
   }
   vi.spyOn(console, "error").mockImplementation(() => {});
-  for (const failing of ["holds", "receipts"] as const) {
+  for (const failing of ["heldItems", "receipts"] as const) {
     const broken = vi
       .spyOn(access.botPlay.store, failing)
       .mockRejectedValue(new Error("切断"));
     const later = vi.spyOn(access.botPlay.store, "receipts");
     const { report } = await escrow();
     // 一度読めなければ、続くグラフの読み取りを始めない。
-    expect(later).toHaveBeenCalledTimes(failing === "holds" ? 0 : 1);
+    expect(later).toHaveBeenCalledTimes(failing === "heldItems" ? 0 : 1);
     later.mockRestore();
     broken.mockRestore();
     expect(report).toMatchObject({
@@ -61666,9 +62098,52 @@ test("要求IDの照会は、処理中の食い違いとグラフの読み取り
       progress: "match",
       payment: "read-failed",
       payer: "read-failed",
-      escrow: failing === "holds" ? "read-failed" : "mismatch",
+      escrow: failing === "heldItems" ? "read-failed" : "mismatch",
     });
   }
+}, 90000);
+
+test("要求IDの照会は、取り置きの個数が合っても、品の違いを不一致、品の記録不足を判定不能とし、何も書き換えない（#1750）", async () => {
+  const s = await auditFixture();
+  await s.plant(2);
+  const [planted] = await s.rows();
+  const other = randomUUID();
+  const see = async () => {
+    const saved = await s.saved();
+    const report = await s.audit(planted!.id);
+    expect(await s.saved()).toEqual(saved);
+    for (const hidden of [s.coin, other, "銀貨"])
+      expect(JSON.stringify(report)).not.toContain(hidden);
+    return [s.verdicts(report).escrow, report.reservations[0]!.reward!.held];
+  };
+  // 架空の食い違いを、世界の取り置きだけに作る。
+  const change = (held: object) =>
+    isolated.databases.graph.executeQuery(
+      "MATCH (r:WorldItemReservation {worldId:$world,itemId:$coin}) SET r+=$held",
+      { world: s.f.graph, coin: s.coin, held },
+    );
+  const restore = () =>
+    isolated.databases.graph.executeQuery(
+      "MATCH (r:WorldItemReservation {worldId:$world}) SET r.itemId=$coin,r.quantity=6",
+      { world: s.f.graph, coin: s.coin },
+    );
+  expect(await see()).toEqual(["match", 6]);
+  for (const [held, seen] of [
+    [{ itemId: other }, ["mismatch", 6]],
+    [{ quantity: 5 }, ["mismatch", 5]],
+    [{ itemId: null }, ["not-recorded", 6]],
+    [{ itemId: null, quantity: 5 }, ["not-recorded", 5]],
+  ] as const) {
+    await change(held);
+    expect(await see()).toEqual(seen);
+    await restore();
+    expect(await see()).toEqual(["match", 6]);
+  }
+  await isolated.databases.graph.executeQuery(
+    "MATCH (r:WorldItemReservation {worldId:$world}) DELETE r",
+    { world: s.f.graph },
+  );
+  expect(await see()).toEqual(["mismatch", 0]);
 }, 90000);
 
 test("手番の終了で精算を待つ申請の再送は、見積もり直さずに確定か取消を一度だけ返す（#1736、ADR-242）", async () => {

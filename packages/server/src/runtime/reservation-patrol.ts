@@ -15,22 +15,38 @@ export const conditionWaitMs = 7 * 86400000;
 // 掲示板の依頼（ADR-193）。成果を持たず、報酬を払うときに生む予約の行。期日に取りやめる。
 export const commissionRow =
   "reward IS NOT NULL AND changes IS NULL AND operations IS NULL AND stages IS NULL AND quest_id IS NULL";
-/** 期限巡回が処理する予約の条件。巡回と管理照会が同じ式を使う。now と ready は引数の番号。 */
+// 成立の印がなくても、巡回の対象になる時刻。索引に使うので、時間帯の設定によらない式にする。
+const patrolStart = `CASE WHEN missing=0 AND condition IS NULL OR ${commissionRow} THEN due ELSE timezone('UTC',timezone('UTC',due)+interval '7 days') END`;
+/** 期限巡回が処理する予約の条件。now と ready は引数の番号。 */
 export const dueReservation = (now: string, ready: string) =>
-  `due<=${now} AND quest_id IS NULL AND (missing=0 AND (condition IS NULL OR id=ANY(${ready}::uuid[])) OR due<=${now}::timestamptz-interval '7 days' OR ${commissionRow})`;
+  `quest_id IS NULL AND (${patrolStart}<=${now} OR missing=0 AND due<=${now} AND id=ANY(${ready}::uuid[]))`;
 /** 1回の巡回が読む予約と、成立の印の上限。どちらかが上限に届くと、載らない予約があり得る。 */
 export const patrolLimit = 200;
+// 巡回が読む順。対象にならない予約と、確定を断られたばかりの予約は、いまより後に並ぶ。
+const patrolOrder = `greatest(refused_at,${patrolStart})`;
+export const reservationPatrolIndex = `CREATE INDEX IF NOT EXISTS bot_reservation_patrol ON bot_reservation((${patrolOrder}),id) WHERE quest_id IS NULL`;
+/** 巡回の一覧。$1 は世界、$2 はいまの時刻、$3 は印のある予約。印で早く対象になる予約だけを、主キーで足す。 */
+export const duePatrolReservations = `SELECT id,world_id FROM (
+  (SELECT id,world_id,${patrolOrder} AS at FROM bot_reservation
+    WHERE quest_id IS NULL AND ${patrolOrder}<=$2 AND ($1::uuid IS NULL OR world_id=$1) ORDER BY ${patrolOrder},id LIMIT ${patrolLimit})
+  UNION ALL
+  SELECT id,world_id,greatest(refused_at,due) FROM bot_reservation
+    WHERE id=ANY($3::uuid[]) AND ${dueReservation("$2", "$3")} AND ${patrolStart}>$2 AND greatest(refused_at,due)<=$2 AND ($1::uuid IS NULL OR world_id=$1)
+  ) r ORDER BY at,id LIMIT ${patrolLimit}`;
 const queueLimit = 1000;
 const recordTimeoutMs = 1000;
 
 export type ReservationPatrol = {
   startedAt: Date;
-  // 一覧を読めなければ undefined。reached は、例外なく処理を試み終えた件数。
+  // 一覧を読めなければ undefined。reached は、巡回を止めずに試し終えた件数。
   due?: { id: string; world_id: string }[];
   // 予約と成立の印のどちらも上限に届かず、対象をすべて一覧に載せたか。
   complete: boolean;
   reached: number;
   held: string[];
+  // 世界に確定を断られ、後で試し直す予約。
+  refused: string[];
+  // 巡回を止めた失敗。
   error?: unknown;
 };
 
@@ -78,7 +94,7 @@ async function writePatrol(
   await RuntimeControl.check(client, {}, true);
   const due = patrol.due ?? [];
   const reached = due.slice(0, patrol.reached).map(({ id }) => id);
-  // 例外なく終えても残る予約がある（空き待ち、他の処理がロック中など）。
+  // 失敗せずに終えても残る予約がある（空き待ち、他の処理がロック中など）。
   const remaining = new Set(
     reached.length
       ? (
@@ -99,22 +115,28 @@ async function writePatrol(
     const own = due.flatMap((item, i) =>
       world === null || item.world_id === world ? [{ id: item.id, i }] : [],
     );
-    const done = own.filter(({ i }) => i < patrol.reached);
+    const called = own.filter(({ i }) => i < patrol.reached);
+    const done = called.filter(({ id }) => !patrol.refused.includes(id));
     const left = done.filter(({ id }) => remaining.has(id));
-    const failure = own.some(({ id }) => id === failed?.id);
+    const stopped = own.some(({ id }) => id === failed?.id);
+    const failure = stopped || done.length < called.length;
     return {
       world_id: world,
       unlisted: list === "failed" ? 1 : 0,
       partial: list === "partial" ? 1 : 0,
       cleared: done.length - left.length,
       failed: failure,
-      unreached: own.length - done.length - (failure ? 1 : 0),
+      unreached: own.length - called.length - (stopped ? 1 : 0),
       remaining: left.length,
       // 予約のIDは、いま残っている予約と突き合わせるためだけに世界の行へ残す。
       held: world
         ? left.map(({ id }) => id).filter((id) => patrol.held.includes(id))
         : [],
-      failure: failure ? failureCode(patrol.error) : null,
+      failure: stopped
+        ? failureCode(patrol.error)
+        : failure
+          ? "WORLD_CONFLICT"
+          : null,
     };
   };
   const worlds = [...new Set(due.map((item) => item.world_id))].sort();
@@ -433,7 +455,7 @@ export async function readReservationPatrol(
     lack("period", "not-recorded");
   if (!overall || overall.last_list !== "complete")
     lack("lastPatrol", "not-recorded");
-  // failed_cleared は、失敗より手前で呼び出し、記録の時点で行がなかった予約。届かなかった予約があれば、そちらを先に示す。
+  // failed_cleared は、失敗した巡回で呼び出し、記録の時点で行がなかった予約。届かなかった予約があれば、そちらを先に示す。
   // 届かなかった予約が後でなくなっても、取り下げのことがあるので、処理が届いたとはしない。
   const others = mine?.last_unreached
     ? "stopped"

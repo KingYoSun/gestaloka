@@ -116,6 +116,7 @@ export const labels: Record<string, string> = {
   revoked: "失効済み",
   value: "新しいAPIキー",
   worldId: "世界ID",
+  appearance: "発言での登場の照合",
   budgetUsd: "世界の予算上限（USD）",
   limitUsd: "予算上限（USD）",
   upperCostUsd: "計算済み額と未確定予約額の合計（USD）",
@@ -288,6 +289,16 @@ export const resultLabels: Record<string, Record<string, string>> = {
     from: "支払い元の予約",
     requirements: "予約の要件",
     "checks.reason": "判定できない理由",
+    appearance: "発言での登場の申請",
+    "appearance.draw":
+      "抽選の区分（stopped=抽選前に停止、won・lost=今回の抽選で成功・失敗、reused=過去の失敗を再利用、not-applicable=対象外、unknown=不明）",
+    "appearance.stop": "止まった理由のコード",
+    "appearance.speech": "発言の世界への確定（unavailable=読み取り失敗）",
+    "appearance.entry":
+      "登場の世界への確定（今その場にいるかは示さない。unavailable=読み取り失敗）",
+    "appearance.sp": "消費SP",
+    "sp.reported": "応答の消費SP",
+    "sp.charged": "計上したSP",
     "reservations.state.active": "予約が残っています",
     "reservations.state.ended": "終了",
   },
@@ -568,7 +579,11 @@ export function Fields({
         ]),
       );
     const body = Object.entries(properties)
-      .filter(([k, v]) => k !== "operation" && v.const === undefined)
+      // 値が一つに決まる項目は出さない。登場の照合は、付けるかどうかを選ぶ。
+      .filter(
+        ([k, v]) =>
+          k !== "operation" && (v.const === undefined || k === "appearance"),
+      )
       .map(([k, s]) => (
         <Fields
           key={k}

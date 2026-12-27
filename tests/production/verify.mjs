@@ -780,7 +780,7 @@ try {
         "tsx",
         "--input-type=module",
         "-e",
-        "process.argv[2]='verify';try{await import('./tests/production/data.mjs')}catch(error){console.log(JSON.stringify({failure:error.name,code:error.code,location:error.stack?.split('\\n').find(line=>line.includes('tests/production/data.mjs'))}));}",
+        "process.argv[2]='verify';try{await import('./tests/production/data.mjs')}catch(error){console.log(JSON.stringify({failure:error.name,code:error.code,message:error.generatedMessage===false?error.message:undefined,location:error.stack?.split('\\n').find(line=>line.includes('tests/production/data.mjs'))}));}",
       ])
     ).toString(),
   );

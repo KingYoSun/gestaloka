@@ -2819,6 +2819,9 @@ export class WorldStore {
     await this.driver.executeQuery(
       "CREATE INDEX WorldReservationReady_id IF NOT EXISTS FOR (m:WorldReservationReady) ON (m.id)",
     );
+    await this.driver.executeQuery(
+      "CREATE INDEX WorldReservationReady_at IF NOT EXISTS FOR (m:WorldReservationReady) ON (m.at)",
+    );
     for (const subject of Object.values(restrictionSubject)) {
       await this.driver.executeQuery(
         `CREATE INDEX IF NOT EXISTS FOR ()-[r:status]-() ON (r.worldId,r.${subject},r.restrictionUntil)`,
@@ -3419,15 +3422,22 @@ export class WorldStore {
     return result.records.map((r) => JSON.parse(r.get("data")) as Receipt);
   }
 
-  /** 取り置きのIDごとの個数。解いたか、ない取り置きは含めない。 */
+  /** 取り置きのIDごとの個数。 */
   async holds(worldId: string, ids: string[], config: QueryConfig = {}) {
+    const held = await this.heldItems(worldId, ids, config);
+    return new Map(held.map(({ id, count }) => [id, count]));
+  }
+
+  /** 取り置きの品と個数。解いたか、ない取り置きは含めない。品の記録がなければ null。 */
+  async heldItems(worldId: string, ids: string[], config: QueryConfig = {}) {
     const { records } = await this.driver.executeQuery(
-      "UNWIND $ids AS id MATCH (r:WorldItemReservation {worldId:$worldId,id:id}) RETURN r.id AS id,toFloat(r.quantity) AS quantity",
+      "UNWIND $ids AS id MATCH (r:WorldItemReservation {worldId:$worldId,id:id}) RETURN r.id AS id,r.itemId AS itemId,toFloat(r.quantity) AS count",
       { worldId, ids },
       config,
     );
-    return new Map(
-      records.map((r) => [r.get("id") as string, r.get("quantity") as number]),
+    return records.map(
+      (r) =>
+        r.toObject() as { id: string; itemId: string | null; count: number },
     );
   }
 
@@ -3526,6 +3536,8 @@ export class WorldStore {
   }
 
   // 成立の条件がそろった予約（ADR-144）。印は予約を終えるときに消す。
+  // at は読む順で、新しい順に読む。確定を断られた予約の印は負の値にし、ほかの印の後に断られた順で並べる（#1746）。
+  // 条件がそろった時刻は、そのとき readyAt に移す。
   async readyReservations(id?: string, config: QueryConfig = {}) {
     return (await this.readyReservationMarks(id, config)).map(
       (mark) => mark.id,
@@ -3533,7 +3545,7 @@ export class WorldStore {
   }
   async readyReservationMarks(id?: string, config: QueryConfig = {}) {
     const { records } = await this.driver.executeQuery(
-      `MATCH (m:WorldReservationReady) ${id ? "WHERE m.id=$id " : ""}RETURN m.id AS id,m.at AS at ORDER BY m.at DESC LIMIT 200`,
+      `MATCH (m:WorldReservationReady) WHERE ${id ? "m.id=$id" : "m.at IS NOT NULL"} RETURN m.id AS id,coalesce(m.readyAt,m.at) AS at ORDER BY m.at DESC LIMIT 200`,
       { id: id ?? null },
       config,
     );
@@ -3541,6 +3553,13 @@ export class WorldStore {
       id: row.get("id") as string,
       at: Number(row.get("at")),
     }));
+  }
+
+  async deferReservationReady(id: string, at: number) {
+    await this.driver.executeQuery(
+      "MATCH (m:WorldReservationReady {id:$id}) SET m.readyAt=coalesce(m.readyAt,m.at),m.at=-$at",
+      { id, at },
+    );
   }
 
   async clearReservationReady(id: string) {

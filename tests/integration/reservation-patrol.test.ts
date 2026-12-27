@@ -159,6 +159,55 @@ async function breakNotice(id: string) {
   );
 }
 const repair = () => sql("DROP TRIGGER refuse ON player_notice");
+// 期日から7日たち、取り置きを解いて取りやめる予約。取り置きが世界にないので、確定を断られ続ける。
+const refusable = async (w: World, due: Date, count = 1) =>
+  (
+    await sql(
+      `INSERT INTO bot_reservation(id,world_id,actor_id,due,text,changes,missing,requirements,reward)
+       SELECT ('0'||substr(gen_random_uuid()::text,2))::uuid,$1,$2::uuid,$3,'焚き火',$4,1,'[{"label":"薪","count":1,"usage":"consume"}]',
+         jsonb_build_object('label','銅貨','count',1,'remaining',2,'itemId',gen_random_uuid(),'heldBy',$2::uuid,'escrowId',gen_random_uuid())
+       FROM generate_series(1,$5::int) RETURNING id`,
+      [
+        w.id,
+        w.actor,
+        due,
+        { nodes: [], revisions: [], edges: [], endEdges: [] },
+        count,
+      ],
+    )
+  ).rows.map((row) => row.id as string);
+// 食い違いの原因を直す。取り置きを世界に戻す。
+const restoreEscrows = async (w: World) =>
+  isolated.databases.graph.executeQuery(
+    "UNWIND $held AS held CREATE (:WorldItemReservation {worldId:$worldId,id:held.escrow,itemId:held.item,quantity:2})",
+    {
+      worldId: w.graph,
+      held: (
+        await sql(
+          "SELECT reward->>'escrowId' AS escrow,reward->>'itemId' AS item FROM bot_reservation WHERE world_id=$1 AND reward IS NOT NULL",
+          [w.id],
+        )
+      ).rows,
+    },
+  );
+const escrows = async (w: World) =>
+  (
+    await isolated.databases.graph.executeQuery(
+      "MATCH (r:WorldItemReservation {worldId:$worldId}) RETURN r",
+      { worldId: w.graph },
+    )
+  ).records.length;
+// 世界に届いた品と、本人への通知の数。
+const outcome = async (w: World) => ({
+  items: (
+    await isolated.databases.graph.executeQuery(
+      "MATCH (n:WorldNode {worldId:$worldId,kind:'existence'}) WHERE n.data CONTAINS '秘密の包み' RETURN n",
+      { worldId: w.graph },
+    )
+  ).records.length,
+  notices: (await sql("SELECT 1 FROM player_notice WHERE world_id=$1", [w.id]))
+    .rowCount,
+});
 type Report = z.infer<typeof ReservationPatrolReport>;
 const read = async (
   w: { id: string; graph: string | null },
@@ -426,6 +475,218 @@ test.each([
   },
 );
 
+test("確定を断られた1件は残して後続を同じ巡回で届け、重なる巡回でも品と通知を重ねず、原因が解ければ次の巡回で終える（#1746）", async () => {
+  const a = await world(),
+    b = await world();
+  const [refused] = await refusable(a, at(-9 * 1440));
+  for (const w of [a, a, b, b]) await reserve(w, at(-1));
+  const reward = async () =>
+    (await sql("SELECT due,missing,reward FROM bot_reservation")).rows;
+  const before = (await reward())[0];
+  await expect(patrol(at(0))).rejects.toThrow("予約1件の確定を断られました");
+  expect(await rows()).toEqual([refused]);
+  for (const w of [a, b])
+    expect(await outcome(w)).toEqual({ items: 2, notices: 2 });
+  // 失敗した当人、同じ巡回で消えた後続、届かなかった予約を分けて記録する。
+  expect(await read(a, at(0.5))).toMatchObject({
+    waiting: { count: 1 },
+    applied: { waiting: { arrival: 0, releaseOnly: 0 } },
+    lastListed: { failed: true, cleared: 2, unreached: 0, remaining: 0 },
+    period: {
+      failures: 1,
+      failedCleared: 2,
+      interrupted: 0,
+      lastFailure: { code: "WORLD_CONFLICT" },
+      others: "cleared",
+    },
+  });
+  expect(await read(b, at(0.5))).toMatchObject({
+    lastListed: { failed: false, cleared: 2, unreached: 0 },
+    period: { failures: 0, lastFailure: null, others: "none" },
+  });
+  for (const w of [a, b]) await reserve(w, at(0));
+  await Promise.allSettled([1, 1, 1].map((i) => patrol(at(i))));
+  await expect(patrol(at(2))).rejects.toThrow("予約1件の確定を断られました");
+  expect(await rows()).toEqual([refused]);
+  expect(await reward()).toEqual([before]);
+  for (const w of [a, b])
+    expect(await outcome(w)).toEqual({ items: 3, notices: 3 });
+  await restoreEscrows(a);
+  await patrol(at(3));
+  await patrol(at(4));
+  expect(await rows()).toEqual([]);
+  expect(await escrows(a)).toBe(0);
+  expect(await outcome(a)).toEqual({ items: 3, notices: 4 });
+});
+
+test("確定を断られる予約が一覧の上限を超え、巡回が途中で切れても、手前と奥の予約に届き、原因が解ければすべて終える（#1746）", async () => {
+  const a = await world(),
+    b = await world(),
+    due = at(-2 * 1440),
+    refused = 251;
+  await refusable(a, at(-9 * 1440), refused);
+  // 同じ時刻に対象になる予約のうち、最後に並ぶ予約。
+  const last = async (w: World) =>
+    sql(
+      "UPDATE bot_reservation SET id=('f'||substr(id::text,2))::uuid WHERE id=$1",
+      [await reserve(w, due)],
+    );
+  for (const w of [a, a, b, b]) await last(w);
+  await expect(patrol(at(0))).rejects.toThrow("予約200件の確定を断られました");
+  expect((await read(a, at(0.5))).lastListed).toMatchObject({
+    complete: false,
+    failed: true,
+    unreached: 0,
+  });
+  // 期日の古い予約が後から対象になり、次の巡回は3件目で切れる。
+  await reserve(b, at(-10 * 1440));
+  const run = RuntimeControl.runWhenActive.bind(RuntimeControl);
+  let calls = 0;
+  const cut = vi
+    .spyOn(RuntimeControl, "runWhenActive")
+    .mockImplementation(async (...args) => {
+      if (++calls === 3) throw new Error("接続断");
+      return run(...args);
+    });
+  await expect(patrol(at(1))).rejects.toThrow("接続断");
+  expect(await outcome(b)).toEqual({ items: 1, notices: 1 });
+  // 巡回の途中で加わった予約は、次の巡回で届く。
+  calls = 3;
+  cut.mockImplementation(async (...args) => {
+    if (++calls === 4) await reserve(b, at(1));
+    return run(...args);
+  });
+  await expect(patrol(at(2))).rejects.toThrow("確定を断られました");
+  expect(await outcome(a)).toEqual({ items: 2, notices: 2 });
+  expect(await outcome(b)).toEqual({ items: 3, notices: 3 });
+  await expect(patrol(at(3))).rejects.toThrow("確定を断られました");
+  cut.mockRestore();
+  expect(await outcome(b)).toEqual({ items: 4, notices: 4 });
+  expect(await rows()).toHaveLength(refused);
+  await restoreEscrows(a);
+  await patrol(at(4));
+  expect(await rows()).toHaveLength(refused - 200);
+  await patrol(at(5));
+  expect(await rows()).toEqual([]);
+  expect(await escrows(a)).toBe(0);
+  expect(await outcome(a)).toEqual({ items: 2, notices: 2 + refused });
+}, 180000);
+
+test("対象になる時刻が拒否の時刻と同じで一覧の上限を超えても、同じ時刻の巡回で後続に届き、時刻が進めば試し直す（#1746）", async () => {
+  const a = await world(),
+    b = await world(),
+    now = at(0),
+    refused = await refusable(a, at(-7 * 1440), 201),
+    // refusable のIDは0で始まるので、同じ時刻ではその後ろに並ぶ。
+    id = "f" + (await reserve(b, now)).slice(1);
+  await sql("UPDATE bot_reservation SET id=$1 WHERE world_id=$2", [id, b.id]);
+  await expect(patrol(now)).rejects.toThrow("予約200件の確定を断られました");
+  expect(await rows()).toContain(id);
+  await expect(patrol(now)).rejects.toThrow("予約1件の確定を断られました");
+  expect(await rows()).toEqual([...refused].sort());
+  expect(await outcome(b)).toEqual({ items: 1, notices: 1 });
+  await patrol(now);
+  await restoreEscrows(a);
+  await patrol(now);
+  expect(await rows()).toHaveLength(201);
+  await patrol(new Date(+now + 1));
+  await patrol(new Date(+now + 1));
+  expect(await rows()).toEqual([]);
+  expect(await outcome(a)).toEqual({ items: 0, notices: 201 });
+}, 90000);
+
+test("条件がそろったのに確定を断られる予約が印の上限を超えても、先に印の付いた後続に届く（#1746）", async () => {
+  const a = await world(),
+    b = await world(),
+    due = at(-1440);
+  const refused = await refusable(a, due, 201);
+  // 前提が終わっているので、期日から7日を待たずに取りやめる。
+  await sql(
+    "UPDATE bot_reservation SET missing=0,requirements=NULL,condition=$1,premises=ARRAY[gen_random_uuid()]",
+    [condition],
+  );
+  for (const id of refused) await mark(a, id, at(-1));
+  const waiting = await reserve(b, due, { condition });
+  await mark(b, waiting, at(-2));
+  await expect(patrol(at(0))).rejects.toThrow("予約200件の確定を断られました");
+  expect(await rows()).toContain(waiting);
+  await expect(patrol(at(1))).rejects.toThrow("確定を断られました");
+  expect(await rows()).toEqual([...refused].sort());
+  expect(await outcome(b)).toEqual({ items: 1, notices: 1 });
+}, 90000);
+
+test.each([
+  "一覧の取得",
+  "通知の保存",
+  "世界の保存",
+  "断られた後の確定",
+  "確定の終わりが不明",
+] as const)(
+  "%sの失敗は1件だけの失敗とみなさずに巡回を止め、復旧後に効果を重ねない（#1746）",
+  async (mode) => {
+    const w = await world();
+    // 先に確定した分は、後の失敗で取り消さない。
+    const early = await reserve(w, at(-10 * 1440));
+    const target =
+      mode === "断られた後の確定"
+        ? (await refusable(w, at(-9 * 1440)))[0]!
+        : await reserve(w, at(-9 * 1440));
+    const later = await reserve(w, at(-1));
+    const run = RuntimeControl.runWhenActive.bind(RuntimeControl);
+    let calls = 0;
+    if (mode === "一覧の取得")
+      vi.spyOn(runtime.agent.store, "readyReservations").mockRejectedValue(
+        new Error("障害"),
+      );
+    else if (mode === "通知の保存") await breakNotice(target);
+    else
+      vi.spyOn(RuntimeControl, "runWhenActive").mockImplementation(
+        async (db, work) => {
+          if (++calls < 2) return run(db, work);
+          if (mode === "世界の保存")
+            vi.spyOn(runtime.agent.store, "commit").mockRejectedValue(
+              new Error("障害"),
+            );
+          if (mode !== "断られた後の確定") {
+            const done = await run(db, work);
+            // COMMIT は届いたが、応答を受け取れなかった。
+            throw done && new Error("障害");
+          }
+          return run(db, async (client) => {
+            await work(client);
+            throw new Error("障害");
+          });
+        },
+      );
+    await expect(patrol(at(0))).rejects.toThrow(/障害|秘密の失敗/);
+    vi.restoreAllMocks();
+    const left = {
+      一覧の取得: [early, target, later],
+      確定の終わりが不明: [later],
+    }[mode as string] ?? [target, later];
+    expect(await rows()).toEqual(left.sort());
+    expect(
+      (await sql("SELECT 1 FROM bot_reservation WHERE refused_at IS NOT NULL"))
+        .rowCount,
+    ).toBe(0);
+    if (mode !== "一覧の取得")
+      expect((await read(w, at(0.5))).lastListed).toMatchObject({
+        failed: true,
+        cleared: 1,
+        unreached: 1,
+      });
+    if (mode === "通知の保存") await repair();
+    if (mode === "断られた後の確定") await restoreEscrows(w);
+
+    for (const i of [1, 2]) await patrol(at(i));
+    expect(await rows()).toEqual([]);
+    expect(await outcome(w)).toEqual({
+      items: mode === "断られた後の確定" ? 2 : 3,
+      notices: 3,
+    });
+  },
+);
+
 test("失敗した巡回で残った予約を、失敗のない巡回で残った予約と分ける", async () => {
   const w = await world(),
     item = { id: await reserve(w, at(-1)), world_id: w.id };
@@ -438,6 +699,7 @@ test("失敗した巡回で残った予約を、失敗のない巡回で残っ�
         due: error ? [item, { ...item, id: randomUUID() }] : [item],
         reached: 1,
         held: [],
+        refused: [],
         error,
       },
       at(minutes),
@@ -462,9 +724,19 @@ test("期日と7日の境界、印、材料、掲示板、設計図を巡回と�
     await reserve(w, ms(-7 * day), { condition }),
     await reserve(w, ms(-5), { commission: true }),
   ];
-  const marked = await reserve(w, ms(-3 * day), { condition });
-  await mark(w, marked, ms(-1000));
+  const marked = [
+    await reserve(w, ms(-3 * day), { condition }),
+    // 印と7日の経過の両方に当てはまる予約も、1回だけ処理する。
+    await reserve(w, ms(-7 * day), { condition }),
+  ];
+  // 印があっても、期日前と材料待ちの予約は成立させない。
+  const early = [
+    await reserve(w, ms(1), { condition }),
+    await reserve(w, ms(-1), { condition, missing: 1, requirements: [{}] }),
+  ];
+  for (const id of [...marked, ...early]) await mark(w, id, ms(-1000));
   const waits = [
+    ...early,
     await reserve(w, ms(1)),
     await reserve(w, ms(-7 * day + 1), { missing: 1, requirements: [{}] }),
     await reserve(w, ms(-7 * day + 1), { condition }),
@@ -474,8 +746,8 @@ test("期日と7日の境界、印、材料、掲示板、設計図を巡回と�
   expect(report).toMatchObject({
     completeness: "complete",
     observedAt: now.toISOString(),
-    waiting: { count: 5, ready: 2, graceExpired: 2, commission: 1 },
-    excluded: { condition: 1, requirements: 1, blueprint: 1 },
+    waiting: { count: 6, ready: 3, graceExpired: 2, commission: 1 },
+    excluded: { condition: 1, requirements: 2, blueprint: 1 },
     unknown: 0,
     lastPatrol: null,
     lastListed: null,
@@ -485,11 +757,12 @@ test("期日と7日の境界、印、材料、掲示板、設計図を巡回と�
     notBefore: ms(-1000).toISOString(),
     notAfter: ms(-1000).toISOString(),
   });
-  expect(sorted(report)).toBe(8);
+  expect(sorted(report)).toBe(10);
+  const handled = vi.spyOn(RuntimeControl, "runWhenActive");
   await patrol(now);
+  expect(handled).toHaveBeenCalledTimes(listed.length + marked.length);
   expect(await rows()).toEqual([...waits].sort());
   expect((await read(w, now)).waiting.count).toBe(0);
-  expect(listed).toHaveLength(4);
 });
 
 test("最古の予定時刻は、8日目の印でも7日後を超えず、要件のそろった時刻が不明なら範囲で返す", async () => {
@@ -708,7 +981,14 @@ test("同じ分の成功・失敗・上限と、開始が古い巡回の後着�
     const startedAt = new Date(base + seconds * 1000);
     return recordReservationPatrol(
       pool,
-      { startedAt, complete: true, reached: 0, held: [], ...patch },
+      {
+        startedAt,
+        complete: true,
+        reached: 0,
+        held: [],
+        refused: [],
+        ...patch,
+      },
       startedAt,
     );
   };
@@ -762,7 +1042,14 @@ test("長い巡回の途中と分かる分だけを、記録のない分から�
   const w = await world();
   await recordReservationPatrol(
     isolated.databases.postgres,
-    { startedAt: at(2), complete: true, reached: 0, held: [], due: [] },
+    {
+      startedAt: at(2),
+      complete: true,
+      reached: 0,
+      held: [],
+      refused: [],
+      due: [],
+    },
     at(5.5),
   );
   expect((await read(w, at(8.5))).period.minutesWithoutRecord).toBe(4);
@@ -896,7 +1183,14 @@ test("記録がロックや接続を待っても、巡回の結果と例外を�
   const record = () =>
     recordReservationPatrol(
       small,
-      { startedAt: at(1), complete: true, reached: 0, held: [], due: [] },
+      {
+        startedAt: at(1),
+        complete: true,
+        reached: 0,
+        held: [],
+        refused: [],
+        due: [],
+      },
       at(1),
     );
   try {
@@ -934,7 +1228,14 @@ test("処理待ちが1,000件を超えたら打ち切りを示し、保持期間
   for (const time of [new Date(Date.now() - 40 * day), new Date()])
     await recordReservationPatrol(
       pool,
-      { startedAt: time, complete: true, reached: 0, held: [], due: [] },
+      {
+        startedAt: time,
+        complete: true,
+        reached: 0,
+        held: [],
+        refused: [],
+        due: [],
+      },
       time,
     );
   await new RuntimeMonitor(
