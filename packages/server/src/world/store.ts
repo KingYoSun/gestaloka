@@ -158,6 +158,8 @@ export type Receipt = {
 };
 export class WorldConflict extends Error {}
 export class ReservedStock extends WorldConflict {}
+// 判断に使った記録が、読んでから確定するまでに変わった。読み直せば判断し直せる。
+export class ContextChanged extends WorldConflict {}
 export class UnresolvedCondition extends WorldConflict {}
 export class FixedPlaceMovement extends WorldConflict {
   constructor() {
@@ -4654,7 +4656,7 @@ export class WorldStore {
           );
         for (const dependency of dependencies) {
           if (versions.get(dependency.key) !== dependency.version)
-            throw new WorldConflict("判断に使用した文脈が変わりました");
+            throw new ContextChanged("判断に使用した文脈が変わりました");
         }
         const moving = new Set(
           ended

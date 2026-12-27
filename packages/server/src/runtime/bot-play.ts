@@ -207,6 +207,7 @@ import {
   WorldConflict,
   UnresolvedCondition,
   FixedPlaceMovement,
+  ContextChanged,
   ReservedStock,
   isProtectedStatus,
   isStrictReview,
@@ -362,6 +363,8 @@ import {
   consumption,
   deliveryPlan,
   isBlueprint,
+  itemHolder,
+  ownHolder,
   itemInReach,
   rewardMessage,
   RewardUnsettled,
@@ -11524,27 +11527,57 @@ export class BotPlay {
       if (!(error instanceof RewardUnsettled)) throw error;
     }
   }
-  async #escrow(world: string, request: string, reward: EscrowedReward) {
+  // 依頼の報酬を取り置く。止まっている間に品を手放したか、足りなくなっていれば、品に触れず、その理由を返す（#1748）。
+  async #escrow(
+    world: string,
+    actor: string,
+    request: string,
+    reward: EscrowedReward,
+  ): Promise<{ reward?: EscrowedReward; refused?: string; gone?: true }> {
     const w = await this.world(world),
       commitId = derivedId(request + ":escrow-commit");
-    if (!(await this.store.receipt(w.id, commitId)))
-      await this.#commit(
-        w.id,
-        commitId,
-        { context: this.store.context(w.id), at: w.at, changes: empty() },
-        directChangeScope(empty()),
-        undefined,
-        false,
-        {
-          release: [],
-          add: {
-            id: reward.escrowId,
-            itemId: reward.itemId,
-            count: reward.remaining,
+    for (let attempt = 0; ; attempt++) {
+      const context = this.store.context(w.id);
+      const heldBy = await itemHolder(context, reward.itemId);
+      if (
+        !(await ownHolder(context, actor, heldBy)) &&
+        !(await this.store.receipt(w.id, commitId))
+      )
+        return {
+          refused: "報酬の品が、本人の手持ちにも登録済みの保管先にもありません",
+          gone: true,
+        };
+      try {
+        await this.#commit(
+          w.id,
+          commitId,
+          { context, at: w.at, changes: empty() },
+          directChangeScope(empty()),
+          undefined,
+          false,
+          {
+            release: [],
+            add: {
+              id: reward.escrowId,
+              itemId: reward.itemId,
+              count: reward.remaining,
+            },
           },
-        },
-      );
-    return reward;
+        );
+        // 本人が手持ちと保管先の間で移していれば、今ある所から払う。取り置いた後は、丸ごとは動かない。
+        return { reward: { ...reward, ...(heldBy && { heldBy }) } };
+      } catch (error) {
+        if (error instanceof ReservedStock) return { refused: error.message };
+        // 確かめてから取り置くまでに品の記録が変われば、今の持ち主から一度だけ確かめ直す。
+        if (!(error instanceof ContextChanged)) throw error;
+        // 続けて変われば、世界で確定済みの申請の計画を残し、同じ要求の再送か精算でやり直す。
+        if (attempt)
+          reject(
+            "REQUEST_IN_PROGRESS",
+            "依頼は確定しましたが、報酬の品の記録が続けて変わったため、予約の作成が終わっていません。同じ要求IDと同じ内容で再送してください",
+          );
+      }
+    }
   }
   // 依頼は、本人か物・場所を対象にし、報酬の品が1回分あるときに受け付ける（ADR-190）。
   async #rewardCheck(
@@ -11719,18 +11752,24 @@ export class BotPlay {
     id: string,
     seed: ReservationSeed,
     reward: EscrowedReward | undefined,
+    settling = false,
   ) {
-    let rewardMessage: string | undefined;
-    const escrowed =
-      reward &&
-      (await this.#escrow(world, id, reward).catch((error: unknown) => {
-        if (!(error instanceof WorldConflict)) throw error;
-        rewardMessage = `報酬は取り置けませんでした（${error.message}）。報酬のない予約になりました`;
-        return undefined;
-      }));
+    const escrow = reward && (await this.#escrow(world, actor, id, reward));
+    const rewardMessage =
+      escrow?.refused &&
+      `報酬は取り置けませんでした（${escrow.refused}）。報酬のない予約になりました`;
+    // 手番の精算では応答が届かないので、品を手放していた場合は、本人に一度だけ知らせる（#1748）。
+    if (settling && escrow?.gone)
+      await this.applications.notice(
+        db,
+        world,
+        id + ":escrow",
+        [actor],
+        `手番の終了までに結果を保存できなかった依頼について、${rewardMessage}`,
+      );
     return {
       ...(rewardMessage && { rewardMessage }),
-      arrival: await this.#reserve(db, world, actor, id, seed, escrowed),
+      arrival: await this.#reserve(db, world, actor, id, seed, escrow?.reward),
     };
   }
   // 予約を表へ入れ、申請の応答に載せる期日・条件・要件を返す。
@@ -15626,6 +15665,7 @@ export class BotPlay {
             row.id,
             plan.reservation,
             plan.reward,
+            true,
           )
         : undefined;
     const result = {
