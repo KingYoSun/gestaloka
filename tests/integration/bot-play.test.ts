@@ -61706,8 +61706,8 @@ test.each(["再送", "手番の精算"] as const)(
         expect(await s.f.send(1, command)).toMatchObject({ spentSp: 1 });
     else await s.settle(1);
     const settled = await state();
+    expect(settled.rows).toEqual({ [payer!.id]: 4 });
     expect(settled).toMatchObject({
-      rows: { [payer!.id]: 4 },
       held: 4,
       provided: [next === "再送" ? 1 : 0],
       coins: [38, 2, 0],
@@ -61715,9 +61715,11 @@ test.each(["再送", "手番の精算"] as const)(
     });
     await s.expireReservation();
     const done = await state();
+    // 部分一致では残った予約を見逃すので、0件であることを直接確かめる。
+    expect(done.rows).toEqual({});
     expect(done).toMatchObject({
-      rows: {},
       held: 0,
+      provided: [],
       coins: [38, 2, 0],
       ended: 2,
     });
