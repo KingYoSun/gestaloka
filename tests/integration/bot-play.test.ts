@@ -61653,6 +61653,12 @@ async function unsettledFixture() {
     a,
     b,
     lose: () => loseEscrow(f.graph, a),
+    // 選択式の申請は、直接の申請とは別の形で受け付ける。
+    request: (
+      i: number,
+      command: Awaited<ReturnType<typeof chosen>> | ReturnType<typeof s.water>,
+    ) =>
+      command.command === "choose" ? s.submit(command, i) : f.send(i, command),
     rolls: () => vi.mocked(diceRuntime.rollDice).mock.calls.length,
     // 予約の行と、実行した人の銀貨・SP、確定と支払いの控え。
     state: async (i: number, request: string) => ({
@@ -61735,14 +61741,14 @@ test.each(["明示した指定", "見積もりで進むと案内した選択"] a
     await s.lose();
     const before = await s.state(i, command.requestId);
     const rolls = s.rolls();
-    await expect(s.f.send(i, command)).rejects.toMatchObject({
+    await expect(s.request(i, command)).rejects.toMatchObject({
       code: explicit ? "ADVANCE_UNSETTLED" : "CHOICE_CHANGED",
     });
     expect(s.rolls()).toBe(rolls);
     expect(await s.state(i, command.requestId)).toEqual(before);
     // 予約を外すか見積もり直せば、行動とほかの予約は進む。
     expect(
-      await s.f.send(
+      await s.request(
         i,
         explicit ? s.water() : await chosen(s.f, 1, s.select()),
       ),
@@ -61775,7 +61781,7 @@ test.each(
               advances: { reservationId: s.a, requirement: 0 },
             }),
           };
-    const send = () => s.f.send(i, command);
+    const send = () => s.request(i, command);
     const start = await s.state(i, command.requestId);
     let result;
     if (when === "同じ実行の中") {
@@ -61909,7 +61915,7 @@ test.each(["明示した指定", "選択式", "直接の申請"] as const)(
               advances: { reservationId: s.a, requirement: 0 },
             }),
           };
-    const send = () => s.f.send(i, command);
+    const send = () => s.request(i, command);
     const start = await s.state(i, command.requestId);
     const commit = vi
       .spyOn(access.botPlay.store, "commit")
