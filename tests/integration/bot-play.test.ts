@@ -68038,7 +68038,8 @@ const measureLimit = async (s: LimitFixture, piled: string[]) => {
   return { measured, receipts: receipts.map((ids) => ids.toSorted()) };
 };
 
-test("上限の確認は、別の対象・成長でない申請・別の世界の同じ対象の計画が増えても、調べる行とバッファを増やさない（#1748）", async () => {
+// 世界IDを保存しない前の版の計画は、対象で引いてから世界を絞るので、この保証の対象にしない。
+test("上限の確認は、別の対象・成長でない申請・別の世界の同じ対象の、世界IDを保存した計画が増えても、調べる行とバッファを増やさない（#1748）", async () => {
   const { s } = await twoStanding();
   const template = await stoppedPlan(s);
   const piled = [template.id];
