@@ -1,5 +1,6 @@
 import createFetchClient from "openapi-fetch";
 import createQueryClient from "openapi-react-query";
+import { z } from "zod";
 import { ApiError, BrowserSession } from "@gestaloka/contracts";
 import type { paths } from "@gestaloka/contracts/http";
 
@@ -58,6 +59,21 @@ export const isMissedRead = (
   error instanceof ApiFailure &&
   error.status === 404 &&
   missedReads[operation] === error.code;
+// 旧版のサーバーに同行NPCの詳細の経路がないときの404。認証より前に返り、本人もエラーの種類も示さない（ADR-245）。
+const companionRouteMissing = (request: Request, body: unknown) => {
+  const { pathname, search } = new URL(request.url);
+  return (
+    request.method === "GET" &&
+    /^\/api\/worlds\/[^/]+\/companion$/.test(pathname) &&
+    z
+      .strictObject({
+        message: z.literal(`Route GET:${pathname}${search} not found`),
+        error: z.literal("Not Found"),
+        statusCode: z.literal(404),
+      })
+      .safeParse(body).success
+  );
+};
 export const api = createFetchClient<paths>({
   baseUrl: globalThis.location?.origin ?? "http://localhost",
   credentials: "same-origin",
@@ -82,14 +98,13 @@ export const api = createFetchClient<paths>({
     const response = await fetch(request);
     if (epoch !== session.epoch) throw new ScopeChanged();
     const identity = response.headers.get("X-Gestaloka-Subject");
-    const failure = response.ok
+    const body: unknown = response.ok
       ? undefined
-      : ApiError.safeParse(
-          await response
-            .clone()
-            .json()
-            .catch(() => null),
-        ).data;
+      : await response
+          .clone()
+          .json()
+          .catch(() => null);
+    const failure = ApiError.safeParse(body).data;
     const missedRead =
       response.status === 404 &&
       !!asked &&
@@ -107,6 +122,11 @@ export const api = createFetchClient<paths>({
       session.id &&
       ((response.ok && identity !== session.id) ||
         ([401, 403, 404].includes(response.status) &&
+          !(
+            response.status === 404 &&
+            identity === null &&
+            companionRouteMissing(request, body)
+          ) &&
           !(
             identity === session.id &&
             (failure?.code === "LEGAL_CONSENT_REQUIRED" ||

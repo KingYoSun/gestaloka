@@ -30,6 +30,7 @@ import {
   ItemOutcome,
   NpcTaskChoice,
   NpcTaskCommand,
+  needMark,
   NoticeCategory,
   NpcTaskWait,
   PlayCommand,
@@ -38614,6 +38615,186 @@ test("同行NPCの持ち主は、離れていても範囲に関係なくNPCの�
   await f.move(1, f.place);
   await f.send(0, { command: "companion-dismiss", targetId: npc });
   await others(0);
+});
+
+test("プレイ画面では持ち主だけが、同行している間の残りSP・所持品・技能を欲求を含めずに読める（ADR-245）", async () => {
+  const { f, owner, npc, friend } = await companionFixture(),
+    other = await fixture(1),
+    db = isolated.databases.postgres,
+    hunger = randomUUID();
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  const get = async (
+    path: string,
+    actorId: string,
+    person = f.people[0]!,
+    world = f.world,
+  ) => {
+    const response = await app.inject({
+      method: "GET",
+      url: `/api/worlds/${world}/${path}actorId=${actorId}`,
+      headers: { cookie: person.cookie },
+    });
+    return { status: response.statusCode, body: response.json() };
+  };
+  const details = (
+    targetId: string,
+    actorId: string,
+    person?: (typeof f.people)[number],
+    world?: string,
+  ) => get(`companion?targetId=${targetId}&`, actorId, person, world);
+  const listed = async () =>
+    (await get("session?view=screen&", owner)).body.screen.companions;
+  const refused = {
+    status: 409,
+    body: expect.objectContaining({ code: "COMPANION_REQUIRED" }),
+  };
+  try {
+    // 世界の欲求、残りの記録、発生中の状態、満たす効果を持つ品がそろっている。
+    await db.query("UPDATE world_construction SET needs=$2 WHERE id=$1", [
+      f.world,
+      JSON.stringify([
+        {
+          id: hunger,
+          label: "架空の空腹",
+          text: "腹が鳴っている",
+          turns: 150,
+          through: 0,
+          throughAtZero: 0,
+          instantThrough: 0,
+        },
+      ]),
+    ]);
+    await db.query(
+      "INSERT INTO bot_need(world_id,actor_id,key,remaining,active) VALUES($1,$2,$3,54,true)",
+      [f.world, npc, hunger],
+    );
+    const { remaining, resetsAt } = await access.botPlay.dailySp(f.world, npc);
+    await db.query(
+      "INSERT INTO bot_request(id,actor_id,world_id,hash,sp_user,sp_reset,sp_amount) VALUES($1,$2,$3,'spent',$4,$5,$6)",
+      [randomUUID(), npc, f.world, f.people[1]!.id, resetsAt, remaining],
+    );
+    const [bread, state, skill, blank] = [
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+    ];
+    const edge = (
+      kind: "has" | "status",
+      target: string,
+      extra: object = {},
+    ) => ({
+      id: randomUUID(),
+      kind,
+      source: npc,
+      target,
+      period: { from: 0 },
+      ...extra,
+    });
+    await f.store.commit(
+      await f.store.claim(f.graph, randomUUID()),
+      f.store.context(f.graph),
+      {
+        commitId: randomUUID(),
+        at: 0,
+        changes: {
+          nodes: [
+            {
+              id: bread,
+              kind: "existence",
+              text: "黒パン",
+              count: 2,
+              use: { satisfies: [hunger], restore: { [hunger]: 30 } },
+            },
+            { id: state, kind: "script", text: "腹が鳴っている" },
+            {
+              id: skill,
+              kind: "script",
+              name: "鍵開け",
+              text: "単純な錠を開ける",
+              viewers: [],
+            },
+            { id: blank, kind: "script", name: "無題の技", text: "" },
+          ],
+          edges: [
+            edge("has", bread),
+            edge("status", state, { role: "content", text: needMark(hunger) }),
+            edge("has", skill, { role: "skill" }),
+            edge("has", blank, { role: "skill" }),
+          ],
+          revisions: [],
+          endEdges: [],
+        },
+      },
+    );
+    // 別の地点で待たせていても読める。実測の0と空の説明は、そのままの値で届く。
+    await f.send(0, { command: "companion-wait", targetId: npc });
+    await f.move(1, f.far);
+    const before = await f.status(0);
+    expect(await listed()).toEqual([
+      { targetId: npc, name: "人物1", mode: "wait" },
+    ]);
+    const own = await details(npc, owner);
+    expect(own).toEqual({
+      status: 200,
+      body: {
+        remainingSp: 0,
+        items: [{ id: bread, label: "黒パン", count: 2 }],
+        skills: expect.arrayContaining([
+          { id: skill, name: "鍵開け", text: "単純な錠を開ける" },
+          { id: blank, name: "無題の技", text: "" },
+        ]),
+      },
+    });
+    expect(await f.status(0)).toEqual(before);
+    // 第三者、同行していない人物、存在しない人物、別の世界では、同じ応答で断る。
+    expect(await details(npc, friend, f.people[2])).toEqual(refused);
+    expect(await details(friend, owner)).toEqual(refused);
+    expect(await details(randomUUID(), owner)).toEqual(refused);
+    expect(
+      await details(npc, other.actors[0]!, other.people[0], other.world),
+    ).toEqual(refused);
+    // 持ち主の人物や世界を名乗っても、操作できない利用者には何も返さない。
+    expect((await details(npc, owner, f.people[2])).status).toBe(404);
+    expect((await details(npc, owner, f.people[0], other.world)).status).toBe(
+      404,
+    );
+    // 読んでいる間に同行が終わったら、記録の変化を伴うかどうかによらず、読み終えた内容も返さない。
+    const read = access.botPlay.dailySp.bind(access.botPlay);
+    for (const end of [
+      () => f.send(0, { command: "companion-dismiss", targetId: npc }),
+      () =>
+        db.query("DELETE FROM bot_companion WHERE world_id=$1 AND npc_id=$2", [
+          f.world,
+          npc,
+        ]),
+    ]) {
+      await db.query(
+        "INSERT INTO bot_companion(world_id,npc_id,actor_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
+        [f.world, npc, owner],
+      );
+      const dailySp = vi
+        .spyOn(access.botPlay, "dailySp")
+        .mockImplementationOnce(async (...args) => {
+          await end();
+          return read(...args);
+        });
+      try {
+        expect(await details(npc, owner)).toEqual(refused);
+      } finally {
+        dailySp.mockRestore();
+      }
+    }
+    expect(await details(npc, owner)).toEqual(refused);
+    expect(await listed()).toEqual([]);
+  } finally {
+    await app.close();
+  }
 });
 
 test("同行NPCの持ち主は、NPCの判定の上限の根拠と有利・不利の内訳も読める", async () => {
