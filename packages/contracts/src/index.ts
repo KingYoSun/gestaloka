@@ -103,6 +103,7 @@ export {
   TradeReceipt,
   TradeRequestResult,
   PlacePeoplePage,
+  CompanionDetails,
   SpectatingView,
   BelongingOp,
   type SeriesPayment,

@@ -156,6 +156,7 @@ import {
   type Commission,
   type InstantProfile,
   type ItemOutcome,
+  CompanionDetails,
   PlaySearch,
   type NoticeCategory,
   PlayerNotices,
@@ -10874,12 +10875,23 @@ export class BotPlay {
     const { own, people } = await stage("screen.profiles", () =>
       this.#profiles(world, context, actor, session, characters, placeId),
     );
-    const [belongings, here, past, applications, offers, trades] =
+    const [belongings, here, companions, past, applications, offers, trades] =
       await Promise.all([
         stage("screen.belongings", () =>
           this.#ownBelongings(world, context, actor),
         ),
         stage("screen.here", () => this.#here(context, actor)),
+        stage("screen.companions", async () =>
+          Promise.all(
+            (await this.companions.owned(this.pool, world, actor)).map(
+              async ({ npc_id, mode }) => ({
+                targetId: npc_id,
+                name: (await context.node(npc_id))?.text ?? "人物",
+                mode,
+              }),
+            ),
+          ),
+        ),
         stage("screen.past", () =>
           this.pool
             .query<{ sceneId: string; startedAt: Date }>(
@@ -10911,10 +10923,29 @@ export class BotPlay {
       people,
       belongings: material?.material,
       ...here,
+      companions,
       past,
       ...applications,
       exchangeOffers: [...offers, ...trades],
     };
+  }
+  // 同行NPCの持ち主が読む、残りSP・所持品・技能（ADR-245）。読む間に同行を終えたときも返さない。
+  async companionDetails(world: string, actor: string, npc: string) {
+    await this.companions.mine(this.pool, world, actor, npc);
+    const context = this.store.context((await this.world(world)).id);
+    const [belongings, { remaining }] = await Promise.all([
+      readBelongings(context, npc),
+      this.dailySp(world, npc),
+    ]);
+    const visible = await playerMaterial(
+      context,
+      { ...belongings, remainingSp: remaining },
+      context.dependencies,
+      actor,
+    );
+    await context.validate();
+    await this.companions.mine(this.pool, world, actor, npc);
+    return CompanionDetails.parse(visible?.material);
   }
   // 画面の「現在地」に出す、現在地の名前・隣接する場所・今の環境。
   async #here(context: WorldContext, actor: string) {
