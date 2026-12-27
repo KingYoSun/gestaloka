@@ -1265,7 +1265,7 @@ async function run() {
     return PlayRequestResult.parse(
       await http(
         profile,
-        `/api/worlds/${profile.worldId}/session/requests/${id}`,
+        `/api/worlds/${profile.worldId}/session/requests/${id}${values.trade ? "?trade=true" : ""}`,
       ),
     );
   }

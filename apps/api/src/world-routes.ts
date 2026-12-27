@@ -933,18 +933,23 @@ export async function worldRoutes(
     {
       schema: {
         params: ResourceId.extend({ requestId: z.uuid() }),
-        querystring: ActorQuery,
+        querystring: ActorQuery.extend({
+          trade: z.literal("true").optional(),
+        }),
         response: { 200: PlayRequestResult, ...errors },
       },
     },
     async (request) => {
       try {
-        const result = await service().playRequestResult(
+        const read = [
           await subject(request),
           request.params.id,
           request.params.requestId,
           request.query.actorId,
-        );
+        ] as const;
+        const result = request.query.trade
+          ? await service().tradeReceipt(...read)
+          : await service().playRequestResult(...read);
         if (result) return result;
       } catch (error) {
         if (

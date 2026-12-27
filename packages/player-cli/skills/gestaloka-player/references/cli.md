@@ -433,13 +433,13 @@ gestaloka icon [--file <画像> | --clear]
 
 ## request-result
 
-本人が送った要求の結果を、要求の種類を問わず照会する。stateは、確定済みがconfirmed、判定中や確定待ちがpending、取り消されたものがcancelled、結果が保存されていないものがunresolved。抽選した申請はoutcomeに成否と出目、sp.spentに消費SPが出る。相手の返事を待つ申請は受領結果を返す。手番後も使える。
+本人が送った要求の結果を、要求の種類を問わず照会する。stateは、確定済みがconfirmed、判定中や確定待ちがpending、取り消されたものがcancelled、結果が保存されていないものがunresolved。抽選した申請はoutcomeに成否と出目、sp.spentに消費SPが出る。相手の返事を待つ申請は受領結果を返す。--tradeを付けると、成立した売買1件の相手・品目・数量・総額・単価・成立時刻を、申請した側も承認した側も同じ申請IDで読める。記録から決まらない項目は「記録なし」と出る。手番後も使える。
 
 ```text
-gestaloka request-result --request <要求ID>
+gestaloka request-result --request <要求ID> [--trade]
 ```
 
-実行例 `gestaloka request-result --request @12ab34cd`
+実行例 `gestaloka request-result --request @12ab34cd --trade`
 
 ## recover
 

@@ -365,6 +365,7 @@ import {
   storageCommand,
   planRelocation,
 } from "./storage-transfers.js";
+import { readTradeReceipt } from "./trade-receipt.js";
 import { PlayTeams, type TeamCommand } from "./play-teams.js";
 import { PlayCompanions, type CompanionCommand } from "./play-companions.js";
 import {
@@ -27861,6 +27862,18 @@ export class BotPlay {
     ).get(request);
     const state = receiptResult?.outcome ?? ("receiving" as const);
     return { requestId: request, state, receiptResult };
+  }
+
+  // 売買の明細は、旧名や申請文を含みうるほかの結果と合わせずに返す。
+  async tradeReceipt(world: string, actor: string, user: string, id: string) {
+    const trade = await readTradeReceipt(this.pool, this.store, {
+      world,
+      graph: (await this.world(world)).id,
+      actor,
+      user,
+      id,
+    });
+    return trade && { requestId: id, state: "accepted" as const, trade };
   }
 
   async #creationRequestResult(

@@ -3020,6 +3020,18 @@ test.each([
       const bought = mode === "buy" || mode === "accept";
       expect(await stock(buyer, "染め布")).toBe(bought ? 3 : 0);
       expect(await stock(seller, "銀貨")).toBe(bought ? 27 : 0);
+      const trade = await tradeOf(f, 0, input.requestId);
+      if (bought)
+        expect(trade).toMatchObject({
+          role: "buyer",
+          counterpart: "人物1",
+          items: [{ label: "染め布", count: 3 }],
+          payment: [{ label: "銀貨", count: 27 }],
+          unitPrice: "銀貨×9",
+        });
+      else expect(trade).toBeUndefined();
+      // 要求された売り手には、本人が応じた要求の記録がない。
+      expect(await tradeOf(f, 1, input.requestId)).toBeUndefined();
     }
     expect(f.calls).toHaveBeenCalledTimes(callsBefore);
     expect(decide).toHaveBeenCalledTimes(mode === "missing-price" ? 0 : 1);
@@ -6819,6 +6831,17 @@ test("公開交換は売り手の退出中も系列を照合し、最後の在�
     state: "accepted",
     commitId: orders[winner]!.requestId,
   });
+  for (const [i, role, counterpart] of [
+    [winner + 1, "buyer", "人物0"],
+    [0, "seller", `人物${winner + 1}`],
+  ] as const)
+    expect(await tradeOf(f, i, orders[winner]!.requestId)).toMatchObject({
+      role,
+      counterpart,
+      items: [{ label: "焼き菓子", count: 1 }],
+      payment: [{ label: "銅貨", count: 2 }],
+      unitPrice: "銅貨×2",
+    });
   const winnerItems = (
     await readBelongings(f.store.context(f.graph), f.actors[winner + 1]!)
   ).items;
@@ -38105,6 +38128,11 @@ test("系列を指定しない公開交換は、呼称が合う品と判断モ�
     state: "accepted",
     commitId: fitted.requestId,
   });
+  // 条件の呼称を、実際に払った品の名前とは言い切らない。
+  expect(await tradeOf(f, 0, fitted.requestId)).toMatchObject({
+    items: [{ label: "銅貨", count: 3 }],
+    payment: [{ label: "「林檎酒の空き瓶」に合う品", count: 1 }],
+  });
   const context = f.store.context(f.graph);
   expect(await context.node(coins)).toMatchObject({ count: 4 });
   expect(
@@ -40718,6 +40746,15 @@ test.each([
     expect(result).toMatchObject({
       receiptResult: { message: expect.stringContaining("銅貨×400") },
     });
+    const trade = await tradeOf(f, 0, requestId);
+    expect(trade).toMatchObject({
+      role: "seller",
+      counterpart: "人物1",
+      items: [{ label: "討伐の証", count: 2 }],
+      payment: [{ label: "銅貨", count: 400 }],
+      unitPrice: "銅貨×200",
+    });
+    assertPrivate(trade);
   } else if (scenario.spend) {
     expect(result).toMatchObject({
       receiptResult: {
@@ -40852,6 +40889,12 @@ test("買い手からも、相手の品と自分の系列品の交換を申請�
       (item) => item.seriesId === seriesId,
     )?.count;
   expect([await held(buyer), await held(seller)]).toEqual([6, 4]);
+  for (const [i, role] of ["buyer", "seller"].entries())
+    expect(await tradeOf(f, i, input.requestId)).toMatchObject({
+      role,
+      items: [{ label: "青菜の籠", count: 1 }],
+      payment: [{ label: "銅貨", count: 4 }],
+    });
 });
 
 test.each([true, false])(
@@ -41071,6 +41114,11 @@ test("代価の束が別の束に替わっても、足りていれば会話の�
   });
   expect(await f.counts("青石")).toEqual([5, 4, 4]);
   expect(await f.counts("布")).toEqual([1, 0, 0]);
+  expect(await tradeOf(f, 0, applicationId)).toMatchObject({
+    items: [{ label: "布", count: "記録なし" }],
+    payment: [{ label: "青石", count: 4 }],
+    unitPrice: "記録なし",
+  });
 });
 
 test.each([
@@ -41164,6 +41212,226 @@ test("対面の手渡しは、承認までに増減した束の個数を上書�
     application: { state: "confirmed" },
   });
   expect(await f.amounts()).toEqual([700, 700]);
+});
+
+// 成立した売買1件を、指定した人の側から照会する。
+const tradeOf = async (
+  f: Awaited<ReturnType<typeof fixture>>,
+  i: number,
+  id: string,
+) =>
+  (await access.tradeReceipt(f.people[i]!.id, f.world, id, f.actors[i]))?.trade;
+// 担当を記録に残して、利用者のbotに人物を任せる。
+const assign = (
+  f: Awaited<ReturnType<typeof fixture>>,
+  i: number,
+  user: string = f.people[i]!.id,
+) =>
+  auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: f.actors[i]!,
+      controller: "bot",
+      userId: user,
+      reason: "試験用の担当",
+    },
+    { players: access.players },
+  );
+
+test("売買の単件照会は成立時の当事者にだけ同じ明細を返し、同席者・後任・該当なしを区別しない", async () => {
+  const f = await fixture();
+  const [buyer, seller, other] = f.actors as [string, string, string];
+  const db = isolated.databases.postgres;
+  const { changes } = await f.apply(
+    (
+      [
+        [buyer, "青石", 83],
+        [other, "青石", 71],
+        [seller, "布", 12],
+      ] as const
+    ).map(([holder, label, count]) => ({
+      type: "create",
+      holder,
+      label,
+      count,
+      basis: "初期設定",
+    })),
+  );
+  const stones = changes.nodes.find((n) => n.text === "青石")!.id;
+  await f.send(0, { command: "contact", targetId: seller });
+  await giveTurn(f, 0);
+  // 双方の品を渡し合うだけの申請は、どちらが代価か決まらない。
+  const barter = (
+    await f.send(0, {
+      command: "update",
+      text: "青石と布を取り替える",
+      dependencies: [],
+      operations: [
+        {
+          type: "move",
+          item: stones,
+          from: buyer,
+          to: seller,
+          count: 1,
+          basis: "取り替え",
+        },
+        {
+          type: "move",
+          item: changes.nodes.find((n) => n.text === "布")!.id,
+          from: seller,
+          to: buyer,
+          count: 1,
+          basis: "取り替え",
+        },
+      ],
+    })
+  ).applicationId as string;
+  await f.send(1, {
+    command: "receive",
+    applicationId: barter,
+    accept: true,
+  });
+  expect(await f.store.receipt(f.graph, barter)).toBeDefined();
+  for (const i of [0, 1]) expect(await tradeOf(f, i, barter)).toBeUndefined();
+
+  await giveTurn(f, 1);
+  await assign(f, 1);
+  const offer = async (buyerId: string, count: number, paymentCount: number) =>
+    (
+      await f.send(1, {
+        command: "offer-exchange",
+        buyerId,
+        itemLabel: "布",
+        count,
+        paymentLabel: "青石",
+        paymentCount,
+      })
+    ).applicationId as string;
+  // 離れた相手が後で受け取る売買。
+  const later = await offer(other, 2, 8);
+  expect(await tradeOf(f, 1, later)).toBeUndefined();
+  await f.send(2, { command: "receive", applicationId: later, accept: true });
+  for (const [i, role, counterpart] of [
+    [1, "seller", "人物2"],
+    [2, "buyer", "人物1"],
+  ] as const)
+    expect(await tradeOf(f, i, later)).toEqual({
+      at: (await f.store.receipt(f.graph, later))!.committedAt,
+      role,
+      counterpart,
+      items: [{ label: "布", count: 2 }],
+      payment: [{ label: "青石", count: 8 }],
+      unitPrice: "青石×4",
+    });
+
+  await f.move(2, f.place);
+  await f.send(2, { command: "contact", targetId: buyer });
+  await giveTurn(f, 1);
+  const id = await offer(buyer, 3, 10);
+  await f.send(0, { command: "receive", applicationId: id, accept: true });
+  // 同席者の履歴には明細が残る。
+  expect(JSON.stringify(await f.status(2))).toContain(id);
+
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  try {
+    const read = async (
+      i: number,
+      request = id,
+      actor: string = f.actors[i]!,
+    ) => {
+      const response = await app.inject({
+        url: `/api/worlds/${f.world}/session/requests/${request}?trade=true&actorId=${actor}`,
+        headers: { cookie: f.people[i]!.cookie },
+      });
+      return { status: response.statusCode, body: response.json() };
+    };
+    const trade = {
+      at: (await f.store.receipt(f.graph, id))!.committedAt,
+      items: [{ label: "布", count: 3 }],
+      payment: [{ label: "青石", count: 10 }],
+      unitPrice: "3個で青石×10",
+    };
+    const bought = {
+      status: 200,
+      body: {
+        requestId: id,
+        state: "accepted",
+        trade: { ...trade, role: "buyer", counterpart: "人物1" },
+      },
+    };
+    expect(await read(0)).toEqual(bought);
+    expect((await read(1)).body.trade).toEqual({
+      ...trade,
+      role: "seller",
+      counterpart: "人物0",
+    });
+    const unknown = await read(2, randomUUID());
+    expect(unknown.status).toBe(404);
+    expect(await read(2)).toEqual(unknown);
+    // 後から同じ人物の担当になった人には、前任の取引を見せない。
+    const successor = randomUUID();
+    await db.query("INSERT INTO world_subject(id,user_id) VALUES($1,$2)", [
+      successor,
+      f.people[2]!.id,
+    ]);
+    for (const actor of [buyer, seller]) {
+      await db.query(
+        "INSERT INTO world_access(subject_id,construction_id,role,actor_id) VALUES($1,$2,'player',$3)",
+        [successor, f.world, actor],
+      );
+      expect(await read(2, id, actor)).toEqual(unknown);
+    }
+    expect(await read(0)).toEqual(bought);
+    // 退会の受付（infra/production/withdrawal.mjs の hide）と同じ更新。名前の置き換えは後になる。
+    const withdraw = async (i: number, accepted = true) => {
+      const user = f.people[i]!.id;
+      await db.query("UPDATE app_user SET banned=$2 WHERE id=$1", [
+        user,
+        accepted,
+      ]);
+      await db.query("UPDATE world_subject SET active=$2 WHERE user_id=$1", [
+        user,
+        !accepted,
+      ]);
+    };
+    // 担当者だけの退会では、本人の名前を隠さない。
+    await withdraw(2);
+    expect(await read(0)).toEqual(bought);
+    expect((await read(1, later)).body.trade.counterpart).toBe("記録なし");
+    await withdraw(2, false);
+    // 本人が退会していれば、有効な担当者がいても旧名を出さない。
+    await withdraw(0);
+    const hidden = {
+      status: 200,
+      body: {
+        requestId: id,
+        state: "accepted",
+        trade: { ...trade, role: "seller", counterpart: "記録なし" },
+      },
+    };
+    expect((await f.store.context(f.graph).node(buyer))?.text).toBe("人物0");
+    expect(await read(1)).toEqual(hidden);
+    // 本人の登録がなければ、名前が残っていても確かめられない。
+    await db.query(
+      "DELETE FROM world_access a USING world_subject s WHERE s.id=a.subject_id AND s.user_id=$1",
+      [f.people[0]!.id],
+    );
+    expect(await read(1)).toEqual(hidden);
+    // 担当が替わって戻った人も、間に成立した可能性を除けないので読めない。
+    await assign(f, 1, f.people[2]!.id);
+    await assign(f, 1);
+    expect(await read(1)).toEqual(unknown);
+  } finally {
+    await app.close();
+  }
 });
 
 const tradeCases = [
