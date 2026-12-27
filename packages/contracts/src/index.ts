@@ -101,6 +101,7 @@ export {
   SkillRequestResult,
   PlayRequestResult,
   TradeReceipt,
+  TradeRequestResult,
   PlacePeoplePage,
   SpectatingView,
   BelongingOp,

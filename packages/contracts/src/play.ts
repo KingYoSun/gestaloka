@@ -2410,12 +2410,13 @@ export const TradeReceipt = z.object({
   payment: z.array(tradeLine).describe("総額"),
   unitPrice: z.string().describe("総額÷数量。割り切れなければ「3個で銅貨×10」"),
 });
+export const TradeRequestResult = z.object({
+  requestId: id,
+  state: z.literal("accepted"),
+  trade: TradeReceipt,
+});
 export const PlayRequestResult = z.union([
-  z.object({
-    requestId: id,
-    state: z.literal("accepted"),
-    trade: TradeReceipt,
-  }),
+  TradeRequestResult,
   SkillRequestResult,
   z.object({
     requestId: id,

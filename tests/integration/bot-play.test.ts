@@ -6892,6 +6892,10 @@ test("公開交換は売り手の退出中も系列を照合し、最後の在�
     }),
   );
   expect(f.calls).not.toHaveBeenCalled();
+  // 出品の後に担当が替わって戻った人には、成立した側だったかを決められないので見せない。
+  await assign(f, 0, f.admin.id);
+  await assign(f, 0);
+  expect(await tradeOf(f, 0, orders[winner]!.requestId)).toBeUndefined();
 });
 
 test("系列品の束はダイスの判定で払い出し、同じ呼称の作成は払い出しへ案内する", async () => {
@@ -41226,10 +41230,11 @@ const assign = (
   f: Awaited<ReturnType<typeof fixture>>,
   i: number,
   user: string = f.people[i]!.id,
+  request = randomUUID(),
 ) =>
   auth.operations.execute(
     f.admin.id,
-    randomUUID(),
+    request,
     {
       operation: "npcs.put",
       worldId: f.world,
@@ -41326,6 +41331,15 @@ test("売買の単件照会は成立時の当事者にだけ同じ明細を返�
       payment: [{ label: "青石", count: 8 }],
       unitPrice: "青石×4",
     });
+
+  // 担当へ戻す要求を、申し出より前に登録だけ済ませておく。
+  const back = randomUUID();
+  const suspend = (banned: boolean) =>
+    db.query("UPDATE app_user SET banned=$2 WHERE id=$1", [f.admin.id, banned]);
+  await suspend(true);
+  await expect(assign(f, 1, undefined, back)).rejects.toThrow();
+  await suspend(false);
+  const between = await offer(other, 1, 4);
 
   await f.move(2, f.place);
   await f.send(2, { command: "contact", targetId: buyer });
@@ -41425,9 +41439,31 @@ test("売買の単件照会は成立時の当事者にだけ同じ明細を返�
       [f.people[0]!.id],
     );
     expect(await read(1)).toEqual(hidden);
-    // 担当が替わって戻った人も、間に成立した可能性を除けないので読めない。
-    await assign(f, 1, f.people[2]!.id);
-    await assign(f, 1);
+    // 設定の記録は世界を持たない。同じ人物IDの記録が1件あっても、この世界の今の担当と一致しなければ読めない。
+    await db.query(
+      "UPDATE bot_npc SET assignment_id=$3 WHERE world_id=$1 AND actor_id=$2",
+      [f.world, seller, randomUUID()],
+    );
+    expect(await read(1)).toEqual(unknown);
+    // 昇格や召喚でついた担当には、設定の記録がない。
+    await db.query(
+      "UPDATE operation_audit SET details=details-'actorId' WHERE operation='npcs.put' AND details->>'actorId'=$1",
+      [seller],
+    );
+    expect(await read(1)).toEqual(unknown);
+    // 担当が替わって戻った人には、間に成立した取引も、その前の取引も見せない。
+    await assign(f, 1, f.admin.id);
+    await f.send(2, {
+      command: "receive",
+      applicationId: between,
+      accept: true,
+    });
+    await assign(f, 1, undefined, back);
+    expect((await read(2, between)).body.trade).toMatchObject({
+      role: "buyer",
+      items: [{ label: "布", count: 1 }],
+    });
+    expect(await read(1, between)).toEqual(unknown);
     expect(await read(1)).toEqual(unknown);
   } finally {
     await app.close();

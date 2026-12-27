@@ -211,6 +211,8 @@ async function settledBy(
   committedAt: string,
 ) {
   // 申請と出品は成立より前の要求なので、その後に担当が替わっていないことも確かめる。
+  // 担当の要求の時刻は、実際に替わった時刻を示さない。担当を設定した記録が今の担当の1件だけなら、
+  // 申請できたことが、その時点から今まで同じ担当だった証拠になる。
   const settling =
     !!offer || (command === "demand" && result?.state === "accepted");
   const own =
@@ -218,9 +220,11 @@ async function settledBy(
   const { rows } = own
     ? await pool.query<{ mine: boolean | null }>(
         `SELECT r.user_id=$4 AND ($5 OR NOT EXISTS (
-           SELECT 1 FROM bot_npc n LEFT JOIN operation_request o ON o.id=n.assignment_id
-           WHERE n.world_id=$2 AND n.actor_id=$3
-             AND (n.user_id=$4 AND o.created_at<=r.received_at) IS NOT TRUE)) AS mine
+           SELECT 1 FROM bot_npc n WHERE n.world_id=$2 AND n.actor_id=$3
+             AND (n.user_id=$4 AND (
+               SELECT count(*)=1 AND bool_and(a.request_id=n.assignment_id) FROM operation_audit a
+               WHERE a.operation='npcs.put' AND a.outcome='accepted' AND a.details->>'actorId'=n.actor_id::text
+             )) IS NOT TRUE)) AS mine
          FROM bot_request r WHERE r.id=$1 AND r.world_id=$2 AND r.actor_id=$3`,
         [own, world, actor, user, settling && own === id],
       )
