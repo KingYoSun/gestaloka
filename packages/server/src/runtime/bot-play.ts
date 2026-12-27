@@ -2163,6 +2163,8 @@ function rejectAdjudication() {
     "本人の別の操作を判定中です。先の操作が終わってから再送してください",
   );
 }
+// 依頼の報酬を取り置く確定のID。
+const escrowCommit = (request: string) => derivedId(request + ":escrow-commit");
 function playError(error: unknown) {
   if (error instanceof SkillCapacityExceeded)
     return new AccessError(409, error.code, error.message, undefined, error);
@@ -11526,7 +11528,7 @@ export class BotPlay {
   }
   async #escrow(world: string, request: string, reward: EscrowedReward) {
     const w = await this.world(world),
-      commitId = derivedId(request + ":escrow-commit");
+      commitId = escrowCommit(request);
     if (!(await this.store.receipt(w.id, commitId)))
       await this.#commit(
         w.id,
@@ -11552,6 +11554,7 @@ export class BotPlay {
     actor: string,
     person: string | undefined,
     reward: { itemId: string; count: number },
+    resent: string | undefined,
   ) {
     if (person && person !== actor)
       reject(
@@ -11559,7 +11562,20 @@ export class BotPlay {
         "報酬は、物、場所、本人を対象にした多段の予約に付けてください。他の人物を対象にした予約には付けられません",
       );
     const world = await this.world(worldId);
-    await this.#rewardSource(this.store.context(world.id), actor, reward);
+    try {
+      await this.#rewardSource(this.store.context(world.id), actor, reward);
+    } catch (error) {
+      // 同じ申請の前の実行か精算が取り置いた分で、品が足りなくなるか、読む間に版が変わったときは、再送を断らない（#1748）。
+      if (
+        !resent ||
+        !(
+          error instanceof WorldConflict ||
+          (error instanceof AccessError && error.code === "REWARD_SHORT")
+        ) ||
+        !(await this.store.receipt(world.id, escrowCommit(resent)))
+      )
+        throw error;
+    }
   }
   // 依頼の報酬の品が、本人の出せる所にあり、何回分を取り置けるか（ADR-190）。
   async #rewardSource(
@@ -26090,6 +26106,8 @@ export class BotPlay {
       z.infer<typeof PlayerPlayCommand>,
       { command: "apply" | "observe" }
     >,
+    // 本人が同じ内容で前に出した申請の再送か。
+    resent = false,
   ): Promise<Input> {
     const { requestId, dependencies } = input;
     const common = { requestId, dependencies };
@@ -26273,7 +26291,13 @@ export class BotPlay {
         if (action.growth)
           await this.#growthLimit(worldId, learner ?? actor, requestId);
         if (action.reward)
-          await this.#rewardCheck(worldId, actor, learner, action.reward);
+          await this.#rewardCheck(
+            worldId,
+            actor,
+            learner,
+            action.reward,
+            resent ? requestId : undefined,
+          );
         const advances =
           action.growth ||
           action.waitMinutes !== undefined ||
@@ -26697,6 +26721,7 @@ export class BotPlay {
           actor,
           thing ? undefined : targets[0],
           action.reward,
+          resent ? requestId : undefined,
         );
     }
     // 回数の残る行動を列挙し、Jevで今回の行動と照合する（ADR-190）。
@@ -28412,7 +28437,14 @@ export class BotPlay {
       requireSpQuote(expectedSp, playQuote(submitted).expectedSp);
     let input: Input =
       submitted.command === "apply" || submitted.command === "observe"
-        ? await this.#application(world, actor, submitted).catch((error) => {
+        ? await this.#application(
+            world,
+            actor,
+            submitted,
+            replay?.actor_id === actor &&
+              replay.world_id === world &&
+              replay.hash === hash,
+          ).catch((error) => {
             throw playError(error);
           })
         : submitted;
