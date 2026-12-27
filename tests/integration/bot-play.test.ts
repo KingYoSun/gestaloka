@@ -67924,7 +67924,7 @@ test("同じ対象に確定していない依頼が21件残るとき、世界で
 test("判定の間に、同じ対象の確定していない依頼が21件になれば、確定の直前で再試行を案内し、SPと取り置きを残さない（#1748）", async () => {
   const { s, standing } = await twoStanding();
   const template = await stoppedPlan(s);
-  const piled = [template.id];
+  const piled: string[] = [template.id];
   try {
     const before = await remainingSp(s, 0);
     const id = randomUUID();
@@ -68042,7 +68042,7 @@ const measureLimit = async (s: LimitFixture, piled: string[]) => {
 test("上限の確認は、別の対象・成長でない申請・別の世界の同じ対象の、世界IDを保存した計画が増えても、調べる行とバッファを増やさない（#1748）", async () => {
   const { s } = await twoStanding();
   const template = await stoppedPlan(s);
-  const piled = [template.id];
+  const piled: string[] = [template.id];
   const elsewhere = randomUUID();
   try {
     // 調べるべき、同じ世界の同じ対象の未確定の計画は5件で固定する。
