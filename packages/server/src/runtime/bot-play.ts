@@ -193,9 +193,10 @@ import { RuntimeControl, RuntimeStopped } from "./control.js";
 import {
   commissionRow,
   conditionWaitMs,
-  dueReservation,
+  duePatrolReservations,
   patrolLimit,
   recordReservationPatrol,
+  reservationPatrolIndex,
   type ReservationPatrol,
 } from "./reservation-patrol.js";
 import { rewardFreed } from "./reservation-outcomes.js";
@@ -3182,7 +3183,6 @@ export class BotPlay {
       id uuid PRIMARY KEY,world_id uuid NOT NULL,actor_id uuid NOT NULL,due timestamptz NOT NULL,
       text text NOT NULL,operations jsonb,changes jsonb,direct_scope text,
       premises uuid[] NOT NULL DEFAULT '{}',place_id uuid,target_ids uuid[] NOT NULL DEFAULT '{}');
-      CREATE INDEX IF NOT EXISTS bot_reservation_due ON bot_reservation(due,id);
       CREATE INDEX IF NOT EXISTS bot_reservation_actor ON bot_reservation(world_id,actor_id,due);
       CREATE INDEX IF NOT EXISTS bot_reservation_world ON bot_reservation(world_id,due,id);
       CREATE INDEX IF NOT EXISTS bot_reservation_place ON bot_reservation(world_id,place_id,due) WHERE place_id IS NOT NULL;
@@ -3196,7 +3196,12 @@ export class BotPlay {
         -- completed は成立した段の成果と時刻（#1741）。記録を始める前に立てた予約は NULL。
         ADD COLUMN IF NOT EXISTS stages jsonb,ADD COLUMN IF NOT EXISTS completed jsonb,
         -- 依頼の報酬の取り置きと、払っていない個数（ADR-190）。依頼でない行は NULL。
-        ADD COLUMN IF NOT EXISTS reward jsonb, ADD COLUMN IF NOT EXISTS claimant uuid;
+        ADD COLUMN IF NOT EXISTS reward jsonb, ADD COLUMN IF NOT EXISTS claimant uuid,
+        -- 期日の処理で、世界に確定を断られた最後の時刻（#1746）。
+        ADD COLUMN IF NOT EXISTS refused_at timestamptz;
+      -- 期限の巡回が読む順。
+      ${reservationPatrolIndex};
+      DROP INDEX IF EXISTS bot_reservation_due;
       CREATE UNIQUE INDEX IF NOT EXISTS commission_holder ON bot_reservation(world_id,claimant) WHERE claimant IS NOT NULL;
       CREATE TABLE IF NOT EXISTS commission_cooldown(
         world_id uuid,place_id uuid,pattern uuid,destination uuid,until_at timestamptz NOT NULL,
@@ -11042,7 +11047,9 @@ export class BotPlay {
     return { own, people };
   }
   // 時刻を過ぎた予約（届く物品と成立する状態）を確定し、本人あての通知を作る（ADR-144）。
-  // 一度の巡回では期日の古い順に200件まで読み、残りは次の巡回で確定する。
+  // 一度の巡回では対象になった順に200件まで読み、残りは次の巡回で確定する。
+  // 世界に確定を断られた予約は、断られた時刻の直後に並べ直し、後続の後で試し直す。
+  // ほかの失敗は共通の障害と見分けられないので、そこで巡回を止める（#1746）。
   async deliverReservations(world?: string) {
     if (await RuntimeControl.isPaused(this.pool)) return;
     const patrol: ReservationPatrol = {
@@ -11050,28 +11057,49 @@ export class BotPlay {
       complete: false,
       reached: 0,
       held: [],
+      refused: [],
     };
+    let cause: unknown;
     try {
       const ready = await this.store.readyReservations();
       const due = (
         await this.pool.query<{ id: string; world_id: string }>(
-          `SELECT id,world_id FROM bot_reservation WHERE ($1::uuid IS NULL OR world_id=$1) AND ${dueReservation("$2", "$3")} ORDER BY due,id LIMIT ${patrolLimit}`,
+          duePatrolReservations,
           [world ?? null, patrol.startedAt, ready],
         )
       ).rows;
       patrol.due = due;
       patrol.complete = due.length < patrolLimit && ready.length < patrolLimit;
       for (const { id } of due) {
+        let refusal: unknown;
         try {
           if (
-            !(await RuntimeControl.runWhenActive(this.pool, (db) =>
-              this.#deliverReservation(db, id),
-            ))
+            !(await RuntimeControl.runWhenActive(this.pool, async (db) => {
+              await db.query("SAVEPOINT reservation");
+              try {
+                await this.#deliverReservation(db, id);
+              } catch (error) {
+                if (!(error instanceof WorldConflict)) throw error;
+                refusal = error;
+                await db.query("ROLLBACK TO reservation");
+                const at = this.now();
+                // 同じ時刻に期日を迎えた予約より、必ず後ろに並べる。
+                await db.query(
+                  "UPDATE bot_reservation SET refused_at=$2::timestamptz+interval '1 microsecond' WHERE id=$1",
+                  [id, at],
+                );
+                await this.store.deferReservationReady(id, +at);
+              }
+            }))
           )
-            return;
+            break;
         } catch (error) {
           if (!(error instanceof InventoryCapacityExceeded)) throw error;
           patrol.held.push(id);
+        }
+        if (refusal) {
+          patrol.refused.push(id);
+          cause ??= refusal;
         }
         patrol.reached++;
       }
@@ -11082,6 +11110,11 @@ export class BotPlay {
       // 世界を指定した呼び出しは定期の巡回ではないので、記録に混ぜない。
       if (!world) await recordReservationPatrol(this.pool, patrol, this.now());
     }
+    if (cause)
+      throw new Error(
+        `期日を迎えた予約${patrol.refused.length}件の確定を断られました。次の巡回から試し直します`,
+        { cause },
+      );
   }
   // 届く物品の計画。手に収まらなければ本人が登録した保管先へ、そこにも入らなければ本人のいる場所へ届ける（ADR-148）。
   // 予約を成立させるか取りやめ、知らせの文を返す。withdrawn は、取り下げによる取りやめ（ADR-190）。
