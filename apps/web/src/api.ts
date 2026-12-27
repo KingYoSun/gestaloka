@@ -51,6 +51,13 @@ const missedReads: Record<string, string> = {
   "playRequests.read": "PLAY_REQUEST_NOT_FOUND",
   "playActivity.read": "ACTOR_NOT_FOUND",
 };
+export const isMissedRead = (
+  operation: string,
+  error: unknown,
+): error is ApiFailure =>
+  error instanceof ApiFailure &&
+  error.status === 404 &&
+  missedReads[operation] === error.code;
 export const api = createFetchClient<paths>({
   baseUrl: globalThis.location?.origin ?? "http://localhost",
   credentials: "same-origin",

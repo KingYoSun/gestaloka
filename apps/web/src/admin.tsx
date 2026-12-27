@@ -15,7 +15,7 @@ import {
   CostReport,
   isReadOnlyOperation,
 } from "@gestaloka/contracts";
-import { pendingKey } from "./api.js";
+import { ApiFailure, isMissedRead, pendingKey } from "./api.js";
 import { operate } from "./operations-client.js";
 import { Notice, Problem } from "./presentation.js";
 import { Button } from "./components/ui/button.js";
@@ -464,7 +464,12 @@ function OperationForm({
     queryKey: ["admin-operation", active],
     gcTime: 0,
     enabled: active !== null,
-    queryFn: ({ signal }) => operate(active!, undefined, signal),
+    // 該当なしは失敗ではなく答えとして持ち、続く読み取りの失敗で前の結果へ戻さない。
+    queryFn: ({ signal }): Promise<Values | ApiFailure> =>
+      operate(active!, undefined, signal).catch((e: unknown) => {
+        if (isMissedRead(active!.operation, e)) return e;
+        throw e;
+      }),
     refetchInterval:
       active &&
       ["jobs.list", "jobs.read", "backups.jobs", "backups.job"].includes(name)
@@ -482,7 +487,9 @@ function OperationForm({
         signal,
       ),
   });
-  const data = readonly ? query.data : (result ?? object(receipt.data?.result));
+  const missed = query.data instanceof ApiFailure ? query.data : undefined,
+    found = query.data instanceof ApiFailure ? undefined : query.data;
+  const data = readonly ? found : (result ?? object(receipt.data?.result));
   const billing = useQuery({
     queryKey: ["admin-operation", { operation: "billing.read" }],
     enabled: name === "billing.put",
@@ -677,8 +684,8 @@ function OperationForm({
             </Button>
           </section>
         )}
-        {(error || query.error || receipt.error) && (
-          <Problem error={error ?? query.error ?? receipt.error} />
+        {(error || query.error || missed || receipt.error) && (
+          <Problem error={error ?? query.error ?? missed ?? receipt.error} />
         )}
         {journal && (
           <div role="status">
@@ -777,20 +784,22 @@ function OperationForm({
       )}
       {readonly && active && query.data && (
         <div className="action-footer">
-          <Button
-            variant="outline"
-            onClick={() => {
-              const c = nextCommand(active, null);
-              setActive(c);
-              setValue(c);
-            }}
-          >
-            先頭を取得
-          </Button>
-          {query.data.next !== null && query.data.next !== undefined && (
+          {found && (
+            <Button
+              variant="outline"
+              onClick={() => {
+                const c = nextCommand(active, null);
+                setActive(c);
+                setValue(c);
+              }}
+            >
+              先頭を取得
+            </Button>
+          )}
+          {found && found.next !== null && found.next !== undefined && (
             <Button
               onClick={() => {
-                const c = nextCommand(active, query.data!.next);
+                const c = nextCommand(active, found.next);
                 setActive(c);
                 setValue(c);
               }}

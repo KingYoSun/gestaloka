@@ -754,6 +754,84 @@ test.each<[string, string, string, number, boolean]>([
   },
 );
 
+test.each([
+  ["playRequests.read", "PLAY_REQUEST_NOT_FOUND", "ID"],
+  ["playActivity.read", "ACTOR_NOT_FOUND", "操作対象ID"],
+])(
+  "%s は、該当なしの後に前の結果・コピー・ページ操作を出さず、同じ条件で読み直せる",
+  async (operation, code, target) => {
+    const missed = [404, code, "架空の該当なし"] as const,
+      failed = [503, "READ_FAILED", "架空の読み取り失敗"] as const;
+    let answer: string | typeof missed | typeof failed = missed;
+    const asked: unknown[] = [];
+    server.use(
+      http.post("*/api/operations", async ({ request }) => {
+        const { command } = (await request.json()) as {
+          command: { operation: string };
+        };
+        if (command.operation !== operation)
+          return json({ result: { items: [], next: null } });
+        asked.push(command);
+        return typeof answer === "string"
+          ? json({ result: { worldId: answer, next: "架空の続き" } })
+          : json({ code: answer[1], message: answer[2] }, answer[0]);
+      }),
+    );
+    show(
+      Object.entries(operations).find(([, groups]) =>
+        JSON.stringify(groups).includes(operation),
+      )![0],
+    );
+    await choose(operation);
+    for (const name of ["世界ID", target])
+      fireEvent.change(screen.getByLabelText(name), { target: { value: A } });
+    const again = async (next: typeof answer) => {
+      answer = next;
+      const before = asked.length;
+      fireEvent.click(screen.getByRole("button", { name: "更新する" }));
+      await waitFor(() => expect(asked.length).toBeGreaterThan(before));
+      expect(asked.at(-1)).toEqual(asked[0]);
+    };
+    const sees = async (
+      message: string | null,
+      result: string | null,
+      gone: string[] = [],
+    ) => {
+      await waitFor(
+        () => {
+          for (const { 2: text } of [missed, failed])
+            expect(!!screen.queryByText(text)).toBe(text === message);
+          const shown = screen.queryByRole("region", { name: "取得結果" });
+          expect(!!shown).toBe(result !== null);
+          if (result) expect(shown!.textContent).toContain(result);
+          for (const id of gone)
+            expect(shown?.textContent ?? "").not.toContain(id);
+        },
+        { timeout: 8000 },
+      );
+      for (const name of ["結果をコピー", "先頭を取得", "次のページを取得"])
+        expect(!!screen.queryByRole("button", { name })).toBe(result !== null);
+    };
+    const old = "架空の古い値",
+      fresh = "架空の新しい値";
+    // 最初から該当なしでも、同じ条件で読み直せる。
+    fireEvent.click(screen.getByRole("button", { name: "取得する" }));
+    await sees(missed[2], null);
+    await again(old);
+    await sees(null, old);
+    // 成功から直接の失敗では、前の結果を残す。
+    await again(failed);
+    await sees(failed[2], old);
+    await again(missed);
+    await sees(missed[2], null);
+    await again(failed);
+    await sees(failed[2], null);
+    await again(fresh);
+    await sees(null, fresh, [old]);
+  },
+  20000,
+);
+
 const missing = [{ item: "world", reason: "read-failed" }];
 test.each<[string, object, [string, string][], string[]]>([
   [
