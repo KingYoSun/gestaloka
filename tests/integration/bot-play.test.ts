@@ -59022,6 +59022,92 @@ test("見積もりは照合の時点を添え、手番・SP・技能枠で止ま
   ]);
 });
 
+test("製作と増量の見積もりは未照合の素材条件を停止理由と分けて示し、素材を加工しない見積もりには添えない", async () => {
+  const { f, actor, item } = await needFixture();
+  const reed = await item("葦の茎", 6);
+  const mat = await item("葦の敷物", 1);
+  const { changes } = await f.apply([
+    { type: "learn", person: actor, text: "葦編み", basis: "練習した" },
+  ]);
+  const skill = changes.edges.find((e) => e.role === "skill")!.target;
+  const decide = mockCraft();
+  const quote = (template: string, picks: Record<string, string>) =>
+    access.botChoices(f.people[0]!.id, f.world, {
+      requestId: randomUUID(),
+      template,
+      picks,
+      evidence: [],
+    });
+  const basket = {
+    product: "compose",
+    title: "葦のかご",
+    property: "軽い荷を入れて運べる。",
+    plan: "now",
+  };
+  const process = { ...basket, method: "process", material: reed };
+  const material = (text: string) =>
+    expect.stringMatching(
+      new RegExp(
+        `^素材の条件のうち、まだ照合していないのは次の点です。${text}`,
+      ),
+    );
+  const review = expect.stringContaining("照合は送信後");
+  const body = "「葦の茎」が「葦のかご」の本体になるか";
+  for (const [template, picks, notes] of [
+    ["craft", { ...process, quantity: "2" }, [material(body + "。")]],
+    [
+      "craft",
+      { ...process, quantity: "2", count: "3" },
+      [material(body + "／選んだ材料の量で「葦のかご」を3個作れるか。")],
+    ],
+    [
+      "craft",
+      { ...process, quantity: "2", plan: "stages" },
+      [material(body + "。")],
+    ],
+    [
+      "craft",
+      { ...basket, method: "skill", skill },
+      [material("材料を使わずに「葦のかご」を得られるか。")],
+    ],
+    [
+      "increase-count",
+      { item: mat, means: reed, quantity: "2" },
+      [material("「葦の茎」が「葦の敷物」の本体になるか／.*2個作れるか。")],
+    ],
+    ["craft", { ...basket, method: "gather" }, []],
+    [
+      "craft",
+      {
+        product: mat,
+        method: "buy",
+        material: reed,
+        quantity: "1",
+        plan: "now",
+      },
+      [],
+    ],
+    ["state", { target: f.place, effect: "arrange", plan: "now" }, []],
+  ] as [string, Record<string, string>, string[]][]) {
+    const preview = await quote(template, picks);
+    expect(preview).toMatchObject({ ready: true, expectedSp: 1 });
+    expect(preview.notes).toEqual([...notes, review]);
+  }
+  // 送信すると止まると分かっている理由は、別の項目のまま残る。
+  const { resetsAt } = await access.botPlay.dailySp(f.world, actor);
+  await isolated.databases.postgres.query(
+    `INSERT INTO bot_request(id,actor_id,world_id,hash,sp_user,sp_reset)
+      SELECT gen_random_uuid(),$1,$2,'material-notes-sp',$3,$4 FROM generate_series(1,100)`,
+    [actor, f.world, f.people[0]!.id, resetsAt],
+  );
+  expect((await quote("craft", { ...process, quantity: "2" })).notes).toEqual([
+    material(body + "。"),
+    review,
+    expect.stringContaining("利用可能残量は0"),
+  ]);
+  expect(decide).not.toHaveBeenCalled();
+});
+
 // 二段階の予約を畑に立て、世話で進める場面。人物・作物・予約はすべて架空。
 async function growthFixture(players = 1) {
   const f = await fixture(players);
