@@ -2,6 +2,7 @@
 import {
   beforeAll,
   beforeEach,
+  onTestFinished,
   afterEach,
   afterAll,
   test,
@@ -814,12 +815,13 @@ test.each(["playSessions.list", "jobs.list"])(
       }),
     );
     const copied = vi.fn();
-    vi.stubGlobal(
-      "navigator",
-      Object.create(navigator, {
-        clipboard: { value: { writeText: copied } },
-      }) as Navigator,
-    );
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: copied },
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(navigator, "clipboard");
+    });
     show(
       Object.entries(operations).find(([, groups]) =>
         JSON.stringify(groups).includes(operation),
