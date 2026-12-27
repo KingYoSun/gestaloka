@@ -1109,6 +1109,8 @@ type Plan = {
   arriving?: Change["nodes"];
   // 多段の予約の対象（ADR-190）。
   growthTarget?: string;
+  // 予約を作る申請の世界。同じ対象の、予約の保存を待つ申請を引く鍵にする（#1748）。
+  growthWorld?: string;
   // 依頼で取り置く報酬。予約と同時に取り置く（ADR-190）。
   reward?: EscrowedReward;
   // 判定に成功した申請が作る予約。結果の保存前に手番が終わっても、精算で同じ予約を作る（#1748）。
@@ -1648,6 +1650,11 @@ const outcomeEdges = (changes: Change) =>
       edge.role === "skill" ||
       (edge.kind === "status" && edge.role === "content" && edge.stateOrigin),
   );
+// 判定に成功し、まだ多段の予約を作り得る計画。予約の内容を保存していない前の版は、手番が終わると作らない（#1748）。
+const growingPlan = `plan#>>'{plan,growthTarget}' IS NOT NULL AND plan#>'{plan,outcome,success}'='true'::jsonb
+  AND (NOT ended OR plan#>'{plan,reservation}' IS NOT NULL)`;
+// 保存を待つ申請のうち、世界で確定したかを1回に調べる件数。
+const growingPlanLimit = 20;
 const createsReservation = (
   input: Extract<Input, { command: "update" }>,
   { outcome }: Pick<Plan, "outcome">,
@@ -3140,6 +3147,7 @@ export class BotPlay {
       CREATE TABLE IF NOT EXISTS bot_plan (id uuid PRIMARY KEY,plan jsonb,ended boolean NOT NULL DEFAULT false);
       ALTER TABLE bot_plan ADD COLUMN IF NOT EXISTS checkpoint jsonb;
       CREATE INDEX IF NOT EXISTS bot_plan_ended ON bot_plan(id) WHERE ended;
+      CREATE INDEX IF NOT EXISTS bot_plan_growth ON bot_plan((plan#>>'{plan,growthWorld}'),(plan#>>'{plan,growthTarget}')) WHERE ${growingPlan};
       ALTER TABLE bot_dice ADD COLUMN IF NOT EXISTS request uuid;
       CREATE INDEX IF NOT EXISTS bot_dice_request ON bot_dice(request) WHERE request IS NOT NULL;
       CREATE TABLE IF NOT EXISTS bot_creation_failure (
@@ -25731,19 +25739,48 @@ export class BotPlay {
     }
     return found.length ? found : null;
   }
-  // 多段の予約は、1つの対象に3件まで（ADR-190）。
-  async #growthLimit(world: string, target: string) {
-    if (
-      (
-        await this.pool.query(
-          "SELECT 1 FROM bot_reservation WHERE world_id=$1 AND target_ids && $2::uuid[] AND stages IS NOT NULL LIMIT 3",
-          [world, [target]],
-        )
-      ).rowCount === 3
-    )
-      reject(
+  // 多段の予約は、1つの対象に3件まで（ADR-190）。世界で確定し、予約の保存を待つほかの申請も数える（#1748）。
+  // 受付と、世界のロックを取った確定の直前に確かめる。確定済みの申請の再送は止めない。
+  async #growthLimit(
+    world: string,
+    target: string,
+    request: string,
+    db: Db = this.pool,
+  ) {
+    const graph = (await this.world(world, db)).id;
+    const refuse = async (code: string, message: string) => {
+      if (!(await this.store.receipt(graph, request))) reject(code, message);
+    };
+    const full = () =>
+      refuse(
         "GROWTH_EXISTS",
-        "この対象には、すでに多段の予約が3件あります。どれかが成立するか取りやめになってから申請してください。進み具合は search の pendingStates で確かめられ、withdraw に予約のIDを指定すると取り下げられます",
+        "この対象には、作成中のものを含めて、多段の予約が3件あります。どれかが成立するか取りやめになってから申請してください。進み具合は search の pendingStates で確かめられ、withdraw に予約のIDを指定すると取り下げられます。作成中のものは一覧に出ず、取り下げられません",
+      );
+    const { rowCount } = await db.query(
+      "SELECT 1 FROM bot_reservation WHERE world_id=$1 AND target_ids && $2::uuid[] AND stages IS NOT NULL LIMIT 3",
+      [world, [target]],
+    );
+    const free = 3 - rowCount!;
+    if (!free) return full();
+    // 世界のIDのない計画は前の版のもの。精算か再送で消えるまで、対象で引いてから世界を確かめる。
+    const { rows } = await db.query<{ id: string }>(
+      `SELECT id FROM bot_plan WHERE plan#>>'{plan,growthWorld}'=$1 AND plan#>>'{plan,growthTarget}'=$2 AND ${growingPlan} AND id<>$3
+       UNION ALL
+       SELECT p.id FROM (SELECT id FROM bot_plan WHERE plan#>>'{plan,growthWorld}' IS NULL AND plan#>>'{plan,growthTarget}'=$2 AND ${growingPlan} AND id<>$3) p
+         JOIN bot_request r ON r.id=p.id AND r.world_id=$1::uuid
+       LIMIT ${growingPlanLimit + 1}`,
+      [world, target, request],
+    );
+    if (!rows.length) return;
+    const confirmed = await this.store.receiptIds(
+      graph,
+      rows.slice(0, growingPlanLimit).map(({ id }) => id),
+    );
+    if (confirmed.length >= free) return full();
+    if (rows.length > growingPlanLimit)
+      await refuse(
+        "GROWTH_UNCONFIRMED",
+        "この対象に多段の予約の空きがあるかを確認できませんでした。この申請は確定していません。時間を置いて、もう一度申請してください",
       );
   }
   // 申請が進める予約の要件を確かめる。数えられるのは、ダイスで判定する1件の申請だけ（ADR-144）。
@@ -25970,7 +26007,8 @@ export class BotPlay {
         const learner = proposals[0]!.operations.flatMap((op) =>
           op.type === "learn" ? [op.person] : [],
         )[0];
-        if (action.growth) await this.#growthLimit(worldId, learner ?? actor);
+        if (action.growth)
+          await this.#growthLimit(worldId, learner ?? actor, requestId);
         if (action.reward)
           await this.#rewardCheck(worldId, actor, learner, action.reward);
         const advances =
@@ -26383,7 +26421,7 @@ export class BotPlay {
           "GROWTH_NOT_APPLICABLE",
           "多段の予約の対象には、物、場所、本人、他の登録済みの人物のどれか1つを指定してください",
         );
-      await this.#growthLimit(worldId, targets[0]!);
+      await this.#growthLimit(worldId, targets[0]!, requestId);
       if (action.reward)
         await this.#rewardCheck(
           worldId,
@@ -28604,13 +28642,15 @@ export class BotPlay {
         input.command === "update" &&
         preparedPlan &&
         createsReservation(input, preparedPlan)
-      )
+      ) {
         // 確定の前に照合する版を増やさないよう、別に読む。
         preparedPlan.reservation = await reservationSeed(
           input,
           { ...preparedPlan, context: this.store.context(w.id) },
           actor,
         );
+        if (preparedPlan.growthTarget) preparedPlan.growthWorld = world;
+      }
       const { context, ...planned } = preparedPlan ?? ({} as Plan);
       const saved: Decided = {
         ...(preparedPlan
@@ -30548,6 +30588,19 @@ export class BotPlay {
                       "その現物は販売中です。現在の候補を確認してください。",
                     );
                 }
+                // 判定の間に、ほかの申請が枠を埋めることがある（#1748）。
+                if (
+                  input.command === "update" &&
+                  plan.growthTarget &&
+                  !committed &&
+                  createsReservation(input, plan)
+                )
+                  await this.#growthLimit(
+                    world,
+                    plan.growthTarget,
+                    input.requestId,
+                    db,
+                  );
                 const stay = plan.stealth?.stay;
                 if (
                   plan.stealth &&
