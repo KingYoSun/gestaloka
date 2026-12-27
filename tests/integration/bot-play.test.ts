@@ -59613,6 +59613,55 @@ test("要求IDの照会は、結果・予約・進捗・SP・報酬の記録を�
   });
 }, 90000);
 
+test("手番の終了後に回収した申請で、加算されなかった回数と、予約のない取り置きを不一致として示す（#1750、#1747、#1748）", async () => {
+  const s = await auditFixture();
+  const settle = async (i: number) => {
+    await s.f.send(i, { command: "end-turn" });
+    await access.botPlay.expire(s.f.world);
+  };
+  // 予約を立てる申請が、報酬を取り置いた後・予約を作る前に止まる。
+  const lost = randomUUID();
+  await s.cut("INSERT INTO bot_reservation", () => s.plant(2, lost));
+  expect(s.verdicts(await s.audit(lost))).toMatchObject({
+    result: "not-recorded",
+    reservation: "not-recorded",
+  });
+  await settle(0);
+  const orphan = await s.audit(lost);
+  expect(orphan.request).toMatchObject({ state: "recovered" });
+  expect(s.verdicts(orphan)).toMatchObject({
+    result: "match",
+    sp: "match",
+    reservation: "mismatch",
+    escrow: "mismatch",
+  });
+
+  // 進める申請が、世界の確定と支払いの後・結果の保存前に止まる。
+  await s.plant(2);
+  const { requestId } = await s.interrupted(1);
+  await settle(1);
+  const unpaid = await s.audit(requestId);
+  expect(s.verdicts(unpaid)).toMatchObject({
+    result: "match",
+    sp: "match",
+    counted: "mismatch",
+    payment: "mismatch",
+    payer: "not-recorded",
+    escrow: "mismatch",
+  });
+  // 予約の残額は巻き戻り、世界の取り置きだけが減っている。判定の対象は示し、支払い元とはしない。
+  const [row] = await s.rows();
+  expect(unpaid).toMatchObject({
+    request: { state: "recovered", judgment: "success" },
+    payment: { savedRun: "none", receipt: "present", from: null },
+    reservations: [{ reservationId: row!.id, roles: ["target"] }],
+  });
+  expect(s.verdicts(await s.audit(row!.id))).toMatchObject({
+    reservation: "match",
+    escrow: "mismatch",
+  });
+}, 90000);
+
 test("発言での登場は、抽選前の停止・外れ・当たり・発言ごとの拒否・確定後の中断と精算を、発言の確定と分けて照合し、何も書き換えない（#1775）", async () => {
   const s = await auditFixture();
   const { f } = s;
@@ -59749,55 +59798,6 @@ test("発言での登場は、抽選前の停止・外れ・当たり・発言�
   const saved = await s.saved();
   expect(await see(won.requestId)).toEqual(appeared);
   expect(await s.saved()).toEqual(saved);
-}, 90000);
-
-test("手番の終了後に回収した申請で、加算されなかった回数と、予約のない取り置きを不一致として示す（#1750、#1747、#1748）", async () => {
-  const s = await auditFixture();
-  const settle = async (i: number) => {
-    await s.f.send(i, { command: "end-turn" });
-    await access.botPlay.expire(s.f.world);
-  };
-  // 予約を立てる申請が、報酬を取り置いた後・予約を作る前に止まる。
-  const lost = randomUUID();
-  await s.cut("INSERT INTO bot_reservation", () => s.plant(2, lost));
-  expect(s.verdicts(await s.audit(lost))).toMatchObject({
-    result: "not-recorded",
-    reservation: "not-recorded",
-  });
-  await settle(0);
-  const orphan = await s.audit(lost);
-  expect(orphan.request).toMatchObject({ state: "recovered" });
-  expect(s.verdicts(orphan)).toMatchObject({
-    result: "match",
-    sp: "match",
-    reservation: "mismatch",
-    escrow: "mismatch",
-  });
-
-  // 進める申請が、世界の確定と支払いの後・結果の保存前に止まる。
-  await s.plant(2);
-  const { requestId } = await s.interrupted(1);
-  await settle(1);
-  const unpaid = await s.audit(requestId);
-  expect(s.verdicts(unpaid)).toMatchObject({
-    result: "match",
-    sp: "match",
-    counted: "mismatch",
-    payment: "mismatch",
-    payer: "not-recorded",
-    escrow: "mismatch",
-  });
-  // 予約の残額は巻き戻り、世界の取り置きだけが減っている。判定の対象は示し、支払い元とはしない。
-  const [row] = await s.rows();
-  expect(unpaid).toMatchObject({
-    request: { state: "recovered", judgment: "success" },
-    payment: { savedRun: "none", receipt: "present", from: null },
-    reservations: [{ reservationId: row!.id, roles: ["target"] }],
-  });
-  expect(s.verdicts(await s.audit(row!.id))).toMatchObject({
-    reservation: "match",
-    escrow: "mismatch",
-  });
 }, 90000);
 
 test("対応を記録しない版で中断した申請は、加算の不明と加算なし、候補の不明と0件を分け、支払いの控えを残す（#1750、#1754）", async () => {
