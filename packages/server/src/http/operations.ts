@@ -197,13 +197,14 @@ export class Operations {
             )
           : undefined;
       }),
-    "playRequests.read": ({ worldId, id }, source) =>
+    "playRequests.read": ({ worldId, id, appearance }, source) =>
       readPlayRequest(
         this.pool,
         this.#access(source.context).botPlay.store,
         worldId,
         id,
         source,
+        appearance,
       ),
     "playActivity.read": ({ query }, source) =>
       readPlayActivity(

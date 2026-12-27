@@ -1871,6 +1871,13 @@ export const Operation = z.discriminatedUnion("operation", [
       operation: z.literal("playRequests.read"),
       worldId: z.uuid(),
       id: z.uuid(),
+      // 旧版の応答の検証を変えないよう、指定した照会だけに登場の項目を足す（#1775）。
+      appearance: z
+        .literal(true)
+        .optional()
+        .describe(
+          "trueなら、発言での登場の照合をappearanceとchecks・missingへ足す。省くと足さない",
+        ),
     })
     .strict(),
   z

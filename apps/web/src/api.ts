@@ -46,6 +46,18 @@ export function resetSession() {
   publish({ id: null, epoch: session.epoch + 1, error: null });
 }
 
+// 該当なしでも権限は変わっていない照会。ほかの操作の同じコードは、これまでどおり開き直しを求める。
+const missedReads: Record<string, string> = {
+  "playRequests.read": "PLAY_REQUEST_NOT_FOUND",
+  "playActivity.read": "ACTOR_NOT_FOUND",
+};
+export const isMissedRead = (
+  operation: string,
+  error: unknown,
+): error is ApiFailure =>
+  error instanceof ApiFailure &&
+  error.status === 404 &&
+  missedReads[operation] === error.code;
 export const api = createFetchClient<paths>({
   baseUrl: globalThis.location?.origin ?? "http://localhost",
   credentials: "same-origin",
@@ -66,6 +78,7 @@ export const api = createFetchClient<paths>({
     const guestRead =
       request.method === "GET" && /^\/api\/stories(?:\/[^/]+)?$/.test(path);
     if (session.error && protectedPath && !guestRead) throw new ScopeChanged();
+    const asked = path === "/api/operations" ? request.clone() : undefined;
     const response = await fetch(request);
     if (epoch !== session.epoch) throw new ScopeChanged();
     const identity = response.headers.get("X-Gestaloka-Subject");
@@ -77,6 +90,18 @@ export const api = createFetchClient<paths>({
             .json()
             .catch(() => null),
         ).data;
+    const missedRead =
+      response.status === 404 &&
+      !!asked &&
+      !!failure &&
+      missedReads[
+        (
+          (await asked.json().catch(() => null)) as {
+            command?: { operation?: string };
+          } | null
+        )?.command?.operation ?? ""
+      ] === failure.code;
+    if (epoch !== session.epoch) throw new ScopeChanged();
     if (
       protectedPath &&
       session.id &&
@@ -88,6 +113,7 @@ export const api = createFetchClient<paths>({
               (storyRequest && response.status !== 401) ||
               (response.status === 404 &&
                 (spectateRequest ||
+                  missedRead ||
                   path.endsWith("/inventory/contents") ||
                   path.includes("/session/requests/"))))
           )))
