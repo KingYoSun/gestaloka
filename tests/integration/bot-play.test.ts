@@ -61835,7 +61835,19 @@ test.each([
     const counting = "UPDATE bot_reservation SET requirements=jsonb_set";
     if (change !== "確定した後に、判定の前に外した予約が戻る") {
       const drawn = change === "出目だけを保存した後に候補の順が変わる";
-      await s.cut(drawn ? "INSERT INTO bot_plan(id,plan)" : counting, send);
+      if (drawn) {
+        // 計画の保存は取引の外で、プールから直接流れる。
+        const query = db.query.bind(db) as (...args: unknown[]) => unknown;
+        const stopped = vi.spyOn(db, "query").mockImplementation(((
+          ...args: unknown[]
+        ) => {
+          if (String(args[0]).includes("INSERT INTO bot_plan(id,plan)"))
+            throw new Error("ここで切断");
+          return query(...args);
+        }) as never);
+        await expect(send()).rejects.toThrow("ここで切断");
+        stopped.mockRestore();
+      } else await s.cut(counting, send);
       const { rows } = await db.query(
         "SELECT p.plan IS NOT NULL AS planned,r.creation_rolls IS NOT NULL AS rolled FROM bot_plan p JOIN bot_request r ON r.id=p.id WHERE p.id=$1",
         [command.requestId],
