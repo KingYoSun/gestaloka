@@ -61635,6 +61635,103 @@ test("支払いをたどれない予約は、残額を推測せず、ほかの�
   ).toEqual([]);
 }, 120000);
 
+test.each(["再送", "手番の精算"] as const)(
+  "残額不明の予約だけを巡回で残し、同じ巡回で後続の報酬を返し、%sで残額が決まれば次の巡回で一度だけ終える（#1747、#1746）",
+  async (next) => {
+    const s = await rewardFixture(2);
+    const [payer] = await s.rows();
+    const command = await s.interrupted(1);
+    // 支払いを記録する前の版が、払った後に止まった状態。止まった申請が戻るまで、残額を決められない。
+    await unrecord(s.f.graph, derivedId(command.requestId + ":reward"));
+    await s.plant(2);
+    const other = (await s.rows()).find(({ id }) => id !== payer!.id)!;
+    const db = isolated.databases.postgres;
+    const state = async () => ({
+      ...(await balances(s)),
+      provided: (
+        await db.query<{ provided: number }>(
+          "SELECT (requirements->0->>'provided')::int AS provided FROM bot_reservation WHERE world_id=$1",
+          [s.f.world],
+        )
+      ).rows.map(({ provided }) => provided),
+      coins: await s.ledgerCoins(),
+      sp: (await access.botPlay.dailySp(s.f.world, s.f.actors[1]!)).remaining,
+      notices: (
+        await db.query<{ actor_id: string; text: string }>(
+          "SELECT actor_id,text FROM player_notice WHERE world_id=$1 AND text LIKE '%銀貨%' ORDER BY id",
+          [s.f.world],
+        )
+      ).rows,
+      ended: (
+        await s.f.store.receiptIds(
+          s.f.graph,
+          [payer!, other].flatMap(({ id }) =>
+            [":arrival", ":release"].map((end) => derivedId(id + end)),
+          ),
+        )
+      ).length,
+    });
+    const before = await state();
+    expect(before).toMatchObject({
+      rows: { [payer!.id]: 6, [other.id]: 6 },
+      held: 10,
+      provided: [0, 0],
+      coins: [38, 2, 0],
+      notices: [],
+      ended: 0,
+    });
+    await expect(s.expireReservation()).rejects.toSatisfy(unsettledReward);
+    const freed = (count: number) => ({
+      actor_id: s.f.actors[0],
+      text: expect.stringContaining(
+        `払わなかった報酬の「銀貨」${count}個の取り置きを解きました`,
+      ) as unknown,
+    });
+    const passed = await state();
+    expect(passed).toEqual({
+      ...before,
+      rows: { [payer!.id]: 6 },
+      held: 4,
+      provided: [0],
+      notices: [freed(6)],
+      ended: 1,
+    });
+    // 重なる巡回と続く巡回でも、残した予約も終えた予約も動かさない。
+    await Promise.allSettled([s.expireReservation(), s.expireReservation()]);
+    await expect(s.expireReservation()).rejects.toSatisfy(unsettledReward);
+    expect(await state()).toEqual(passed);
+
+    if (next === "再送")
+      for (let i = 0; i < 2; i++)
+        expect(await s.f.send(1, command)).toMatchObject({ spentSp: 1 });
+    else await s.settle(1);
+    const settled = await state();
+    expect(settled).toMatchObject({
+      rows: { [payer!.id]: 4 },
+      held: 4,
+      provided: [next === "再送" ? 1 : 0],
+      coins: [38, 2, 0],
+      ended: 1,
+    });
+    await s.expireReservation();
+    const done = await state();
+    expect(done).toMatchObject({
+      rows: {},
+      held: 0,
+      coins: [38, 2, 0],
+      ended: 2,
+    });
+    expect(done.notices).toHaveLength(settled.notices.length + 1);
+    expect(done.notices).toContainEqual(freed(4));
+    // 終えた後の巡回・再送・精算でも増えない。
+    await Promise.all([s.expireReservation(), s.expireReservation()]);
+    await s.f.send(1, command);
+    await s.settle(1);
+    expect(await state()).toEqual(done);
+  },
+  120000,
+);
+
 test.each([
   ["記録のある控え", false],
   ["記録を始める前の控え", true],

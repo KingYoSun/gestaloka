@@ -159,7 +159,7 @@ async function breakNotice(id: string) {
   );
 }
 const repair = () => sql("DROP TRIGGER refuse ON player_notice");
-// 期日から7日たち、取り置きを解いて取りやめる予約。取り置きが世界にないので、確定を断られ続ける。
+// 期日から7日たち、取り置きを解いて取りやめる予約。取り置きが世界にないので、報酬の残りを決められず（#1747）、確定を断られ続ける。
 const refusable = async (w: World, due: Date, count = 1) =>
   (
     await sql(
@@ -518,6 +518,121 @@ test("確定を断られた1件は残して後続を同じ巡回で届け、重�
   expect(await escrows(a)).toBe(0);
   expect(await outcome(a)).toEqual({ items: 3, notices: 4 });
 });
+
+test.each(["ない", "個数が合わない"] as const)(
+  "取り置きが%sために残額を決められない予約だけを保留し、別の世界で断られた予約の後続にも同じ巡回で届き、重なる巡回でも繰り返さない（#1747）",
+  async (cause) => {
+    const [a, b, c] = [await world(), await world(), await world()];
+    const { graph } = isolated.databases;
+    const hold = (w: World, id: string, itemId: string, quantity: number) =>
+      graph.executeQuery(
+        "CREATE (:WorldItemReservation {worldId:$worldId,id:$id,itemId:$itemId,quantity:toInteger($quantity)})",
+        { worldId: w.graph, id, itemId, quantity },
+      );
+    const [unsettled] = await refusable(a, at(-10 * 1440));
+    const { escrowId, itemId } = (
+      await sql("SELECT reward FROM bot_reservation WHERE id=$1", [unsettled])
+    ).rows[0].reward as { escrowId: string; itemId: string };
+    if (cause === "個数が合わない") await hold(a, escrowId, itemId, 3);
+    // 報酬はなく、納めた品の取り置きが世界にない予約。残額とは関係なく、世界が確定を断る。
+    const [refused] = await refusable(b, at(-9 * 1440));
+    const [given, wood] = [randomUUID(), randomUUID()];
+    await sql("UPDATE bot_reservation SET reward=NULL WHERE id=$1", [refused]);
+    await sql(
+      "INSERT INTO bot_reservation_contribution VALUES($1,$2::uuid,$3)",
+      [
+        given,
+        refused,
+        {
+          id: given,
+          actor: b.actor,
+          heldBy: b.actor,
+          itemId: wood,
+          count: 1,
+          requirement: 0,
+        },
+      ],
+    );
+    for (const w of [a, b, c]) await reserve(w, at(-1));
+    const kept = async () => ({
+      rows: (
+        await sql(
+          "SELECT to_jsonb(r)-'refused_at' AS row FROM bot_reservation r WHERE id=ANY($1::uuid[]) ORDER BY due",
+          [[unsettled, refused]],
+        )
+      ).rows,
+      given: (await sql("SELECT * FROM bot_reservation_contribution")).rows,
+      holds: (
+        await graph.executeQuery(
+          "MATCH (r:WorldItemReservation) WHERE r.worldId IN $worlds RETURN properties(r) AS hold",
+          { worlds: [a.graph, b.graph] },
+        )
+      ).records.map((record) => record.toObject()),
+      ended: await Promise.all(
+        [a, b].map((w) =>
+          runtime.agent.store.receiptIds(
+            w.graph,
+            [unsettled, refused].flatMap((id) =>
+              [":arrival", ":release"].map((end) => derivedId(id + end)),
+            ),
+          ),
+        ),
+      ),
+    });
+    const before = await kept();
+    expect(before.rows).toHaveLength(2);
+    await expect(patrol(at(0))).rejects.toMatchObject({
+      message: expect.stringContaining(
+        "予約2件の確定を断られました",
+      ) as unknown,
+      cause: {
+        message: expect.stringContaining(
+          "報酬の残りを確かめられない",
+        ) as unknown,
+      },
+    });
+    expect(await rows()).toEqual([unsettled, refused].sort());
+    expect(await kept()).toEqual(before);
+    const once = { items: 1, notices: 1 };
+    for (const w of [a, b, c]) expect(await outcome(w)).toEqual(once);
+    for (const w of [a, b])
+      expect(await read(w, at(0.5))).toMatchObject({
+        waiting: { count: 1 },
+        lastListed: { failed: true, cleared: 1, unreached: 0, remaining: 0 },
+        period: { failures: 1, lastFailure: { code: "WORLD_CONFLICT" } },
+      });
+    expect((await read(c, at(0.5))).period).toMatchObject({ failures: 0 });
+
+    await Promise.allSettled([1, 1, 1].map((i) => patrol(at(i))));
+    await expect(patrol(at(2))).rejects.toThrow("予約2件の確定を断られました");
+    expect(await kept()).toEqual(before);
+    for (const w of [a, b, c]) expect(await outcome(w)).toEqual(once);
+
+    // 照合を終えて取り置きがそろえば、それぞれ1度だけ取りやめて知らせる。
+    if (cause === "個数が合わない")
+      await graph.executeQuery(
+        "MATCH (r:WorldItemReservation {worldId:$worldId}) SET r.quantity=2",
+        { worldId: a.graph },
+      );
+    else await restoreEscrows(a);
+    await expect(patrol(at(3))).rejects.toMatchObject({
+      message: expect.stringContaining(
+        "予約1件の確定を断られました",
+      ) as unknown,
+      cause: { message: "取り置きはすでに解放されています" },
+    });
+    expect(await rows()).toEqual([refused]);
+    await hold(b, given, wood, 1);
+    await patrol(at(4));
+    await Promise.all([5, 5].map((i) => patrol(at(i))));
+    expect(await rows()).toEqual([]);
+    for (const w of [a, b]) {
+      expect(await escrows(w)).toBe(0);
+      expect(await outcome(w)).toEqual({ items: 1, notices: 2 });
+    }
+    expect(await outcome(c)).toEqual(once);
+  },
+);
 
 test("確定を断られる予約が一覧の上限を超え、巡回が途中で切れても、手前と奥の予約に届き、原因が解ければすべて終える（#1746）", async () => {
   const a = await world(),
