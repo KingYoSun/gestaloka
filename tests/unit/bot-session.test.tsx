@@ -2528,6 +2528,91 @@ test("詳細を開いたまま同行を終えると、同行NPCの一覧と内�
   expect(screen.queryByText("同行NPC")).toBeNull();
 });
 
+const show12 = () =>
+  [...document.querySelectorAll("[role=dialog] p")].some(
+    (line) => line.textContent === "SP 残り12",
+  );
+const turnTo = (state: "hidden" | "visible") => {
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
+  fireEvent(document, new Event("visibilitychange", { bubbles: true }));
+};
+
+test("背面に回ると同行NPCの内容を消し、戻った後も新しい応答が届くまで前の内容を示さない", async () => {
+  view.companions = [{ targetId: peer, name: "渡し守", mode: "follow" }];
+  serveCompanion({ remainingSp: 12, items: [], skills: [] });
+  show();
+  const dialog = await openCompanion();
+  await within(dialog).findByText("SP 残り12");
+  try {
+    turnTo("hidden");
+    expect(show12()).toBe(false);
+    // 保存が片付く前に戻っても使わない。
+    turnTo("visible");
+    expect(show12()).toBe(false);
+    within(dialog).getByText("同行NPCの情報を読み込み中…");
+    await within(dialog).findByText("SP 残り12");
+    turnTo("hidden");
+    server.use(
+      http.get(companionPath, () =>
+        json({ code: "COMPANION_REQUIRED", message: "" }, 409),
+      ),
+    );
+    turnTo("visible");
+    expect(show12()).toBe(false);
+    await within(dialog).findByText(/残りSP・所持品・技能を取得できません/);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+test.each(["背面の間", "戻った後"])(
+  "背面に回る前に出した照会の応答が%sに届いても、同行NPCの内容として示さない",
+  async (when) => {
+    view.companions = [{ targetId: peer, name: "渡し守", mode: "follow" }];
+    let answer!: () => void, asked!: () => void;
+    const late = new Promise<void>((resolve) => (answer = resolve)),
+      sent = new Promise<void>((resolve) => (asked = resolve));
+    serveCompanion({ remainingSp: 3, items: [], skills: [] });
+    server.use(
+      http.get(
+        companionPath,
+        async () => {
+          asked();
+          await late;
+          return json({ remainingSp: 12, items: [], skills: [] });
+        },
+        { once: true },
+      ),
+    );
+    show();
+    const dialog = await openCompanion();
+    await sent;
+    let seen = 0;
+    const watch = new MutationObserver(() => {
+      if (show12()) seen++;
+    });
+    watch.observe(document.body, { childList: true, subtree: true });
+    const settle = () =>
+      act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    try {
+      turnTo("hidden");
+      if (when === "背面の間") {
+        answer();
+        await settle();
+      }
+      turnTo("visible");
+      await within(dialog).findByText("SP 残り3");
+      answer();
+      await settle();
+      within(dialog).getByText("SP 残り3");
+      expect(seen).toBe(0);
+    } finally {
+      watch.disconnect();
+      vi.restoreAllMocks();
+    }
+  },
+);
+
 test.each([
   [
     "同行を終えた",

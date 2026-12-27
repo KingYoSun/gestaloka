@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { Link } from "@tanstack/react-router";
 import {
   keepPreviousData,
@@ -526,22 +532,6 @@ function TextList({ items, empty }: { items: Entry[]; empty: string }) {
 type InventoryViewer = { world: string; actor: string };
 type Skill = z.infer<typeof Belongings>["skills"][number];
 
-function SkillText({ name, text }: Pick<Skill, "name" | "text">) {
-  const body = text ? (
-    <RichText text={text} />
-  ) : (
-    <p className="muted">説明の記録がありません</p>
-  );
-  return name ? (
-    <details>
-      <summary>{name}</summary>
-      {body}
-    </details>
-  ) : (
-    body
-  );
-}
-
 // 技能は本人が決めた順で届き、種類を付けた技能はまとまっている。種類ごとに見出しを置き、
 // 種類の中で動かし、端から先へ動かすと種類ごと入れ替える。
 function SkillList({
@@ -588,7 +578,14 @@ function SkillList({
           <ul className="play-list">
             {row.map(({ id, name, text, group }, index) => (
               <li key={id ?? text}>
-                <SkillText name={name} text={text} />
+                {name ? (
+                  <details>
+                    <summary>{name}</summary>
+                    <RichText text={text} />
+                  </details>
+                ) : (
+                  <RichText text={text} />
+                )}
                 {id && (
                   <div className="flex items-center gap-1">
                     <Button
@@ -1399,12 +1396,22 @@ export function SessionPanel({
   );
 }
 
+const watchVisibility = (change: () => void) => {
+  document.addEventListener("visibilitychange", change);
+  return () => document.removeEventListener("visibilitychange", change);
+};
+
 // 本人の同行NPC。同行を終えると画面の照会で一覧から消え、開いている詳細も閉じる（ADR-245）。
+// 背面では照会が止まるので、背面に回った時点で詳細の内容を消し、戻ってから読み直す。
 function Companions({
   world,
   actor,
   companions,
 }: InventoryViewer & Pick<Screen, "companions">) {
+  const visible = useSyncExternalStore(
+    watchVisibility,
+    () => document.visibilityState !== "hidden",
+  );
   if (!companions.length) return null;
   return (
     <>
@@ -1427,7 +1434,9 @@ function Companions({
                 </Button>
               </Dialog.Trigger>
               <PanelDialog title={name}>
-                <CompanionInfo world={world} actor={actor} npc={targetId} />
+                {visible && (
+                  <CompanionInfo world={world} actor={actor} npc={targetId} />
+                )}
               </PanelDialog>
             </Dialog.Root>
           </li>
@@ -1470,7 +1479,9 @@ function CompanionInfo({
         }
       />
     );
-  if (!query.data) return <p role="status">同行NPCの情報を読み込み中…</p>;
+  // 開く前や背面に回る前の内容が保存に残っていても使わない。
+  if (!query.data || !query.isFetchedAfterMount)
+    return <p role="status">同行NPCの情報を読み込み中…</p>;
   const { remainingSp, items, skills } = query.data;
   return (
     <>
@@ -1486,11 +1497,25 @@ function CompanionInfo({
       <h3>技能</h3>
       {skills.length ? (
         <ul className="play-list">
-          {skills.map((skill) => (
-            <li key={skill.id}>
-              <SkillText {...skill} />
-            </li>
-          ))}
+          {skills.map(({ id, name, text }) => {
+            const body = text ? (
+              <RichText text={text} />
+            ) : (
+              <p className="muted">説明の記録がありません</p>
+            );
+            return (
+              <li key={id}>
+                {name ? (
+                  <details>
+                    <summary>{name}</summary>
+                    {body}
+                  </details>
+                ) : (
+                  body
+                )}
+              </li>
+            );
+          })}
         </ul>
       ) : (
         <p className="muted">技能の記録がありません</p>
