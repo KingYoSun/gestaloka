@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { PlayRequestReport } from "@gestaloka/contracts";
 import { WorldAccess } from "@gestaloka/server/access";
 import type { McpPrincipal } from "../../packages/server/src/http/mcp.js";
 import { ReadSlots } from "../../packages/server/src/runtime/observation.js";
@@ -71,13 +72,17 @@ async function world() {
   ]);
   await sql("UPDATE world_build SET world_id=$2 WHERE run_id=$1", [id, graph]);
   const store = runtime.agent.store;
-  const commit = async (commitId: string, nodes: object[] = []) =>
+  const commit = async (
+    commitId: string,
+    nodes: object[] = [],
+    edges: object[] = [],
+  ) =>
     store.commit(await store.claim(graph, commitId), store.context(graph), {
       commitId,
       at: 0,
       changes: {
         nodes: nodes as never,
-        edges: [],
+        edges: edges as never,
         revisions: [],
         endEdges: [],
       },
@@ -155,6 +160,37 @@ const read = (w: World, query: object = {}, limit?: number) =>
       limit,
     ),
   );
+
+async function grant(w: World, scopes: string[]): Promise<McpPrincipal> {
+  const clientId = randomUUID(),
+    grantId = randomUUID(),
+    granted = ["mcp.connect", ...scopes];
+  await auth.operations.execute(admin, randomUUID(), {
+    operation: "mcp.clients.put",
+    clientId,
+    configuration: {
+      name: "人物の記録の確認",
+      enabled: true,
+      redirectUris: ["http://127.0.0.1:18981/callback"],
+      scopes,
+      worldIds: [w.id],
+    },
+    expectedVersion: 0,
+    reason: "試験",
+  });
+  await sql(
+    "INSERT INTO mcp_grant(id,client_id,user_id,scopes,world_ids,consent_hash) VALUES($1,$2,$3,$4,$5,$6)",
+    [grantId, clientId, admin, granted, [w.id], randomUUID()],
+  );
+  return {
+    grantId,
+    clientId,
+    userId: admin,
+    scopes: granted,
+    worldIds: [w.id],
+    scope: "mcp.connect",
+  };
+}
 
 test("受付の期間で選び、結果の保存・世界の確定・記録なしを別々に示す", async () => {
   const w = await world(),
@@ -576,37 +612,7 @@ test("管理者と許可された世界のMCPだけが読め、本文と接続�
       },
       { players: access.players, access, ...(mcp && { mcp }) } as never,
     );
-  const grant = async (scopes: string[]): Promise<McpPrincipal> => {
-    const clientId = randomUUID(),
-      grantId = randomUUID(),
-      granted = ["mcp.connect", ...scopes];
-    await auth.operations.execute(admin, randomUUID(), {
-      operation: "mcp.clients.put",
-      clientId,
-      configuration: {
-        name: "人物の記録の確認",
-        enabled: true,
-        redirectUris: ["http://127.0.0.1:18981/callback"],
-        scopes,
-        worldIds: [w.id],
-      },
-      expectedVersion: 0,
-      reason: "試験",
-    });
-    await sql(
-      "INSERT INTO mcp_grant(id,client_id,user_id,scopes,world_ids,consent_hash) VALUES($1,$2,$3,$4,$5,$6)",
-      [grantId, clientId, admin, granted, [w.id], randomUUID()],
-    );
-    return {
-      grantId,
-      clientId,
-      userId: admin,
-      scopes: granted,
-      worldIds: [w.id],
-      scope: "mcp.connect",
-    };
-  };
-  const mcp = await grant(["playActivity.read"]),
+  const mcp = await grant(w, ["playActivity.read"]),
     requestId = randomUUID();
   const report = await execute(admin, w.id, mcp, {}, requestId);
   expect(report).toMatchObject({
@@ -630,7 +636,7 @@ test("管理者と許可された世界のMCPだけが読め、本文と接続�
     execute((await auth.person("user")).id, w.id),
   ).rejects.toMatchObject({ code: "ADMIN_REQUIRED" });
   await expect(
-    execute(admin, w.id, await grant(["playRequests.read"])),
+    execute(admin, w.id, await grant(w, ["playRequests.read"])),
   ).rejects.toMatchObject({ code: "MCP_SCOPE_DENIED" });
   // 権限外の世界は、あってもなくても同じ答えになる。
   for (const id of [other.id, randomUUID()])
@@ -642,4 +648,268 @@ test("管理者と許可された世界のMCPだけが読め、本文と接続�
     execute(admin, w.id, mcp, { actorId: other.actor }),
   ).rejects.toMatchObject({ status: 404, code: "ACTOR_NOT_FOUND" });
   expect(await state()).toEqual(before);
+});
+
+test("登場の申請が履歴に出なくても、要求IDが分かれば個別照会で確かめられる範囲を示し、照会できないことを0件や0 SPとしない（#1775）", async () => {
+  const w = await world(),
+    other = await world(),
+    stranger = randomUUID();
+  // 架空の発言。世界の発言の出来事に、登場した個体を記録する。
+  const say = async (
+    received: string | null,
+    {
+      outcome,
+      named = 0,
+      sp = 0,
+      ...extra
+    }: Parameters<typeof request>[2] & {
+      outcome?: object;
+      named?: number;
+      sp?: number;
+    } = {},
+    at = w,
+  ) => {
+    const id = extra.id ?? randomUUID();
+    await request(at, received, {
+      command: "say",
+      result: {
+        state: "accepted",
+        commitId: id,
+        instantNpcs: Array(named).fill("秘密の旅人"),
+        ...(outcome && { outcome, spentSp: sp }),
+      },
+      ...extra,
+      id,
+    });
+    if (sp)
+      await sql(
+        "UPDATE bot_request SET sp_user=gen_random_uuid(),sp_amount=$2 WHERE id=$1",
+        [id, sp],
+      );
+    if (extra.result === null) return id;
+    const event = derivedId(id + ":speech");
+    await at.commit(
+      id,
+      [
+        {
+          id: event,
+          kind: "event",
+          text: "秘密の呼びかけ",
+          period: { from: 0 },
+          ...(named && {
+            appearances: Array.from({ length: named }, () => ({
+              id: randomUUID(),
+              kind: "instant-npc",
+              species: "秘密の旅人",
+              description: "秘密の旅人",
+            })),
+          }),
+        },
+      ],
+      [
+        {
+          id: randomUUID(),
+          kind: "happen",
+          source: at.actor,
+          target: event,
+          period: { from: 0 },
+        },
+      ],
+    );
+    return id;
+  };
+  const roll = { roll: 18, setting: {} };
+  const inside = "2026-01-10T01:00:00Z",
+    outside = "2026-01-09T23:59:59Z";
+  const refusal = { success: false, reason: "JUDGMENT_UNAVAILABLE" };
+  const listed = await say(inside, { outcome: refusal });
+  const rejected = await say("2026-01-10T02:00:00Z", {
+    result: null,
+    judgment: {
+      template: "appear",
+      stop: {
+        code: "PERSON_REFERENCE_REQUIRED",
+        message: "秘密の旅人がいます",
+      },
+    },
+  });
+  // 期間の外、別の人物、受付時刻のない旧記録は、履歴に出ない。
+  const won = await say(outside, {
+    outcome: { success: true, ...roll },
+    named: 1,
+    sp: 1,
+  });
+  const reused = await say(inside, {
+    outcome: { success: false, repeated: true, ...roll },
+    actor: stranger,
+  });
+  const old = await say(null, { named: 1 });
+  // 履歴の対象と条件は合っていても、別の世界の申請は出ない。
+  const foreign = await say(inside, { outcome: refusal }, other);
+
+  const run = (command: object, mcp?: McpPrincipal, subject = admin) =>
+    auth.operations.execute(
+      subject,
+      randomUUID(),
+      command as never,
+      {
+        players: access.players,
+        access,
+        ...(mcp && { mcp }),
+      } as never,
+    );
+  const history = (mcp?: McpPrincipal, subject?: string) =>
+    run(
+      {
+        operation: "playActivity.read",
+        query: { worldId: w.id, actorId: w.actor, from, to },
+      },
+      mcp,
+      subject,
+    );
+  const single = async (id: string, mcp?: McpPrincipal) => {
+    const report = PlayRequestReport.parse(
+      await run(
+        {
+          operation: "playRequests.read",
+          worldId: w.id,
+          id,
+          appearance: true,
+        },
+        mcp,
+      ),
+    );
+    expect(JSON.stringify(report)).not.toContain("秘密");
+    const { draw, stop, speech, entry, sp } = report.appearance!;
+    return {
+      state: report.request.state,
+      facts: [draw, stop, speech, entry],
+      sp: [sp.reported, sp.charged],
+      checks: Object.fromEntries(
+        report.checks.flatMap(({ item, verdict, reason }) =>
+          ["result", "sp", "appearance"].includes(item)
+            ? [[item, reason ?? verdict]]
+            : [],
+        ),
+      ),
+    };
+  };
+
+  // 取得に成功した履歴。登場の申請かは種類から分からず、旧記録は欠測として示す。
+  expect(await history()).toMatchObject({
+    completeness: "complete",
+    missing: [{ item: "requests.receivedAt", reason: "not-recorded" }],
+    requests: [
+      { requestId: listed, command: "say", template: null, world: "present" },
+      {
+        requestId: rejected,
+        command: "say",
+        template: "other",
+        state: "unfinished",
+        world: "absent",
+      },
+    ],
+  });
+  // 履歴に出るかどうかは、個別照会の答えに関わらない。
+  const ok = { result: "match", sp: "match", appearance: "match" };
+  const expected = {
+    [listed]: {
+      state: "completed",
+      facts: ["stopped", "JUDGMENT_UNAVAILABLE", "present", "absent"],
+      sp: [0, 0],
+      checks: ok,
+    },
+    [rejected]: {
+      state: "unfinished",
+      facts: ["unknown", "PERSON_REFERENCE_REQUIRED", "absent", "absent"],
+      sp: [null, 0],
+      checks: {
+        result: "not-recorded",
+        sp: "not-recorded",
+        appearance: "not-recorded",
+      },
+    },
+    [won]: {
+      state: "completed",
+      facts: ["won", null, "present", "present"],
+      sp: [1, 1],
+      checks: ok,
+    },
+    [reused]: {
+      state: "completed",
+      facts: ["reused", null, "present", "absent"],
+      sp: [0, 0],
+      checks: ok,
+    },
+    [old]: {
+      state: "completed",
+      facts: ["unknown", null, "present", "present"],
+      sp: [null, 0],
+      checks: { ...ok, sp: "not-recorded", appearance: "not-recorded" },
+    },
+  };
+  for (const [id, report] of Object.entries(expected))
+    expect(await single(id)).toEqual(report);
+
+  // 履歴を読む権限がなくても、個別照会の権限があれば読める。逆の権限では読めない。
+  const user = (await auth.person("user")).id;
+  await expect(history(undefined, user)).rejects.toMatchObject({
+    code: "ADMIN_REQUIRED",
+  });
+  const only = await grant(w, ["playRequests.read"]);
+  await expect(history(only)).rejects.toMatchObject({
+    code: "MCP_SCOPE_DENIED",
+  });
+  expect(await single(won, only)).toEqual(expected[won]);
+  await expect(
+    single(won, await grant(w, ["playActivity.read"])),
+  ).rejects.toMatchObject({ code: "MCP_SCOPE_DENIED" });
+
+  // 要求の行がなければ、世界に確定記録だけがあっても、別の世界の申請と同じく該当なしとする。
+  const orphan = randomUUID();
+  await w.commit(orphan);
+  for (const id of [orphan, foreign, randomUUID()])
+    await expect(single(id)).rejects.toMatchObject({
+      status: 404,
+      code: "PLAY_REQUEST_NOT_FOUND",
+    });
+  // 結果は確定済みでも世界に記録がない申請は、読み取り失敗と分けて不一致とする。
+  const unmatched = await request(w, inside, {
+    command: "say",
+    result: {
+      state: "accepted",
+      commitId: randomUUID(),
+      instantNpcs: ["秘密の旅人"],
+      outcome: { success: true, ...roll },
+      spentSp: 0,
+    },
+  });
+  expect(await single(unmatched)).toMatchObject({
+    facts: ["won", null, "absent", "absent"],
+    checks: { result: "mismatch", sp: "match", appearance: "mismatch" },
+  });
+
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const failed = { status: 503, code: "READ_FAILED" };
+  // 履歴だけが使う表を読めない間も、個別照会は読める。
+  await sql("ALTER TABLE player_waiting RENAME TO unreadable");
+  await expect(history()).rejects.toMatchObject(failed);
+  expect(await single(won)).toEqual(expected[won]);
+  await sql("ALTER TABLE unreadable RENAME TO player_waiting");
+  // 世界の記録だけを読めないときは、申請の行にある保存状態・区分・SPを残す。
+  const graph = vi
+    .spyOn(access.botPlay.store, "receipts")
+    .mockRejectedValue(new Error("ServiceUnavailable"));
+  expect(await single(listed)).toEqual({
+    state: "completed",
+    facts: ["stopped", "JUDGMENT_UNAVAILABLE", "unavailable", "unavailable"],
+    sp: [0, 0],
+    checks: { result: "read-failed", sp: "match", appearance: "read-failed" },
+  });
+  graph.mockRestore();
+  // PostgreSQLの記録を読めなければ、世界の記録だけから答えを作らない。
+  await sql("ALTER TABLE bot_reservation RENAME TO unreadable");
+  await expect(single(won)).rejects.toMatchObject(failed);
+  await sql("ALTER TABLE unreadable RENAME TO bot_reservation");
+  expect(await single(won)).toEqual(expected[won]);
 });

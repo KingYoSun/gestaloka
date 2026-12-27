@@ -197,13 +197,14 @@ export class Operations {
             )
           : undefined;
       }),
-    "playRequests.read": ({ worldId, id }, source) =>
+    "playRequests.read": ({ worldId, id, appearance }, source) =>
       readPlayRequest(
         this.pool,
         this.#access(source.context).botPlay.store,
         worldId,
         id,
         source,
+        appearance,
       ),
     "playActivity.read": ({ query }, source) =>
       readPlayActivity(
@@ -294,7 +295,8 @@ export class Operations {
       CREATE TABLE IF NOT EXISTS operation_audit(id bigserial PRIMARY KEY,request_id uuid NOT NULL REFERENCES operation_request(id),
         actor_id uuid REFERENCES app_identity(id),operation text NOT NULL,outcome text NOT NULL,details jsonb NOT NULL,
         created_at timestamptz NOT NULL DEFAULT now());
-      CREATE INDEX IF NOT EXISTS operation_audit_request ON operation_audit(request_id,id);`,
+      CREATE INDEX IF NOT EXISTS operation_audit_request ON operation_audit(request_id,id);
+      CREATE INDEX IF NOT EXISTS operation_audit_npc ON operation_audit((details->>'actorId')) WHERE operation='npcs.put';`,
     );
     await this.pool.query(`CREATE TABLE IF NOT EXISTS player_preset (
       id uuid PRIMARY KEY,title text NOT NULL,description text NOT NULL,settings text NOT NULL,

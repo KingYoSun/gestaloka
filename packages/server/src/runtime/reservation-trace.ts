@@ -14,6 +14,8 @@ type Advance = { reservationId: string; requirement: number };
 export type ReservationTrace = {
   // 判定に使った候補。並び順が候補番号（1始まり）。空は、探したが候補がない。
   candidates?: Target[];
+  // 報酬の残りを決められず、候補から外した予約。再送でも同じ予約を外し、番号の並びを変えない（#1747）。
+  unsettled?: string[];
   // 候補を探さない申請。
   unsearched?: true;
   // 申請者が予約と要件を指定した。対象は候補1。
@@ -69,10 +71,11 @@ type Received = {
   growth?: unknown;
   reward?: { count: number };
   advances?: (Advance & { auto?: true })[] | null;
+  unsettled?: Advance[];
 };
 // 受付時の対応。選択式では、見積もりで照合した一致も添える。
 export function receivedTrace(input: object): ReservationTrace | null {
-  const { command, advances, reward, ...plan } = input as Received;
+  const { command, advances, unsettled, reward, ...plan } = input as Received;
   if (command !== "update") return null;
   const create =
     plan.waitMinutes || plan.when || plan.requirements || plan.growth
@@ -86,13 +89,16 @@ export function receivedTrace(input: object): ReservationTrace | null {
       id: reservationId,
       index: requirement,
     })),
+    ...(unsettled && {
+      unsettled: [...new Set(unsettled.map((a) => a.reservationId))],
+    }),
     ...(advances?.length && !advances[0]!.auto && { explicit: true as const }),
     ...(progress && verdicts && matchTrace(progress.advances, verdicts)),
   };
 }
 
 // 受付時に、照合か申請者が決めた対象。
-const selected = ({ candidates, explicit, chosen }: ReservationTrace) =>
+export const selected = ({ candidates, explicit, chosen }: ReservationTrace) =>
   chosen === undefined
     ? explicit && candidates?.[0]
     : candidates?.[(chosen ?? 0) - 1];

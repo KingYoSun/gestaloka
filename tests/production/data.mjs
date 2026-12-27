@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import { fixtureRuntime } from "../support/provider.ts";
 import { fixtureAuth } from "../support/auth.ts";
 import { WorldAccess } from "@gestaloka/server/access";
+import { BotPlay } from "@gestaloka/server/play";
 import { Operations } from "@gestaloka/server/operations";
 import { changeBelongings } from "@gestaloka/server/belongings";
 
@@ -15,6 +17,22 @@ auth.operations = new Operations(
   process.env.OPERATIONS_TOKEN_SECRET,
 );
 await access.setup();
+// 1日のSPなど、画面には照会した時刻で変わる値がある。保存時と復元後を、同じ時刻の画面で比べる。
+const sceneAt = (at, { user, world, actor }) => {
+  const dated = new WorldAccess(runtime);
+  dated.botPlay = new BotPlay(runtime, () => new Date(at));
+  return dated.botStatus(user, world, actor);
+};
+// 値は出さず、差のある項目名だけを返す。
+const differences = (actual, expected, name = "scene") => {
+  if (isDeepStrictEqual(actual, expected)) return [];
+  const names = [actual, expected].every((v) => v && typeof v === "object")
+    ? Object.keys({ ...actual, ...expected }).flatMap((key) =>
+        differences(actual[key], expected[key], `${name}.${key}`),
+      )
+    : [];
+  return names.length ? names : [name];
+};
 try {
   if (process.argv[2] === "seed") {
     const admin = (await auth.person()).id,
@@ -184,7 +202,8 @@ try {
       { requestId: randomUUID(), command: "comment", text: "次の手番の考え" },
       actor,
     );
-    const savedScene = await access.botStatus(user, world, actor);
+    const sceneTime = new Date().toISOString();
+    const savedScene = await sceneAt(sceneTime, { user, world, actor });
     assert(savedScene.sessionId);
     // A real committed graph receipt with an unfinished PostgreSQL operation.
     await db.postgres.query(
@@ -235,6 +254,7 @@ try {
         fees,
         graph,
         sceneData: savedScene,
+        sceneTime,
         bundle: { ...bundle, storageId, itemIds, slots, graphId },
       }),
     ]);
@@ -297,12 +317,14 @@ try {
         .inventorySlots(bundle.storageId),
       bundle.slots,
     );
-    const scene = await access.botStatus(
-      expected.user,
-      expected.world,
-      expected.actor,
+    const changed = differences(
+      await sceneAt(expected.sceneTime, expected),
+      expected.sceneData,
     );
-    assert.deepEqual(scene, expected.sceneData);
+    assert(
+      !changed.length,
+      `復元後の画面で差のある項目: ${changed.join("、")}`,
+    );
     assert.deepEqual(
       await access.botCommand(
         expected.user,

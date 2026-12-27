@@ -192,6 +192,13 @@ export type ItemReservations = {
   add?: { id: string; itemId: string; count: number };
   allocations?: PickupAllocation[];
   release: string[];
+  // release[0] から依頼の報酬を払う確定に付ける。品と、払う分に残りを足した個数が取り置きと合わなければ確定しない（#1747）。
+  payment?: { itemId: string; count: number; remaining: number };
+};
+// 取り置き escrowId から報酬 count 個を払い、残り remaining 個を next へ置き直した記録（#1747）。
+export type RewardPaid = NonNullable<ItemReservations["payment"]> & {
+  escrowId: string;
+  next?: string;
 };
 
 const nodeKey = (id: string) => `node:${id}`;
@@ -2765,6 +2772,7 @@ export class WorldStore {
       "FOR (n:WorldPickup) ON (n.worldId,n.storageId,n.receiver,n.commitId)",
       "FOR (n:WorldPickup) ON (n.noticePending)",
       "FOR (n:WorldPickup) ON (n.worldId,n.noticePending)",
+      "FOR (n:WorldRewardPayment) ON (n.worldId,n.rewardEscrow)",
       "FOR (n:WorldNode) ON (n.worldId,n.inventoryStackKey)",
       "FOR (n:WorldNode) ON (n.worldId,n.inventoryHolder,n.id)",
       "FOR (n:WorldNode) ON (n.worldId,n.inventoryBundleId,n.id)",
@@ -2818,6 +2826,9 @@ export class WorldStore {
     );
     await this.driver.executeQuery(
       "CREATE INDEX WorldReservationReady_id IF NOT EXISTS FOR (m:WorldReservationReady) ON (m.id)",
+    );
+    await this.driver.executeQuery(
+      "CREATE INDEX WorldReservationReady_at IF NOT EXISTS FOR (m:WorldReservationReady) ON (m.at)",
     );
     for (const subject of Object.values(restrictionSubject)) {
       await this.driver.executeQuery(
@@ -3419,16 +3430,49 @@ export class WorldStore {
     return result.records.map((r) => JSON.parse(r.get("data")) as Receipt);
   }
 
-  /** 取り置きのIDごとの個数。解いたか、ない取り置きは含めない。 */
+  /** 取り置きのIDごとの個数。 */
   async holds(worldId: string, ids: string[], config: QueryConfig = {}) {
+    const held = await this.heldItems(worldId, ids, config);
+    return new Map(held.map(({ id, count }) => [id, count]));
+  }
+
+  /** 取り置きの品と個数。解いたか、ない取り置きは含めない。品の記録がなければ null。 */
+  async heldItems(worldId: string, ids: string[], config: QueryConfig = {}) {
     const { records } = await this.driver.executeQuery(
-      "UNWIND $ids AS id MATCH (r:WorldItemReservation {worldId:$worldId,id:id}) RETURN r.id AS id,toFloat(r.quantity) AS quantity",
+      "UNWIND $ids AS id MATCH (r:WorldItemReservation {worldId:$worldId,id:id}) RETURN r.id AS id,r.itemId AS itemId,toFloat(r.quantity) AS count",
       { worldId, ids },
       config,
     );
-    return new Map(
-      records.map((r) => [r.get("id") as string, r.get("quantity") as number]),
+    return records.map(
+      (r) =>
+        r.toObject() as { id: string; itemId: string | null; count: number },
     );
+  }
+
+  /** 取り置き1件の品と個数が、指定したものと合うか。取り置きがなければ undefined。 */
+  async holdMatches(
+    worldId: string,
+    hold: { id: string; itemId: string; count: number },
+  ) {
+    const { records } = await this.driver.executeQuery(
+      "MATCH (r:WorldItemReservation {worldId:$worldId,id:$id}) RETURN r.itemId=$itemId AND r.quantity=$count AS matches",
+      { worldId, ...hold },
+    );
+    return records[0] && records[0].get("matches") === true;
+  }
+
+  /** 報酬の支払いの記録。確定の控えの内部の属性で、控えの一覧には出ない。記録を始める前の支払いにはない。 */
+  async rewardPaid(
+    worldId: string,
+    by: { escrowId: string } | { commitId: string },
+  ) {
+    const { records } = await this.driver.executeQuery(
+      "escrowId" in by
+        ? "MATCH (r:WorldRewardPayment {worldId:$worldId,rewardEscrow:$escrowId}) RETURN r.rewardPaid AS paid"
+        : "MATCH (r:WorldReceipt {worldId:$worldId,commitId:$commitId}) WHERE r:WorldRewardPayment RETURN r.rewardPaid AS paid",
+      { worldId, ...by },
+    );
+    return records[0] && (JSON.parse(records[0].get("paid")) as RewardPaid);
   }
 
   // 確定したかだけを確かめ、内容を読まない。
@@ -3526,6 +3570,8 @@ export class WorldStore {
   }
 
   // 成立の条件がそろった予約（ADR-144）。印は予約を終えるときに消す。
+  // at は読む順で、新しい順に読む。確定を断られた予約の印は負の値にし、ほかの印の後に断られた順で並べる（#1746）。
+  // 条件がそろった時刻は、そのとき readyAt に移す。
   async readyReservations(id?: string, config: QueryConfig = {}) {
     return (await this.readyReservationMarks(id, config)).map(
       (mark) => mark.id,
@@ -3533,7 +3579,7 @@ export class WorldStore {
   }
   async readyReservationMarks(id?: string, config: QueryConfig = {}) {
     const { records } = await this.driver.executeQuery(
-      `MATCH (m:WorldReservationReady) ${id ? "WHERE m.id=$id " : ""}RETURN m.id AS id,m.at AS at ORDER BY m.at DESC LIMIT 200`,
+      `MATCH (m:WorldReservationReady) WHERE ${id ? "m.id=$id" : "m.at IS NOT NULL"} RETURN m.id AS id,coalesce(m.readyAt,m.at) AS at ORDER BY m.at DESC LIMIT 200`,
       { id: id ?? null },
       config,
     );
@@ -3541,6 +3587,13 @@ export class WorldStore {
       id: row.get("id") as string,
       at: Number(row.get("at")),
     }));
+  }
+
+  async deferReservationReady(id: string, at: number) {
+    await this.driver.executeQuery(
+      "MATCH (m:WorldReservationReady {id:$id}) SET m.readyAt=coalesce(m.readyAt,m.at),m.at=-$at",
+      { id, at },
+    );
   }
 
   async clearReservationReady(id: string) {
@@ -4079,7 +4132,9 @@ export class WorldStore {
             at,
             changes: requestedChange(submitted, at),
             ...(fixedPlaces?.length ? { newFixedPlaces: fixedPlaces } : {}),
-            ...(reservations ? { reservations } : {}),
+            ...(reservations
+              ? { reservations: { ...reservations, payment: undefined } }
+              : {}),
             ...(parsed.storageEffect
               ? { storageEffect: parsed.storageEffect }
               : {}),
@@ -4397,18 +4452,28 @@ export class WorldStore {
         const releasing = reservations?.release.length
           ? (
               await tx.run(
-                "UNWIND $ids AS id MATCH (r:WorldItemReservation {worldId:$worldId,id:id}) RETURN r.itemId AS item",
+                "UNWIND $ids AS id MATCH (r:WorldItemReservation {worldId:$worldId,id:id}) RETURN r.itemId AS item,toFloat(r.quantity) AS count",
                 { worldId, ids: reservations.release },
               )
-            ).records.map((row) => row.get("item") as string)
+            ).records.map((row) => ({
+              itemId: row.get("item") as string,
+              count: row.get("count") as number,
+            }))
           : [];
         const additions = [
           ...(reservations?.add ? [reservations.add] : []),
           ...(reservations?.allocations ?? []),
         ];
-        const reservedItems = [...releasing, ...additions.map((a) => a.itemId)];
+        const reservedItems = [...releasing, ...additions].map((a) => a.itemId);
         if (releasing.length !== (reservations?.release.length ?? 0))
           throw new WorldConflict("取り置きはすでに解放されています");
+        const payment = reservations?.payment;
+        if (
+          payment &&
+          (releasing[0]?.itemId !== payment.itemId ||
+            releasing[0].count !== payment.count + payment.remaining)
+        )
+          throw new WorldConflict("報酬の取り置きが、予約の残額と合いません");
         const endIds = new Set(parsed.stateEnd?.ids);
         const endedStates = ended.filter(
           (e) =>
@@ -5177,6 +5242,22 @@ export class WorldStore {
               }),
             },
           );
+        if (payment) {
+          const [escrowId] = reservations.release;
+          await tx.run(
+            "MATCH(r:WorldReceipt {worldId:$worldId,commitId:$commitId}) SET r:WorldRewardPayment,r.rewardEscrow=$escrowId,r.rewardPaid=$paid",
+            {
+              worldId,
+              commitId,
+              escrowId,
+              paid: JSON.stringify({
+                ...payment,
+                escrowId,
+                next: reservations.add?.id,
+              }),
+            },
+          );
+        }
         if (write) write.created = true;
         return receipt;
       });

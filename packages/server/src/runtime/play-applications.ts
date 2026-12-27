@@ -68,6 +68,9 @@ export const named = (label: string, text: string) =>
   [label, ...label.split("か").map((part) => part.trim())].some(
     (part) => part === text || part === text.split("：")[0],
   );
+// 公開交換の成立の文。買い手の応答に残り、成立時の条件を確かめるのにも使う。
+export const exchangeMessage = (offer: z.infer<typeof ExchangeOffer>) =>
+  `${offer.itemLabel}×${offer.count}と${offer.paymentLabel}×${offer.paymentCount}の交換が成立しました`;
 const menuLimit = 24;
 type HandoffOperation = Extract<BelongingOp, { type: "move" }>;
 type HandoffItem = {
@@ -398,6 +401,8 @@ export class PlayApplications {
     );
     ALTER TABLE play_application ADD COLUMN IF NOT EXISTS at timestamptz NOT NULL DEFAULT now();
     ALTER TABLE play_application ADD COLUMN IF NOT EXISTS reminded boolean NOT NULL DEFAULT false;
+    -- 受領を判断できなかった担当NPCと、そのときの担当・行動指針の版（#1743）。
+    ALTER TABLE play_application ADD COLUMN IF NOT EXISTS undecided jsonb NOT NULL DEFAULT '{}';
     CREATE INDEX IF NOT EXISTS play_application_sent ON play_application(world_id,sender,at);
     CREATE INDEX IF NOT EXISTS play_application_sender ON play_application(world_id,sender) WHERE result IS NULL;
     CREATE INDEX IF NOT EXISTS play_application_recipients ON play_application USING gin(recipients) WHERE result IS NULL;
@@ -485,7 +490,8 @@ export class PlayApplications {
       );
   }
 
-  async nextReceipt(db: Db, world: string, actor: string) {
+  // basis は判断する担当と行動指針の版。同じ条件で判断できなかった申請は選ばない。
+  async nextReceipt(db: Db, world: string, actor: string, basis: string) {
     const { rows } = await db.query<{
       id: string;
       senderId: string;
@@ -494,10 +500,19 @@ export class PlayApplications {
       `SELECT id,sender AS "senderId",share->>'text' AS text
        FROM play_application WHERE world_id=$1 AND recipients @> ARRAY[$2]::uuid[]
          AND NOT approved @> ARRAY[$2]::uuid[] AND share IS NOT NULL AND result IS NULL AND deadline>$3
+         AND undecided->>($2::uuid)::text IS DISTINCT FROM $4
        ORDER BY deadline,id LIMIT 1`,
-      [world, actor, this.now()],
+      [world, actor, this.now(), basis],
     );
     return rows[0];
+  }
+
+  // 申請は未決のまま、期限も変えずに残す（#1743）。
+  async leaveUndecided(db: Db, id: string, actor: string, basis: string) {
+    await db.query(
+      "UPDATE play_application SET undecided=undecided||jsonb_build_object($2::text,$3::text) WHERE id=$1 AND result IS NULL",
+      [id, actor, basis],
+    );
   }
 
   async receiptContext(
@@ -1126,7 +1141,7 @@ export class PlayApplications {
         );
       }
     }
-    const text = `${offer.itemLabel}×${offer.count}と${offer.paymentLabel}×${offer.paymentCount}の交換が成立しました`;
+    const text = exchangeMessage(offer);
     await this.notice(
       db,
       world,

@@ -7701,6 +7701,7 @@ export interface paths {
             parameters: {
                 query?: {
                     actorId?: string;
+                    trade?: "true";
                 };
                 header?: never;
                 path: {
@@ -7718,6 +7719,37 @@ export interface paths {
                     };
                     content: {
                         "application/json": {
+                            /** Format: uuid */
+                            requestId: string;
+                            /** @enum {string} */
+                            state: "accepted";
+                            trade: {
+                                /**
+                                 * Format: date-time
+                                 * @description 成立時刻
+                                 */
+                                at: string;
+                                /**
+                                 * @description 照会した本人の側
+                                 * @enum {string}
+                                 */
+                                role: "seller" | "buyer";
+                                /** @description 成立時の相手の名前。退会や停止の有無を確かめられない相手は「記録なし」 */
+                                counterpart: string;
+                                /** @description 品目と数量 */
+                                items: {
+                                    label: string;
+                                    count: number | "記録なし";
+                                }[];
+                                /** @description 総額 */
+                                payment: {
+                                    label: string;
+                                    count: number | "記録なし";
+                                }[];
+                                /** @description 総額÷数量。割り切れなければ「3個で銅貨×10」 */
+                                unitPrice: string;
+                            };
+                        } | {
                             /** Format: uuid */
                             requestId: string;
                             /** @enum {string} */
@@ -18405,6 +18437,11 @@ export interface paths {
                             worldId: string;
                             /** Format: uuid */
                             id: string;
+                            /**
+                             * @description trueなら、発言での登場の照合をappearanceとchecks・missingへ足す。省くと足さない
+                             * @enum {boolean}
+                             */
+                            appearance?: true;
                         } | {
                             /** @enum {string} */
                             operation: "playActivity.read";

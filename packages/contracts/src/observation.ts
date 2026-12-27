@@ -63,6 +63,40 @@ export const PlayRequestReport = Observation.extend({
       "この申請の世界の確定記録。設計図の段階を完成させた提供では、段階の確定記録",
     ),
   }),
+  appearance: z
+    .object({
+      draw: z
+        .enum(["stopped", "won", "lost", "reused", "not-applicable", "unknown"])
+        .describe(
+          "抽選の区分。stopped=抽選の前に止まった、won・lost=今回の抽選で成功・失敗、reused=過去の失敗の結果を使い、今回は抽選していない、not-applicable=登場を指定していない申請、unknown=記録がなく分からない",
+        ),
+      stop: z
+        .string()
+        .nullable()
+        .describe(
+          "止まった理由のコード。結果が未保存なら、選択式の申請が最後に断られた理由。nullは、止まっていないか記録がない（missingで分ける）",
+        ),
+      speech: z
+        .enum([...receipted.options, "not-applicable", "unknown"])
+        .describe("発言の、世界の確定記録"),
+      entry: z
+        .enum([...receipted.options, "not-applicable", "unknown"])
+        .describe(
+          "登場の、世界の確定記録。確定した発言の出来事から読み、今その場にいるかは示さない",
+        ),
+      sp: z
+        .object({
+          reported: count.nullable().describe("応答の消費SP。nullは記録なし"),
+          charged: count.describe(
+            "日次枠に計上したSP。結果が未保存なら、後で増減し得る",
+          ),
+        })
+        .describe("一致するかはchecksのspで示す"),
+    })
+    .optional()
+    .describe(
+      "発言（say）で人物や生き物を登場させる申請の記録。照会でappearanceを指定したときだけ返す",
+    ),
   payment: z
     .object({
       savedRun: z
@@ -123,6 +157,7 @@ export const PlayRequestReport = Observation.extend({
         "reservation",
         "escrow",
         "provision",
+        "appearance",
       ]),
       reservationId: z.uuid().optional(),
       verdict: Verdict,

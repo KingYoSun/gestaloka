@@ -800,6 +800,63 @@ test("要求IDの照会は、対象世界の権限を確かめ、別の世界の
         JSON.parse((content as { text: string }[])[0]!.text),
       ).toMatchObject({ request: { trace } });
     }
+    // 正常な0 SP・記録不足・該当なし・照会できないを、応答だけで見分けられる（#1775）。
+    const [stopped, old] = [randomUUID(), randomUUID()];
+    for (const [id, result] of [
+      [
+        stopped,
+        {
+          state: "accepted",
+          instantNpcs: [],
+          spentSp: 0,
+          outcome: { success: false, reason: "ITEM_POLICY_REJECTED" },
+        },
+      ],
+      [old, { state: "accepted", instantNpcs: ["架空の旅人"] }],
+    ] as const)
+      await db.query(
+        "INSERT INTO bot_request(id,actor_id,world_id,hash,command,result) VALUES($1,$2,$3,'fixture','say',$4)",
+        [id, randomUUID(), worldId, result],
+      );
+    const call = async (id: string) => {
+      const { content, isError } = await client.callTool({
+        name: "playRequests_read",
+        arguments: { requestId: randomUUID(), worldId, id, appearance: true },
+      });
+      const body = JSON.parse((content as { text: string }[])[0]!.text);
+      return isError ? body.code : body.appearance;
+    };
+    expect(await call(stopped)).toMatchObject({
+      draw: "stopped",
+      stop: "ITEM_POLICY_REJECTED",
+      speech: "absent",
+      sp: { reported: 0, charged: 0 },
+    });
+    expect(await call(old)).toMatchObject({
+      draw: "unknown",
+      sp: { reported: null, charged: 0 },
+    });
+    expect(await call(randomUUID())).toBe("PLAY_REQUEST_NOT_FOUND");
+    // 指定しない照会は、発言の申請でも登場の項目を足さない。
+    const { content: usual } = await client.callTool({
+      name: "playRequests_read",
+      arguments: { requestId: randomUUID(), worldId, id: old },
+    });
+    expect((usual as { text: string }[])[0]!.text).not.toContain("appearance");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const graph = vi
+      .spyOn(access.botPlay.store, "receipts")
+      .mockRejectedValue(new Error("ServiceUnavailable"));
+    expect(await call(stopped)).toMatchObject({
+      draw: "stopped",
+      speech: "unavailable",
+      entry: "unavailable",
+      sp: { reported: 0, charged: 0 },
+    });
+    graph.mockRestore();
+    await db.query("ALTER TABLE bot_reservation RENAME TO unreadable");
+    expect(await call(stopped)).toBe("READ_FAILED");
+    await db.query("ALTER TABLE unreadable RENAME TO bot_reservation");
   } finally {
     await client.close();
     await app.close();
