@@ -517,6 +517,21 @@ export class WorldAccess {
     await this.authorize(subject, id, "player", this.pool, requestedActor);
     return this.botPlay.requestResult(id, requestedActor, subject, requestId);
   }
+  async tradeReceipt(
+    subject: string,
+    id: string,
+    requestId: string,
+    actorId?: string,
+  ) {
+    const { actor_id } = await this.authorize(
+      subject,
+      id,
+      "player",
+      this.pool,
+      actorId,
+    );
+    return this.botPlay.tradeReceipt(id, actor_id!, subject, requestId);
+  }
 
   async botQuote(
     subject: string,

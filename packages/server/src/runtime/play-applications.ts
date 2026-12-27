@@ -68,6 +68,9 @@ export const named = (label: string, text: string) =>
   [label, ...label.split("か").map((part) => part.trim())].some(
     (part) => part === text || part === text.split("：")[0],
   );
+// 公開交換の成立の文。買い手の応答に残り、成立時の条件を確かめるのにも使う。
+export const exchangeMessage = (offer: z.infer<typeof ExchangeOffer>) =>
+  `${offer.itemLabel}×${offer.count}と${offer.paymentLabel}×${offer.paymentCount}の交換が成立しました`;
 const menuLimit = 24;
 type HandoffOperation = Extract<BelongingOp, { type: "move" }>;
 type HandoffItem = {
@@ -1138,7 +1141,7 @@ export class PlayApplications {
         );
       }
     }
-    const text = `${offer.itemLabel}×${offer.count}と${offer.paymentLabel}×${offer.paymentCount}の交換が成立しました`;
+    const text = exchangeMessage(offer);
     await this.notice(
       db,
       world,

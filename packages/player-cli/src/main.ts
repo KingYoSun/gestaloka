@@ -17,6 +17,7 @@ import {
   PlayerPlayCommand,
   PlayQuote,
   PlayRequestResult,
+  TradeRequestResult,
   WorldApplication,
   applicationSp,
   ChooseCommand,
@@ -1262,12 +1263,16 @@ async function run() {
   }
   if (command === "request-result") {
     const id = z.uuid().parse(values.request);
-    return PlayRequestResult.parse(
-      await http(
-        profile,
-        `/api/worlds/${profile.worldId}/session/requests/${id}`,
-      ),
+    const result = await http(
+      profile,
+      `/api/worlds/${profile.worldId}/session/requests/${id}${values.trade ? "?trade=true" : ""}`,
     );
+    if (!values.trade) return PlayRequestResult.parse(result);
+    // 対応前のサーバーは、相手の旧名や本文を含みうる通常の結果を返す。それは表示しない。
+    const trade = TradeRequestResult.safeParse(result);
+    if (!trade.success)
+      throw new Error("接続先のサーバーは売買の照会に対応していません");
+    return trade.data;
   }
   if (command === "recover") {
     const id = z.uuid().parse(values.request ?? profile.lastRequestId);

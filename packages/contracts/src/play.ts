@@ -2393,7 +2393,30 @@ export const ReceiptResult = z.object({
   rejectedBy: z.object({ actorId: z.uuid(), name: z.string() }).optional(),
   unanswered: z.array(z.uuid()).optional(),
 });
+const tradeLine = z.object({
+  label: z.string(),
+  count: z.union([count, z.literal("記録なし")]),
+});
+// 成立した売買1件。成立させた当事者だけが読む。記録から決まらない項目は「記録なし」とする。
+export const TradeReceipt = z.object({
+  at: z.iso.datetime().describe("成立時刻"),
+  role: z.enum(["seller", "buyer"]).describe("照会した本人の側"),
+  counterpart: z
+    .string()
+    .describe(
+      "成立時の相手の名前。退会や停止の有無を確かめられない相手は「記録なし」",
+    ),
+  items: z.array(tradeLine).describe("品目と数量"),
+  payment: z.array(tradeLine).describe("総額"),
+  unitPrice: z.string().describe("総額÷数量。割り切れなければ「3個で銅貨×10」"),
+});
+export const TradeRequestResult = z.object({
+  requestId: id,
+  state: z.literal("accepted"),
+  trade: TradeReceipt,
+});
 export const PlayRequestResult = z.union([
+  TradeRequestResult,
   SkillRequestResult,
   z.object({
     requestId: id,
