@@ -61926,7 +61926,7 @@ test("予約の指定・候補なし・候補を探さない申請・作成・�
     world: { request: "present", escrow: "absent" },
     end: "reserved",
   });
-  // 報酬つきの作成は、取り置きの確定も示す。確定後に中断して手番が終わると、取り置く予定だった総数を残す。
+  // 報酬つきの作成は、取り置きの確定も示す。
   const reward = await t.coins();
   const paid = await t.plant(2, watering, reward);
   expect(await t.read(paid)).toMatchObject({
@@ -61935,20 +61935,36 @@ test("予約の指定・候補なし・候補を探さない申請・作成・�
     end: "reserved",
   });
   await t.f.send(0, { command: "withdraw", reservationId: paid });
+  // 確定後に中断して手番が終わると、精算が予約と取り置きを作る。予約の内容を保存していない版の申請では作らず、取り置く予定だった総数を残す（#1748）。
   const commit = t.f.store.commit.bind(t.f.store);
-  let late = "";
-  vi.spyOn(t.f.store, "commit").mockImplementationOnce(async (...args) => {
-    late = args[2].commitId;
-    await commit(...args);
-    throw new Error("ここで中断");
-  });
-  await expect(t.plant(2, watering, reward)).rejects.toThrow("ここで中断");
-  await t.settle(0);
-  expect(await t.read(late)).toMatchObject({
-    create: { reservationId: late, reward: 2, escrow: 8 },
-    world: { request: "present", escrow: "absent" },
-    end: "turn_ended",
-  });
+  for (const [saved, world, end] of [
+    [true, { request: "present", escrow: "present" }, "reserved"],
+    [false, { request: "present", escrow: "absent" }, "turn_ended"],
+  ] as const) {
+    let late = "";
+    vi.spyOn(t.f.store, "commit").mockImplementationOnce(async (...args) => {
+      late = args[2].commitId;
+      await commit(...args);
+      throw new Error("ここで中断");
+    });
+    await expect(t.plant(2, watering, reward)).rejects.toThrow("ここで中断");
+    if (!saved)
+      expect(
+        (
+          await t.db.query(
+            "UPDATE bot_plan SET plan=plan #- '{plan,reservation}' WHERE id=$1 AND plan#>'{plan,reservation}' IS NOT NULL",
+            [late],
+          )
+        ).rowCount,
+      ).toBe(1);
+    await t.settle(0);
+    expect(await t.read(late)).toMatchObject({
+      create: { reservationId: late, reward: 2, escrow: 8 },
+      world,
+      end,
+    });
+    if (saved) await t.f.send(0, { command: "withdraw", reservationId: late });
+  }
   t.say({ advance0: 1 });
   const explicit = {
     ...t.water(),
