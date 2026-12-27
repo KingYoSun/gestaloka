@@ -67458,7 +67458,12 @@ const remainingSp = async (s: LimitFixture, i: number) =>
 const reservedIds = async (s: LimitFixture) =>
   (await s.rows()).map(({ id }) => id).sort();
 // 断られた申請が、SP・取り置き・出目・計画・確定記録・予約のどれも残していないこと。
-const expectNothingLeft = async (s: LimitFixture, id: string) => {
+// 抽選の後に止まり、手番の精算で取り消した申請は、引いた出目の記録だけが残る。
+const expectNothingLeft = async (
+  s: LimitFixture,
+  id: string,
+  rolled = false,
+) => {
   const { rows } = await isolated.databases.postgres.query<{
     spent: number;
     planned: boolean;
@@ -67473,7 +67478,7 @@ const expectNothingLeft = async (s: LimitFixture, id: string) => {
   expect(rows[0]).toEqual({
     spent: 0,
     planned: false,
-    rolled: false,
+    rolled,
     reserved: false,
   });
   expect(
@@ -67648,7 +67653,7 @@ test("世界で確定する前に止まった依頼は枠に数えず、別の�
   await endTurn(s.f);
   expect(await reservedIds(s)).toEqual([...standing, other].sort());
   expect(await remainingSp(s, 0)).toBe(before);
-  await expectNothingLeft(s, stopped);
+  await expectNothingLeft(s, stopped, true);
 }, 120000);
 
 test("判定に失敗して確定した依頼と、別の対象の依頼は、止まっていても枠に数えない（#1748）", async () => {
@@ -67915,7 +67920,7 @@ test("同じ対象に確定していない依頼が21件残るとき、世界で
     await endTurn(s.f);
     expect(await reservedIds(s)).toEqual(standing.toSorted());
     expect(await remainingSp(s, 0)).toBe(before);
-    await expectNothingLeft(s, id);
+    await expectNothingLeft(s, id, true);
   } finally {
     await clearPlans(piled);
   }
@@ -67955,17 +67960,27 @@ const measureLimit = async (s: LimitFixture, piled: string[]) => {
   await db.query("ANALYZE bot_plan");
   await db.query("ANALYZE bot_request");
   const seen: { text: string; values: unknown[] }[] = [];
-  const note = (args: unknown[]) => {
+  // 世界のロックの計測が同じ接続の query を包むので、1回の問い合わせを重ねて数えない。
+  let nested = false;
+  const note = (args: unknown[], run: () => unknown) => {
+    if (nested) return run();
     if (/growthTarget/.test(String(args[0])))
       seen.push({ text: String(args[0]), values: args[1] as unknown[] });
+    nested = true;
+    try {
+      return run();
+    } finally {
+      nested = false;
+    }
   };
   // 受付は pool、確定の直前はロックを取った接続から読む。
   const query = db.query.bind(db);
   const direct = vi.spyOn(db, "query").mockImplementation(((
     ...args: unknown[]
   ) => {
-    note(args);
-    return (query as (...rest: unknown[]) => unknown)(...args);
+    return note(args, () =>
+      (query as (...rest: unknown[]) => unknown)(...args),
+    );
   }) as never);
   const connect = db.connect.bind(db);
   const pooled = vi.spyOn(db, "connect").mockImplementation((async (
@@ -67978,10 +67993,8 @@ const measureLimit = async (s: LimitFixture, piled: string[]) => {
         const value = Reflect.get(target, key) as unknown;
         if (typeof value !== "function") return value;
         if (key !== "query") return value.bind(target);
-        return (...args: unknown[]) => {
-          note(args);
-          return value.apply(target, args) as unknown;
-        };
+        return (...args: unknown[]) =>
+          note(args, () => value.apply(target, args) as unknown);
       },
     });
   }) as never);
