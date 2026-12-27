@@ -47915,9 +47915,13 @@ test("NPCの選択処理が失敗しても別世界のNPCを処理し、次の�
   const attempted: string[] = [];
   const failure = new Error("モデルとの通信に失敗");
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  // 同じ巡回では、ほかの試験が残した出現個体も動く。失敗させるのは、この試験の2人だけにする。
   scenes[1]!.calls.mockImplementation(async (id, _role, messages) => {
-    attempted.push(JSON.parse(String(messages[1]!.content)).actorId);
-    if (attempted.length === 1) throw failure;
+    const { actorId } = JSON.parse(String(messages[1]!.content));
+    if (scenes.some((f) => f.npc === actorId)) {
+      attempted.push(actorId);
+      if (attempted.length === 1) throw failure;
+    }
     return answer(id, { command: "end-turn" });
   });
 
