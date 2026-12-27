@@ -18437,6 +18437,11 @@ export interface paths {
                             worldId: string;
                             /** Format: uuid */
                             id: string;
+                            /**
+                             * @description trueなら、発言での登場の照合をappearanceとchecks・missingへ足す。省くと足さない
+                             * @enum {boolean}
+                             */
+                            appearance?: true;
                         } | {
                             /** @enum {string} */
                             operation: "playActivity.read";
