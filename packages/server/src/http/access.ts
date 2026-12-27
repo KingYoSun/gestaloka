@@ -1,6 +1,5 @@
 export { TurnSignals } from "./turn-signals.js";
 export { AccessError } from "./access-error.js";
-export { placeBoardOpen } from "../runtime/place-board.js";
 import { AccessError } from "./access-error.js";
 import { npcReport } from "../runtime/npc-mode.js";
 import { publishedLaws } from "../runtime/extension-laws.js";
@@ -32,7 +31,6 @@ import { boardPlace } from "../runtime/base-policy.js";
 import {
   boardCommand,
   boardPlayer,
-  placeBoardOpen,
   placeBoardTable,
 } from "../runtime/place-board.js";
 import { acquireWorldLock } from "../runtime/world-lock.js";
@@ -611,12 +609,6 @@ export class WorldAccess {
     );
   }
   async #boardActor(subject: string, id: string, actorId?: string) {
-    if (!placeBoardOpen())
-      throw new AccessError(
-        404,
-        "BOARD_NOT_AVAILABLE",
-        "共有伝言は、まだ公開していません",
-      );
     const grant = await this.authorize(
       subject,
       id,
