@@ -974,8 +974,8 @@ export class Blueprints {
   private async finish(db: Db, world: string, w: World, reservation: string) {
     // 期限の巡回と互いに待ち合わないよう、予約の行を先に取る。
     const { rowCount: kept } = await db.query(
-      "SELECT 1 FROM bot_reservation WHERE id=$2 AND EXISTS (SELECT 1 FROM reservation_mutation WHERE world=$1 AND reservation=$2 AND mutation IS NOT NULL) FOR UPDATE",
-      [world, reservation],
+      "SELECT 1 FROM bot_reservation WHERE id=$1 FOR UPDATE",
+      [reservation],
     );
     const { rows } = await db.query<{ request: string; mutation: Mutation }>(
       "SELECT request,mutation FROM reservation_mutation WHERE world=$1 AND reservation=$2 AND mutation IS NOT NULL FOR UPDATE",

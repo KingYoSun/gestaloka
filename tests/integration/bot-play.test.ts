@@ -66565,11 +66565,10 @@ test("最後の支払いと成立が確定し保存だけ失敗した予約は�
   // 予約の行に残額が残っていても、払い終えた報酬を解いたとは伝えない（#1753）。
   expect(notice).not.toContain("取り置きを解きました");
   expect(await held()).toBe(0);
-  const effects = {
+  // 巡回が残額を支払いの記録に合わせてから終えるので、解いた報酬はないと決まる（#1747）。
+  expect((await outcomes(f)).effects).toEqual({
     state: { settled: { direct: 1, retried: 1 } },
-    rewardRelease: { unknown: { "not-recorded": 1 } },
-  };
-  expect((await outcomes(f)).effects).toEqual(effects);
+  });
   // 処理の控えがない通知では、文が解いたと伝えていなければ、払い終えたとみなす。
   const state = { settled: { notRecorded: 2 } };
   await db.query("UPDATE player_notice SET delivery=NULL");
@@ -66582,7 +66581,10 @@ test("最後の支払いと成立が確定し保存だけ失敗した予約は�
       "払わなかった報酬の「銀貨」2個の取り置きを解きました。search で",
     ],
   );
-  expect((await outcomes(f)).effects).toEqual({ ...effects, state });
+  expect((await outcomes(f)).effects).toEqual({
+    state,
+    rewardRelease: { unknown: { "not-recorded": 1 } },
+  });
 });
 
 test("世界に確定した状態の予約は、巡回でも取り下げでも完了を解消に数え、不成立と伝えた記録は矛盾に数える", async () => {
