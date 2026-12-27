@@ -201,7 +201,7 @@ import {
   reservationPatrolIndex,
   type ReservationPatrol,
 } from "./reservation-patrol.js";
-import { rewardFreed } from "./reservation-outcomes.js";
+import { rewardFreed, stageIds } from "./reservation-outcomes.js";
 import { ExecutionBudget, ExecutionLimit } from "../execution-budget.js";
 import {
   WorldConflict,
@@ -23054,8 +23054,9 @@ export class BotPlay {
       // 多段の予約では前の段の成果を残す。申請者が明示した終了と、使い切った状態だけを反映する。
       if (advancing && judged.ops) {
         const { rows } = await this.pool.query<{ premises: string[] }>(
-          "SELECT premises FROM bot_reservation WHERE id=$1 AND stages IS NOT NULL",
-          [advancing.reservationId],
+          // 再送までに段が進んでいれば、続く段の前提を守る。
+          "SELECT premises FROM bot_reservation WHERE id=ANY($1::uuid[]) AND stages IS NOT NULL",
+          [stageIds(advancing.reservationId, 4)],
         );
         judged.ops = judged.ops.filter(
           (op) =>
@@ -28664,10 +28665,54 @@ export class BotPlay {
     )
       await this.#clearDecision(db, request);
   }
+  // 判定に使った候補を、番号の並びのまま戻す。再送で引き直した候補は、順も件数も判定の時と違うことがある（ADR-243）。
+  // 記録のない版の申請は、引き直した候補をそのまま使う。
+  async #judgedAdvances(
+    input: Input,
+    trace: ReservationTrace | undefined,
+  ): Promise<Input> {
+    if (input.command !== "update" || !trace?.candidates?.length) return input;
+    const { candidates, explicit } = trace;
+    const { rows } = await this.pool.query<{
+      id: string;
+      text: string;
+      requirements: { label: string; count: number; provided: number }[] | null;
+    }>(
+      "SELECT id,text,requirements FROM bot_reservation WHERE id=ANY($1::uuid[])",
+      [candidates.map(({ id }) => id)],
+    );
+    return {
+      ...input,
+      advances: candidates.map(({ id, index }): Advance => {
+        const now = input.advances?.find(
+          (a) => a.reservationId === id && a.requirement === index,
+        );
+        if (now) return now;
+        // 終わった予約は、名前も回数も残っていない。
+        const row = rows.find((row) => row.id === id);
+        const need = row?.requirements?.[index];
+        // 段だけが進んだ予約への行動も、これまでどおり対象に新しい状態を残さない（ADR-185）。
+        const stages = stageIds(id, 4);
+        const later = input.advances?.find((a) =>
+          stages.includes(a.reservationId),
+        );
+        return {
+          reservationId: id,
+          requirement: index,
+          reservation: row?.text ?? "",
+          label: need?.label ?? "",
+          count: need?.count ?? 0,
+          provided: need?.provided ?? 0,
+          ...(!explicit && { auto: true as const }),
+          ...(later?.thing && { thing: true as const }),
+        };
+      }),
+    };
+  }
   async #executeCommand(
     world: string,
     actor: string,
-    input: Input,
+    submitted: Input,
     user: string,
     expectedAssignment: string | undefined,
     connectionId: string,
@@ -28679,7 +28724,7 @@ export class BotPlay {
     const w = await this.world(world);
     await this.#requireLivingActor(this.store.context(w.id), actor);
     let prepared: Session | undefined;
-    const basis = "dependencies" in input ? input.dependencies : [];
+    const basis = "dependencies" in submitted ? submitted.dependencies : [];
     // 観察による出現の抽選の結果。取引が失敗したら保存し、再送で引き直さない。
     let drawnObservation:
       { id: string; drawn: DrawnAppearance | null } | undefined;
@@ -28701,7 +28746,7 @@ export class BotPlay {
       `SELECT p.plan,p.checkpoint,r.creation_rolls AS rolls,r.sp_opposed AS opposed,
         CASE WHEN r.command='draw' AND r.outcome ? 'dependencies' THEN r.outcome END AS draw
         FROM bot_plan p JOIN bot_request r ON r.id=p.id WHERE p.id=$1`,
-      [input.requestId],
+      [submitted.requestId],
     );
     const stored = savedPlan?.plan ?? undefined;
     const pending =
@@ -28715,10 +28760,19 @@ export class BotPlay {
     const confirmed =
       (!current || !stored) &&
       (stored || adjudicationOwner) &&
-      !!(await this.store.receipt(w.id, input.requestId));
+      !!(await this.store.receipt(w.id, submitted.requestId));
     const decided = current || confirmed ? stored : undefined;
     // 保存済みの抽選と消費SPを保ち、未判定の途中状態だけを片付ける。
     const deciding = !decided && !confirmed && !pending;
+    // 前の実行の判定を使う再送は、その判定と共に残した候補を対象にする。
+    const input = await this.#judgedAdvances(
+      submitted,
+      decided
+        ? decided.trace
+        : pending?.rolls
+          ? pending.checkpoint?.trace
+          : undefined,
+    );
     const received = receivedTrace(input) ?? undefined;
     // 保存済みの出目を使うときは、その出目と共に残した候補だけを根拠にする。
     const evidence = {
