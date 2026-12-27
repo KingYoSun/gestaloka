@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
+import { localTime } from "../../packages/player-cli/src/references.js";
 
 const id = (n: number) =>
   `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -28,6 +29,8 @@ const received = {
   receiptResult: {
     applicationId: request,
     outcome: "accepted",
+    turn: 3,
+    at: "2026-12-27T00:00:00.000Z",
     message: "旧名の人物が「申請の原文」を受領しました",
   },
 };
@@ -114,12 +117,13 @@ test.concurrent.each([
         `/api/worlds/${world}/session/requests/${request}${args.length ? "?trade=true" : ""}`,
       ]);
       expect(run.code).toBe(expected ? 0 : 1);
+      const output = expected ?? {
+        state: "error",
+        code: "CLI_ERROR",
+        message: "接続先のサーバーは売買の照会に対応していません",
+      };
       expect(JSON.parse(run.stdout)).toEqual(
-        expected ?? {
-          state: "error",
-          code: "CLI_ERROR",
-          message: "接続先のサーバーは売買の照会に対応していません",
-        },
+        JSON.parse(JSON.stringify(output, localTime)),
       );
       if (args.length)
         expect(run.stdout + run.stderr).not.toMatch(/旧名|原文|commitId/);
