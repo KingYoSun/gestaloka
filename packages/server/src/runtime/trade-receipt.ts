@@ -7,7 +7,8 @@ import type {
   TradeReceipt,
 } from "@gestaloka/contracts";
 import type { WorldStore } from "../world/store.js";
-import { exchangeMessage, type ReceiptTrade } from "./play-applications.js";
+import { exchangeMessage } from "./exchange-notice.js";
+import type { ReceiptTrade } from "./play-applications.js";
 
 const unrecorded = "記録なし" as const;
 type Line = {
