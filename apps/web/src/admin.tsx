@@ -235,9 +235,12 @@ function Results({
   operation,
   onUse,
   npcWorldId,
+  staleAt,
 }: {
   data: Values;
   operation: Name;
+  // 続く取得が失敗したまま残っている結果の、取得時刻。
+  staleAt?: number | undefined;
   onUse?: ((v: Values) => void) | undefined;
   npcWorldId?: string | undefined;
 }) {
@@ -245,9 +248,10 @@ function Results({
   return (
     <section aria-label="取得結果" className="admin-results">
       <div className="action-footer">
-        <h2>取得結果</h2>
+        <h2>{staleAt === undefined ? "取得結果" : "前回の結果"}</h2>
         <Button
           variant="outline"
+          disabled={staleAt !== undefined}
           onClick={() =>
             void navigator.clipboard.writeText(JSON.stringify(data, null, 2))
           }
@@ -255,6 +259,12 @@ function Results({
           結果をコピー
         </Button>
       </div>
+      {staleAt !== undefined && (
+        <p role="status">
+          更新に失敗したため、{new Date(staleAt).toLocaleString()}
+          に取得した前回の結果を表示しています。今の状態とは違うことがあります。更新に成功するまで、コピーはできません。
+        </p>
+      )}
       {operation === "invites.create" &&
         typeof data.token === "string" &&
         typeof data.worldId === "string" && (
@@ -749,6 +759,7 @@ function OperationForm({
         <Results
           data={data}
           operation={name}
+          staleAt={readonly && query.isError ? query.dataUpdatedAt : undefined}
           npcWorldId={
             active?.operation === "npcs.read" ? active.worldId : undefined
           }
