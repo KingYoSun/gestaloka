@@ -1,8 +1,15 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { Link } from "@tanstack/react-router";
 import {
   keepPreviousData,
   useInfiniteQuery,
+  useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import {
@@ -38,7 +45,7 @@ import {
 } from "./player-icons.js";
 import { RichText } from "./RichText.js";
 import { Notice, Problem } from "./presentation.js";
-import { $api, api } from "./api.js";
+import { $api, api, ApiFailure } from "./api.js";
 import { PlayLogSoundSettings, usePlayLogSound } from "./play-log-sound.js";
 import { Book } from "./Book.js";
 import { itemDescriptionKey } from "./BookEdit.js";
@@ -115,6 +122,15 @@ export const PlayScreen = z.object({
   placeId: z.uuid().optional(),
   neighbors: z.array(z.object({ id: z.string(), label: z.string() })),
   environment: z.object({ series: z.string(), text: z.string() }).optional(),
+  companions: z
+    .array(
+      z.object({
+        targetId: z.uuid(),
+        name: z.string(),
+        mode: z.enum(["follow", "wait"]),
+      }),
+    )
+    .default([]),
   past: z.array(z.object({ sceneId: z.string(), startedAt: z.string() })),
   applications: z.array(DeferredApplication).default([]),
   exchangeOffers: z.array(ExchangeOffer).default([]),
@@ -1370,7 +1386,169 @@ export function SessionPanel({
         turn={turn}
         turnStartedAt={turnStartedAt}
       />
+      <Companions
+        world={world}
+        actor={screen.own.actorId}
+        companions={screen.companions}
+      />
       <SessionPlace {...screen} world={world} actor={screen.own.actorId} />
+    </>
+  );
+}
+
+const watchVisibility = (change: () => void) => {
+  document.addEventListener("visibilitychange", change);
+  return () => document.removeEventListener("visibilitychange", change);
+};
+
+// 本人の同行NPC。同行を終えると画面の照会で一覧から消え、開いている詳細も閉じる（ADR-245）。
+function Companions({
+  world,
+  actor,
+  companions,
+}: InventoryViewer & Pick<Screen, "companions">) {
+  if (!companions.length) return null;
+  return (
+    <>
+      <h2>同行NPC</h2>
+      <ul>
+        {companions.map(({ targetId, name, mode }) => (
+          <li key={targetId} className="session-place">
+            <span>
+              {name}（{mode === "wait" ? "待機中" : "追従中"}）
+            </span>
+            <CompanionDialog
+              world={world}
+              actor={actor}
+              npc={targetId}
+              name={name}
+            />
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+// 背面では照会が止まるので、背面に回った時点で詳細の内容を消し、戻ってから読み直す。
+function CompanionDialog({
+  world,
+  actor,
+  npc,
+  name,
+}: InventoryViewer & { npc: string; name: string }) {
+  const [open, setOpen] = useState(false);
+  const visible = useSyncExternalStore(
+    watchVisibility,
+    () => document.visibilityState !== "hidden",
+  );
+  return (
+    <Dialog.Root open={open} onOpenChange={setOpen}>
+      <Dialog.Trigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-label={`${name}の詳細`}
+        >
+          詳細
+        </Button>
+      </Dialog.Trigger>
+      <PanelDialog title={name}>
+        {visible && (
+          <CompanionInfo
+            world={world}
+            actor={actor}
+            npc={npc}
+            close={() => setOpen(false)}
+          />
+        )}
+      </PanelDialog>
+    </Dialog.Root>
+  );
+}
+
+// 画面の照会が止まっていても古い内容を残さないよう、開いている間は読み直し、一度でも読めなければ消す。
+function CompanionInfo({
+  world,
+  actor,
+  npc,
+  close,
+}: InventoryViewer & { npc: string; close: () => void }) {
+  const query = useQuery({
+    queryKey: ["companion", world, actor, npc],
+    queryFn: async ({ signal }) =>
+      (
+        await api
+          .GET("/api/worlds/{id}/companion", {
+            params: {
+              path: { id: world },
+              query: { actorId: actor, targetId: npc },
+            },
+            signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+          })
+          .catch((error: unknown) => {
+            // 404がここへ届くのは、旧版のサーバーに経路がないときだけ。
+            if (error instanceof ApiFailure && error.status === 404) close();
+            throw error;
+          })
+      ).data!,
+    refetchInterval: 5000,
+    retry: false,
+    gcTime: 0,
+    networkMode: "always",
+  });
+  if (query.error)
+    return (
+      <Problem
+        error={
+          new Error(
+            "残りSP・所持品・技能を取得できません。開いている間は自動で読み直します。",
+          )
+        }
+      />
+    );
+  // 開く前や背面に回る前の内容が保存に残っていても使わない。
+  if (!query.data || !query.isFetchedAfterMount)
+    return <p role="status">同行NPCの情報を読み込み中…</p>;
+  const { remainingSp, items, skills } = query.data;
+  return (
+    <>
+      <p className="muted">
+        {realTime(new Date(query.dataUpdatedAt).toISOString())} 時点
+      </p>
+      <p>SP 残り{remainingSp}</p>
+      <h3>所持品</h3>
+      <TextList
+        items={items.map((item) => ({ text: itemText(item) }))}
+        empty="所持品はありません"
+      />
+      <h3>技能</h3>
+      {skills.length ? (
+        <ul className="play-list">
+          {skills.map(({ id, name, text }) => {
+            const body = text ? (
+              <RichText text={text} />
+            ) : (
+              <p className="muted">説明の記録がありません</p>
+            );
+            return (
+              <li key={id}>
+                {name ? (
+                  <details>
+                    <summary>{name}</summary>
+                    {body}
+                  </details>
+                ) : (
+                  body
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p className="muted">技能の記録がありません</p>
+      )}
     </>
   );
 }
