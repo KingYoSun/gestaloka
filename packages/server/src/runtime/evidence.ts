@@ -10,6 +10,7 @@ import type pg from "pg";
 import { AccessError } from "../http/access-error.js";
 import { actionExperience, derivedId, isRespawnHome } from "../world/model.js";
 import { visibleTo } from "../world/belongings.js";
+import { locationRecords } from "../world/locations.js";
 import type { WorldContext } from "../world/store.js";
 import type { ChoiceFacts, ChoiceOption } from "./choice-actions.js";
 import { digest, evidenceRows } from "./choices.js";
@@ -70,7 +71,11 @@ export type EvidenceSource = {
   holderId?: string;
   observerId?: string;
   through?: number;
+  // 保管先の登録だけに添える、記録の対象か、出来事の時に本人がいた場所。
+  target?: Named;
+  place?: Named;
 };
+type Named = { id: string; text?: string };
 
 type CurrentState = { relation: WorldEdge; text: string };
 type Current = {
@@ -480,9 +485,33 @@ export async function researchChoices(
     for (const id of ids) {
       if (experience.has(id)) await past(id);
       const source = sources.get(id);
-      if (source) result.set(id, source);
+      if (source)
+        result.set(
+          id,
+          input.picks.product === "grant"
+            ? { ...source, ...(await subject(id, source)) }
+            : source,
+        );
     }
     return result;
+  }
+  // 出来事の正本は対象を持たないので、その時に本人がいた場所で示す。移動と同じ時点なら、どちらの場所かは決めない。
+  // 名前は本人が今読めるものだけを添える。
+  async function subject(id: string, { kind, subjectId, at }: EvidenceSource) {
+    const event =
+      subjectId === id && (kind === "experience" || kind === "observation");
+    const [location] = event ? await locationRecords(ctx, actor, at) : [];
+    const target = event
+      ? location && location.at < at && location.directPlaceId
+      : subjectId;
+    if (!target) return;
+    const node = await ctx.node(target);
+    const named = {
+      id: target,
+      ...(node?.kind === "existence" &&
+        visibleTo(node, actor, true) && { text: node.text }),
+    };
+    return event ? { place: named } : { target: named };
   }
   function display(
     rows: EvidenceOption[] = evidenceRows(facts, experiences, extra),

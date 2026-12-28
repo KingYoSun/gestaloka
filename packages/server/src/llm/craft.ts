@@ -10,11 +10,13 @@ import { skillPractice } from "../runtime/choice-actions.js";
 import { AccessError } from "../http/access-error.js";
 import type { LlmClient } from "./client.js";
 import type { Review } from "./review-packets.js";
+import { facts as selectedFacts } from "./eligibility.js";
 import {
   askFixed,
   bonusParts,
   preparation,
   riskQuestions,
+  serverReviews,
   failureEffect,
   failureProposal,
   q,
@@ -214,6 +216,59 @@ type CraftInput = {
   fumble?: CraftPlan["fumble"];
   method?: string | undefined;
 };
+// 登録の照合に添える根拠の種類。今の記録と過去の出来事を見分けられるように書く。
+type SelectedFact = ReturnType<typeof selectedFacts>[number];
+const recordTypes = {
+  item: "本人が今持つ品",
+  skill: "本人が習得済みの技能",
+  state: "本人の今の状態",
+  itemState: "本人が今持つ品の状態",
+  placeState: "現在地の今の状態",
+  origin: "本人が今持つ品の由来（過去の記録）",
+  observation: "本人の過去の観測",
+  experience: "本人の過去の実演",
+};
+// 登録の設問に選んだ根拠を添える。1回に収まらないときは、申請の資料を残して根拠だけを分ける。
+function registrationReviews(
+  model: string,
+  state: object,
+  questions: Review["questions"],
+  records: SelectedFact[],
+): Review[] {
+  const full = {
+    ...state,
+    ...(records.length && {
+      evidence: records.map(
+        ({ kind, text, plain, at, until, holderId, observerId, ...r }) => ({
+          type: recordTypes[kind],
+          text: plain ?? text,
+          at,
+          until,
+          holder: holderId,
+          observerId,
+          target: r.target,
+          place: r.place,
+        }),
+      ),
+      evidenceNote:
+        "evidenceは申請者が選んだ確定済みの記録。atは記録の時点、targetは記録の対象、placeは出来事の時に本人がいた場所で、なければ不明。storageと別の場所や対象の記録と、過去の実演や観測は、今のstorageの利用権や他者の同意を示さない。関係の薄い記録が混ざるだけなら食い違いではない。limitSlotsが過大かは、evidenceの有無や量と分けて判断する。",
+    }),
+  };
+  if (
+    records.length < 2 ||
+    withinDecisionLimit(decisionRequest(model, full, questions))
+  )
+    return serverReviews(model, full, questions).filter(
+      (part) => part.questions.storageConflict,
+    );
+  const mid = Math.ceil(records.length / 2);
+  return [records.slice(0, mid), records.slice(mid)].flatMap((rows) =>
+    registrationReviews(model, state, questions, rows).map((part) => ({
+      ...part,
+      fragment: true,
+    })),
+  );
+}
 function prepareCraft(input: CraftInput, pool?: WorldDice) {
   const {
     actor,
@@ -314,19 +369,20 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     .filter(Boolean)
     .join("、");
   const { skill, practice, ...common } = craftQuestions(!!learning.length);
+  const storageConflict = q(
+    "grants の保管先と利用者、取得の経緯が申請内容と合わないか。新しい枠数 limitSlots は世界の標準 storageReference と用途・規模を照合する。",
+    "対象や経緯が違うか枠数が過大",
+    "登録の根拠があり、指定枠数も用途に合う",
+  );
+  // 選択式の初回登録では、登録の設問だけを選んだ根拠と別に照合し、根拠を替えても危険や工夫を尋ね直さない。
+  const registering = !!grants.length && scope?.picks.product === "grant";
   const questions: Review["questions"] = {
     ...common,
     ...riskQuestions(fumble, "self"),
     ...(held?.skills.length && { skill }),
     ...(demonstrations.length && { practice }),
     ...review?.questions,
-    ...(grants.length && {
-      storageConflict: q(
-        "grants の保管先と利用者、取得の経緯が申請内容と合わないか。新しい枠数 limitSlots は世界の標準 storageReference と用途・規模を照合する。",
-        "対象や経緯が違うか枠数が過大",
-        "登録の根拠があり、指定枠数も用途に合う",
-      ),
-    }),
+    ...(grants.length && !registering && { storageConflict }),
     ...reservationQuestions(input.reservation, "attempt"),
     ...("strict" in rules &&
       typeof rules.strict === "string" && {
@@ -800,6 +856,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     ].join("、");
   return {
     state,
+    registration: registering ? { storageConflict } : undefined,
     consume,
     reading,
     materialNote:
@@ -837,6 +894,7 @@ export async function judgeCraft(
   const { fumble, increase, groundSources = [] } = input;
   const {
     state,
+    registration,
     consume: declared,
     reading,
     materialNote,
@@ -859,9 +917,28 @@ export async function judgeCraft(
     return unavailable(
       `${action}に必要な判断モデルが未設定です。運営者にJevの設定を依頼してください。`,
     );
+  const scope = selection.getStore();
+  const records = registration && scope ? selectedFacts(scope) : [];
   const answers = await judgmentStage("jev", () =>
-    askFixed(model, requestId, state, questions, bonuses, workCheck),
+    askFixed(
+      model,
+      requestId,
+      state,
+      questions,
+      bonuses,
+      workCheck,
+      registration &&
+        registrationReviews(
+          model.decision!.model,
+          state,
+          registration,
+          records,
+        ),
+    ),
   );
+  // 照合の間に根拠が変わるか読めなくなったら、使い回した回答でも抽選の前に止める。
+  if (answers && records.length)
+    await scope?.checkSource?.(...records.map(({ id }) => id));
   const unknown = (hint = unavailableReview) =>
     unavailable(hint + "抽選せずSPは消費していません。");
   if (!answers) return state.law ? lawUnavailable() : unknown();
@@ -875,9 +952,11 @@ export async function judgeCraft(
   const spent = spentStates(answers, ["property"]);
   const decision = await evaluate(
     pool,
-    workCheck?.questions.supplyLimit
-      ? { ...questions, ...workCheck.questions }
-      : questions,
+    {
+      ...questions,
+      ...registration,
+      ...(workCheck?.questions.supplyLimit && workCheck.questions),
+    },
     answers,
     {
       craft: {
