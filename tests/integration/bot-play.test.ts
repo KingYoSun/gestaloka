@@ -70273,7 +70273,7 @@ test.each([
 const hour = 3600000;
 async function outcomes(
   f: Pick<Awaited<ReturnType<typeof fixture>>, "world" | "graph" | "store">,
-  scope: "open" | "received" = "received",
+  scope: "open" | "received" | "started" = "received",
   later = 2 * hour,
 ) {
   const now = Date.now();
@@ -70331,6 +70331,154 @@ async function withoutNotices(work: () => Promise<unknown>) {
     await db.query("DROP TRIGGER refuse_notice ON player_notice");
   }
 }
+// 同席者が去った担当NPCに、段取りのある用件を持たせる。
+async function planned(needs: { label: string; count: number }[] = []) {
+  const f = await serverNpcScene(),
+    db = isolated.databases.postgres;
+  await f.send(0, { command: "finish" });
+  await finishServerNpc(f);
+  f.calls.mockClear();
+  const target = { worldId: f.world, actorId: f.npc };
+  const operate = (command: object) =>
+    auth.operations.execute(
+      f.admin.id,
+      randomUUID(),
+      command as z.infer<typeof Operation>,
+      { players: access.players },
+    );
+  const { taskId } = (await operate({
+    operation: "npcs.tasks.put",
+    ...target,
+    reason: "隔離試験",
+    command: {
+      action: "instruct",
+      purpose: "札を作る",
+      completion: "札ができる",
+      counterpartId: f.peer,
+      plan: [
+        {
+          do: "make",
+          outcome: { kind: "item", text: "木札" },
+          needs,
+          minutes: 30,
+        },
+      ],
+    },
+  })) as { taskId: string };
+  const starts = async () =>
+    (
+      await db.query(
+        "SELECT * FROM npc_task_step WHERE world_id=$1 AND outcome->>'command'='plan'",
+        [f.world],
+      )
+    ).rows;
+  const reservations = async () =>
+    (
+      await db.query("SELECT id FROM bot_reservation WHERE world_id=$1", [
+        f.world,
+      ])
+    ).rows;
+  const history = async () =>
+    (await operate({
+      operation: "npcs.tasks.list",
+      ...target,
+      taskId,
+    })) as { steps: { id: string }[] };
+  // 単独の手番を開く巡回と、手順を実行する巡回は別。余分に巡回しても、手順は一度だけ始まる。
+  const tick = async () => {
+    for (let i = 0; i < 3; i++) await access.botPlay.tickNpcs(f.world);
+  };
+  return { f, db, tick, starts, reservations, history };
+}
+
+test("段取りの予約は、予約と同じ確定で開始を1件だけ残し、失敗すればどちらも残さない", async () => {
+  const p = await planned(),
+    { f, db } = p;
+  await db.query(
+    "CREATE OR REPLACE FUNCTION refuse_reservation() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION '予約の保存に失敗'; END $f$",
+  );
+  await db.query(
+    "CREATE TRIGGER refuse_reservation BEFORE INSERT ON bot_reservation FOR EACH ROW EXECUTE FUNCTION refuse_reservation()",
+  );
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await p.tick();
+    expect(JSON.stringify(error.mock.calls.map(String))).toContain(
+      "予約の保存に失敗",
+    );
+  } finally {
+    error.mockRestore();
+    await db.query("DROP TRIGGER refuse_reservation ON bot_reservation");
+  }
+  expect([await p.starts(), await p.reservations()]).toEqual([[], []]);
+  expect((await outcomes(f, "started")).report.scanned).toBe(0);
+
+  // 失敗した手番の後に起きる時刻を待たずに、同じ手順をやり直す。
+  await db.query(
+    "UPDATE bot_npc SET work_due='-infinity',work_claim=NULL,work_until=NULL WHERE world_id=$1 AND actor_id=$2",
+    [f.world, f.npc],
+  );
+  await p.tick();
+  const [reservation, ...others] = await p.reservations();
+  expect(others).toEqual([]);
+  expect(await p.starts()).toEqual([
+    {
+      id: reservation!.id,
+      world_id: f.world,
+      actor_id: f.npc,
+      task_id: null,
+      input: null,
+      choice: null,
+      outcome: { command: "plan" },
+      at: expect.any(Date),
+      result: null,
+      turn: null,
+    },
+  ]);
+  // 用件の履歴と直近の操作には出ない。
+  expect((await p.history()).steps.map(({ id }) => id)).not.toContain(
+    reservation!.id,
+  );
+  expect(
+    (
+      await access.botPlay.npcWork.recent(
+        { world_id: f.world, actor_id: f.npc },
+        50,
+      )
+    ).map(({ id }) => id),
+  ).not.toContain(reservation!.id);
+});
+
+test("段取りの開始は、通知の失敗と復旧、取りやめの前後でも1件のまま、受付の件数には入らない", async () => {
+  const missing = [{ item: "planStartedAt", reason: "not-recorded" }];
+  const check = async (
+    f: Awaited<ReturnType<typeof planned>>["f"],
+    effects: object,
+    later?: number,
+  ) => {
+    const found = await outcomes(f, "started", later);
+    expect(found.report).toMatchObject({ scanned: 1, completeness: "partial" });
+    expect(found.report.missing).toEqual(missing);
+    expect(found.effects).toEqual(effects);
+    expect((await outcomes(f, "received")).effects).toEqual({});
+  };
+  const { f, tick } = await planned();
+  await tick();
+  await check(f, { item: { before: { notDue: 1 } } }, 0);
+  await withoutNotices(() => deliverAfter(f.world, 31 * 60000));
+  await check(f, { item: { unrecorded: { count: 1 } } });
+  await deliverAfter(f.world, 32 * 60000);
+  await check(f, { item: { settled: { retried: 1 } } });
+
+  const { f: short, tick: proceed } = await planned([
+    { label: "鉄板", count: 1 },
+  ]);
+  await proceed();
+  await check(short, { item: { before: { waiting: 1 } } });
+  await deliverAfter(short.world, 8 * 24 * hour);
+  await check(short, { item: { cancelled: 1 } });
+});
+
 async function rewardedStages(lastByAction = true) {
   const f = await fixture(2),
     [issuer, helper] = [f.actors[0]!, f.actors[1]!];

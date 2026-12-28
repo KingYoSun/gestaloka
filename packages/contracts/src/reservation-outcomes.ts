@@ -7,21 +7,30 @@ const after = z
   .strict()
   .optional();
 
-/** open は観測時点で残る予約、received は期間内に受け付けた申請に由来する予約。対象が重なるので合算しない。 */
+const period = {
+  worldId: z.uuid(),
+  from: z.iso.datetime({ offset: true }),
+  to: z.iso.datetime({ offset: true }),
+  after,
+};
+const ordered = (v: { from: string; to: string }) =>
+  Date.parse(v.from) < Date.parse(v.to);
+const message = "期間の終了は開始より後にしてください";
+
+/**
+ * open は観測時点で残る予約、received は期間内に受け付けた申請に由来する予約、started は期間内にNPCの段取りが始めた予約。
+ * open はほかの二つと対象が重なるので合算しない。
+ */
 export const ReservationOutcomesQuery = z.discriminatedUnion("scope", [
   z.object({ scope: z.literal("open"), worldId: z.uuid(), after }).strict(),
   z
-    .object({
-      scope: z.literal("received"),
-      worldId: z.uuid(),
-      from: z.iso.datetime({ offset: true }),
-      to: z.iso.datetime({ offset: true }),
-      after,
-    })
+    .object({ scope: z.literal("received"), ...period })
     .strict()
-    .refine((v) => Date.parse(v.from) < Date.parse(v.to), {
-      message: "期間の終了は開始より後にしてください",
-    }),
+    .refine(ordered, { message }),
+  z
+    .object({ scope: z.literal("started"), ...period })
+    .strict()
+    .refine(ordered, { message }),
 ]);
 
 const Tally = z
@@ -64,8 +73,10 @@ const Tally = z
 
 export const ReservationOutcomesReport = Observation.extend({
   worldId: z.uuid(),
-  scope: z.enum(["open", "received"]),
-  scanned: count.describe("この応答で調べた予約の行、または申請の数"),
+  scope: z.enum(["open", "received", "started"]),
+  scanned: count.describe(
+    "この応答で調べた予約の行、申請、または段取りの開始の記録の数。startedでは記録を確認できた数で、0件でも開始がなかったとは限らない",
+  ),
   excluded: z
     .object({ commission: count, blueprint: count })
     .strict()

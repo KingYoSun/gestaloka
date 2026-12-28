@@ -393,6 +393,8 @@ export class NpcOrchestrator {
       CREATE INDEX IF NOT EXISTS npc_task_step_refused_use ON npc_task_step(world_id,actor_id,at DESC,id DESC) WHERE outcome ? 'basis';
       CREATE INDEX IF NOT EXISTS npc_task_step_recent ON npc_task_step(world_id,actor_id,at DESC,id DESC)
         WHERE input IS NOT NULL AND outcome IS NOT NULL;
+      -- 段取りから作った予約の開始を、期間で読む（reservationOutcomes.read）。
+      CREATE INDEX IF NOT EXISTS npc_plan_start ON npc_task_step(world_id,at,id) WHERE outcome->>'command'='plan';
        DO $$ BEGIN
          IF to_regclass('npc_task_transfer') IS NULL THEN
            CREATE TABLE npc_task_transfer (
@@ -1306,6 +1308,8 @@ export class NpcOrchestrator {
       )
     ).rows[0];
     if (!row) return false;
+    // 申請を伴わない予約なので、始めた時刻と経路だけを残す。用件の履歴には出さない。
+    await this.#log(db, row, reservation, undefined, { command: "plan" });
     // 注文の品なら、成立したときに用意の結果が注文の記録に入り、注文主に届く。
     await db.query(
       `UPDATE npc_task SET plan=jsonb_set(plan,'{next}',to_jsonb($2::int+1)),
