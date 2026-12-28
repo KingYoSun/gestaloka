@@ -2361,9 +2361,17 @@ export const PlacePeoplePage = z.object({
   people: z.array(SceneCharacter),
   next: id.nullable(),
 });
-// 同行NPCの持ち主が読む、残りSP・所持品・技能。ここにない項目は返さない（ADR-245）。
+// 同行NPCの持ち主が読む、残りSP・欲求・所持品・技能。ここにない項目は返さない（ADR-245）。
 export const CompanionDetails = z.object({
   remainingSp: z.number(),
+  // 世界で定義した欲求の全件。残り手番の記録がなければ remaining を省く。
+  needs: z.array(
+    z.object({
+      label: z.string(),
+      turns: z.number(),
+      remaining: z.number().optional(),
+    }),
+  ),
   items: z.array(
     z.object({ id, label: z.string(), count: z.number().optional() }),
   ),

@@ -9526,6 +9526,28 @@
                     "remainingSp": {
                       "type": "number"
                     },
+                    "needs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "label": {
+                            "type": "string"
+                          },
+                          "turns": {
+                            "type": "number"
+                          },
+                          "remaining": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "label",
+                          "turns"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
                     "items": {
                       "type": "array",
                       "items": {
@@ -9577,6 +9599,7 @@
                   },
                   "required": [
                     "remainingSp",
+                    "needs",
                     "items",
                     "skills"
                   ],

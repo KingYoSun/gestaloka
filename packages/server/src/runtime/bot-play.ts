@@ -326,6 +326,7 @@ import {
   applyItemUse,
   itemActs,
   commitNeedChange,
+  companionNeeds,
   stateEffects,
   stateEffectText,
   type StateEffect,
@@ -10939,13 +10940,14 @@ export class BotPlay {
       exchangeOffers: [...offers, ...trades],
     };
   }
-  // 同行NPCの持ち主が読む、残りSP・所持品・技能（ADR-245）。読む間に同行を終えたときも返さない。
+  // 同行NPCの持ち主が読む、残りSP・欲求・所持品・技能（ADR-245）。読む間に同行を終えたときも返さない。
   async companionDetails(world: string, actor: string, npc: string) {
     await this.companions.mine(this.pool, world, actor, npc);
     const context = this.store.context((await this.world(world)).id);
-    const [belongings, { remaining }] = await Promise.all([
+    const [belongings, { remaining }, needs] = await Promise.all([
       readBelongings(context, npc),
       this.dailySp(world, npc),
+      companionNeeds(this.pool, context, world, npc),
     ]);
     const visible = await playerMaterial(
       context,
@@ -10955,7 +10957,10 @@ export class BotPlay {
     );
     await context.validate();
     await this.companions.mine(this.pool, world, actor, npc);
-    return CompanionDetails.parse(visible?.material);
+    return CompanionDetails.parse({
+      ...(visible?.material as object | undefined),
+      needs,
+    });
   }
   // 画面の「現在地」に出す、現在地の名前・隣接する場所・今の環境。
   async #here(context: WorldContext, actor: string) {

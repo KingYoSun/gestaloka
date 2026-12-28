@@ -568,12 +568,21 @@ async function needStates(
   return states;
 }
 
+async function needRows(db: Db, world: string, actor: string) {
+  const { rows } = await db.query<Row>(
+    "SELECT key,remaining,active,seen FROM bot_need WHERE world_id=$1 AND actor_id=$2",
+    [world, actor],
+  );
+  return new Map(rows.map((row) => [row.key, row]));
+}
+
 // 本人検索に出す、欲求ごとの残り手番。
 export async function needStatus(
   db: Db,
   context: WorldContext,
   world: string,
   actor: string,
+  rows?: ReadonlyMap<string, Row>,
 ) {
   const needs = await worldNeeds(db, world);
   if (!needs.length) return [];
@@ -581,17 +590,28 @@ export async function needStatus(
     context,
     actor,
     needs,
-    new Map(
-      (
-        await db.query<Row>(
-          "SELECT key,remaining,active,seen FROM bot_need WHERE world_id=$1 AND actor_id=$2",
-          [world, actor],
-        )
-      ).rows.map((row) => [row.key, row]),
-    ),
+    rows ?? (await needRows(db, world, actor)),
   );
   return needs.map(({ id, label, turns }) => {
     const { remaining, active } = states.get(id)!;
     return { id, label, turns, remaining, active };
   });
+}
+
+// 同行NPCの持ち主に見せる残り手番。数えた行がない欲求は、最大値と見なさずに残りを省く（ADR-245）。
+// 行の有無と残りは同じ読み取りで決める。別々に読むと、間に行が消えたとき最大値を残りとして返す。
+export async function companionNeeds(
+  db: Db,
+  context: WorldContext,
+  world: string,
+  npc: string,
+) {
+  const rows = await needRows(db, world, npc);
+  return (await needStatus(db, context, world, npc, rows)).map(
+    ({ id, label, turns, remaining }) => ({
+      label,
+      turns,
+      ...(rows.has(id) && { remaining }),
+    }),
+  );
 }
