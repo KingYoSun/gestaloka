@@ -116,6 +116,18 @@ const usesStorage = async (context: Context, place: string, actor: string) =>
   (await context.relations(place, "has", "in", latest)).some(
     (edge) => edge.role === "use" && edge.source === actor,
   );
+// 品が今ある所。人物か保管先。
+export const itemHolder = async (context: Context, itemId: string) =>
+  (await context.relations(itemId, "has", "in", latest)).find(
+    (edge) => !edge.role,
+  )?.source;
+// 品のある所が、本人の手持ちか、本人が登録した保管先か。今いる場所は問わない。
+export const ownHolder = async (
+  context: Context,
+  actor: string,
+  holder: string | undefined,
+): Promise<boolean> =>
+  !!holder && (holder === actor || (await usesStorage(context, holder, actor)));
 // 本人が今出せる品か。本人の手持ちか、本人が登録した保管先で今いる場所にあるもの。heldBy はその持ち主。
 export async function itemInReach(
   context: Context,
@@ -123,28 +135,22 @@ export async function itemInReach(
   here: string | undefined,
   itemId: string,
 ) {
-  const holding = (await context.relations(itemId, "has", "in", latest)).find(
-    (edge) => !edge.role,
-  );
-  if (
-    !holding ||
-    (holding.source !== actor &&
-      !(await usesStorage(context, holding.source, actor)))
-  )
+  const heldBy = await itemHolder(context, itemId);
+  if (!heldBy || !(await ownHolder(context, actor, heldBy)))
     return reason(
       "ITEM_ACCESS_REQUIRED",
       "本人の手持ち品か登録済みの保管先から品を選んでください",
     );
   if (
-    holding.source !== actor &&
-    holding.source !== here &&
-    !(here && (await directPlaces(context, holding.source)).includes(here))
+    heldBy !== actor &&
+    heldBy !== here &&
+    !(here && (await directPlaces(context, heldBy)).includes(here))
   )
     return reason(
       "ITEM_STORAGE_NOT_HERE",
       "この品を出せる保管先に移動してから提供してください",
     );
-  return { heldBy: holding.source };
+  return { heldBy };
 }
 export type EscrowedReward = Extract<Reward, { escrowId: string }>;
 // 本人へ届く品（create と本人への move）を、手、本人が登録した保管先、本人のいる場所の順に、入る所へ届ける。
