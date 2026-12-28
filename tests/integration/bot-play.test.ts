@@ -50932,6 +50932,186 @@ test("場所の物が判定で外れると、GMが選んだ場所の説明を物
   expect(await texts()).not.toContain(collapsed.text);
 });
 
+// 現在地にある3個ずつの品。本人が置いた品だけは、手持ちから移して用意する。
+async function placedItems() {
+  const f = await fixture(2),
+    [actor, peer] = f.actors as [string, string];
+  const [marked, held, both, standing, hidden] = Array.from({ length: 5 }, () =>
+    randomUUID(),
+  ) as [string, string, string, string, string];
+  const seed: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
+  for (const [id, text] of [
+    [marked, "落ちている瓦"],
+    [held, "積まれた薪"],
+    [both, "欠けた皿"],
+    [standing, "立て札"],
+    [hidden, "隠された箱"],
+  ] as const)
+    seed.nodes.push({
+      id,
+      kind: "existence",
+      text,
+      count: 3,
+      ...(id === hidden && { viewers: [peer] }),
+    });
+  for (const target of [held, both, hidden])
+    seed.edges.push({
+      id: randomUUID(),
+      kind: "has",
+      source: f.place,
+      target,
+      period: { from: 0 },
+    });
+  for (const id of [marked, both])
+    mark(seed, f.place, "ground", [{ id, text: "ground-item" }]);
+  mark(seed, standing, "location", [{ id: f.place, text: "direct-place" }]);
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    { commitId: randomUUID(), at: 0, changes: seed },
+  );
+  const put = (
+    await f.apply([
+      {
+        type: "create",
+        label: "本人の椀",
+        count: 3,
+        holder: actor,
+        basis: "手持ち",
+      },
+    ])
+  ).changes.nodes[0]!.id;
+  await f.apply([
+    {
+      type: "move",
+      item: put,
+      count: 3,
+      from: actor,
+      to: f.place,
+      basis: "その場に置く",
+    },
+  ]);
+  const seen = async (id: string) => ({
+    node: await f.store.context(f.graph).node(id),
+    sp: await access.botPlay.dailySp(f.world, actor),
+  });
+  const remove = (itemId: string) =>
+    f.send(0, {
+      command: "apply",
+      expectedSp: 0,
+      dependencies: [],
+      action: {
+        type: "remove-place-item",
+        text: "その場から取り除く",
+        placeId: f.place,
+        itemId,
+        count: 1,
+      },
+    });
+  return {
+    f,
+    actor,
+    peer,
+    marked,
+    held,
+    both,
+    standing,
+    hidden,
+    put,
+    seen,
+    remove,
+  };
+}
+
+test.each([false, true])(
+  "現在地の品を取り除く候補には、実行できる品だけを並べる（保管先に登録済み=%s）",
+  async (registered) => {
+    const p = await placedItems(),
+      { f, actor } = p;
+    if (registered)
+      await f.apply([
+        { type: "grant", person: actor, storage: f.place, basis: "保管先" },
+      ]);
+    mockCraft({ unfit: 0, hit: 1 });
+    const selection = (picks: Record<string, string> = {}) => ({
+      template: "remove-place-item",
+      requestId: randomUUID(),
+      picks,
+      evidence: [],
+    });
+    const { fields } = await access.botChoices(
+      f.people[0]!.id,
+      f.world,
+      selection(),
+      actor,
+    );
+    const listed = fields
+      .find(({ slot }) => slot === "item")!
+      .options.map(({ id }) => id);
+    expect(listed.toSorted()).toEqual(
+      registered ? [] : [p.held, p.both, p.put].toSorted(),
+    );
+    for (const id of [p.marked, p.held, p.both, p.standing, p.put]) {
+      const before = await p.seen(id);
+      if (listed.includes(id)) {
+        await expect(
+          access.botCommand(
+            f.people[0]!.id,
+            f.world,
+            await chosen(f, 0, selection({ item: id, quantity: "1" })),
+          ),
+        ).resolves.toMatchObject({ outcome: { success: true }, spentSp: 0 });
+        expect(await p.seen(id)).toEqual({
+          ...before,
+          node: { ...before.node, count: 2 },
+        });
+      } else {
+        await expect(p.remove(id)).rejects.toMatchObject({
+          code: "PLACE_ITEM_REQUIRED",
+        });
+        expect(await p.seen(id)).toEqual(before);
+      }
+    }
+  },
+);
+
+test.each(["品が移る", "場所が保管先になる"])(
+  "取り除く候補を選んだ後に%sと、実行時に断り、個数もSPも減らさない",
+  async (change) => {
+    const p = await placedItems(),
+      { f, actor, peer, held } = p;
+    const judge = mockCraft({ unfit: 0, hit: 1 });
+    const request = await chosen(f, 0, {
+      template: "remove-place-item",
+      requestId: randomUUID(),
+      picks: { item: held, quantity: "1" },
+      evidence: [],
+    });
+    await f.apply([
+      change === "品が移る"
+        ? {
+            type: "move",
+            item: held,
+            count: 3,
+            from: f.place,
+            to: peer,
+            basis: "拾う",
+          }
+        : { type: "grant", person: actor, storage: f.place, basis: "保管先" },
+    ]);
+    const before = await p.seen(held);
+    await expect(
+      access.botCommand(f.people[0]!.id, f.world, request),
+    ).rejects.toMatchObject({ code: "CHOICE_CHANGED" });
+    expect(await p.seen(held)).toEqual(before);
+    await expect(p.remove(held)).rejects.toMatchObject({
+      code: "PLACE_ITEM_REQUIRED",
+    });
+    expect(await p.seen(held)).toEqual(before);
+    expect(judge).not.toHaveBeenCalled();
+  },
+);
+
 test("判定で付いた損傷のある乗り物は、Jevで運行を妨げると判定すれば運行できず、同行でも付いてこない", async () => {
   const f = await fixture();
   const [vehicleId, rider] = f.actors as [string, string];

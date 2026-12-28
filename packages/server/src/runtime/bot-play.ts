@@ -13373,6 +13373,16 @@ export class BotPlay {
       [...places].map(([id, direct]) => [id, outer.get(direct[0]!) ?? direct]),
     );
   }
+  // 直接持つ品を取り除ける現在地。保管先、だれかが持つ物、人物の中は除く。
+  async #removalPlace(context: WorldContext, actor: string) {
+    const [place] = await directPlaces(context, actor);
+    return place &&
+      !(await context.storageAccess(place, actor)).registered &&
+      !(await context.holding(place)) &&
+      !(await vehiclePerson(this.pool, context.worldId, place))
+      ? place
+      : undefined;
+  }
   // 人物の現在地の今の環境（ADR-172）。資料なので、確定の前提にしない別の文脈で読む。
   async #environment(context: WorldContext, actor: string, db: Db = this.pool) {
     const reader = this.store.context(context.worldId);
@@ -26440,12 +26450,9 @@ export class BotPlay {
     if (action.type === "remove-place-item") {
       const { placeId, itemId, count, text } = action;
       if (
-        !(await directPlaces(context, actor)).includes(placeId) ||
+        (await this.#removalPlace(context, actor)) !== placeId ||
         (await context.holding(itemId))?.source !== placeId ||
-        (await context.node(itemId))?.kind !== "existence" ||
-        (await context.storageAccess(placeId, actor)).registered ||
-        (await context.holding(placeId)) ||
-        (await vehiclePerson(this.pool, world.id, placeId))
+        (await context.node(itemId))?.kind !== "existence"
       )
         reject(
           "PLACE_ITEM_REQUIRED",
@@ -27147,6 +27154,10 @@ export class BotPlay {
       ])
         things.push({ id, label });
     }
+    const removalPlace =
+      template === "remove-place-item"
+        ? await this.#removalPlace(ctx, actor)
+        : undefined;
     const goals =
       template === "craft"
         ? await this.blueprints.craftGoals(world, actor)
@@ -27244,6 +27255,11 @@ export class BotPlay {
       pairs,
       unpaired,
       things,
+      ...(removalPlace && {
+        removable: (await heldItems(ctx, removalPlace, latest, actor)).map(
+          ({ id, label, count }) => ({ id, label, count: count ?? 1 }),
+        ),
+      }),
       products,
       goals,
       references,

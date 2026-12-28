@@ -16,7 +16,7 @@ const food = {
 };
 const here = row("工房"),
   next = row("広場"),
-  local = { ...row("板"), placeId: here.id, count: 2 };
+  local = { ...row("板"), count: 2 };
 const item = { ...row("針"), count: 2 };
 const npc = { ...row("職人"), server: true, items: [item] };
 const guest = {
@@ -37,7 +37,8 @@ const choose = (template: string, picks: Record<string, string>) =>
       states: [state],
       needs: [need],
       places: [{ ...here, canUse: false }, next],
-      nearby: [local],
+      nearby: [],
+      removable: [local],
       people: [npc, guest],
       laws: [],
     },
