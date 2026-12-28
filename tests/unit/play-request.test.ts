@@ -35,6 +35,7 @@ const base: PlayRequestFacts = {
     rolled: true,
     selected: 1,
     arrival: false,
+    deposit: null,
     advanced: { counted: true, reservationId: b, requirement: 0, provided: 1 },
     provision: null,
     withdrawn: null,
@@ -63,6 +64,11 @@ const base: PlayRequestFacts = {
   changing: false,
 };
 const create = { reservationId: id, reward: 2 };
+const noticed = (
+  at: string,
+  reward: PlayRequestFacts["notices"][number]["reward"] = null,
+  returned: number | null = null,
+) => ({ id: derivedId(at + ":notice"), reward, returned });
 type SavedRun = JudgedTrace["payment"]["savedRun"];
 const traced = (
   kind: JudgedTrace["kind"],
@@ -340,7 +346,7 @@ describe("要求IDの照合（#1750）", () => {
     expect(seen(planned)).toMatchObject({ reservation: "mismatch", roles: [] });
     for (const change of [
       { reservations: [{ ...base.reservations[0]!, id }] },
-      { notices: [derivedId(id + ":notice")] },
+      { notices: [noticed(id)] },
       { receipts: new Set([id, derivedId(id + ":arrival")]) },
       { receipts: new Set([id, derivedId(id + ":release")]) },
     ])
@@ -423,6 +429,7 @@ describe("要求IDの照合（#1750）", () => {
           derivedId(id + ":arrival"),
           derivedId(next + ":release"),
         ]),
+        notices: [noticed(next, "released", 2)],
       },
       made,
     );
@@ -443,6 +450,146 @@ describe("要求IDの照合（#1750）", () => {
     expect(compare({ ...halted, changing: true }).verdicts.escrow).toBe(
       "changing",
     );
+  });
+
+  test("終わった予約の払い残しは、解いた確定と個数の記録がそろうときだけ一致とし、取り置きがないことから返却と決めない", () => {
+    const next = derivedId(id + ":next");
+    const arrival = derivedId(next + ":arrival"),
+      release = derivedId(next + ":release");
+    const made = {
+      advanced: null,
+      arrival: true,
+      deposit: { itemId: coin, remaining: 4 },
+    };
+    const escrow = (
+      commits: string[],
+      notice?: ReturnType<typeof noticed>,
+      change: Partial<PlayRequestFacts> = {},
+      request: Partial<PlayRequestFacts["request"]> = made,
+    ) => {
+      const { report } = compare(
+        {
+          reservations: [],
+          holds: new Map(),
+          receipts: new Set([id, derivedId(id + ":escrow-commit"), ...commits]),
+          notices: notice ? [notice] : [],
+          ...change,
+        },
+        request,
+      );
+      const found = report.checks.filter(({ item }) => item === "escrow");
+      expect(found).toHaveLength(1);
+      return [found[0]!.reason ?? found[0]!.verdict, found[0]!.basis];
+    };
+    const released = noticed(next, "released", 2);
+    expect(escrow([arrival], released)).toEqual([
+      "match",
+      "予約は終わり、払わなかった報酬の取り置きを、成立と同じ確定で解いています。解いた個数は、通知の記録で2個。予約を作ったときの取り置きは4個",
+    ]);
+    expect(escrow([release], released)).toEqual([
+      "match",
+      expect.stringContaining("取りやめと同じ確定で解いています"),
+    ]);
+    // 払い切った予約を、返したものと同じに示さない。
+    for (const [notice, freed] of [
+      [noticed(next, "none"), false],
+      // 処理の控えがない旧記録でも、成立の確定が取り置きを解いていなければ、残りはなかった。
+      [noticed(next), false],
+    ] as const)
+      expect(escrow([arrival], notice, { freed })).toEqual([
+        "match",
+        "予約は終わり、払わずに残った報酬はありません",
+      ]);
+    // 前の処理が確定した成立は、確定記録で解いたと分かるときだけ返却とする。
+    const retried = noticed(next, "unknown", 2);
+    expect(escrow([arrival], retried, { freed: true })[0]).toBe("match");
+    for (const [commits, notice, freed, reason] of [
+      [[arrival], retried, "not-recorded", "not-recorded"],
+      [[arrival], retried, "read-failed", "read-failed"],
+      // 通知の文だけでは、解いたと決めない。
+      [[arrival], noticed(next, null, 2), "not-recorded", "not-recorded"],
+      // 確定記録が残っていない。
+      [[], released, undefined, "removed"],
+      // 通知が残っておらず、最後の段だったかも分からない。
+      [[arrival], undefined, false, "removed"],
+      // 次の段へ引き継いだ後の記録がない。
+      [[arrival], noticed(next, "carried"), false, "removed"],
+    ] as const)
+      expect(escrow([...commits], notice, { freed })).toEqual([
+        reason,
+        expect.stringContaining("確かめられる記録がありません"),
+      ]);
+    // 解いたことは分かっても、個数の記録がなければ判定不能とする。
+    for (const [notice, reason] of [
+      [undefined, "removed"],
+      [noticed(next, "unknown"), "not-recorded"],
+    ] as const)
+      expect(escrow([arrival], notice, { freed: true })).toEqual([
+        reason,
+        expect.stringContaining("解いた個数は記録がなく、分かりません"),
+      ]);
+    // 預けた個数より多くは返せない。処理の途中なら不一致にしない。
+    const more = noticed(next, "released", 5);
+    expect(escrow([arrival], more)[0]).toBe("mismatch");
+    expect(escrow([arrival], more, { changing: true })[0]).toBe("changing");
+    expect(escrow([], released, { receipts: undefined })[0]).toBe(
+      "read-failed",
+    );
+    // 予約を進めた申請でも同じに示し、判定の対象と数えた予約が同じなら一度だけ出す。
+    const helped = (notice: ReturnType<typeof noticed>, payer = trace(b)) =>
+      escrow(
+        [derivedId(b + ":arrival")],
+        notice,
+        {
+          trace: payer,
+          receipts: new Set([id, reward, derivedId(b + ":arrival")]),
+        },
+        {},
+      );
+    expect(helped(noticed(b, "released", 2))).toEqual([
+      "match",
+      expect.not.stringContaining("予約を作ったときの取り置き"),
+    ]);
+    expect(helped(noticed(b, "none"))[0]).toBe("not-applicable");
+    expect(helped(noticed(b, "unknown", 2))[0]).toBe("not-recorded");
+    expect(helped(noticed(b))[0]).toBe("not-recorded");
+    // 判定の対象の後の段を数えていても、同じ予約の返却は一度だけ出す。
+    const later = derivedId(b + ":next");
+    const { report } = compare(
+      {
+        reservations: [],
+        holds: new Map(),
+        receipts: new Set([id, reward, derivedId(later + ":arrival")]),
+        notices: [noticed(later, "released", 2)],
+        trace: trace(b),
+      },
+      { advanced: { ...base.request.advanced!, reservationId: later } },
+    );
+    expect(report.checks.filter(({ item }) => item === "escrow")).toMatchObject(
+      [{ reservationId: b, verdict: "match" }],
+    );
+    // 作った予約が終わり、進めた別の予約が残る申請は、それぞれの取り置きを示す。
+    const both = compare(
+      {
+        receipts: new Set([
+          id,
+          reward,
+          derivedId(id + ":escrow-commit"),
+          arrival,
+        ]),
+        notices: [released],
+        trace: trace(b),
+      },
+      { arrival: true, deposit: made.deposit },
+    );
+    expect(
+      both.report.checks.filter(({ item }) => item === "escrow"),
+    ).toMatchObject([
+      { reservationId: b, verdict: "match" },
+      { reservationId: id, basis: expect.stringContaining("記録で2個") },
+    ]);
+    // 報酬のない予約の終わりには、返却の判定を出さない。
+    expect(helped(noticed(b), trace(b, "none"))[0]).toBe("not-applicable");
   });
 
   test("取り置きの個数が合っても、品が違えば不一致、品を確かめられなければ判定不能とする", () => {
@@ -601,7 +748,7 @@ describe("要求IDの照合（#1750）", () => {
     const own = { ...base.reservations[0]!, id };
     const seen: Partial<PlayRequestFacts>[] = [
       { reservations: [own] },
-      { reservations: [], notices: [derivedId(id + ":notice")] },
+      { reservations: [], notices: [noticed(id)] },
     ];
     for (const command of ["update", "companion-request", null])
       for (const state of ["receiving", "pending"]) {
@@ -876,7 +1023,7 @@ test("予約の取り下げは、応答にある予約と、世界の解除の�
     {
       ...gone,
       receipts: new Set([arrival]),
-      notices: [derivedId(b + ":notice")],
+      notices: [noticed(b)],
     },
     { receipts: new Set([arrival]) },
   ]) {
@@ -886,9 +1033,9 @@ test("予約の取り下げは、応答にある予約と、世界の解除の�
   }
   // 解く取り置きがない取り下げは、世界に確定しない。
   const ended = { ...gone, receipts: new Set<string>() };
-  expect(
-    withdraw({ ...ended, notices: [derivedId(b + ":notice")] }).verdicts.result,
-  ).toBe("not-applicable");
+  expect(withdraw({ ...ended, notices: [noticed(b)] }).verdicts.result).toBe(
+    "not-applicable",
+  );
   expect(withdraw(ended).verdicts.result).toBe("removed");
   // 予約が残るのは、掲示板の依頼を辞退したときだけ。
   const receipts = new Set<string>();

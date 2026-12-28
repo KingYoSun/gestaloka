@@ -5,8 +5,9 @@ import { AccessError } from "../http/access.js";
 import { derivedId } from "../world/model.js";
 import type { WorldStore } from "../world/store.js";
 import type { EscrowedReward, Reward } from "./blueprints.js";
-import { recoveredMessage } from "./bot-play.js";
+import { type DeliveryRecord, recoveredMessage } from "./bot-play.js";
 import { readSnapshot, type ReadWithin } from "./observation.js";
+import { rewardFreed } from "./reservation-outcomes.js";
 import {
   readReservationTraces,
   type ReservationRecord,
@@ -41,6 +42,8 @@ export type RequestRow = {
   // 照合で選んだ番号。null は該当なし、-1 は記録なし。
   selected: number | null;
   arrival: boolean | null;
+  /** 予約を作った応答に残る、取り置いた報酬の品と個数。 */
+  deposit: { itemId?: string; remaining: number } | null;
   advanced: {
     counted: boolean;
     reservationId?: string;
@@ -94,8 +97,14 @@ export type PlayRequestFacts = {
   id: string;
   request: RequestRow;
   reservations: ReservationRow[];
-  /** 予約の終了を本人へ知らせた記録のID。 */
-  notices: string[];
+  /** 予約の終了を本人へ知らせた記録。returned は、解いたと伝えた報酬の個数。 */
+  notices: {
+    id: string;
+    reward: DeliveryRecord["reward"] | null;
+    returned: number | null;
+  }[];
+  /** この申請が作った予約の成立の確定が、報酬の取り置きも解いたか。成立の確定がなければ undefined。 */
+  freed?: ReturnType<typeof rewardFreed> | undefined;
   /** 世界の取り置きの品。品の記録がなければ null。 */
   heldItems: Map<string, string | null>;
   /** 世界の確定記録と取り置き。読めなければ undefined。 */
@@ -178,7 +187,7 @@ export async function readRequestRows(
         CASE WHEN jsonb_typeof(o.v->'success')='boolean' THEN (o.v->>'success')::boolean END AS success,coalesce(o.v ? 'roll',false) AS rolled,
         CASE WHEN r.command IN ('blueprint-start','draw-configure','draw-table-publish') AND jsonb_typeof(o.v->'accepted')='boolean' THEN (o.v->>'accepted')::boolean END AS reviewed,
         CASE jsonb_typeof(o.a) WHEN 'number' THEN (o.a#>>'{}')::int WHEN 'null' THEN NULL ELSE -1 END AS selected,
-        r.result->'arrival' IS NOT NULL AS arrival,r.result->'advanced' AS advanced,
+        r.result->'arrival' IS NOT NULL AS arrival,r.result#>'{arrival,reward}' AS deposit,r.result->'advanced' AS advanced,
         CASE WHEN r.command='withdraw' THEN r.result->>'reservationId' END AS withdrawn,
         s.say,CASE WHEN s.say THEN jsonb_build_object(
           'designated',r.prepared_turn IS NOT NULL OR coalesce(r.judgment->>'template'='appear',false),
@@ -268,12 +277,13 @@ export function comparePlayRequest(
     : (trace?.payment.from ?? null);
 
   const row = new Map(facts.reservations.map((r) => [r.id, r]));
+  const notices = new Map(facts.notices.map((notice) => [notice.id, notice]));
   const follow = (root: string) => {
     const ids = stages(root);
     const current = ids.find((stage) => row.has(stage));
     const last = ids.findLast(
       (stage) =>
-        facts.notices.includes(derivedId(stage + ":notice")) ||
+        notices.has(derivedId(stage + ":notice")) ||
         Object.values(commits(stage)).some((commit) => receipts?.has(commit)),
     );
     const state: Report["reservations"][number]["state"] = current
@@ -295,7 +305,7 @@ export function comparePlayRequest(
           : receipts?.has(commits(last).arrival)
             ? "fulfilled"
             : "ended";
-    return { current: current ? row.get(current)! : undefined, state };
+    return { current: current ? row.get(current)! : undefined, last, state };
   };
 
   // 申請の結果と、世界の確定。
@@ -353,7 +363,7 @@ export function comparePlayRequest(
               "match",
               "予約の解除は世界に確定済みです。どの申請が解除したかの記録はありません",
             ] as const)
-          : facts.notices.includes(derivedId(withdrawn + ":notice"))
+          : notices.has(derivedId(withdrawn + ":notice"))
             ? ([
                 "not-applicable",
                 "予約は終わり、世界に解除の確定はありません。解く取り置きがなければ、確定は作られません",
@@ -710,6 +720,18 @@ export function comparePlayRequest(
       id,
     );
 
+  const roles = new Map<
+    string,
+    Report["reservations"][number]["roles"][number][]
+  >();
+  for (const [role, root] of [
+    ["created", creates ? id : undefined],
+    ["target", target?.reservationId],
+    ["counted", counted?.reservationId],
+    ["specified", provision?.reservationId ?? withdrawn],
+  ] as const)
+    if (root) roles.set(root, [...(roles.get(root) ?? []), role]);
+
   // 予約に残る報酬と、世界の取り置き。
   const rewarded = facts.reservations.filter(
     (r) => r.reward && "escrowId" in r.reward,
@@ -748,15 +770,76 @@ export function comparePlayRequest(
         `予約がないのに、最初の取り置きが${holds.get(derivedId(id + ":escrow"))}個残っています`,
         id,
       );
-    else
+    else if (!made.last)
       add(
         "escrow",
-        made.state === "unknown" ? "removed" : "match",
-        made.state === "unknown"
-          ? "最初の取り置きは世界になく、解いたか払ったかを示す予約の記録も残っていません"
-          : "予約は終わり、最初の取り置きも残っていません",
+        "removed",
+        "最初の取り置きは世界になく、解いたか払ったかを示す予約の記録も残っていません",
         id,
       );
+  // 終わった予約の、払わなかった報酬。取り置きがないことを返却の根拠にせず、解いた確定と、終えた処理の記録で示す。
+  const ended = new Set<string>();
+  for (const root of new Set([
+    ...(saved && escrowed ? [id] : []),
+    ...roles.keys(),
+  ])) {
+    const { current, last } = follow(root);
+    if (current || !last || ended.has(last)) continue;
+    ended.add(last);
+    const notice = notices.get(derivedId(last + ":notice"));
+    const { reward = null, returned = null } = notice ?? {};
+    const own = root === id;
+    // 報酬を取り置いた予約だけを扱う。ほかの申請が作った予約は、支払い元か、終えた処理の記録で分かるものに限る。
+    if (
+      own
+        ? !escrowed ||
+          checks.some((c) => c.item === "escrow" && c.reservationId === id)
+        : !reward && returned === null && (provision || payer !== root)
+    )
+      continue;
+    const { arrival, release } = commits(last);
+    const freed = own ? facts.freed : undefined;
+    const by = receipts?.has(release)
+      ? "取りやめ"
+      : receipts?.has(arrival) && (reward === "released" || freed === true)
+        ? "成立"
+        : undefined;
+    if (reward === "none" || (notice && !reward && !by && freed === false)) {
+      if (own)
+        add(
+          "escrow",
+          "match",
+          "予約は終わり、払わずに残った報酬はありません",
+          id,
+        );
+    } else if (!receipts) add("escrow", "read-failed", unread, root);
+    else if (!by)
+      add(
+        "escrow",
+        !notice || reward === "released" || reward === "carried"
+          ? "removed"
+          : typeof freed === "string"
+            ? freed
+            : "not-recorded",
+        "予約は終わりましたが、払わなかった報酬の取り置きを解いたと確かめられる記録がありません",
+        root,
+      );
+    else {
+      const deposit = own ? request.deposit?.remaining : undefined;
+      add(
+        "escrow",
+        returned === null
+          ? notice
+            ? "not-recorded"
+            : "removed"
+          : deposit !== undefined && returned > deposit
+            ? "mismatch"
+            : "match",
+        `予約は終わり、払わなかった報酬の取り置きを、${by}と同じ確定で解いています。解いた個数は${returned === null ? "記録がなく、分かりません" : `、通知の記録で${returned}個`}${deposit === undefined ? "" : `。予約を作ったときの取り置きは${deposit}個`}`,
+        root,
+      );
+    }
+  }
   // 提供した品の取り置き。IDは要求IDと同じ。
   if (provides) {
     const { added } = provision;
@@ -911,18 +994,6 @@ export function comparePlayRequest(
       );
   }
 
-  const roles = new Map<
-    string,
-    Report["reservations"][number]["roles"][number][]
-  >();
-  for (const [role, root] of [
-    ["created", creates ? id : undefined],
-    ["target", target?.reservationId],
-    ["counted", counted?.reservationId],
-    ["specified", provision?.reservationId ?? withdrawn],
-  ] as const)
-    if (root) roles.set(root, [...(roles.get(root) ?? []), role]);
-
   const verdict = request.success ?? request.reviewed;
   return {
     completeness: receipts && holds ? "complete" : "partial",
@@ -1001,7 +1072,7 @@ export function comparePlayRequest(
 /** 記録を書き換えずに読む。グラフを挟んで前後に読み、変わっていれば処理の途中として扱う。 */
 export async function readPlayRequest(
   pool: Pick<pg.Pool, "connect">,
-  store: Pick<WorldStore, "receipts" | "heldItems">,
+  store: Pick<WorldStore, "receipts" | "heldItems" | "edges">,
   worldId: string,
   id: string,
   source: { observedAt: string; graph: string | null; within: ReadWithin },
@@ -1046,11 +1117,13 @@ export async function readPlayRequest(
           )
         ).rows,
         notices: (
-          await db.query<{ id: string }>(
-            "SELECT id FROM player_notice WHERE world_id=$1 AND id=ANY($2::uuid[]) ORDER BY id",
+          await db.query<PlayRequestFacts["notices"][number]>(
+            // 個数は、利用者の文が入らないシステムの固定の末尾から読む。
+            `SELECT id,delivery->>'reward' AS reward,substring(text from '」([0-9]+)個の取り置きを解きました。(?:search で確かめられます)?$')::float8 AS returned
+              FROM player_notice WHERE world_id=$1 AND id=ANY($2::uuid[]) ORDER BY id`,
             [worldId, ids.map((at) => derivedId(at + ":notice"))],
           )
-        ).rows.map((notice) => notice.id),
+        ).rows,
         // 世界の書き込みは、この鍵のロックの中で確定する。待たずに、持ち主がいるかだけを見る。
         // 予約への提供は、途中で止まるとロックを放しても処理の記録が残り、後で再開する。
         // モデルの判定を待つ間もロックを放すので、判定中の印を見る。
@@ -1105,6 +1178,21 @@ export async function readPlayRequest(
   const speech = receipts
     ?.find(({ commitId }) => commitId === id)
     ?.changes.nodes.find((node) => node.id === derivedId(id + ":speech"));
+  // 成立と同じ確定で報酬の取り置きも解いたか。終えた関係の相手は、確定記録だけで決まらないときに読む。
+  const arrival = stages(id)
+    .flatMap(
+      (stage) =>
+        receipts?.filter((r) => r.commitId === commits(stage).arrival) ?? [],
+    )
+    .at(-1);
+  const itemId = before.request.deposit?.itemId;
+  let freed = arrival && rewardFreed(arrival, itemId, new Map());
+  if (itemId && typeof freed === "string" && arrival!.changes.endEdges.length) {
+    const edges = await source.within((config) =>
+      store.edges(source.graph!, arrival!.changes.endEdges, config),
+    );
+    freed = edges ? rewardFreed(arrival!, itemId, edges) : "read-failed";
+  }
   const after = await read(receipts);
   const unchanged = (facts: typeof before) =>
     JSON.stringify({ ...facts, trace: undefined });
@@ -1116,6 +1204,7 @@ export async function readPlayRequest(
       request: before.request,
       reservations: before.reservations,
       notices: before.notices,
+      freed,
       heldItems: new Map(held?.map(({ id, itemId }) => [id, itemId])),
       receipts: receipts && new Set(receipts.map((r) => r.commitId)),
       holds,
