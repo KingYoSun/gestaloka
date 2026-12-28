@@ -67953,9 +67953,13 @@ async function registration() {
     (await readBelongings(f.store.context(f.graph), actor)).storages.find(
       (s) => s.id === room,
     );
-  const node = (await f.store.context(f.graph).node(state))!;
-  const show = () => revise(node);
-  const hide = () => revise({ ...node, viewers: [] });
+  const visibility = async (id: string) => {
+    const node = (await f.store.context(f.graph).node(id))!;
+    return {
+      show: () => revise(node),
+      hide: () => revise({ ...node, viewers: [] }),
+    };
+  };
   return {
     f,
     user,
@@ -67969,8 +67973,8 @@ async function registration() {
     send,
     remaining,
     registered,
-    show,
-    hide,
+    record: await visibility(state),
+    past: await visibility(hall),
   };
 }
 
@@ -68052,59 +68056,62 @@ test("選択式の保管先の登録では、選んだ根拠を対象と場所�
   expect(await r.registered()).toBeUndefined();
 });
 
-test("登録の根拠が見積もり・照合・抽選の後に読めなくなったら、使い回した回答があっても登録しない", async () => {
-  const r = await registration();
-  const { demos, placeState, dice, sent, hooks } = r;
-  const before = await r.remaining();
-  dice.mockReturnValue(3);
-  const prepare = () => chosen(r.f, 0, r.request([demos[0]!, placeState]));
-  const submit = (command: Awaited<ReturnType<typeof prepare>>) =>
-    access.botCommand(r.user, r.f.world, command);
-  const untouched = async () => {
-    expect(await r.registered()).toBeUndefined();
-    expect(await r.remaining()).toBe(before);
-  };
-  const quoted = await prepare();
-  await r.hide();
-  await expect(submit(quoted)).rejects.toMatchObject({
-    code: "EVIDENCE_UNAVAILABLE",
-  });
-  expect(sent).toHaveLength(0);
+test.each([
+  ["根拠の記録", "record", "EVIDENCE_UNAVAILABLE"],
+  ["実演した場所の名前", "past", "CHOICE_CHANGED"],
+] as const)(
+  "登録の%sが見積もり・照合・抽選の後に読めなくなったら、使い回した回答があっても登録しない",
+  async (_name, target, code) => {
+    const r = await registration();
+    const { show, hide } = r[target];
+    const { demos, placeState, dice, sent, hooks } = r;
+    const before = await r.remaining();
+    dice.mockReturnValue(3);
+    const prepare = () => chosen(r.f, 0, r.request([demos[0]!, placeState]));
+    const submit = (command: Awaited<ReturnType<typeof prepare>>) =>
+      access.botCommand(r.user, r.f.world, command);
+    const untouched = async () => {
+      expect(await r.registered()).toBeUndefined();
+      expect(await r.remaining()).toBe(before);
+    };
+    const quoted = await prepare();
+    await hide();
+    await expect(submit(quoted)).rejects.toMatchObject({ code });
+    expect(sent).toHaveLength(0);
 
-  hooks.asked = r.hide;
-  for (const fresh of [true, false]) {
-    await r.show();
-    const asked = sent.length;
-    await expect(submit(await prepare())).rejects.toMatchObject({
-      code: "CHOICE_CHANGED",
+    hooks.asked = hide;
+    for (const fresh of [true, false]) {
+      await show();
+      const asked = sent.length;
+      await expect(submit(await prepare())).rejects.toMatchObject({
+        code: "CHOICE_CHANGED",
+      });
+      expect(sent.length > asked).toBe(fresh);
+      expect(dice).not.toHaveBeenCalled();
+      await untouched();
+    }
+
+    hooks.asked = undefined;
+    await show();
+    const commit = r.f.store.commit.bind(r.f.store);
+    vi.spyOn(r.f.store, "commit").mockImplementationOnce(async (...args) => {
+      await hide();
+      return commit(...args);
     });
-    expect(sent.length > asked).toBe(fresh);
-    expect(dice).not.toHaveBeenCalled();
+    const late = await prepare();
+    await expect(submit(late)).rejects.toMatchObject({ code: "WORLD_CHANGED" });
+    expect(dice).toHaveBeenCalledOnce();
     await untouched();
-  }
-
-  hooks.asked = undefined;
-  await r.show();
-  const commit = r.f.store.commit.bind(r.f.store);
-  vi.spyOn(r.f.store, "commit").mockImplementationOnce(async (...args) => {
-    await r.hide();
-    return commit(...args);
-  });
-  const late = await prepare();
-  await expect(submit(late)).rejects.toMatchObject({ code: "WORLD_CHANGED" });
-  expect(dice).toHaveBeenCalledOnce();
-  await untouched();
-  await expect(submit(late)).rejects.toMatchObject({
-    code: "EVIDENCE_UNAVAILABLE",
-  });
-  await r.show();
-  expect(await submit(late)).toMatchObject({
-    spentSp: 1,
-    outcome: { success: true },
-  });
-  expect(await r.registered()).toMatchObject({ capacity: { limitSlots: 5 } });
-  expect(await r.remaining()).toBe(before - 1);
-});
+    await expect(submit(late)).rejects.toMatchObject({ code });
+    await show();
+    expect(await submit(late)).toMatchObject({
+      spentSp: 1,
+      outcome: { success: true },
+    });
+    expect(await r.registered()).toMatchObject({ capacity: { limitSlots: 5 } });
+    expect(await r.remaining()).toBe(before - 1);
+  },
+);
 
 test("補足候補を検索して品の状態へ進み、整理情報を共有せず明示した記録だけを加点に使う", async () => {
   const { f, actor, item } = await needFixture({}, 2),

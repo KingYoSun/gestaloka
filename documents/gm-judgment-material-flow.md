@@ -206,14 +206,13 @@ flowchart LR
     send -->|製作・技能・保管先登録・個数増加| inventory["サーバーが現物ID・所持・取り置き・使用可能数・供給元の利用権を確認"]
     inventory -->|不足・権限なし| refuseBeforeRoll
     inventory -->|確認済み| craft["Jevで禁止・工程の可否・材料や代価の不足・成果の条件を照合。技能・実演・材料の加点は独立"]
-    inventory -->|選択式で保管先を初めて登録| registration["Jevで登録の設問だけを、選んだ根拠の種類・対象・時点・場所と別に照合。回答の後に根拠を読み直す"]
-    registration -->|0.80以上・中間・無回答| refuseBeforeRoll
-    registration -->|根拠が変わったか読めなくなった| refuseBeforeRoll
-    registration -->|0.20以下| compute
     craft -->|資料不足・不一致| refuseBeforeRoll
     craft -->|取り分けを妨げる制限も、危険も支払いもなく材料が足りる| supply["抽選せず0 SP。申告した容器などは消費"]
     craft -->|取り分け希望を明示したが無料で成立しない| refuseBeforeRoll
-    craft -->|個数増加以外で成果範囲のみ不明、または通常の抽選| compute
+    craft -->|選択式の保管先の初回登録で、禁止・危険などを照合済み| registration["登録の設問だけを、選んだ根拠の種類・対象・時点・場所と別に照合。回答の後に根拠を読み直す"]
+    registration -->|0.20超・無回答、または根拠が変わったか読めない| refuseBeforeRoll
+    registration -->|0.20以下。禁止・危険などと登録の両方を照合済み| compute
+    craft -->|選択式の保管先の初回登録を除き、個数増加以外で成果範囲のみ不明、または通常の抽選| compute
     send -->|当選後の試み・状態・対抗・操縦権・要求・隠密・捜索・探索| checkProposal["対象・操作・使用時点を照合し、本人の任意加点を分けてJevに尋ねる"]
     send -->|変化を持つ法則| lawCheck["書かれた変化を実際の相手に直し、lawConditionとlawOutcomeだけを照合する。行動ごとの基準は重ねない"]
     lawCheck -->|条件か相手が合わない・確認できない| refuseBeforeRoll
@@ -545,7 +544,10 @@ flowchart TD
     selfFacts -->|その他| craft["世界の禁止・権利、残品や追加効果、予約、危険など、操作に必要な条件を照合"]
     craft -->|本人の通常品で付加効果だけが曖昧| basic["不明な効果と携行枠を外し、成立時に本人に伝える"] --> material
     craft -->|他の人物への作用・禁止・材料の食い違いが明確、矛盾、必須回答の欠落| stop
-    craft -->|照合済み、他の人物への作用・禁止・材料の食い違いが曖昧、または個数増加以外で範囲だけが不明| material{"使用可能数、現物のID、代価と消費する数が一致するか"}
+    craft -->|選択式の保管先の初回登録で、共通の条件を照合済み| registration["登録の設問だけを、選んだ根拠と別に照合。回答の後に根拠を読み直す"]
+    registration -->|0.20超・無回答、または根拠が変わったか読めない| stop
+    registration -->|0.20以下。共通の条件と登録の両方を照合済み| material
+    craft -->|選択式の保管先の初回登録を除き、照合済み、他の人物への作用・禁止・材料の食い違いが曖昧、または個数増加以外で範囲だけが不明| material{"使用可能数、現物のID、代価と消費する数が一致するか"}
     material -->|不明・不足・食い違い| stop
     material -->|危険あり・他の人物への作用か禁止か成果範囲か材料か工程の可否が曖昧・代価あり| ordinary
     material -->|危険なし・代価なし・成果範囲の逸脱なし| supply{"取り分けを妨げる制限に当たると分かるか"}
