@@ -81,7 +81,7 @@ type Ended = Pick<WorldEdge, "kind" | "target"> | Reason;
 
 const arrivalId = (id: string) => derivedId(id + ":arrival");
 const releaseId = (id: string) => derivedId(id + ":release");
-const stageIds = (id: string, count: number) => {
+export const stageIds = (id: string, count: number) => {
   const ids = [id];
   while (ids.length < count) ids.push(derivedId(ids.at(-1)! + ":next"));
   return ids;

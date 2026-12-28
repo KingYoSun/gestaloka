@@ -7,7 +7,8 @@ import type {
   TradeReceipt,
 } from "@gestaloka/contracts";
 import type { WorldStore } from "../world/store.js";
-import { exchangeMessage, type ReceiptTrade } from "./play-applications.js";
+import { exchangeMessage } from "./exchange-notice.js";
+import type { ReceiptTrade } from "./play-applications.js";
 
 const unrecorded = "記録なし" as const;
 type Line = {
@@ -213,6 +214,8 @@ async function settledBy(
   // 申請と出品は成立より前の要求なので、その後に担当が替わっていないことも確かめる。
   // 担当の要求の時刻は、実際に替わった時刻を示さない。担当を設定した記録が今の担当の1件だけなら、
   // 申請できたことが、その時点から今まで同じ担当だった証拠になる。
+  // 公開交換の売り手への通知は、成立時の操作者が出品した利用者だと確かめた取引にだけある（ADR-067）。
+  // 通知があれば、その後に担当が替わっていても本人の取引だと分かる。
   const settling =
     !!offer || (command === "demand" && result?.state === "accepted");
   const own =
@@ -224,9 +227,11 @@ async function settledBy(
              AND (n.user_id=$4 AND (
                SELECT count(*)=1 AND bool_and(a.request_id=n.assignment_id) FROM operation_audit a
                WHERE a.operation='npcs.put' AND a.outcome='accepted' AND a.details->>'actorId'=n.actor_id::text
-             )) IS NOT TRUE)) AS mine
+             )) IS NOT TRUE)
+           OR EXISTS (SELECT 1 FROM exchange_notice e
+             WHERE e.request_id=$6 AND e.offer_id=r.id AND e.world_id=r.world_id AND e.actor_id=r.actor_id)) AS mine
          FROM bot_request r WHERE r.id=$1 AND r.world_id=$2 AND r.actor_id=$3`,
-        [own, world, actor, user, settling && own === id],
+        [own, world, actor, user, settling && own === id, id],
       )
     : // 承認は成立の直前に受け付ける。時刻は探す範囲を限るためで、申請IDと成立の結果で結び付ける。
       await pool.query<{ mine: boolean | null }>(

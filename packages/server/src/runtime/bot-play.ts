@@ -201,12 +201,13 @@ import {
   reservationPatrolIndex,
   type ReservationPatrol,
 } from "./reservation-patrol.js";
-import { rewardFreed } from "./reservation-outcomes.js";
+import { rewardFreed, stageIds } from "./reservation-outcomes.js";
 import { ExecutionBudget, ExecutionLimit } from "../execution-budget.js";
 import {
   WorldConflict,
   UnresolvedCondition,
   FixedPlaceMovement,
+  ContextChanged,
   ReservedStock,
   isProtectedStatus,
   isStrictReview,
@@ -279,6 +280,11 @@ import {
   placeEnvironment,
   seedEnvironments,
 } from "./environment.js";
+import {
+  exchangeMessage,
+  ownExchangeNotices,
+  unreadNotices,
+} from "./exchange-notice.js";
 import {
   boardPlace,
   configureBase,
@@ -357,6 +363,8 @@ import {
   consumption,
   deliveryPlan,
   isBlueprint,
+  itemHolder,
+  ownHolder,
   itemInReach,
   rewardMessage,
   RewardUnsettled,
@@ -2158,6 +2166,8 @@ function rejectAdjudication() {
     "本人の別の操作を判定中です。先の操作が終わってから再送してください",
   );
 }
+// 依頼の報酬を取り置く確定のID。
+const escrowCommit = (request: string) => derivedId(request + ":escrow-commit");
 function playError(error: unknown) {
   if (error instanceof SkillCapacityExceeded)
     return new AccessError(409, error.code, error.message, undefined, error);
@@ -3376,8 +3386,8 @@ export class BotPlay {
       noticeKey: connected
         ? ((
             await db.query<{ id: string }>(
-              "SELECT id FROM player_notice WHERE world_id=$1 AND actor_id=$2 AND NOT read ORDER BY created_at DESC,id LIMIT 1",
-              [world, actor],
+              `SELECT id FROM (${unreadNotices}) n ORDER BY created_at DESC,id LIMIT 1`,
+              [world, actor, user],
             )
           ).rows[0]?.id ?? null)
         : null,
@@ -11519,27 +11529,57 @@ export class BotPlay {
       if (!(error instanceof RewardUnsettled)) throw error;
     }
   }
-  async #escrow(world: string, request: string, reward: EscrowedReward) {
+  // 依頼の報酬を取り置く。止まっている間に品を手放したか、足りなくなっていれば、品に触れず、その理由を返す（#1748）。
+  async #escrow(
+    world: string,
+    actor: string,
+    request: string,
+    reward: EscrowedReward,
+  ): Promise<{ reward?: EscrowedReward; refused?: string; gone?: true }> {
     const w = await this.world(world),
-      commitId = derivedId(request + ":escrow-commit");
-    if (!(await this.store.receipt(w.id, commitId)))
-      await this.#commit(
-        w.id,
-        commitId,
-        { context: this.store.context(w.id), at: w.at, changes: empty() },
-        directChangeScope(empty()),
-        undefined,
-        false,
-        {
-          release: [],
-          add: {
-            id: reward.escrowId,
-            itemId: reward.itemId,
-            count: reward.remaining,
+      commitId = escrowCommit(request);
+    for (let attempt = 0; ; attempt++) {
+      const context = this.store.context(w.id);
+      const heldBy = await itemHolder(context, reward.itemId);
+      if (
+        !(await ownHolder(context, actor, heldBy)) &&
+        !(await this.store.receipt(w.id, commitId))
+      )
+        return {
+          refused: "報酬の品が、本人の手持ちにも登録済みの保管先にもありません",
+          gone: true,
+        };
+      try {
+        await this.#commit(
+          w.id,
+          commitId,
+          { context, at: w.at, changes: empty() },
+          directChangeScope(empty()),
+          undefined,
+          false,
+          {
+            release: [],
+            add: {
+              id: reward.escrowId,
+              itemId: reward.itemId,
+              count: reward.remaining,
+            },
           },
-        },
-      );
-    return reward;
+        );
+        // 本人が手持ちと保管先の間で移していれば、今ある所から払う。取り置いた後は、丸ごとは動かない。
+        return { reward: { ...reward, ...(heldBy && { heldBy }) } };
+      } catch (error) {
+        if (error instanceof ReservedStock) return { refused: error.message };
+        // 確かめてから取り置くまでに品の記録が変われば、今の持ち主から一度だけ確かめ直す。
+        if (!(error instanceof ContextChanged)) throw error;
+        // 続けて変われば、世界で確定済みの申請の計画を残し、同じ要求の再送か精算でやり直す。
+        if (attempt)
+          reject(
+            "REQUEST_IN_PROGRESS",
+            "依頼は確定しましたが、報酬の品の記録が続けて変わったため、予約の作成が終わっていません。同じ要求IDと同じ内容で再送してください",
+          );
+      }
+    }
   }
   // 依頼は、本人か物・場所を対象にし、報酬の品が1回分あるときに受け付ける（ADR-190）。
   async #rewardCheck(
@@ -11547,6 +11587,7 @@ export class BotPlay {
     actor: string,
     person: string | undefined,
     reward: { itemId: string; count: number },
+    resent: string | undefined,
   ) {
     if (person && person !== actor)
       reject(
@@ -11554,7 +11595,20 @@ export class BotPlay {
         "報酬は、物、場所、本人を対象にした多段の予約に付けてください。他の人物を対象にした予約には付けられません",
       );
     const world = await this.world(worldId);
-    await this.#rewardSource(this.store.context(world.id), actor, reward);
+    try {
+      await this.#rewardSource(this.store.context(world.id), actor, reward);
+    } catch (error) {
+      // 同じ申請の前の実行か精算が取り置いた分で、品が足りなくなるか、読む間に版が変わったときは、再送を断らない（#1748）。
+      if (
+        !resent ||
+        !(
+          error instanceof WorldConflict ||
+          (error instanceof AccessError && error.code === "REWARD_SHORT")
+        ) ||
+        !(await this.store.receipt(world.id, escrowCommit(resent)))
+      )
+        throw error;
+    }
   }
   // 依頼の報酬の品が、本人の出せる所にあり、何回分を取り置けるか（ADR-190）。
   async #rewardSource(
@@ -11714,18 +11768,24 @@ export class BotPlay {
     id: string,
     seed: ReservationSeed,
     reward: EscrowedReward | undefined,
+    settling = false,
   ) {
-    let rewardMessage: string | undefined;
-    const escrowed =
-      reward &&
-      (await this.#escrow(world, id, reward).catch((error: unknown) => {
-        if (!(error instanceof WorldConflict)) throw error;
-        rewardMessage = `報酬は取り置けませんでした（${error.message}）。報酬のない予約になりました`;
-        return undefined;
-      }));
+    const escrow = reward && (await this.#escrow(world, actor, id, reward));
+    const rewardMessage =
+      escrow?.refused &&
+      `報酬は取り置けませんでした（${escrow.refused}）。報酬のない予約になりました`;
+    // 手番の精算では応答が届かないので、品を手放していた場合は、本人に一度だけ知らせる（#1748）。
+    if (settling && escrow?.gone)
+      await this.applications.notice(
+        db,
+        world,
+        id + ":escrow",
+        [actor],
+        `手番の終了までに結果を保存できなかった依頼について、${rewardMessage}`,
+      );
     return {
       ...(rewardMessage && { rewardMessage }),
-      arrival: await this.#reserve(db, world, actor, id, seed, escrowed),
+      arrival: await this.#reserve(db, world, actor, id, seed, escrow?.reward),
     };
   }
   // 予約を表へ入れ、申請の応答に載せる期日・条件・要件を返す。
@@ -11818,6 +11878,7 @@ export class BotPlay {
   async unread(
     world: string,
     actor: string,
+    user: string,
   ): Promise<{
     unreadNotices?: number;
     noticeMessage?: string;
@@ -11828,8 +11889,8 @@ export class BotPlay {
     const count = Number(
       (
         await this.pool.query<{ count: string }>(
-          "SELECT count(*) FROM player_notice WHERE world_id=$1 AND actor_id=$2 AND NOT read",
-          [world, actor],
+          `SELECT count(*) FROM (${unreadNotices}) n`,
+          [world, actor, user],
         )
       ).rows[0]!.count,
     );
@@ -11854,41 +11915,58 @@ export class BotPlay {
   async notices(
     world: string,
     actor: string,
+    user: string,
     category?: z.infer<typeof NoticeCategory>,
   ) {
     const old =
       category && (await noticeEvidence(this.pool, world, actor, category));
     // 保存した種類を優先し、種類のない通知だけを記録で補う。両者は重ならない。
     const part = (where: string) =>
-      `(SELECT id,created_at,text,read FROM player_notice
+      `(SELECT id,created_at,text,read,NULL::jsonb AS offer,NULL::uuid AS request FROM player_notice
         WHERE world_id=$1 AND actor_id=$2 ${where} ORDER BY read,created_at DESC,id LIMIT 20)`;
-    const source = category
+    const values = [
+      world,
+      actor,
+      ...(category ? [category] : []),
+      ...(old?.values ?? []),
+    ];
+    let source = category
       ? part("AND kind=$3") +
         (old ? ` UNION ALL ${part(`AND kind IS NULL AND ${old.sql}`)}` : "")
       : part("");
-    const page = PlayerNotices.parse({
-      notices: (
-        await this.pool.query<{
-          id: string;
-          at: Date;
-          text: string;
-          unread: boolean;
-        }>(
-          `SELECT id,created_at AS at,text,NOT read AS unread FROM (${source}) page
-          ORDER BY read,created_at DESC,id LIMIT 20`,
-          [
-            world,
-            actor,
-            ...(category ? [category] : []),
-            ...(old?.values ?? []),
-          ],
-        )
-      ).rows.map((row) => ({ ...row, at: row.at.toISOString() })),
-    });
-    await this.pool.query(
-      "UPDATE player_notice SET read=true WHERE id=ANY($1::uuid[])",
-      [page.notices.filter((n) => n.unread).map((n) => n.id)],
+    if (!category || category === "system")
+      source += ` UNION ALL (SELECT e.id,e.created_at,NULL,e.read,(SELECT offer FROM play_application WHERE id=e.offer_id),e.request_id
+        ${ownExchangeNotices(`$${values.push(user)}`)} ORDER BY e.read,e.created_at DESC,e.id LIMIT 20)`;
+    const { rows } = await this.pool.query<{
+      id: string;
+      at: Date;
+      text: string | null;
+      unread: boolean;
+      offer: Parameters<typeof exchangeMessage>[0] | null;
+      request: string | null;
+    }>(
+      `SELECT id,created_at AS at,text,NOT read AS unread,offer,request FROM (${source}) page
+      ORDER BY read,created_at DESC,id LIMIT 20`,
+      values,
     );
+    const page = PlayerNotices.parse({
+      notices: rows.map(({ at, text, offer, request, ...row }) => ({
+        ...row,
+        at: at.toISOString(),
+        text: offer ? `${exchangeMessage(offer)}（申請ID: ${request}）` : text,
+      })),
+    });
+    for (const [table, sold] of [
+      ["player_notice", false],
+      ["exchange_notice", true],
+    ] as const) {
+      const ids = rows.filter((n) => n.unread && !!n.offer === sold);
+      if (ids.length)
+        await this.pool.query(
+          `UPDATE ${table} SET read=true WHERE id=ANY($1::uuid[])`,
+          [ids.map((n) => n.id)],
+        );
+    }
     return page;
   }
   // actor を渡すと、その人物がいるセッションだけを進める。画面や待機の取得はこの形で呼び、
@@ -15603,6 +15681,7 @@ export class BotPlay {
             row.id,
             plan.reservation,
             plan.reward,
+            true,
           )
         : undefined;
     const result = {
@@ -23054,8 +23133,9 @@ export class BotPlay {
       // 多段の予約では前の段の成果を残す。申請者が明示した終了と、使い切った状態だけを反映する。
       if (advancing && judged.ops) {
         const { rows } = await this.pool.query<{ premises: string[] }>(
-          "SELECT premises FROM bot_reservation WHERE id=$1 AND stages IS NOT NULL",
-          [advancing.reservationId],
+          // 再送までに段が進んでいれば、続く段の前提を守る。
+          "SELECT premises FROM bot_reservation WHERE id=ANY($1::uuid[]) AND stages IS NOT NULL",
+          [stageIds(advancing.reservationId, 4)],
         );
         judged.ops = judged.ops.filter(
           (op) =>
@@ -26066,6 +26146,8 @@ export class BotPlay {
       z.infer<typeof PlayerPlayCommand>,
       { command: "apply" | "observe" }
     >,
+    // 本人が同じ内容で前に出した申請の再送か。
+    resent = false,
   ): Promise<Input> {
     const { requestId, dependencies } = input;
     const common = { requestId, dependencies };
@@ -26249,7 +26331,13 @@ export class BotPlay {
         if (action.growth)
           await this.#growthLimit(worldId, learner ?? actor, requestId);
         if (action.reward)
-          await this.#rewardCheck(worldId, actor, learner, action.reward);
+          await this.#rewardCheck(
+            worldId,
+            actor,
+            learner,
+            action.reward,
+            resent ? requestId : undefined,
+          );
         const advances =
           action.growth ||
           action.waitMinutes !== undefined ||
@@ -26673,6 +26761,7 @@ export class BotPlay {
           actor,
           thing ? undefined : targets[0],
           action.reward,
+          resent ? requestId : undefined,
         );
     }
     // 回数の残る行動を列挙し、Jevで今回の行動と照合する（ADR-190）。
@@ -28388,7 +28477,14 @@ export class BotPlay {
       requireSpQuote(expectedSp, playQuote(submitted).expectedSp);
     let input: Input =
       submitted.command === "apply" || submitted.command === "observe"
-        ? await this.#application(world, actor, submitted).catch((error) => {
+        ? await this.#application(
+            world,
+            actor,
+            submitted,
+            replay?.actor_id === actor &&
+              replay.world_id === world &&
+              replay.hash === hash,
+          ).catch((error) => {
             throw playError(error);
           })
         : submitted;
@@ -28664,10 +28760,54 @@ export class BotPlay {
     )
       await this.#clearDecision(db, request);
   }
+  // 判定に使った候補を、番号の並びのまま戻す。再送で引き直した候補は、順も件数も判定の時と違うことがある（ADR-243）。
+  // 記録のない版の申請は、引き直した候補をそのまま使う。
+  async #judgedAdvances(
+    input: Input,
+    trace: ReservationTrace | undefined,
+  ): Promise<Input> {
+    if (input.command !== "update" || !trace?.candidates?.length) return input;
+    const { candidates, explicit } = trace;
+    const { rows } = await this.pool.query<{
+      id: string;
+      text: string;
+      requirements: { label: string; count: number; provided: number }[] | null;
+    }>(
+      "SELECT id,text,requirements FROM bot_reservation WHERE id=ANY($1::uuid[])",
+      [candidates.map(({ id }) => id)],
+    );
+    return {
+      ...input,
+      advances: candidates.map(({ id, index }): Advance => {
+        const now = input.advances?.find(
+          (a) => a.reservationId === id && a.requirement === index,
+        );
+        if (now) return now;
+        // 終わった予約は、名前も回数も残っていない。
+        const row = rows.find((row) => row.id === id);
+        const need = row?.requirements?.[index];
+        // 段だけが進んだ予約への行動も、これまでどおり対象に新しい状態を残さない（ADR-185）。
+        const stages = stageIds(id, 4);
+        const later = input.advances?.find((a) =>
+          stages.includes(a.reservationId),
+        );
+        return {
+          reservationId: id,
+          requirement: index,
+          reservation: row?.text ?? "",
+          label: need?.label ?? "",
+          count: need?.count ?? 0,
+          provided: need?.provided ?? 0,
+          ...(!explicit && { auto: true as const }),
+          ...(later?.thing && { thing: true as const }),
+        };
+      }),
+    };
+  }
   async #executeCommand(
     world: string,
     actor: string,
-    input: Input,
+    submitted: Input,
     user: string,
     expectedAssignment: string | undefined,
     connectionId: string,
@@ -28679,7 +28819,7 @@ export class BotPlay {
     const w = await this.world(world);
     await this.#requireLivingActor(this.store.context(w.id), actor);
     let prepared: Session | undefined;
-    const basis = "dependencies" in input ? input.dependencies : [];
+    const basis = "dependencies" in submitted ? submitted.dependencies : [];
     // 観察による出現の抽選の結果。取引が失敗したら保存し、再送で引き直さない。
     let drawnObservation:
       { id: string; drawn: DrawnAppearance | null } | undefined;
@@ -28701,7 +28841,7 @@ export class BotPlay {
       `SELECT p.plan,p.checkpoint,r.creation_rolls AS rolls,r.sp_opposed AS opposed,
         CASE WHEN r.command='draw' AND r.outcome ? 'dependencies' THEN r.outcome END AS draw
         FROM bot_plan p JOIN bot_request r ON r.id=p.id WHERE p.id=$1`,
-      [input.requestId],
+      [submitted.requestId],
     );
     const stored = savedPlan?.plan ?? undefined;
     const pending =
@@ -28715,10 +28855,19 @@ export class BotPlay {
     const confirmed =
       (!current || !stored) &&
       (stored || adjudicationOwner) &&
-      !!(await this.store.receipt(w.id, input.requestId));
+      !!(await this.store.receipt(w.id, submitted.requestId));
     const decided = current || confirmed ? stored : undefined;
     // 保存済みの抽選と消費SPを保ち、未判定の途中状態だけを片付ける。
     const deciding = !decided && !confirmed && !pending;
+    // 前の実行の判定を使う再送は、その判定と共に残した候補を対象にする。
+    const input = await this.#judgedAdvances(
+      submitted,
+      decided
+        ? decided.trace
+        : pending?.rolls
+          ? pending.checkpoint?.trace
+          : undefined,
+    );
     const received = receivedTrace(input) ?? undefined;
     // 保存済みの出目を使うときは、その出目と共に残した候補だけを根拠にする。
     const evidence = {
