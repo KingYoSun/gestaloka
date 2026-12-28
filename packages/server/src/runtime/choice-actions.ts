@@ -115,7 +115,7 @@ export type ChoiceFacts = {
   })[];
   // 現在地が持つ品と、現在地に出ている人物以外の物。状態の対象にだけ使う。
   things?: ChoiceOption[];
-  // 未登録の現在地が直接持ち、取り除ける品。落ちているだけの品は含めない。
+  // 未登録の現在地が直接持ち、取り除ける品と個数。落ちているだけの品と、取り置き中の分は含めない。
   removable?: (ChoiceOption & { count: number })[];
   needs: (ChoiceOption & { turns: number })[];
   laws: (ChoiceOption & { law: ExtensionLaw; revision?: string })[];

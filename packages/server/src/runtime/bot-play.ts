@@ -27158,6 +27158,10 @@ export class BotPlay {
       template === "remove-place-item"
         ? await this.#removalPlace(ctx, actor)
         : undefined;
+    const local = removalPlace
+      ? await heldItems(ctx, removalPlace, latest, actor)
+      : [];
+    const kept = await ctx.reservedItems(local.map(({ id }) => id));
     const goals =
       template === "craft"
         ? await this.blueprints.craftGoals(world, actor)
@@ -27256,9 +27260,11 @@ export class BotPlay {
       unpaired,
       things,
       ...(removalPlace && {
-        removable: (await heldItems(ctx, removalPlace, latest, actor)).map(
-          ({ id, label, count }) => ({ id, label, count: count ?? 1 }),
-        ),
+        // 取り置き中の分は取り除けない。
+        removable: local.flatMap(({ id, label, count }) => {
+          const free = (count ?? 1) - (kept.get(id) ?? 0);
+          return free > 0 ? { id, label, count: free } : [];
+        }),
       }),
       products,
       goals,
