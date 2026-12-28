@@ -34,7 +34,7 @@ function insufficient(what: string, Type = Unproven): never {
 
 // 補足は本人が明示した順序に依存させない。画面用の説明、タグ、本人の申告を
 // 証明に使わず、対象と時点を確認できる正本だけを1件ずつ独立して照合する。
-function facts(scope: Selection): Fact[] {
+export function facts(scope: Selection): Fact[] {
   const at = scope.at ?? Date.now();
   return (scope.selected ?? []).toSorted().flatMap((id) => {
     const source = scope.sources?.get(id);

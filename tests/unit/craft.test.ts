@@ -1302,6 +1302,127 @@ test("自分で書いた性質の照合に選んだ根拠の原文を渡し、�
   expect(await ask(0.8)).toMatchObject({ reason: "ITEM_POLICY_REJECTED" });
 });
 
+// 選択式の初回登録。根拠は1件あたり約 size 文字の実演で、場所は登録先と別にする。
+async function register(
+  count: number,
+  size: number,
+  storageConflict: (labels: string[]) => number | undefined,
+  picked = true,
+) {
+  const m = model({});
+  m.decide.mockImplementation((_id, _role, state, questions) => {
+    const { evidence = [] } = state as { evidence?: { text: string }[] };
+    return Promise.resolve(
+      Object.fromEntries(
+        Object.keys(questions).flatMap((k) => {
+          const score =
+            k === "storageConflict"
+              ? storageConflict(evidence.map((e) => e.text.slice(0, 2)))
+              : 0;
+          return score === undefined ? [] : [[k, score]];
+        }),
+      ),
+    );
+  });
+  const ids = Array.from({ length: count }, (_, i) => "demo" + i);
+  const checkSource = vi.fn(() => Promise.resolve());
+  const grant = {
+    ...input,
+    product: undefined,
+    text: "部屋を整理し、5枠を設ける",
+    consume: [],
+    operations: [
+      {
+        type: "grant" as const,
+        person: input.actor,
+        storage: "room",
+        basis: "整理",
+        limitSlots: 5,
+      },
+    ],
+    storageReference: 150,
+  };
+  const result = await selection.run(
+    {
+      actor: input.actor,
+      ...(picked && { template: "craft" }),
+      picks: picked ? { product: "grant", slots: "5" } : {},
+      evidence: [],
+      selected: ids,
+      checkSource,
+      sources: new Map(
+        ids.map((id, i) => [
+          id,
+          {
+            kind: "experience",
+            subjectId: id,
+            holderId: input.actor,
+            at: i,
+            text: i + "番" + "棚".repeat(size),
+            place: { id: "hall", text: "礼拝堂" },
+          },
+        ]),
+      ),
+    },
+    () => judgeCraft(m, "register", defaultDice, grant),
+  );
+  const calls = m.decide.mock.calls.filter(([, , , qs]) => qs.storageConflict);
+  return { m, result, calls, checkSource, ids };
+}
+
+test("選択式の登録の照会は、収まらなければ申請の資料を残して根拠だけを分け、どれかが否定か無回答なら通さない", async () => {
+  const one = await register(3, 10, () => 0);
+  expect(one.calls).toHaveLength(1);
+  expect(one.checkSource).toHaveBeenCalledWith(...one.ids);
+  expect(one.result).toHaveProperty("successThrough");
+  // 1件約3 KBの根拠を8件選ぶと、資料の上限24 KiBを超える。
+  const split = await register(8, 1050, () => 0);
+  expect(split.calls.length).toBeGreaterThan(1);
+  const texts = split.calls.flatMap(([, , state, questions]) => {
+    const packet = decisionRequest("fixture", state, questions);
+    expect(Buffer.byteLength(JSON.stringify(packet))).toBeLessThanOrEqual(
+      30720,
+    );
+    expect(state).toMatchObject({
+      grants: [{ storage: "room", limitSlots: 5 }],
+      storageReference: 150,
+      evidenceNote: expect.any(String),
+    });
+    return (state as { evidence: { text: string }[] }).evidence.map((e) =>
+      e.text.slice(0, 2),
+    );
+  });
+  expect(texts).toEqual(Array.from({ length: 8 }, (_, i) => i + "番"));
+  expect(split.result).toHaveProperty("successThrough");
+  const last = (score?: number) => (labels: string[]) =>
+    labels.includes("7番") ? score : 0;
+  expect((await register(8, 1050, last(1))).result).toMatchObject({
+    reason: "ITEM_POLICY_REJECTED",
+  });
+  expect((await register(8, 1050, last(0.5))).result).toMatchObject({
+    reason: "JUDGMENT_UNAVAILABLE",
+  });
+  await expect(register(8, 1050, last())).rejects.toMatchObject({
+    code: "JUDGMENT_UNAVAILABLE",
+  });
+});
+
+test("根拠のない選択式の登録と本文で書く登録には、根拠の欄を加えない", async () => {
+  const none = await register(0, 0, () => 0);
+  expect(none.calls).toHaveLength(1);
+  const [, , state, questions] = none.calls[0]!;
+  expect(Object.keys(questions)).toEqual(["storageConflict"]);
+  expect(state).not.toHaveProperty("evidence");
+  expect(state).not.toHaveProperty("evidenceNote");
+  expect(none.checkSource).not.toHaveBeenCalled();
+  // 本文で書く登録は、ほかの設問と同じ照会のまま。
+  const written = await register(2, 10, () => 0, false);
+  expect(written.calls).toHaveLength(1);
+  expect(written.calls[0]![3]).toHaveProperty("forbidden");
+  expect(written.calls[0]![2]).not.toHaveProperty("evidence");
+  expect(written.checkSource).not.toHaveBeenCalled();
+});
+
 test("選択式の習得では、既定の説明に成果の範囲を尋ねず、自分で書いた説明は決まりの書き換えだけを断る", async () => {
   const text = "空き瓶の扱い方。手順を確かめてから一人で実践できる。";
   const practice = skillPractice("空き瓶", text) + skillReplacement([]);

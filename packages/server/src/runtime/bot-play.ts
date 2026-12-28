@@ -17933,6 +17933,12 @@ export class BotPlay {
             ops.push({ op: "revise", id, limitSlots: [...sizes][0]! });
           }
           if (refusals.has(proposal.index)) continue;
+          // 登録の照合に渡す根拠も読んでおき、抽選の後に変わったら確定の前に止める。
+          if (targets[i]!.length)
+            for (const id of selection.getStore()?.selected ?? []) {
+              const edge = await context.edge(id);
+              await context.node(edge?.target ?? id);
+            }
           const assessed = await judgeCraft(
             this.construction.agent.model,
             keys[proposal.index]!,
