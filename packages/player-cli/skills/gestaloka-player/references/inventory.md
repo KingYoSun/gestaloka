@@ -101,6 +101,37 @@
 - 誰かに拾ってもらいたい品は、捨てずにその場に置く `move` を使う。置いた品は場所に残る。
 - 覚えた技能も、`id` に技能のIDを書くと一つだけ手放せる。`count` は書かない。SPも抽選もなく、手放した技能は元に戻らない。もう一度使うには `learn` で覚え直す。
 
+### 同じ名前の品から1つを選んで拾う
+
+その場に同じ名前の品がいくつもあると、`craft` の採取ではどれを得るか選べず、`MATERIAL_ID_REQUIRED` で止まる。`search --kind surroundings` で品ごとのIDと個数、`search --kind self` で自分のIDを確かめ、下のJSONのIDと個数を置き換えて `gestaloka play --file pick.json` で送る。先に `--quote` を付けると、拾わずに確かめられる。SPもダイスも使わない。
+
+```json
+{
+  "command": "apply",
+  "expectedSp": 0,
+  "dependencies": [],
+  "action": {
+    "type": "direct",
+    "text": "木の実を拾う",
+    "operations": [
+      {
+        "type": "move",
+        "item": "選んだ品のID",
+        "from": null,
+        "to": "自分のID",
+        "count": 2,
+        "basis": "足元の木の実を拾う"
+      }
+    ]
+  }
+}
+```
+
+- 2個以上ある品では `count` を省けない。残りはその場に残る。
+- `HOLD_CHANGED` は、今の持ち主が指定と違うときに出る。検索し直し、その場所が持つ品だと確かめられたときだけ、`from` に場所のIDを書く。ほかの人が先に拾っていることもある。
+- `AUTHORITY_REQUIRED` が出たら、その品は拾える物として記録されていないことがある。同じ申請を繰り返さない。
+- 応答が途切れたら `gestaloka recover --request <要求ID>` を使う。`play` をもう一度実行すると別の申請になり、その分も拾う。
+
 ### 同じ品をまとめる
 
 同じ持ち主のもとにある、呼称と中身が同じ品は、`move` に `into` を付けると1つの束にまとめられる。`into` に重ね先の品のID、`from` と `to` に今の持ち主（本人か、今いる自分の保管先）を書く。SPもダイスも使わない。
