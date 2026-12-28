@@ -1000,6 +1000,10 @@ export async function judgeCraft(
       reason: "MATERIAL_ID_REQUIRED" as const,
       unresolvedMaterialLabels: [groundSources[decision.ambiguous]!.label],
       missingMaterialLabels: [],
+      // 選択式の申請には、拾う現物のIDを指定する欄がない。
+      ...(selection.getStore() && {
+        message: `「${label}」には同名の候補が複数あり、この申請ではどれを得るか選べません。${pickupHint}search --kind surroundings で候補のIDと個数、search --kind self で自分のIDを確かめ、play --file で申請します。command に apply、expectedSp に 0、dependencies に []、action.type に direct、action.text に行動の説明を書き、action.operations[] に type:move、item（選んだ品のID）、from（落ちている品は null、場所が持つ品はその場所のID）、to（自分のID）、count（個数）、basis（理由）を指定してください。拾えるかどうかは申請時に確認します。`,
+      }),
     };
   if (issue) {
     const found = issue !== "unknown";

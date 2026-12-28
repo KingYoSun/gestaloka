@@ -975,8 +975,17 @@ test("取り分けの現物を重ねて消費せず、曖昧な候補と個数�
     apply: true,
     requiredMaterials: [{ id: item.id, count: 2 }],
   });
-  expect(await judge([item, other])).toMatchObject({
+  // 材料欄のある申請ではIDの指定を、欄のない選択式の申請では拾い方を案内する。
+  const written = await judge([item, other]);
+  expect(written).toMatchObject({ reason: "MATERIAL_ID_REQUIRED" });
+  expect(written).not.toHaveProperty("message");
+  expect(
+    await selection.run({ actor: input.actor, picks: {}, evidence: [] }, () =>
+      judge([item, other]),
+    ),
+  ).toMatchObject({
     reason: "MATERIAL_ID_REQUIRED",
+    message: expect.stringMatching(/どれを得るか選べません.*type:move/),
   });
   expect(await judge([item, other], [item])).toMatchObject({
     reason: "ITEM_POLICY_REJECTED",
