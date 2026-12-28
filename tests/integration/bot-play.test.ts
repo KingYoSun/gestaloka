@@ -60325,6 +60325,73 @@ test("選択式の技能発展は、名前か使用条件が通らなければ�
   );
 });
 
+test("技能統合の見積もりは、失う指定だけでは加点の対象に入らないと一度だけ示し、題材や根拠にも選んだ元技能だけを加点の照合に渡す（#1739）", async () => {
+  const { f, actor, item } = await needFixture();
+  const user = f.people[0]!.id;
+  const tool = await item("麻縄", 1);
+  vi.mocked(diceRuntime.rollDice).mockReturnValue(3);
+  for (const [chosenAs, limit] of [
+    ["失う指定だけ", 10],
+    ["題材", 12],
+    ["根拠", 12],
+  ] as const) {
+    const seed = await f.apply(
+      ["縄を固く結ぶ", "縄の傷みを見分ける"].map((text) => ({
+        type: "learn" as const,
+        person: actor,
+        text: `${text}（${chosenAs}）`,
+        basis: "港で習った",
+      })),
+    );
+    const [old, other] = seed.changes.nodes.map((n) => n.id) as [
+      string,
+      string,
+    ];
+    const decide = mockCraft({ skill: 1, valid: 1 }).mockClear();
+    const req = {
+      requestId: randomUUID(),
+      template: "learn" as const,
+      picks: {
+        design: "compose",
+        title: "ほどける結び" + limit,
+        property: `縄を固く結び、片手で引いてほどける（${chosenAs}）`,
+        subject: chosenAs === "題材" ? old : tool,
+        consumeSkill: old,
+        consumeSkill2: other,
+        plan: "now",
+      },
+      evidence: chosenAs === "根拠" ? [old] : [],
+    };
+    const { notes, revision } = await access.botChoices(user, f.world, req);
+    expect(notes).toEqual([
+      expect.stringContaining("照合は送信後"),
+      expect.stringMatching(
+        /^失う元技能に選んだだけでは、加点の対象に入りません。.*内容で照合します。$/,
+      ),
+    ]);
+    expect(
+      await access.botCommand(user, f.world, {
+        ...req,
+        command: "choose",
+        revision: revision!,
+      }),
+    ).toMatchObject({
+      spentSp: 1,
+      outcome: { success: true, setting: { successThrough: limit } },
+    });
+    expect(
+      decide.mock.calls.flatMap(([, , state, questions]) =>
+        "skill" in questions
+          ? [(state as { evidence: { id: string } }).evidence.id]
+          : [],
+      ),
+    ).toEqual(limit === 12 ? [old] : []);
+    const held = (await readBelongings(f.store.context(f.graph), actor)).skills;
+    for (const id of [old, other])
+      expect(held.map((s) => s.id)).not.toContain(id);
+  }
+});
+
 test("見積もりは照合の時点を添え、手番・SP・技能枠で止まると分かるときはその理由と、行動で進める予約の要件の候補も返す", async () => {
   const f = await fixture(2);
   const decide = mockCraft();
