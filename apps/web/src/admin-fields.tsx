@@ -324,8 +324,9 @@ export const resultLabels: Record<string, Record<string, string>> = {
     ...unread,
     "missing.item": "項目",
     item: "品",
-    scope: "対象（open=残る予約、received=期間内の受付）",
-    scanned: "調べた予約または申請の数",
+    scope:
+      "対象（open=残る予約、received=期間内の受付、started=期間内にNPCの段取りが始めた予約）",
+    scanned: "調べた予約、申請、または段取りの開始の記録の数",
     excluded: "照合の対象にしない予約",
     commission: "掲示板の依頼",
     blueprint: "設計図の段階",
