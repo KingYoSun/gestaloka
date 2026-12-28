@@ -168,6 +168,27 @@ const received = (from: Date, to: Date) => ({
   from: from.toISOString(),
   to: to.toISOString(),
 });
+const started = (from: Date, to: Date) => ({
+  ...received(from, to),
+  scope: "started",
+});
+const unproven = { item: "planStartedAt", reason: "not-recorded" };
+async function npc(w: World) {
+  const id = randomUUID();
+  await sql(
+    "INSERT INTO bot_npc(world_id,actor_id,assignment_id,controller) VALUES($1,$2,$3,'server')",
+    [w.id, id, randomUUID()],
+  );
+  return id;
+}
+async function start(w: World, actor: string, time: Date) {
+  const id = randomUUID();
+  await sql(
+    `INSERT INTO npc_task_step(id,world_id,actor_id,outcome,at) VALUES($1,$2,$3,'{"command":"plan"}',$4)`,
+    [id, w.id, actor, time],
+  );
+  return id;
+}
 const none = { notDue: 0, waiting: 0, due: 0, unknown: 0 };
 const breakNotice = async () => {
   await sql(
@@ -588,15 +609,25 @@ test("上限を超えた分は続きとして示し、ページを足すと重�
     `INSERT INTO bot_request(id,actor_id,world_id,hash,received_at,result) SELECT gen_random_uuid(),$2,$1,'試験',$3,'{"state":"accepted"}' FROM generate_series(1,200)`,
     [w.id, w.actor, at(-hour)],
   );
-  const pages = async (query: object) => {
+  // 段取りの開始も、同じ時刻がページの境目をまたぐ。
+  const actor = await npc(w);
+  await sql(
+    `INSERT INTO npc_task_step(id,world_id,actor_id,outcome,at)
+     SELECT gen_random_uuid(),$1,$2,'{"command":"plan"}',$3::timestamptz+(n/400)*interval '1 microsecond' FROM generate_series(1,1001) n`,
+    [w.id, actor, at(-hour)],
+  );
+  const pages = async (query: object, always: object[] = []) => {
     const found: Report[] = [];
     let after: Report["next"] | undefined;
     do {
       const page = await read(w, now, { ...query, ...(after && { after }) });
-      expect(page.completeness).toBe(page.next ? "partial" : "complete");
-      expect(page.missing).toEqual(
-        page.next ? [{ item: "next", reason: "truncated" }] : [],
+      expect(page.completeness).toBe(
+        page.next || always.length ? "partial" : "complete",
       );
+      expect(page.missing).toEqual([
+        ...always,
+        ...(page.next ? [{ item: "next", reason: "truncated" }] : []),
+      ]);
       found.push(page);
       after = page.next;
     } while (after);
@@ -607,6 +638,98 @@ test("上限を超えた分は続きとして示し、ページを足すと重�
   };
   expect(await pages({ scope: "open" })).toEqual([[200, 200, 1], 401]);
   expect(await pages(received(at(-day), at(0)))).toEqual([[500, 101], 401]);
+  // 予約も通知も残っていない開始は、消えた記録として数える。
+  const [scanned] = await pages(started(at(-day), at(0)), [unproven]);
+  expect(scanned).toEqual([500, 500, 1]);
+});
+
+test("段取りの開始は期間の境目で分けて数え、記録がなくても、なかったとは示さない", async () => {
+  const w = await world(),
+    other = await world(),
+    actor = await npc(w),
+    now = at(day);
+  const from = at(-hour),
+    to = at(0);
+  const inside = [await start(w, actor, from), await start(w, actor, at(-1))];
+  await start(w, actor, at(-hour - 1));
+  await start(w, actor, to);
+  // 残る予約、完了を通知した予約の順。境目の外は、同じ状態でも数えない。
+  await reserve(w, at(2 * day), { id: inside[0]! });
+  await w.commit(derivedId(inside[1]! + ":arrival"));
+  await sql(
+    "INSERT INTO player_notice(id,world_id,actor_id,created_at,text,delivery) VALUES($1,$2,$3,$4,'届いた',$5)",
+    [
+      derivedId(inside[1]! + ":notice"),
+      w.id,
+      actor,
+      at(0),
+      {
+        kind: "item",
+        outcome: "accepted",
+        reward: "none",
+        before: { arrival: false, release: false },
+      },
+    ],
+  );
+  // 申請と、NPCのほかの操作の記録は入らない。
+  await request(w, at(-1), reserved());
+  await sql(
+    `INSERT INTO npc_task_step(id,world_id,actor_id,input,outcome,at) VALUES($1,$2,$3,'{"command":"apply"}','{"command":"apply"}',$4)`,
+    [randomUUID(), w.id, actor, at(-1)],
+  );
+  const found = await read(w, now, started(from, to));
+  expect(found).toMatchObject({
+    scope: "started",
+    completeness: "partial",
+    scanned: 2,
+    next: null,
+    untraced: { notCreated: 0, undetermined: 0, unread: 0 },
+    effects: {
+      item: {
+        before: { ...none, notDue: 1 },
+        settled: { retried: 0, direct: 1, notRecorded: 0 },
+      },
+    },
+  });
+  expect(found.missing).toEqual([unproven]);
+  // まだ来ていない時刻の記録は、期間に含めても数えない。
+  expect((await read(w, to, started(from, at(day)))).scanned).toBe(2);
+  // 受付の照会は、段取りの開始があっても変わらない。
+  const requests = await read(w, now, received(from, to));
+  expect(requests).toMatchObject({ scanned: 1, completeness: "complete" });
+  expect(requests.missing).toEqual([]);
+  const empty = await read(other, now, started(from, to));
+  expect(empty).toMatchObject({
+    completeness: "partial",
+    scanned: 0,
+    next: null,
+  });
+  expect(empty.missing).toEqual([unproven]);
+});
+
+test("NPCと共に消えた開始は件数から減るだけで、別の世界の応答は変わらない", async () => {
+  const [a, b] = [await world(), await world()],
+    now = at(day),
+    period = started(at(-hour), at(hour));
+  const [gone, kept, away] = [await npc(a), await npc(a), await npc(b)];
+  for (const [w, actor] of [
+    [a, gone],
+    [a, gone],
+    [a, kept],
+    [b, away],
+  ] as const)
+    await start(w, actor, at(0));
+  const before = await read(b, now, period);
+  expect(before.scanned).toBe(1);
+  expect((await read(a, now, period)).scanned).toBe(3);
+  await sql("DELETE FROM bot_npc WHERE world_id=$1 AND actor_id=$2", [
+    a.id,
+    gone,
+  ]);
+  const left = await read(a, now, period);
+  expect(left).toMatchObject({ scanned: 1, completeness: "partial" });
+  expect(left.missing).toEqual([unproven]);
+  expect(await read(b, now, period)).toEqual(before);
 });
 
 test("読めなかった記録と、照会の途中で変わった予約を、食い違いにも正常にも数えない", async () => {
@@ -833,7 +956,11 @@ test("管理者と許可された世界のMCPだけが読め、本文と識別�
   const a = await world(),
     b = await world();
   const ids: string[] = [];
-  for (const w of [a, b]) ids.push(await reserve(w, at(-1000)));
+  for (const w of [a, b]) {
+    ids.push(await reserve(w, at(-1000)));
+    const actor = await npc(w);
+    ids.push(actor, await start(w, actor, at(-1000)));
+  }
   const state = async () => [
     (await sql("SELECT * FROM bot_reservation ORDER BY id")).rows,
     (await sql("SELECT * FROM player_notice ORDER BY id")).rows,
@@ -903,15 +1030,23 @@ test("管理者と許可された世界のMCPだけが読め、本文と識別�
     worldIds: [a.id],
     scope: "mcp.connect",
   };
-  for (const query of [{ scope: "open" }, received(at(-day), at(0))]) {
+  for (const query of [
+    { scope: "open" },
+    received(at(-day), at(0)),
+    started(at(-day), at(0)),
+  ]) {
     const text = JSON.stringify(await execute(admin, a.id, mcp, query));
     for (const hidden of [b.id, a.graph, a.actor, ...ids, "秘密"])
       expect(text).not.toContain(hidden);
   }
   // 権限外の世界は、あってもなくても同じ答えになる。
   for (const id of [b.id, randomUUID()])
-    await expect(execute(admin, id, mcp)).rejects.toMatchObject({
-      code: "MCP_TARGET_DENIED",
-    });
+    for (const query of [undefined, started(at(-day), at(0))])
+      await expect(execute(admin, id, mcp, query)).rejects.toMatchObject({
+        code: "MCP_TARGET_DENIED",
+      });
+  await expect(
+    execute(admin, a.id, undefined, started(at(0), at(0))),
+  ).rejects.toThrow();
   expect(await state()).toEqual(before);
 });

@@ -18669,6 +18669,21 @@ export interface paths {
                                     /** Format: uuid */
                                     id: string;
                                 };
+                            } | {
+                                /** @enum {string} */
+                                scope: "started";
+                                /** Format: uuid */
+                                worldId: string;
+                                /** Format: date-time */
+                                from: string;
+                                /** Format: date-time */
+                                to: string;
+                                after?: {
+                                    /** Format: date-time */
+                                    at: string;
+                                    /** Format: uuid */
+                                    id: string;
+                                };
                             };
                         } | {
                             /** @enum {string} */
