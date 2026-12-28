@@ -63494,16 +63494,41 @@ test.each(["再送", "手番の精算"] as const)(
   120000,
 );
 
-test.each(["再送", "手番の精算", "取り下げ", "期限切れ"] as const)(
+test.each([
+  "再送",
+  "手番の精算",
+  "取り下げ",
+  "期限切れ",
+  "手番の精算の後の期限切れ",
+  "再送と精算の同時",
+  "別の人の行動",
+] as const)(
   "最後の1回分を払った後に止まった予約は、%sで、解いた品があると伝えずに終える（#1747）",
   async (next) => {
     const s = await rewardFixture(1);
     await s.f.send(1, s.water());
     const command = s.water();
     await s.cut(paying, () => s.f.send(2, command));
+    expect(await s.f.store.context(s.f.graph).reserved(s.coin)).toBe(0);
     if (next === "再送") await s.f.send(2, command);
-    else if (next === "手番の精算") {
-      await s.settle(2);
+    else if (next === "取り下げ") await s.withdraw();
+    else if (next === "期限切れ") await s.expireReservation();
+    else if (next === "別の人の行動") {
+      // 段は進むが、払い終えた報酬をもう一度は払わない。
+      await giveTurn(s.f, 1);
+      const { advanced } = await s.f.send(1, s.water());
+      expect(advanced).toMatchObject({ counted: true });
+      expect(JSON.stringify(advanced)).not.toContain("受け取りました");
+    } else {
+      if (next === "再送と精算の同時") {
+        await s.f.send(2, { command: "end-turn" });
+        await Promise.all([
+          access.botPlay.expire(s.f.world),
+          s.f.send(2, command),
+          s.f.send(2, command),
+          access.botPlay.expire(s.f.world),
+        ]);
+      } else await s.settle(2);
       expect(await s.ledger()).toEqual({
         remaining: 0,
         provided: 0,
@@ -63511,16 +63536,23 @@ test.each(["再送", "手番の精算", "取り下げ", "期限切れ"] as const
         left: 36,
         paid: [2, 2],
       });
-      await s.withdraw();
-    } else if (next === "取り下げ") await s.withdraw();
-    else await s.expireReservation();
-    expect(await s.ledger()).toEqual({
+      if (next === "手番の精算の後の期限切れ") await s.expireReservation();
+      else await s.withdraw();
+    }
+    const ended = {
       remaining: null,
       provided: null,
       held: 0,
       left: 36,
       paid: [2, 2],
-    });
+    };
+    expect(await s.ledger()).toEqual(ended);
+    // 終わった後に再送と精算を重ねても、SP・支払い・返却は増えない。
+    await s.f.send(2, command);
+    await s.settle(2);
+    expect(await s.f.send(2, command)).toMatchObject({ spentSp: 1 });
+    expect((await reservationLedger(s.f, command.requestId)).spent).toBe(1);
+    expect(await s.ledger()).toEqual(ended);
     const { notices } = await access.notices(
       s.f.people[0]!.id,
       s.f.world,
@@ -64770,6 +64802,45 @@ test("報酬を払った途中の段は、保存に失敗したまま手番が�
     paid: [2, 0],
   });
 }, 90000);
+
+test("報酬を払った途中の段が世界に確定し、保存に失敗した直後の取り下げは、その段と支払いを残し、残額を一度だけ返す（#1753、#1747）", async () => {
+  const s = await rewardFixture(1);
+  const before = await s.rows();
+  const command = s.water();
+  await s.cut(settling, () => s.f.send(1, command));
+  // 世界では支払いも段の成立も確定し、予約の行だけが残っている。
+  expect(await s.rows()).toEqual(before);
+  expect(await s.f.store.context(s.f.graph).reserved(s.coin)).toBe(2);
+  const freed = "払わなかった報酬の「銀貨」2個の取り置きを解きました。";
+  const answer = await s.withdraw();
+  expect(answer).toMatchObject({
+    reservationId: derivedId(before[0]!.id + ":next"),
+    state: "withdrawn",
+  });
+  expect(answer.message).toContain("成立した段の成果は残ります");
+  expect(answer.message).toContain(freed);
+  const ended = {
+    remaining: null,
+    provided: null,
+    held: 0,
+    left: 38,
+    paid: [2, 0],
+  };
+  expect(await s.ledger()).toEqual(ended);
+  // 止まった申請の再送と精算、期限の巡回を重ねても、SP・支払い・返却は増えない。
+  await s.f.send(1, command);
+  await s.settle(1);
+  await s.expireReservation();
+  expect(await s.f.send(1, command)).toMatchObject({ spentSp: 1 });
+  expect((await reservationLedger(s.f, command.requestId)).spent).toBe(1);
+  expect(await s.ledger()).toEqual(ended);
+  const { notices } = await access.notices(
+    s.f.people[0]!.id,
+    s.f.world,
+    s.f.actors[0]!,
+  );
+  expect(notices.filter(({ text }) => text.includes(freed))).toHaveLength(1);
+}, 120000);
 
 test("手作業を待つ最後の段は、期日を過ぎても付与の前なら取り下げられ、後から品も完成の知らせも届かない（#1753）", async () => {
   const s = await potteryFixture(undefined, {
