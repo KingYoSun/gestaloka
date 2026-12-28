@@ -72894,6 +72894,7 @@ async function stagedSkill() {
     helper,
     old,
     coin,
+    say,
     decide,
     submit,
     learn,
@@ -73250,6 +73251,289 @@ test.each(["消える", "残る"] as const)(
   },
   120000,
 );
+
+// 人物1の最後の行動だけが残る、報酬付きの二段階の習得。
+async function lastStage(s: StagedSkill, title?: string) {
+  const start = await s.learn("stages", title, wiping, {
+    reward: s.coin,
+    rewardCount: "2",
+  });
+  await s.submit(0, start);
+  await s.submit(1, await s.act(1, "rest"));
+  const [row] = await s.rows();
+  const { text } = row!.learning as { text: string };
+  const last = await s.act(1, "ready");
+  // この後に見積もる「今すぐ」の習得は、予約の要件に当てない。
+  s.say.fits = 0;
+  return {
+    start,
+    last,
+    text,
+    named: title ? `${title}／${text}` : text,
+  };
+}
+// command を受け付けた後の判定の間に、work を1回だけ挟む。fits は、それぞれの行動が予約の要件に当たるか。
+async function during<T>(
+  s: StagedSkill,
+  i: number,
+  command: Awaited<ReturnType<StagedSkill["learn"]>>,
+  fits: { command: number; work: number },
+  work: () => Promise<T>,
+) {
+  let inner: T | undefined;
+  let state: "前" | "途中" | "後" = "前";
+  s.decide.mockImplementation(async () => {
+    if (
+      state === "前" &&
+      (
+        await s.db.query("SELECT 1 FROM bot_request WHERE id=$1", [
+          command.requestId,
+        ])
+      ).rowCount
+    ) {
+      state = "途中";
+      inner = await work();
+      state = "後";
+    }
+    return {
+      ...craftScores,
+      valid: 1,
+      advance0: state === "途中" ? fits.work : fits.command,
+      overclaim: 0.5,
+    };
+  });
+  const [outer] = await Promise.allSettled([s.submit(i, command)]);
+  expect(state).toBe("後");
+  return { outer, inner: inner! };
+}
+
+test.each([
+  ["名前を付けた", "石拭い", true],
+  ["名前を付けた", "石拭い", false],
+  ["名前を付けない", undefined, true],
+  ["名前を付けない", undefined, false],
+] as const)(
+  "%s予約（%s）が「今すぐ」の判定中に成立すれば、「今すぐ」は元の技能を失う指定（%s）でも、SPと技能を使わずに断る（#1751）",
+  async (_, title, losing) => {
+    const s = await stagedSkill();
+    const { start, last, text, named } = await lastStage(s, title);
+    const now = await s.learn(
+      "now",
+      "手早い石拭い",
+      text,
+      losing ? { consumeSkill: s.old } : {},
+    );
+    const before = await s.ledger();
+    const { outer, inner } = await during(
+      s,
+      0,
+      now,
+      { command: 0, work: 1 },
+      () => s.submit(1, last),
+    );
+    expect(outer).toMatchObject({
+      status: "rejected",
+      reason: { code: "CHOICE_CONFLICT" },
+    });
+    // 先に成立した予約と、人物1へ払った報酬はそのまま残る。
+    const after = await s.ledger();
+    expect(after).toMatchObject({
+      sp: [before.sp[0], before.sp[1]! - 1],
+      coins: [6, 4],
+      escrow: 0,
+      skills: [learned, named].sort(),
+      rows: 0,
+    });
+    expect(await s.f.store.receiptIds(s.f.graph, [now.requestId])).toEqual([]);
+    await expect(s.submit(0, now)).rejects.toMatchObject({
+      code: "CHOICE_CONFLICT",
+    });
+    expect((await s.submit(1, last)).commitId).toBe(inner.commitId);
+    await s.submit(0, start);
+    expect(await s.ledger()).toEqual(after);
+  },
+  120000,
+);
+
+test("最後の行動の判定中に「今すぐ」の習得が先に確定すれば、「今すぐ」が残り、予約は成立しない（#1751）", async () => {
+  const s = await stagedSkill();
+  const { start, last } = await lastStage(s, "石拭い");
+  const now = await s.learn("now", "手早い石拭い", wiping, {
+    consumeSkill: s.old,
+  });
+  const { outer, inner } = await during(
+    s,
+    1,
+    last,
+    { command: 1, work: 0 },
+    () => s.submit(0, now),
+  );
+  expect(outer).toMatchObject({
+    status: "fulfilled",
+    value: { outcome: { success: true } },
+  });
+  expect(inner).toMatchObject({ outcome: { success: true }, spentSp: 1 });
+  const after = await s.ledger();
+  expect(after).toMatchObject({
+    skills: [`手早い石拭い／${wiping}`],
+    escrow: 0,
+    rows: 0,
+  });
+  expect(await s.receipts(derivedId(start.requestId + ":next"))).toEqual({
+    arrival: false,
+    release: true,
+  });
+  expect((await s.submit(0, now)).commitId).toBe(inner.commitId);
+  await s.submit(1, last);
+  await s.submit(0, start);
+  expect(await s.ledger()).toEqual(after);
+}, 120000);
+
+test("「今すぐ」の判定中に、名前が同じで本文の違う予約が成立しても、両方を習得する（#1751）", async () => {
+  const s = await stagedSkill();
+  const { last, named } = await lastStage(s, "石拭い");
+  const other = "石の重さを手で量れる。";
+  const now = await s.learn("now", "石拭い", other, { consumeSkill: s.old });
+  const { outer } = await during(s, 0, now, { command: 0, work: 1 }, () =>
+    s.submit(1, last),
+  );
+  expect(outer).toMatchObject({
+    status: "fulfilled",
+    value: { outcome: { success: true }, spentSp: 1 },
+  });
+  const after = await s.ledger();
+  expect(after.skills).toEqual([named, `石拭い／${other}`].sort());
+  await s.submit(0, now);
+  expect(await s.ledger()).toEqual(after);
+}, 120000);
+
+// 「今すぐ」が習得済みの照合を通り、世界へ書く直前に、予約の側を動かす。
+test("「今すぐ」が照合を通ってから確定するまでに巡回で予約が成立すれば、「今すぐ」は何も使わずに止まる（#1751）", async () => {
+  const s = await stagedSkill();
+  const { start, last, named } = await lastStage(s, "石拭い");
+  const id = derivedId(start.requestId + ":next");
+  // 巡回は世界のロックを取らない。確定のたびに所持を変え、最後の段の成立を巡回へ持ち越させる。
+  const carried = s.beforeCommit(derivedId(id + ":arrival"), (n) =>
+    s.f.apply([
+      { type: "create", label: `小石${n}`, holder: s.me, basis: "拾った" },
+    ]),
+  );
+  s.say.fits = 1;
+  await s.submit(1, last);
+  s.say.fits = 0;
+  carried.mockRestore();
+  expect(await s.rows()).toMatchObject([{ id }]);
+  const now = await s.learn("now", "手早い石拭い", wiping, {
+    consumeSkill: s.old,
+  });
+  const before = await s.ledger();
+  let patrolled = false;
+  const spy = s.beforeCommit(now.requestId, async () => {
+    if (patrolled) return;
+    patrolled = true;
+    await patrolStaged(s);
+    expect(await s.receipts(id)).toEqual({ arrival: true, release: false });
+  });
+  await expect(s.submit(0, now)).rejects.toMatchObject({
+    code: "WORLD_CHANGED",
+  });
+  spy.mockRestore();
+  expect(patrolled).toBe(true);
+  expect(await s.f.store.receiptIds(s.f.graph, [now.requestId])).toEqual([]);
+  const after = await s.ledger();
+  expect(after).toMatchObject({
+    sp: before.sp,
+    coins: [6, 4],
+    skills: [learned, named].sort(),
+    rows: 0,
+  });
+  await expect(s.submit(0, now)).rejects.toMatchObject({
+    code: "CHOICE_CONFLICT",
+  });
+  expect(await s.ledger()).toEqual(after);
+}, 120000);
+
+test("「今すぐ」が照合を通ってから確定するまでに届いた最後の行動は、世界のロックを待ち、予約は成立しない（#1751）", async () => {
+  const s = await stagedSkill();
+  const { start, last } = await lastStage(s, "石拭い");
+  const now = await s.learn("now", "手早い石拭い", wiping, {
+    consumeSkill: s.old,
+  });
+  let other: Promise<Record<string, unknown>> | undefined;
+  const spy = s.beforeCommit(now.requestId, async () => {
+    s.say.fits = 1;
+    other = s.submit(1, last);
+    await vi.waitFor(
+      async () =>
+        expect(
+          (
+            await s.db.query(
+              "SELECT 1 FROM pg_locks,hashtextextended($1,225) AS key WHERE locktype='advisory' AND NOT granted AND classid::bigint=(key>>32)&4294967295 AND objid::bigint=key&4294967295",
+              [s.f.world],
+            )
+          ).rowCount,
+        ).toBeGreaterThan(0),
+      { timeout: 20000, interval: 50 },
+    );
+  });
+  expect(await s.submit(0, now)).toMatchObject({
+    outcome: { success: true },
+    spentSp: 1,
+  });
+  spy.mockRestore();
+  expect(await other!).toMatchObject({ outcome: { success: true } });
+  expect(await s.skills()).toEqual([`手早い石拭い／${wiping}`]);
+  expect(await s.rows()).toEqual([]);
+  expect(await s.receipts(derivedId(start.requestId + ":next"))).toEqual({
+    arrival: false,
+    release: true,
+  });
+}, 120000);
+
+test("判定を終え、世界で確定する前に止まった「今すぐ」は、その間に予約が成立すれば再送を断り、精算でSPを戻す（#1751）", async () => {
+  const s = await stagedSkill();
+  const { last, named } = await lastStage(s, "石拭い");
+  const now = await s.learn("now", "手早い石拭い", wiping, {
+    consumeSkill: s.old,
+  });
+  const before = await s.ledger();
+  await cutReservation(s.f, "世界の確定の前", now.requestId, () =>
+    s.submit(0, now),
+  );
+  s.say.fits = 1;
+  await s.submit(1, last);
+  await expect(s.submit(0, now)).rejects.toMatchObject({
+    code: "CHOICE_CONFLICT",
+  });
+  await endTurn(s.f);
+  expect(await s.f.store.receiptIds(s.f.graph, [now.requestId])).toEqual([]);
+  const after = await s.ledger();
+  expect(after).toMatchObject({
+    coins: [6, 4],
+    skills: [learned, named].sort(),
+    rows: 0,
+  });
+  expect(after.sp[0]).toBe(before.sp[0]);
+}, 120000);
+
+test("世界で確定した「今すぐ」の習得は、結果の保存に失敗しても、再送で断らずに同じ結果を返す（#1751）", async () => {
+  const s = await stagedSkill();
+  const now = await s.learn("now", "石拭い", wiping, { consumeSkill: s.old });
+  const before = await s.ledger();
+  await cutReservation(s.f, "結果の保存の前", now.requestId, () =>
+    s.submit(0, now),
+  );
+  expect(await s.skills()).toEqual([`石拭い／${wiping}`]);
+  const done = await s.submit(0, now);
+  expect(done).toMatchObject({ outcome: { success: true }, spentSp: 1 });
+  const after = await s.ledger();
+  expect(after).toMatchObject({
+    sp: [before.sp[0]! - 1, before.sp[1]],
+    skills: [`石拭い／${wiping}`],
+  });
+  expect((await s.submit(0, now)).commitId).toBe(done.commitId);
+  expect(await s.ledger()).toEqual(after);
+}, 120000);
 
 test("列を足す前に立てた二段階の習得は書き換えず、同じ本文の技能があっても、これまでどおり1文の技能で成立する（#1751）", async () => {
   const s = await stagedSkill();

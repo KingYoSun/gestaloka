@@ -5,6 +5,7 @@ import {
   lastingEffect,
   recoveryPortions,
   selfStateTextLimit,
+  alreadyLearned,
   skillDefinition,
   stageMaterials,
   supplyNotes,
@@ -1674,7 +1675,7 @@ function stageSeed(
     targetIds: [base.target],
   };
 }
-// 選択式で申請した習得案の、技能の名前と本文。直接の申請とNPCの段取りでは返さない。
+// 選択式で申請した習得案の、技能の名前と本文。「今すぐ」でも二段階でも返す。直接の申請とNPCの段取りでは返さない。
 const stagedLearning = (
   operations: readonly BelongingOp[] | undefined,
 ): StagedLearning | undefined => {
@@ -31171,6 +31172,23 @@ export class BotPlay {
                     plan.reservation?.learning,
                     db,
                   );
+                // 判定の間に、二段階の予約が成立して同じ本文の技能が付くことがある。元技能とSPだけを失わせない（#1751）。
+                const learning =
+                  input.command === "update" &&
+                  !committed &&
+                  (plan.outcome as { success?: boolean } | undefined)
+                    ?.success &&
+                  !createsReservation(input, plan) &&
+                  stagedLearning(input.operations);
+                if (
+                  learning &&
+                  (await hasLearned(
+                    this.store.context(w.id),
+                    actor,
+                    learning.text,
+                  ))
+                )
+                  throw alreadyLearned();
                 const stay = plan.stealth?.stay;
                 if (
                   plan.stealth &&
