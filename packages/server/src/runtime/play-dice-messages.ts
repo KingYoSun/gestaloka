@@ -138,7 +138,7 @@ export function unrolledReasons(
       ? previous
       : `${proposal}（抽選なし・0 SP） ${hint}`,
   ];
-  if (p.reason === "MATERIAL_ID_REQUIRED") {
+  if (p.reason === "MATERIAL_ID_REQUIRED" && !p.message) {
     const labels = z
       .array(z.string())
       .safeParse(p.unresolvedMaterialLabels).data;
