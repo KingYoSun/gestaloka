@@ -45,7 +45,7 @@ type Judgment = {
   // phase は、世界の記録を読めなかった残る予約の付与だけに付ける。
   | { state: "unknown"; reason: Reason; phase?: Phase | undefined }
 );
-// 1つの申請から順に作られる予約のID。certain は、予約を作ったと応答に残っているもの。
+// 1つの申請か段取りの手順から順に作られる予約のID。certain は、予約を作ったと応答か開始の記録に残っているもの。
 // reward は、報酬を取り置いて作ったと確かめられる予約だけに付ける。申請時の指定では決めない。
 type Unit = {
   ids: string[];
@@ -440,9 +440,15 @@ export async function readReservationOutcomes(
     const { units, undated, ...found } = await readSnapshot(pool, (db) =>
       q.scope === "open"
         ? openReservations(db, q)
-        : receivedRequests(db, q, now),
+        : q.scope === "received"
+          ? receivedRequests(db, q, now)
+          : startedPlans(db, q, now),
     );
     if (undated) missing.push({ item: "receivedAt", reason: "not-recorded" });
+    // 記録を始める前、旧版が動いていた間、NPCと共に消えた分を見分ける記録はない。0件でも、なかったとはしない。
+    const uncounted = q.scope === "started";
+    if (uncounted)
+      missing.push({ item: "planStartedAt", reason: "not-recorded" });
     const first = await load(units, false);
     const judged = units.map((unit): Judgment[] => {
       const e = first.evidence.get(unit.ids[0]!);
@@ -528,7 +534,9 @@ export async function readReservationOutcomes(
     if (found.next) missing.push({ item: "next", reason: "truncated" });
     const traceless = units.filter((_, i) => !judged[i]!.length);
     return report(
-      failed || incomplete || found.next || !marked ? "partial" : "complete",
+      failed || incomplete || found.next || !marked || uncounted
+        ? "partial"
+        : "complete",
       judgments,
       {
         ...found,
@@ -657,6 +665,29 @@ async function receivedRequests(
         ...(reward && { reward: { itemId } }),
       })),
     undated: !!old.rowCount,
+    scanned: read.length,
+    excluded: { commission: 0, blueprint: 0 },
+    next: nextPage(rows, requestLimit),
+  };
+}
+
+/** 期間内にNPCの段取りが始めた予約。申請を伴わず、段も1つだけ。 */
+async function startedPlans(
+  db: Db,
+  q: Extract<Query, { scope: "started" }>,
+  now: Date,
+) {
+  const { rows } = await db.query<{ id: string; at: string }>(
+    `SELECT s.id,${cursor("s.at")} AS at FROM npc_task_step s
+     WHERE s.world_id=$1 AND s.outcome->>'command'='plan' AND s.at>=$2 AND s.at<least($3::timestamptz,$4::timestamptz)
+       AND ($5::timestamptz IS NULL OR s.at>=$5 AND (s.at,s.id)>($5,$6::uuid))
+     ORDER BY s.at,s.id LIMIT ${requestLimit + 1}`,
+    [q.worldId, q.from, q.to, now, q.after?.at ?? null, q.after?.id ?? null],
+  );
+  const read = rows.slice(0, requestLimit);
+  return {
+    units: read.map(({ id }): Unit => ({ ids: [id], certain: true })),
+    undated: false,
     scanned: read.length,
     excluded: { commission: 0, blueprint: 0 },
     next: nextPage(rows, requestLimit),
