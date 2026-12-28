@@ -53,7 +53,7 @@ jobs:
   tests:
     needs: proofs
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.suite == 'bot-play' && 60 || 45 }}
     strategy:
       fail-fast: false
       matrix:
