@@ -3869,6 +3869,11 @@ export interface paths {
                     content: {
                         "application/json": {
                             remainingSp: number;
+                            needs: {
+                                label: string;
+                                turns: number;
+                                remaining?: number;
+                            }[];
                             items: {
                                 /** Format: uuid */
                                 id: string;

@@ -595,3 +595,23 @@ export async function needStatus(
     return { id, label, turns, remaining, active };
   });
 }
+
+// 同行NPCの持ち主に見せる残り手番。数えた行がない欲求は、最大値と見なさずに残りを省く（ADR-245）。
+export async function companionNeeds(
+  db: Db,
+  context: WorldContext,
+  world: string,
+  npc: string,
+) {
+  const { rows } = await db.query<Pick<Row, "key">>(
+    "SELECT key FROM bot_need WHERE world_id=$1 AND actor_id=$2",
+    [world, npc],
+  );
+  return (await needStatus(db, context, world, npc)).map(
+    ({ id, label, turns, remaining }) => ({
+      label,
+      turns,
+      ...(rows.some(({ key }) => key === id) && { remaining }),
+    }),
+  );
+}

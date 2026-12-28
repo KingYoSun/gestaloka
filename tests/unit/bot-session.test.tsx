@@ -2471,22 +2471,35 @@ const serveCompanion = (details: object) =>
       return json(details);
     }),
   );
+const companion12 = {
+  remainingSp: 12,
+  needs: [{ label: "渇き", turns: 80, remaining: 12 }],
+  items: [],
+  skills: [],
+};
 const openCompanion = async () => {
   await open("渡し守の詳細");
   return screen.findByRole("dialog", { name: "渡し守" });
 };
 
-test("同行NPCの残りSP・所持品・技能を開いている間だけ読み、0と空と説明の欠落を分けて示す", async () => {
+test("同行NPCの残りSP・欲求・所持品・技能を開いている間だけ読み、0と空と記録の欠落を分けて示す", async () => {
   view.companions = [{ targetId: peer, name: "渡し守", mode: "wait" }];
-  serveCompanion({ remainingSp: 0, items: [], skills: [] });
+  serveCompanion({ remainingSp: 0, needs: [], items: [], skills: [] });
   show();
   const dialog = await openCompanion();
   await within(dialog).findByText("SP 残り0");
+  within(dialog).getByText("この世界に欲求の定義はありません");
   within(dialog).getByText("所持品はありません");
   within(dialog).getByText("技能の記録がありません");
   screen.getByText("渡し守（待機中）");
   serveCompanion({
     remainingSp: 12,
+    // 呼称は世界ごとに決まり、重なることもある。
+    needs: [
+      { label: "*潮*の渇き", turns: 80, remaining: 0 },
+      { label: "灯の恋しさ", turns: 30 },
+      { label: "灯の恋しさ", turns: 40, remaining: 40 },
+    ],
     items: [{ id: scene, label: "黒パン", count: 2 }],
     skills: [
       { id: user, name: "舟こぎ", text: "川を渡る" },
@@ -2498,6 +2511,13 @@ test("同行NPCの残りSP・所持品・技能を開いている間だけ読み
   const again = await openCompanion();
   expect(within(again).queryByText("SP 残り0")).toBeNull();
   await within(again).findByText("SP 残り12");
+  expect(within(again).queryByText(/欲求の定義はありません/)).toBeNull();
+  for (const text of [
+    "*潮*の渇き 残り0/80",
+    "灯の恋しさ 残りの記録がありません（最大30）",
+    "灯の恋しさ 残り40/40",
+  ])
+    within(again).getByText(text);
   within(again).getByText("黒パン ×2");
   within(again).getByText("川を渡る");
   expect(
@@ -2513,7 +2533,7 @@ test("詳細を開いたまま同行を終えると、同行NPCの一覧と内�
   server.use(
     http.get(companionPath, async () => {
       await late;
-      return json({ remainingSp: 12, items: [], skills: [] });
+      return json(companion12);
     }),
   );
   show();
@@ -2524,13 +2544,26 @@ test("詳細を開いたまま同行を終えると、同行NPCの一覧と内�
   });
   answer();
   await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
-  expect(screen.queryByText("SP 残り12")).toBeNull();
+  expect(show12()).toBe(false);
   expect(screen.queryByText("同行NPC")).toBeNull();
 });
 
+test("欲求を返さない旧版の応答に替わると、前の残りを消し、定義がないとも0とも示さない", async () => {
+  await showCompanion12();
+  const dialog = screen.getByRole("dialog", { name: "渡し守" });
+  serveCompanion({ remainingSp: 12, items: [], skills: [] });
+  await within(dialog).findByText(
+    "欲求を取得できません",
+    {},
+    { timeout: 7000 },
+  );
+  within(dialog).getByText("SP 残り12");
+  expect(within(dialog).queryByText(/渇き|欲求の定義はありません/)).toBeNull();
+}, 15000);
+
 const show12 = () =>
-  [...document.querySelectorAll("[role=dialog] p")].some(
-    (line) => line.textContent === "SP 残り12",
+  [...document.querySelectorAll("[role=dialog] :is(p, li)")].some((line) =>
+    ["SP 残り12", "渇き 残り12/80"].includes(line.textContent),
   );
 const turnTo = (state: "hidden" | "visible") => {
   vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
@@ -2539,7 +2572,7 @@ const turnTo = (state: "hidden" | "visible") => {
 
 test("背面に回ると同行NPCの内容を消し、戻った後も新しい応答が届くまで前の内容を示さない", async () => {
   view.companions = [{ targetId: peer, name: "渡し守", mode: "follow" }];
-  serveCompanion({ remainingSp: 12, items: [], skills: [] });
+  serveCompanion(companion12);
   show();
   const dialog = await openCompanion();
   await within(dialog).findByText("SP 残り12");
@@ -2559,7 +2592,9 @@ test("背面に回ると同行NPCの内容を消し、戻った後も新しい�
     );
     turnTo("visible");
     expect(show12()).toBe(false);
-    await within(dialog).findByText(/残りSP・所持品・技能を取得できません/);
+    await within(dialog).findByText(
+      /残りSP・欲求・所持品・技能を取得できません/,
+    );
   } finally {
     vi.restoreAllMocks();
   }
@@ -2572,14 +2607,14 @@ test.each(["背面の間", "戻った後"])(
     let answer!: () => void, asked!: () => void;
     const late = new Promise<void>((resolve) => (answer = resolve)),
       sent = new Promise<void>((resolve) => (asked = resolve));
-    serveCompanion({ remainingSp: 3, items: [], skills: [] });
+    serveCompanion({ ...companion12, remainingSp: 3, needs: [] });
     server.use(
       http.get(
         companionPath,
         async () => {
           asked();
           await late;
-          return json({ remainingSp: 12, items: [], skills: [] });
+          return json(companion12);
         },
         { once: true },
       ),
@@ -2623,7 +2658,7 @@ test.each([
   "画面の照会が失敗し続けても、%s後の読み直しで同行NPCの内容を消し、プレイ画面は閉じない",
   async (_, failure) => {
     view.companions = [{ targetId: peer, name: "渡し守", mode: "follow" }];
-    serveCompanion({ remainingSp: 12, items: [], skills: [] });
+    serveCompanion(companion12);
     show();
     const dialog = await openCompanion();
     await within(dialog).findByText("SP 残り12");
@@ -2634,11 +2669,11 @@ test.each([
       ),
     );
     await within(dialog).findByText(
-      /残りSP・所持品・技能を取得できません/,
+      /残りSP・欲求・所持品・技能を取得できません/,
       {},
       { timeout: 7000 },
     );
-    expect(within(dialog).queryByText("SP 残り12")).toBeNull();
+    expect(show12()).toBe(false);
     expect(within(dialog).queryByText("所持品はありません")).toBeNull();
     expect(screen.getByLabelText("セッションのチャット")).toBeTruthy();
   },
@@ -2663,7 +2698,7 @@ const routeMissing = (
 const heldTurn = `gestaloka:${user}:pending:${world}:session`;
 const showCompanion12 = async () => {
   view.companions = [{ targetId: peer, name: "渡し守", mode: "follow" }];
-  serveCompanion({ remainingSp: 12, items: [], skills: [] });
+  serveCompanion(companion12);
   show();
   const dialog = await openCompanion();
   await within(dialog).findByText("SP 残り12");

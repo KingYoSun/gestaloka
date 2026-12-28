@@ -31,6 +31,7 @@ import {
   NpcTaskChoice,
   NpcTaskCommand,
   needMark,
+  satisfiedMark,
   NoticeCategory,
   NpcTaskWait,
   PlayCommand,
@@ -39080,11 +39081,13 @@ test("同行NPCの持ち主は、離れていても範囲に関係なくNPCの�
   await others(0);
 });
 
-test("プレイ画面では持ち主だけが、同行している間の残りSP・所持品・技能を欲求を含めずに読める（ADR-245）", async () => {
+test("プレイ画面では持ち主だけが、同行している間の残りSP・欲求・所持品・技能だけを読める（ADR-245）", async () => {
   const { f, owner, npc, friend } = await companionFixture(),
     other = await fixture(1),
     db = isolated.databases.postgres,
-    hunger = randomUUID();
+    [hunger, thirst, light, sleep, salt] = Array.from({ length: 5 }, () =>
+      randomUUID(),
+    ) as [string, string, string, string, string];
   const app = await createApp(
     access,
     auth.identity,
@@ -39120,21 +39123,30 @@ test("プレイ画面では持ち主だけが、同行している間の残りSP
     // 世界の欲求、残りの記録、発生中の状態、満たす効果を持つ品がそろっている。
     await db.query("UPDATE world_construction SET needs=$2 WHERE id=$1", [
       f.world,
-      JSON.stringify([
-        {
-          id: hunger,
-          label: "架空の空腹",
+      JSON.stringify(
+        (
+          [
+            [hunger, "架空の空腹", 150],
+            [thirst, "潮の渇き", 80],
+            [light, "灯の恋しさ", 30],
+            [sleep, "灯の恋しさ", 60],
+            [salt, "塩の恋しさ", 90],
+          ] as const
+        ).map(([id, label, turns]) => ({
+          id,
+          label,
+          turns,
           text: "腹が鳴っている",
-          turns: 150,
           through: 0,
           throughAtZero: 0,
           instantThrough: 0,
-        },
-      ]),
+        })),
+      ),
     ]);
+    // 灯は残りを数えた行がない。
     await db.query(
-      "INSERT INTO bot_need(world_id,actor_id,key,remaining,active) VALUES($1,$2,$3,54,true)",
-      [f.world, npc, hunger],
+      "INSERT INTO bot_need(world_id,actor_id,key,remaining,active) VALUES($1,$2,$3,54,true),($1,$2,$4,0,false),($1,$2,$5,5,false),($1,$2,$6,7,false)",
+      [f.world, npc, hunger, thirst, sleep, salt],
     );
     const { remaining, resetsAt } = await access.botPlay.dailySp(f.world, npc);
     await db.query(
@@ -39187,6 +39199,14 @@ test("プレイ画面では持ち主だけが、同行している間の残りSP
           edges: [
             edge("has", bread),
             edge("status", state, { role: "content", text: needMark(hunger) }),
+            // 満たした後、まだ手番を終えていない。塩は、戻した量を持たない旧い記録。
+            ...[light, sleep, salt].map((id) =>
+              edge("status", state, {
+                role: "content",
+                text: satisfiedMark(id),
+                ...(id !== salt && { turns: 25 }),
+              }),
+            ),
             edge("has", skill, { role: "skill" }),
             edge("has", blank, { role: "skill" }),
           ],
@@ -39207,6 +39227,14 @@ test("プレイ画面では持ち主だけが、同行している間の残りSP
       status: 200,
       body: {
         remainingSp: 0,
+        // 本人の残りと同じ値を、世界の定義の順に示す。行がなければ、満たした記録があっても補わない。
+        needs: [
+          { label: "架空の空腹", turns: 150, remaining: 54 },
+          { label: "潮の渇き", turns: 80, remaining: 0 },
+          { label: "灯の恋しさ", turns: 30 },
+          { label: "灯の恋しさ", turns: 60, remaining: 25 },
+          { label: "塩の恋しさ", turns: 90, remaining: 90 },
+        ],
         items: [{ id: bread, label: "黒パン", count: 2 }],
         skills: expect.arrayContaining([
           { id: skill, name: "鍵開け", text: "単純な錠を開ける" },
@@ -39215,6 +39243,32 @@ test("プレイ画面では持ち主だけが、同行している間の残りSP
       },
     });
     expect(await f.status(0)).toEqual(before);
+    // 復帰すると、数えた行がある欲求だけが最大値に戻る。発生中の空腹は止まったままになる。
+    await f.store.commit(
+      await f.store.claim(f.graph, randomUUID()),
+      f.store.context(f.graph),
+      {
+        commitId: randomUUID(),
+        at: 0,
+        changes: {
+          nodes: [],
+          edges: [
+            edge("status", state, { role: "content", text: "respawned" }),
+          ],
+          revisions: [],
+          endEdges: [],
+        },
+      },
+    );
+    expect(
+      (await details(npc, owner)).body.needs.map(
+        ({ remaining }: { remaining?: number }) => remaining,
+      ),
+    ).toEqual([54, 80, undefined, 60, 90]);
+    await db.query("UPDATE world_construction SET needs='[]' WHERE id=$1", [
+      f.world,
+    ]);
+    expect((await details(npc, owner)).body.needs).toEqual([]);
     // 第三者、同行していない人物、存在しない人物、別の世界では、同じ応答で断る。
     expect(await details(npc, friend, f.people[2])).toEqual(refused);
     expect(await details(friend, owner)).toEqual(refused);

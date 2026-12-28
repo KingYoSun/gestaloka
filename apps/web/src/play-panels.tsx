@@ -1503,7 +1503,7 @@ function CompanionInfo({
       <Problem
         error={
           new Error(
-            "残りSP・所持品・技能を取得できません。開いている間は自動で読み直します。",
+            "残りSP・欲求・所持品・技能を取得できません。開いている間は自動で読み直します。",
           )
         }
       />
@@ -1511,13 +1511,30 @@ function CompanionInfo({
   // 開く前や背面に回る前の内容が保存に残っていても使わない。
   if (!query.data || !query.isFetchedAfterMount)
     return <p role="status">同行NPCの情報を読み込み中…</p>;
-  const { remainingSp, items, skills } = query.data;
+  const { remainingSp, needs, items, skills } = query.data;
   return (
     <>
       <p className="muted">
         {realTime(new Date(query.dataUpdatedAt).toISOString())} 時点
       </p>
       <p>SP 残り{remainingSp}</p>
+      <h3>欲求</h3>
+      {needs?.length ? (
+        <ul className="play-list">
+          {needs.map(({ label, turns, remaining }, i) => (
+            <li key={i}>
+              {remaining === undefined
+                ? `${label} 残りの記録がありません（最大${turns}）`
+                : `${label} 残り${remaining}/${turns}`}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        // 欲求を返さない旧版のサーバーでは、定義がないとは言えない。
+        <p className="muted">
+          {needs ? "この世界に欲求の定義はありません" : "欲求を取得できません"}
+        </p>
+      )}
       <h3>所持品</h3>
       <TextList
         items={items.map((item) => ({ text: itemText(item) }))}
