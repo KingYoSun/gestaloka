@@ -67524,10 +67524,58 @@ test("同じ名前の品がその場にあっても、加工と技能の製作�
       `その場にある「${label}」を手に取るときは、製作ではなくmoveを使ってください。`,
     );
   }
-  // その場の品は、どの製作でも減らない。
-  expect((await f.store.context(f.graph).holding(placed))?.source).toBe(
-    f.place,
+  // 同名の品が増えると採取では選べないので、指定できない材料欄ではなくmoveの手順を示す。
+  const other = (
+    await f.apply([
+      {
+        type: "create",
+        label,
+        count: 3,
+        holder: f.place,
+        basis: "後から置かれた",
+      },
+    ])
+  ).changes.nodes.find((n) => n.text === label)!.id;
+  const { outcome } = await send({ method: "gather" }, { pickup0: 1 });
+  expect(outcome).toMatchObject({ reason: "MATERIAL_ID_REQUIRED" });
+  const [reason] = unrolledReasons(outcome);
+  expect(reason).toContain("play --file");
+  expect(reason).not.toContain("materials");
+  // その場の品は、どの製作でも減らない。だれでも拾える場所なら、案内の手順で選んだ品だけが減る。
+  const open: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
+  mark(open, f.place, "route");
+  const openId = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, openId),
+    f.store.context(f.graph),
+    { commitId: openId, at: 0, changes: open },
   );
+  const context = f.store.context(f.graph);
+  expect((await context.holding(placed))?.source).toBe(f.place);
+  expect(await context.node(other)).toMatchObject({ count: 3 });
+  await f.send(0, {
+    command: "apply",
+    expectedSp: 0,
+    dependencies: [],
+    action: {
+      type: "direct",
+      text: "棚のひもを取る",
+      operations: [
+        {
+          type: "move",
+          item: other,
+          from: f.place,
+          to: actor,
+          count: 2,
+          basis: "棚から取る",
+        },
+      ],
+    },
+  });
+  expect((await context.holding(placed))?.source).toBe(f.place);
+  expect(await f.store.context(f.graph).node(other)).toMatchObject({
+    count: 1,
+  });
 });
 
 test("根拠に選んだ本人と手持ちの品の状態は使い切る条件どおりに終わり、当てはまらない状態と抽選しない申請では残る", async () => {
