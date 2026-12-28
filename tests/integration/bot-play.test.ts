@@ -6914,9 +6914,16 @@ test("公開交換は売り手の退出中も系列を照合し、最後の在�
       ),
     ).toBeUndefined();
   }
-  // 出品の後に担当が替わって戻った人には、成立した側だったかを決められないので見せない。
+  // 出品の後に担当が替わって戻った人には、本人あての成立の通知がある取引だけを見せる。
   await assign(f, 0, f.admin.id);
   await assign(f, 0);
+  expect(await tradeOf(f, 0, orders[winner]!.requestId)).toMatchObject({
+    role: "seller",
+  });
+  await isolated.databases.postgres.query(
+    "DELETE FROM exchange_notice WHERE request_id=$1",
+    [orders[winner]!.requestId],
+  );
   expect(await tradeOf(f, 0, orders[winner]!.requestId)).toBeUndefined();
 });
 
@@ -7164,6 +7171,133 @@ test("公開交換の成立は成立時の売り手本人だけに申請IDを添
   await s.db.query("DELETE FROM play_application WHERE id=$1", [first]);
   await s.db.query("DELETE FROM bot_request WHERE id=$1", [first]);
   expect(await s.saved(0)).toEqual([{ id: next, read: true }]);
+}, 120000);
+
+test("成立の通知がある公開交換は、担当の交代を経ても出品した本人だけが単件照会で読め、既読は変わらない", async () => {
+  const s = await sellerNoticeShops();
+  const other = await fixture();
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  const notices = async () =>
+    (
+      await s.db.query(
+        "SELECT to_jsonb(e) AS n FROM exchange_notice e UNION ALL SELECT to_jsonb(p) FROM player_notice p ORDER BY 1",
+      )
+    ).rows;
+  // by が0番の店（または指定した人物）の側から読む。どの照会でも、通知の行は変わらない。
+  const look = async (
+    id: string,
+    by: number,
+    actor = s.actors[0]!,
+    world = s.world,
+  ) => {
+    const before = await notices();
+    const response = await app.inject({
+      url: `/api/worlds/${world}/session/requests/${id}?trade=true&actorId=${actor}`,
+      headers: { cookie: s.people[by]!.cookie },
+    });
+    expect(await notices()).toEqual(before);
+    return { status: response.statusCode, body: response.json() };
+  };
+  try {
+    const bought = (id: string) => look(id, 1, s.actors[1]!);
+    const readable = async (id: string, by: number) => {
+      const buyer = await bought(id);
+      expect(buyer).toMatchObject({
+        status: 200,
+        body: { trade: { role: "buyer", counterpart: "人物0" } },
+      });
+      expect(await look(id, by)).toEqual({
+        status: 200,
+        body: {
+          ...buyer.body,
+          trade: { ...buyer.body.trade, role: "seller", counterpart: "人物1" },
+        },
+      });
+    };
+    const unknown = await look(randomUUID(), 0);
+    expect(unknown.status).toBe(404);
+    const hidden = async (id: string, by: number) =>
+      expect(await look(id, by)).toEqual(unknown);
+
+    const offerId = await s.offer(0);
+    const sold = await s.buy(offerId);
+    const purchase = await bought(sold);
+    await s.assign(0, 2);
+    // 後任には見せない。人物の登録が残る本人は、担当が替わっている間も通知と同じ取引を読める。
+    await hidden(sold, 2);
+    await readable(sold, 0);
+    const between = await s.buy(offerId);
+    for (const by of [0, 2]) await hidden(between, by);
+    const successors = await s.buy(await s.offer(0, 2));
+    await readable(successors, 2);
+    await hidden(successors, 0);
+
+    // 戻った本人は、交代の前、戻った後の成立、引き継いだ後の出品のどれも読める。同じ出品の別の取引は読めない。
+    await s.assign(0, 0);
+    const returned = await s.buy(offerId);
+    const ownOffer = await s.offer(0);
+    const inherited = await s.buy(ownOffer);
+    for (const id of [sold, returned, inherited]) await readable(id, 0);
+    await hidden(between, 0);
+    // 担当を外れた人は、自分が売った取引も読めない。戻れば読める。
+    for (const id of [sold, successors]) await hidden(id, 2);
+    await s.read(0);
+    for (const id of [sold, returned, inherited]) await readable(id, 0);
+    await s.assign(0, 2);
+    await readable(successors, 2);
+    for (const id of [sold, between, returned, inherited]) await hidden(id, 2);
+    await s.assign(0, 0);
+    expect(await bought(sold)).toEqual(purchase);
+
+    // 通知が残っていない取引と、申請・出品・世界・人物の1つだけが違う通知では読めない。
+    await s.db.query("DELETE FROM exchange_notice WHERE request_id=$1", [
+      returned,
+    ]);
+    await hidden(returned, 0);
+    const proof = [returned, offerId, s.world, s.actors[0]!] as const;
+    const notice = (row: readonly string[]) =>
+      s.db.query(
+        "INSERT INTO exchange_notice(id,request_id,offer_id,world_id,actor_id,created_at) VALUES(gen_random_uuid(),$1,$2,$3,$4,now())",
+        [...row],
+      );
+    for (const [i, wrong] of [
+      randomUUID(),
+      ownOffer,
+      other.world,
+      s.actors[3]!,
+    ].entries()) {
+      await notice(proof.with(i, wrong));
+      await hidden(returned, 0);
+    }
+    await notice(proof);
+    await readable(returned, 0);
+
+    // 別の世界の人物としても使える本人が、その世界から照会しても読めない。
+    await s.db.query(
+      "INSERT INTO world_access(subject_id,construction_id,role,actor_id) SELECT id,$2,'player',$3 FROM world_subject WHERE user_id=$1",
+      [s.people[0]!.id, other.world, other.actors[0]],
+    );
+    for (const actor of [other.actors[0]!, s.actors[0]!])
+      expect(await look(sold, 0, actor, other.world)).toEqual(unknown);
+
+    // 退会を受け付けた本人は、照会の前に断る（infra/production/withdrawal.mjs の hide と同じ更新）。
+    await s.db.query("UPDATE app_user SET banned=true WHERE id=$1", [
+      s.people[0]!.id,
+    ]);
+    await s.db.query("UPDATE world_subject SET active=false WHERE user_id=$1", [
+      s.people[0]!.id,
+    ]);
+    const refused = await look(sold, 0);
+    expect(refused.status).not.toBe(200);
+    expect(refused).toEqual(await look(randomUUID(), 0));
+  } finally {
+    await app.close();
+  }
 }, 120000);
 
 test("公開交換の再送は売り手へ二重に知らせず、停止中に担当が付いた売り手には知らせない", async () => {
