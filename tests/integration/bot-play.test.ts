@@ -70701,7 +70701,7 @@ test.each([
     // 別の予約の取り置きを読めなくても、終えた関係は先に確かめ、最後の段の返却を残す。
     const other = randomUUID();
     await db.query(
-      "INSERT INTO bot_request(id,actor_id,world_id,hash,received_at,command) SELECT $1,actor_id,world_id,'試験',now(),'update' FROM bot_request WHERE id=$2",
+      "INSERT INTO bot_request(id,actor_id,world_id,hash,received_at,command) SELECT $1,actor_id,world_id,'試験',now()-interval '1 minute','update' FROM bot_request WHERE id=$2",
       [other, id],
     );
     await db.query(
