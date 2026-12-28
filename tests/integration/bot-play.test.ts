@@ -63300,6 +63300,96 @@ async function rewardFixture(count: number) {
     },
   };
 }
+
+test.each([
+  ["成立", 2],
+  ["払い切った成立", 0],
+  ["取り下げ", 2],
+  ["保存に失敗した成立の再送", 2],
+  ["保存に失敗した成立の精算と期限の巡回", 2],
+] as const)(
+  "要求IDの照会は、%sで実際に返った報酬%s個を示し、再送と精算で増やさず、記録がなければ不明とする（#1750）",
+  async (end, back) => {
+    const s = await rewardFixture(1);
+    const db = isolated.databases.postgres;
+    const [planted] = await s.rows();
+    const first = s.water(),
+      last = s.water();
+    await s.f.send(1, first);
+    expect(await s.ledger()).toMatchObject({ remaining: 2, held: 2, left: 38 });
+    // 依頼した本人の行動には払わず、残った2個を返す。
+    if (end === "取り下げ") await s.withdraw();
+    else if (end === "払い切った成立") await s.f.send(1, last);
+    else if (end === "成立") await s.f.send(0, last);
+    else {
+      await withoutNotices(() => s.f.send(0, last));
+      // 世界では返し終えたが、予約の行が残る間は、食い違いとして示す。
+      expect(s.verdicts(await s.audit(planted!.id)).escrow).toBe("mismatch");
+      if (end === "保存に失敗した成立の再送") await s.f.send(0, last);
+      else {
+        await s.settle(0);
+        await s.expireReservation();
+      }
+    }
+    // 要求IDごとに、取り置きの判定と根拠を1件だけ返す。
+    const escrow = async (id: string) => {
+      const found = (await s.audit(id)).checks.filter(
+        ({ item }) => item === "escrow",
+      );
+      expect(found).toHaveLength(1);
+      return [found[0]!.reason ?? found[0]!.verdict, found[0]!.basis];
+    };
+    const by = end === "取り下げ" ? "取りやめ" : "成立";
+    const shown = {
+      issuer: [
+        "match",
+        back
+          ? `予約は終わり、払わなかった報酬の取り置きを、${by}と同じ確定で解いています。解いた個数は、通知の記録で${back}個。予約を作ったときの取り置きは4個`
+          : "予約は終わり、払わずに残った報酬はありません",
+      ],
+      // 前の処理が確定した成立で解いたかは、報酬の品が分かる、予約を立てた申請でだけ確かめられる。
+      helper: !back
+        ? "not-applicable"
+        : end.startsWith("保存に失敗")
+          ? "not-recorded"
+          : "match",
+    };
+    const check = async () => {
+      const saved = await s.saved();
+      expect(await escrow(planted!.id)).toEqual(shown.issuer);
+      expect((await escrow(first.requestId))[0]).toBe(shown.helper);
+      expect(await s.saved()).toEqual(saved);
+      expect(await s.ledger()).toMatchObject({
+        remaining: null,
+        held: 0,
+        left: 36 + back,
+        paid: [4 - back, 0],
+      });
+    };
+    await check();
+    // 再送・精算・期限の巡回を重ねても、返却は増えない。
+    await s.f.send(1, first);
+    await s.settle(1);
+    await s.expireReservation();
+    await check();
+    // 処理の控えがない旧記録は、世界の確定記録で裏付ける。
+    await db.query("UPDATE player_notice SET delivery=NULL");
+    expect(await escrow(planted!.id)).toEqual(shown.issuer);
+    // 通知がなければ、取り置きがないことから返却とも払い切りとも決めない。
+    await db.query("DELETE FROM player_notice");
+    expect(await escrow(planted!.id)).toEqual([
+      "removed",
+      expect.stringContaining(
+        back
+          ? "解いた個数は記録がなく、分かりません"
+          : "確かめられる記録がありません",
+      ),
+    ]);
+    expect((await escrow(first.requestId))[0]).toBe("removed");
+  },
+  120000,
+);
+
 const paying = "UPDATE bot_reservation SET reward";
 
 test.each([
