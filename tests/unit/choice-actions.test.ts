@@ -50,6 +50,7 @@ const facts: ChoiceFacts = {
   needs: [need],
   laws: [],
   nearby: [{ ...option("端材"), count: 2, placeId: place.id }],
+  removable: [{ ...option("空き箱"), count: 2 }],
 };
 function selected(
   template: string,
