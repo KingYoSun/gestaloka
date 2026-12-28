@@ -115,6 +115,8 @@ export type ChoiceFacts = {
   })[];
   // 現在地が持つ品と、現在地に出ている人物以外の物。状態の対象にだけ使う。
   things?: ChoiceOption[];
+  // 未登録の現在地が直接持ち、取り除ける品と個数。落ちているだけの品と、取り置き中の分は含めない。
+  removable?: (ChoiceOption & { count: number })[];
   needs: (ChoiceOption & { turns: number })[];
   laws: (ChoiceOption & { law: ExtensionLaw; revision?: string })[];
   // 選んだ法則の枠が、IDで指した存在。
@@ -536,18 +538,14 @@ export function choiceAction(
     });
   }
   if (template === "remove-place-item") {
-    const item = pick(
-      "item",
-      "その場から取り除く品",
-      nearby.filter((i) => i.placeId && i.placeId === here?.id),
-    );
-    if (!item?.placeId) return;
-    const count = quantity(item.count ?? 1);
+    const item = pick("item", "その場から取り除く品", f.removable ?? []);
+    if (!item || !here) return;
+    const count = quantity(item.count);
     if (!count) return;
     return apply({
       type: template,
       itemId: item.id,
-      placeId: item.placeId,
+      placeId: here.id,
       count,
       text:
         methodText +
