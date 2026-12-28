@@ -41,6 +41,15 @@ const practicedSkill = (text: string) => {
     n ? `${text}の応用${n > 1 ? `（${n}段目）` : ""}` : text;
   return { label: name(level), lesson: name(level + 1) };
 };
+// 技能の本文が同じかを比べる形。定型の末尾と、全角・半角の違いをそろえる。
+export const skillDefinition = (text: string) =>
+  practicedSkill(text.trim()).label.normalize("NFKC");
+export const alreadyLearned = () =>
+  new AccessError(
+    409,
+    "CHOICE_CONFLICT",
+    "選んだ題材で得る技能と同じ定義を既に習得しています。元技能を失う指定を変えても再取得はできません。別の題材を選んでください。",
+  );
 export const skillReplacement = (names: string[]) =>
   names.length
     ? `${names.map((name) => "「" + name + "」").join("、")}を失い、新しい技能に置き換える。`
@@ -1424,16 +1433,12 @@ export function choiceAction(
     ]);
     if (!source) return;
     const skill = proposal?.property ?? source.lesson + practiced;
-    const definition = (s: string) =>
-      practicedSkill(s.trim()).label.normalize("NFKC");
     if (
-      skills.some((s) => definition(s.detail ?? s.label) === definition(skill))
+      skills.some(
+        (s) => skillDefinition(s.detail ?? s.label) === skillDefinition(skill),
+      )
     )
-      throw new AccessError(
-        409,
-        "CHOICE_CONFLICT",
-        "選んだ題材で得る技能と同じ定義を既に習得しています。元技能を失う指定を変えても再取得はできません。別の題材を選んでください。",
-      );
+      throw alreadyLearned();
     const timing = schedule(
       "skill",
       proposal ? `${proposal.title}：${skill}` : skill,
