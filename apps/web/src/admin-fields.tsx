@@ -346,7 +346,8 @@ export const resultLabels: Record<string, Record<string, string>> = {
     unrecorded: "世界に反映済みで、予約が残る",
     count: "件数（期日前を含む）",
     oldestAt: "最も古い確定の時刻",
-    releaseOnly: "取り置きの解除だけが確定し、予約が残る",
+    releaseOnly:
+      "取り置きの解除か取りやめだけが確定し、予約が残る（通知復旧前の取りやめ確定を含み、取り置きの解除がない場合もある）",
     holdMissing: "残額に対応する取り置きがない",
     settled: "世界・予約・通知が一致",
     retried: "後の処理で完了",

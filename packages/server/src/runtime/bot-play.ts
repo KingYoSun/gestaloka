@@ -5,6 +5,7 @@ import {
   lastingEffect,
   recoveryPortions,
   selfStateTextLimit,
+  skillDefinition,
   stageMaterials,
   supplyNotes,
   type ChoiceFacts,
@@ -1551,6 +1552,10 @@ const stageNeedsText = ({ needs, waitMinutes, when }: Stage) =>
   ].join("、");
 // 多段の予約で、成立した段の成果と時刻。
 type CompletedStage = { text: string; at: string };
+// 選択式の二段階で習得する技能。段の成果は「名前：本文」の1文なので、分けた形を別に持つ（#1751）。
+type StagedLearning = { name?: string; text: string };
+// 照合した技能の記録が、二段階の習得を確定するまでに続けて変わった。予約を残し、次の巡回で確かめる。
+class SkillsChanged extends WorldConflict {}
 // 予約の表に入れる内容。受領が要る予約は、承認されるまで受領の記録に持つ（ADR-144）。
 type ReservationSeed = {
   text: string;
@@ -1570,6 +1575,7 @@ type ReservationSeed = {
   stages?: Stage[];
   // null は、記録を始める前に立てた予約。
   completed?: CompletedStage[] | null;
+  learning?: StagedLearning | null | undefined;
   // 物品の段の対象。状態・技能の段の対象は reserved から読む。
   targetIds?: string[];
 };
@@ -1579,7 +1585,13 @@ type ReservationSeed = {
 function stageSeed(
   id: string,
   at: number,
-  base: { text: string; actor: string; target: string; placeId: string | null },
+  base: {
+    text: string;
+    actor: string;
+    target: string;
+    placeId: string | null;
+    learning?: StagedLearning | null | undefined;
+  },
   [stage, ...stages]: Stage[],
   live: readonly WorldEdge[],
 ): ReservationSeed {
@@ -1613,6 +1625,7 @@ function stageSeed(
                 id: node,
                 kind: "script",
                 text: outcome.text,
+                ...(skill && base.learning),
                 ...(skill &&
                   ends.length && {
                     derivedFromSkills: ends.map((edge) => edge.target),
@@ -1657,8 +1670,29 @@ function stageSeed(
       })),
     }),
     stages,
+    learning: base.learning,
     targetIds: [base.target],
   };
+}
+// 選択式で申請した習得案の、技能の名前と本文。直接の申請とNPCの段取りでは返さない。
+const stagedLearning = (
+  operations: readonly BelongingOp[] | undefined,
+): StagedLearning | undefined => {
+  const op = operations?.[0];
+  return selection.getStore()?.template === "learn" && op?.type === "learn"
+    ? { ...(op.name && { name: op.name }), text: op.text }
+    : undefined;
+};
+// 同じ本文の技能を今習得しているか。比べ方は選択式の受付にそろえる。技能枠は世界ごとの設定なので、件数では打ち切らない。
+async function hasLearned(context: WorldContext, actor: string, text: string) {
+  const skills = await context.relations(actor, "has", "out", latest, latest, {
+    role: "skill",
+    limit: latest,
+  });
+  const nodes = await context.nodes(skills.map((edge) => edge.target));
+  return [...nodes.values()].some(
+    (node) => skillDefinition(node.text) === skillDefinition(text),
+  );
 }
 // 予約で成立する状態・技能の関係。多段の予約で、後の段が置き換える。
 const outcomeEdges = (changes: Change) =>
@@ -1703,6 +1737,7 @@ async function reservationSeed(
           actor,
           target: plan.growthTarget ?? actor,
           placeId,
+          learning: stagedLearning(input.operations),
         },
         input.stages ?? setting.stages!,
         live,
@@ -1775,7 +1810,8 @@ const advanceChoice = (
 // 予約の成立の条件。申請者が書いた文と対応する式（ADR-144）。
 type ReservedCondition = { text: string; expression: ConditionExpression };
 // 予約で成立する状態・プロフィールの項目・技能（関係の元と先の本文）。
-const reservedStates = (changes: Change) =>
+// learning は二段階で習得する技能。本人には、申請した時と同じ「名前：本文」で示す。
+const reservedStates = (changes: Change, learning?: StagedLearning | null) =>
   changes.edges.flatMap((edge) => {
     const node = changes.nodes.find((n) => n.id === edge.target);
     const state = edge.kind === "status" && edge.role === "content";
@@ -1787,7 +1823,16 @@ const reservedStates = (changes: Change) =>
           ? "profile"
           : undefined;
     return (state || kind) && node?.kind === "script"
-      ? [{ targetId: edge.source, text: node.text, ...(kind && { kind }) }]
+      ? [
+          {
+            targetId: edge.source,
+            text:
+              kind === "skill" && learning?.name
+                ? `${learning.name}：${node.text}`
+                : node.text,
+            ...(kind && { kind }),
+          },
+        ]
       : [];
   });
 // 本人・現在地・判定資料に出す、届く物品と成立を待つ状態の予約の上限。期日の近い順に出す。
@@ -1824,6 +1869,7 @@ type ReservationRow = {
     { label: string; count: number; usage: string; provided: number }[] | null;
   stages: Stage[] | null;
   completed: CompletedStage[] | null;
+  learning: StagedLearning | null;
   target_ids: string[];
   claimant: string | null;
   reward: Reward | null;
@@ -1900,7 +1946,7 @@ const pendingStateRows = (rows: readonly ReservationRow[]) =>
       const bare = !changes && !row.operations && !row.stages;
       return (
         changes
-          ? reservedStates(changes)
+          ? reservedStates(changes, row.learning)
           : // 多段の予約の物品の段。届く時刻だけを待つ物品は arriving に出す。
             row.stages
             ? arrivingItems(row.operations ?? []).map(({ label, count }) => ({
@@ -3229,6 +3275,8 @@ export class BotPlay {
         -- 多段の予約の、まだ予約にしていない先の段（ADR-190）。多段の予約でない行は NULL。
         -- completed は成立した段の成果と時刻（#1741）。記録を始める前に立てた予約は NULL。
         ADD COLUMN IF NOT EXISTS stages jsonb,ADD COLUMN IF NOT EXISTS completed jsonb,
+        -- 選択式の二段階で習得する技能の名前（任意）と本文（#1751）。ほかの予約と、列を足す前に立てた予約は NULL。
+        ADD COLUMN IF NOT EXISTS learning jsonb,
         -- 依頼の報酬の取り置きと、払っていない個数（ADR-190）。依頼でない行は NULL。
         ADD COLUMN IF NOT EXISTS reward jsonb, ADD COLUMN IF NOT EXISTS claimant uuid,
         -- 期日の処理で、世界に確定を断られた最後の時刻（#1746）。
@@ -11205,7 +11253,12 @@ export class BotPlay {
   // 届く物品の計画。手に収まらなければ本人が登録した保管先へ、そこにも入らなければ本人のいる場所へ届ける（ADR-148）。
   // 予約を成立させるか取りやめ、知らせの文を返す。withdrawn は、取り下げによる取りやめ（ADR-190）。
   // 世界で成立か取りやめが確定していれば、その記録に沿って終える（#1753）。
-  async #deliverReservation(db: Db, id: string, withdrawn = false) {
+  async #deliverReservation(
+    db: Db,
+    id: string,
+    withdrawn = false,
+    retried = false,
+  ): Promise<string | undefined> {
     const read = async () =>
       (
         await db.query<{
@@ -11224,9 +11277,10 @@ export class BotPlay {
           place_id: string | null;
           stages: Stage[] | null;
           completed: CompletedStage[] | null;
+          learning: StagedLearning | null;
           reward: Reward | null;
         }>(
-          "SELECT world_id,actor_id,operations,changes,premises,direct_scope,due,condition,requirements,missing,target_ids,text,place_id,stages,completed,reward FROM bot_reservation WHERE id=$1 FOR UPDATE" +
+          "SELECT world_id,actor_id,operations,changes,premises,direct_scope,due,condition,requirements,missing,target_ids,text,place_id,stages,completed,learning,reward FROM bot_reservation WHERE id=$1 FOR UPDATE" +
             // 取り下げは、処理中の巡回が終わるのを待ち、その結果を見て答える。
             (withdrawn ? "" : " SKIP LOCKED"),
           [id],
@@ -11263,7 +11317,7 @@ export class BotPlay {
       if (!receipt && !withdrawn && !before.release && +row.due > +this.now())
         return;
       const outcomes = row.changes
-        ? reservedStates(row.changes).map(({ text }) => text)
+        ? reservedStates(row.changes, row.learning).map(({ text }) => text)
         : arrivingItems(row.operations ?? []).map(
             (item) => item.label + (item.count ? `（${item.count}個）` : ""),
           );
@@ -11295,6 +11349,14 @@ export class BotPlay {
       }
       if (ended.length) reason = `前提の${ended.join("、")}が終わっていた`;
       if (!receipt && before.release) reason ??= "取りやめが先に確定していた";
+      // どの段も、同じ本文の技能を先に身に付けていれば成立させない（#1751）。
+      const duplicate =
+        !!row.learning &&
+        !receipt &&
+        !reason &&
+        (await hasLearned(context, row.target_ids[0]!, row.learning.text));
+      if (duplicate)
+        reason = `「${row.learning!.name ?? row.learning!.text}」と同じ内容の技能をすでに習得している`;
       // 次の段は、この段の成立と同じ処理の中で予約する。成立の条件は、同じ確定でグラフへ置く。
       const stage = reason ? undefined : row.stages?.[0];
       const nextId = derivedId(id + ":next");
@@ -11308,6 +11370,7 @@ export class BotPlay {
             actor: row.actor_id,
             target: row.target_ids[0]!,
             placeId: row.place_id,
+            learning: row.learning,
           },
           row.stages!,
           live,
@@ -11319,6 +11382,12 @@ export class BotPlay {
           ...held.map((item) => item.id),
           ...(unpaid && "escrowId" in row.reward! ? [row.reward.escrowId] : []),
         ],
+      };
+      // 技能を照合した後に所持が変われば、関係のない変化かもしれないので、一度だけ初めから確かめ直す（#1751）。
+      const recheck = () => {
+        if (retried)
+          throw new SkillsChanged("習得を確かめている間に、所持が変わりました");
+        return this.#deliverReservation(db, id, withdrawn, true);
       };
       if (!receipt && !reason)
         try {
@@ -11368,18 +11437,25 @@ export class BotPlay {
           );
         } catch (error) {
           if (!(error instanceof WorldConflict)) throw error;
+          if (row.learning && error instanceof ContextChanged) return recheck();
           reason = `対象の記録が変わっていた（${error.message}）`;
         }
-      if (reason && release.release.length)
-        await this.#commit(
-          w.id,
-          releaseId,
-          { context, at: w.at, changes: empty() },
-          directChangeScope(empty()),
-          undefined,
-          false,
-          release,
-        );
+      // 重複は、解く取り置きがなくても取りやめを確定する。重複が消えた後の再送でも成立させない（#1751）。
+      if (reason && (duplicate || release.release.length))
+        try {
+          await this.#commit(
+            w.id,
+            releaseId,
+            { context, at: w.at, changes: empty() },
+            directChangeScope(empty()),
+            undefined,
+            false,
+            release,
+          );
+        } catch (error) {
+          if (duplicate && error instanceof ContextChanged) return recheck();
+          throw error;
+        }
       // 取りやめの確定の後に納められた品が残っていれば、それも解く。
       const late =
         reason && before.release && held.length
@@ -11531,7 +11607,8 @@ export class BotPlay {
     try {
       return await this.#deliverReservation(db, id);
     } catch (error) {
-      if (!(error instanceof RewardUnsettled)) throw error;
+      if (!(error instanceof RewardUnsettled || error instanceof SkillsChanged))
+        throw error;
     }
   }
   // 依頼の報酬を取り置く。止まっている間に品を手放したか、足りなくなっていれば、品に触れず、その理由を返す（#1748）。
@@ -11804,7 +11881,7 @@ export class BotPlay {
   ) {
     const due = new Date(this.now().getTime() + seed.waitMinutes * 60000);
     await db.query(
-      "INSERT INTO bot_reservation(id,world_id,actor_id,due,text,operations,changes,direct_scope,premises,place_id,target_ids,condition,requirements,missing,stages,reward,completed) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
+      "INSERT INTO bot_reservation(id,world_id,actor_id,due,text,operations,changes,direct_scope,premises,place_id,target_ids,condition,requirements,missing,stages,reward,completed,learning) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)",
       [
         id,
         world,
@@ -11827,6 +11904,7 @@ export class BotPlay {
         seed.stages ? JSON.stringify(seed.stages) : null,
         reward ? JSON.stringify(reward) : null,
         seed.completed ? JSON.stringify(seed.completed) : null,
+        seed.learning ? JSON.stringify(seed.learning) : null,
       ],
     );
     return {
@@ -13772,7 +13850,7 @@ export class BotPlay {
   async #reservations(db: Db, where: string, params: unknown[], limit = 0) {
     return (
       await db.query<ReservationRow>(
-        `SELECT id,actor_id,text,operations,changes,premises,due,condition,requirements,stages,completed,target_ids,reward,claimant FROM bot_reservation WHERE ${where} ORDER BY due,id${limit ? ` LIMIT ${limit}` : ""}`,
+        `SELECT id,actor_id,text,operations,changes,premises,due,condition,requirements,stages,completed,learning,target_ids,reward,claimant FROM bot_reservation WHERE ${where} ORDER BY due,id${limit ? ` LIMIT ${limit}` : ""}`,
         params,
       )
     ).rows;
@@ -25923,6 +26001,7 @@ export class BotPlay {
         text: string;
         changes: Change | null;
         operations: BelongingOp[] | null;
+        learning: StagedLearning | null;
         requirements: {
           label: string;
           count: number;
@@ -25931,7 +26010,7 @@ export class BotPlay {
         }[];
         target_ids: string[];
       }>(
-        `SELECT id,text,changes,operations,requirements,target_ids FROM bot_reservation WHERE world_id=$1 AND ${where} AND quest_id IS NULL AND missing>0 ORDER BY due,id LIMIT $3`,
+        `SELECT id,text,changes,operations,learning,requirements,target_ids FROM bot_reservation WHERE world_id=$1 AND ${where} AND quest_id IS NULL AND missing>0 ORDER BY due,id LIMIT $3`,
         [world, key, pendingStateLimit],
       );
       const targets = await context.nodes(rows.flatMap((r) => r.target_ids));
@@ -25942,7 +26021,7 @@ export class BotPlay {
         )
         .map((row) => {
           const state = row.changes
-            ? reservedStates(row.changes)[0]?.text
+            ? reservedStates(row.changes, row.learning)[0]?.text
             : arrivingItems(row.operations ?? [])[0]?.label;
           const about = targets.get(row.target_ids[0] ?? "")?.text;
           return row.requirements.flatMap((need, requirement): Advance[] =>
@@ -26053,11 +26132,13 @@ export class BotPlay {
     return row.trace ?? {};
   }
   // 多段の予約は、1つの対象に3件まで（ADR-190）。世界で確定し、予約の保存を待つほかの申請も数える（#1748）。
+  // 選択式の二段階の習得は、同じ本文の技能を習得済みでも、ほかの予約で習得中でもないことを確かめる（#1751）。
   // 受付と、世界のロックを取った確定の直前に確かめる。確定済みの申請の再送は止めない。
   async #growthLimit(
     world: string,
     target: string,
     request: string,
+    learning: StagedLearning | null | undefined,
     db: Db = this.pool,
   ) {
     const graph = (await this.world(world, db)).id;
@@ -26069,17 +26150,35 @@ export class BotPlay {
         "GROWTH_EXISTS",
         "この対象には、作成中のものを含めて、多段の予約が3件あります。どれかが成立するか取りやめになってから申請してください。進み具合は search の pendingStates で確かめられ、withdraw に予約のIDを指定すると取り下げられます。作成中のものは一覧に出ず、取り下げられません",
       );
-    const { rowCount } = await db.query(
-      "SELECT 1 FROM bot_reservation WHERE world_id=$1 AND target_ids && $2::uuid[] AND stages IS NOT NULL LIMIT 3",
+    const learningSame = (rows: { skill: string | null }[]) =>
+      !!learning &&
+      rows.some(
+        ({ skill }) =>
+          skill !== null &&
+          skillDefinition(skill) === skillDefinition(learning.text),
+      );
+    const same = () =>
+      refuse(
+        "CHOICE_CONFLICT",
+        "選んだ題材で得る技能と同じ内容を、既に習得しているか、作成中のものを含む二段階の予約で習得しているところです。予約があれば、成立するか取りやめになってから申請してください。進み具合は search の pendingStates で確かめられ、withdraw に予約のIDを指定すると取り下げられます。作成中のものは一覧に出ず、取り下げられません",
+      );
+    const { rows: reserved } = await db.query<{ skill: string | null }>(
+      "SELECT learning->>'text' AS skill FROM bot_reservation WHERE world_id=$1 AND target_ids && $2::uuid[] AND stages IS NOT NULL LIMIT 3",
       [world, [target]],
     );
-    const free = 3 - rowCount!;
+    if (
+      learningSame(reserved) ||
+      (learning &&
+        (await hasLearned(this.store.context(graph), target, learning.text)))
+    )
+      return same();
+    const free = 3 - reserved.length;
     if (!free) return full();
     // 世界のIDのない計画は前の版のもの。精算か再送で消えるまで、対象で引いてから世界を確かめる。
-    const { rows } = await db.query<{ id: string }>(
-      `SELECT id FROM bot_plan WHERE plan#>>'{plan,growthWorld}'=$1 AND plan#>>'{plan,growthTarget}'=$2 AND ${growingPlan} AND id<>$3
+    const { rows } = await db.query<{ id: string; skill: string | null }>(
+      `SELECT id,plan#>>'{plan,reservation,learning,text}' AS skill FROM bot_plan WHERE plan#>>'{plan,growthWorld}'=$1 AND plan#>>'{plan,growthTarget}'=$2 AND ${growingPlan} AND id<>$3
        UNION ALL
-       SELECT p.id FROM (SELECT id FROM bot_plan WHERE plan#>>'{plan,growthWorld}' IS NULL AND plan#>>'{plan,growthTarget}'=$2 AND ${growingPlan} AND id<>$3) p
+       SELECT p.id,NULL FROM (SELECT id FROM bot_plan WHERE plan#>>'{plan,growthWorld}' IS NULL AND plan#>>'{plan,growthTarget}'=$2 AND ${growingPlan} AND id<>$3) p
          JOIN bot_request r ON r.id=p.id AND r.world_id=$1::uuid
        LIMIT ${growingPlanLimit + 1}`,
       [world, target, request],
@@ -26089,6 +26188,8 @@ export class BotPlay {
       graph,
       rows.slice(0, growingPlanLimit).map(({ id }) => id),
     );
+    if (learningSame(rows.filter(({ id }) => confirmed.includes(id))))
+      return same();
     if (confirmed.length >= free) return full();
     if (rows.length > growingPlanLimit)
       await refuse(
@@ -26344,7 +26445,12 @@ export class BotPlay {
           op.type === "learn" ? [op.person] : [],
         )[0];
         if (action.growth)
-          await this.#growthLimit(worldId, learner ?? actor, requestId);
+          await this.#growthLimit(
+            worldId,
+            learner ?? actor,
+            requestId,
+            stagedLearning(proposals[0]!.operations),
+          );
         if (action.reward)
           await this.#rewardCheck(
             worldId,
@@ -26766,7 +26872,7 @@ export class BotPlay {
           "GROWTH_NOT_APPLICABLE",
           "多段の予約の対象には、物、場所、本人、他の登録済みの人物のどれか1つを指定してください",
         );
-      await this.#growthLimit(worldId, targets[0]!, requestId);
+      await this.#growthLimit(worldId, targets[0]!, requestId, undefined);
       if (action.reward)
         await this.#rewardCheck(
           worldId,
@@ -31062,6 +31168,7 @@ export class BotPlay {
                     world,
                     plan.growthTarget,
                     input.requestId,
+                    plan.reservation?.learning,
                     db,
                   );
                 const stay = plan.stealth?.stay;
