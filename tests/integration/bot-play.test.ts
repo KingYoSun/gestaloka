@@ -82,6 +82,7 @@ import { readReservationOutcomes } from "../../packages/server/src/runtime/reser
 import {
   backfillNeedPlaces,
   hasActiveNeed,
+  companionNeeds,
 } from "../../packages/server/dist/runtime/needs.js";
 import {
   changeBelongings,
@@ -39265,6 +39266,27 @@ test("プレイ画面では持ち主だけが、同行している間の残りSP
         ({ remaining }: { remaining?: number }) => remaining,
       ),
     ).toEqual([54, 80, undefined, 60, 90]);
+    // 行を読んだ直後に手番の終了が行を消しても、読めた残りを最大値に置き換えない。
+    const erased: Pick<typeof db, "query"> = {
+      query: async (sql: string, values: unknown[]) => {
+        const read = await db.query(sql, values);
+        if (sql.includes("bot_need"))
+          await db.query("DELETE FROM bot_need WHERE world_id=$1", [f.world]);
+        return read;
+      },
+    } as never;
+    const afterErase = () =>
+      companionNeeds(erased, f.store.context(f.graph), f.world, npc);
+    expect((await afterErase()).map(({ remaining }) => remaining)).toEqual([
+      54,
+      80,
+      undefined,
+      60,
+      90,
+    ]);
+    expect((await afterErase()).some((need) => "remaining" in need)).toBe(
+      false,
+    );
     await db.query("UPDATE world_construction SET needs='[]' WHERE id=$1", [
       f.world,
     ]);
