@@ -404,6 +404,14 @@ export class Withdrawals {
       ]) {
         await db.query(`DELETE FROM ${table} WHERE user_id=$1`, [user]);
       }
+      // 復元した旧版のDBにはNPC専用リストがない場合がある。
+      if (
+        (await db.query("SELECT to_regclass('player_npc_base_list') AS name"))
+          .rows[0].name
+      )
+        await db.query("DELETE FROM player_npc_base_list WHERE user_id=$1", [
+          user,
+        ]);
       await db.query(
         "DELETE FROM player_friend WHERE proposer=ANY($1::uuid[]) OR recipient=ANY($1::uuid[])",
         [ids],

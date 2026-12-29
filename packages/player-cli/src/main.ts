@@ -36,6 +36,8 @@ import {
   PlayerReportStatus,
   NoticeCategory,
   PlayerNotices,
+  NpcBaseList,
+  NpcBaseListCommand,
   FriendAvailability,
   FriendCommand,
   AppointmentCommand,
@@ -881,6 +883,7 @@ async function run() {
     "companion",
     "vehicle",
     "stories",
+    "npc-list",
     "friend",
     "appointment",
     "board",
@@ -1435,6 +1438,27 @@ async function run() {
       true,
       id,
     );
+  }
+  if (command === "npc-list") {
+    const path = `/api/worlds/${profile.worldId}/npc-base-list`;
+    if (positionals[1] === "list") {
+      const after = values.after
+        ? z.uuid().parse(references.expand(values.after))
+        : undefined;
+      return {
+        state: "npc-list",
+        ...NpcBaseList.parse(
+          await http(profile, after ? `${path}?after=${after}` : path),
+        ),
+      };
+    }
+    const id = randomUUID();
+    const input = NpcBaseListCommand.parse({
+      requestId: id,
+      action: positionals[1],
+      targetId: values.target,
+    });
+    return submit(profile, path, input, true, id);
   }
   if (command === "friend") {
     if (values.check)
