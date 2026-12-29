@@ -1,6 +1,6 @@
 import type { QueryConfig } from "neo4j-driver";
 import type pg from "pg";
-import { AccessError } from "../http/access.js";
+import { AccessError } from "../http/access-error.js";
 
 /**
  * 1つの時点を読み取り専用で読む。1文と、その2倍で取引全体をDB側で打ち切り、書き込みは拒否する。
@@ -35,7 +35,7 @@ export type ReadWithin = <T>(
   read: (config: QueryConfig) => Promise<T>,
   timeoutMs?: number,
 ) => Promise<T | undefined>;
-async function readWithin<T>(read: Promise<T>, timeoutMs: number) {
+export async function readWithin<T>(read: Promise<T>, timeoutMs: number) {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([

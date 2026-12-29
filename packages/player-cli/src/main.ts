@@ -24,6 +24,7 @@ import {
   EvidenceEdit,
   PlaySelection,
   SelectionPreview,
+  experienceGuide,
   requiredTemplate,
   locatedIssues,
   PlayerDeviceStatus,
@@ -692,7 +693,7 @@ async function selectPlay(
   const preview = SelectionPreview.parse(
     await http(
       profile,
-      sessionPath + "/choices",
+      sessionPath + "/choices?experiences=partial",
       PlaySelection.parse({ ...selection, research, terms: values.quote }),
     ),
   );
@@ -704,6 +705,10 @@ async function selectPlay(
     materialBytes,
     materialLimitBytes,
   } = preview;
+  // 選んだ根拠のうち、一時的に読めない実演だけが evidence から欠ける。
+  const waiting =
+    preview.experienceState &&
+    selection.evidence.some((id) => !preview.evidence.some((e) => e.id === id));
   const result = {
     template: selection.template,
     ...preview,
@@ -711,7 +716,13 @@ async function selectPlay(
     remainingBytes: limitBytes - usedBytes,
     remainingMaterialBytes: materialLimitBytes - materialBytes,
     ...(research && { research }),
+    ...(preview.experienceState && {
+      experienceMessage:
+        "実演を一時的に読み込めませんでした。evidence にないのは0件だからではありません。技能・品などはこのまま使えます。同じ --pick と --evidence で読み直せます。",
+    }),
     guide:
+      experienceGuide +
+      "\n" +
       (selection.template === "craft" ? craftGuide + "\n" : "") +
       (preview.fields.some((f) => f.input === "text")
         ? proposalGuide + "\n"
@@ -730,7 +741,8 @@ async function selectPlay(
     );
   if (!ready || !revision)
     return blocked(
-      "SELECTION_REQUIRED",
+      // 選んだ実演を読めずに止まったときは、選び直しではなく読み直しを促す。
+      waiting ? "EXPERIENCE_UNAVAILABLE" : "SELECTION_REQUIRED",
       preview.summary ||
         "選択が完了していません。fields の必須項目を確認してください。",
     );

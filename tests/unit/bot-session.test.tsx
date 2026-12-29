@@ -2358,6 +2358,164 @@ test("補足の絞り込み・関連・整理でも選択を保ち、共有定�
   );
 });
 
+test("実演を読めない間も選択と件数を残して読み直せ、使えなくなった根拠は1件だけ外せる", async () => {
+  const demo = { id: scene, label: "焼いた経験", kind: "experience" };
+  const other = { id: world, label: "削った経験", kind: "experience" };
+  const bowl = { id: peer, label: "白い鉢", kind: "item" };
+  let mode: "ready" | "missing" | "down" | "gone" = "ready";
+  const requests: { evidence: string[]; experiences: string | null }[] = [];
+  server.use(
+    http.post("*/api/worlds/:id/session/choices", async ({ request }) => {
+      const { evidence } = PlaySelection.parse(await request.json());
+      requests.push({
+        evidence,
+        experiences: new URL(request.url).searchParams.get("experiences"),
+      });
+      if (mode === "down")
+        return json(
+          {
+            code: "EXPERIENCE_UNAVAILABLE",
+            message: "実演の記録を一時的に読み込めませんでした。",
+          },
+          503,
+        );
+      if (mode === "gone" && evidence.includes(scene))
+        return json(
+          {
+            code: "EVIDENCE_UNAVAILABLE",
+            message: `根拠 ${scene} は使えません。`,
+          },
+          409,
+        );
+      const missing = mode === "missing";
+      const demos = [demo, other].filter(
+        (e) => mode !== "gone" || e.id !== scene,
+      );
+      return json({
+        fields: [],
+        evidence: missing ? [bowl] : [bowl, ...demos],
+        ...(missing && { experienceState: "unavailable" }),
+        ready: !missing || !evidence.some((id) => id !== peer),
+        ...(!missing && { revision: "r1" }),
+        expectedSp: 1,
+        usedBytes: 90,
+        materialBytes: 40,
+        limitBytes: 1000,
+        materialLimitBytes: 600,
+      });
+    }),
+  );
+  show();
+  await open("操作");
+  fireEvent.click(screen.getByText("プレイコマンド", { exact: true }));
+  fireEvent.change(screen.getByLabelText("判定を受ける操作"), {
+    target: { value: "observe" },
+  });
+  const count = (n: number) =>
+    screen.findByText(`BOOKから今回使う根拠を選ぶ（${n}件）`);
+  const click = async (name: string) =>
+    fireEvent.click(await screen.findByRole("button", { name }));
+  const submit = () =>
+    screen.getByRole("button", { name: "選択した内容で申請する" });
+  fireEvent.click(await count(0));
+  expect(
+    screen.getByText(/自分が行い、今も確定記録を読める実演を選べます。/),
+  ).toBeTruthy();
+  let picked = 0;
+  for (const { label } of [demo, other, bowl]) {
+    fireEvent.click(await screen.findByLabelText(label));
+    await count(++picked);
+    await waitFor(() => expect(submit()).toHaveProperty("disabled", false));
+  }
+
+  // 未取得は0件と区別し、選んだ実演の名前も残す。
+  mode = "missing";
+  await click("検索する");
+  await screen.findByText(/実演を読み込めませんでした。/);
+  expect(screen.getByText("追加できる補足（実演を除いて0件）")).toBeTruthy();
+  expect(screen.queryByText("該当する追加の補足がありません。")).toBeNull();
+  await count(3);
+  for (const { label } of [demo, other, bowl])
+    expect(screen.getByLabelText(label)).toHaveProperty("checked", true);
+  expect(submit()).toHaveProperty("disabled", true);
+
+  // 応答全体の失敗でも選択を捨てず、同じ内容で読み直す。
+  mode = "down";
+  await click("読み直す");
+  await screen.findByText("実演の記録を一時的に読み込めませんでした。");
+  expect(screen.queryByRole("button", { name: "候補を取り直す" })).toBeNull();
+  mode = "gone";
+  await click("選択を残して読み直す");
+
+  // 使えなくなったと分かった1件だけを外す。
+  const remove = await screen.findByRole("button", {
+    name: "使えなくなった根拠だけを外す",
+  });
+  expect(requests.at(-1)!.evidence).toEqual([scene, world, peer]);
+  fireEvent.click(remove);
+  await count(2);
+  await waitFor(() => expect(submit()).toHaveProperty("disabled", false));
+  expect(requests.at(-1)!.evidence).toEqual([world, peer]);
+  expect(screen.queryByLabelText(demo.label)).toBeNull();
+  expect(requests.every((r) => r.experiences === "partial")).toBe(true);
+});
+
+test("送信後に実演を読めず取得エラーになった申請は、同じ内容の要求のまま確認し直せる", async () => {
+  const demo = { id: scene, label: "焼いた経験", kind: "experience" };
+  const sent: unknown[] = [];
+  server.use(
+    http.post("*/api/worlds/:id/session/choices", () =>
+      json({
+        fields: [],
+        evidence: [demo],
+        ready: true,
+        revision: "r1",
+        expectedSp: 1,
+        usedBytes: 90,
+        materialBytes: 40,
+        limitBytes: 1000,
+        materialLimitBytes: 600,
+      }),
+    ),
+    http.post("*/api/worlds/:id/session", async ({ request }) => {
+      sent.push(await request.json());
+      return sent.length < 3
+        ? json(
+            {
+              code: "EXPERIENCE_UNAVAILABLE",
+              message: "実演の記録を一時的に読み込めませんでした。",
+            },
+            503,
+          )
+        : json({ state: "accepted" });
+    }),
+  );
+  show();
+  await open("操作");
+  fireEvent.click(screen.getByText("プレイコマンド", { exact: true }));
+  fireEvent.change(screen.getByLabelText("判定を受ける操作"), {
+    target: { value: "observe" },
+  });
+  fireEvent.click(await screen.findByText(/今回使う根拠を選ぶ/));
+  fireEvent.click(await screen.findByLabelText(demo.label));
+  await screen.findByText(/今回使う根拠を選ぶ（1件）/);
+  await open("選択した内容で申請する");
+  for (const count of [1, 2]) {
+    await screen.findByText("実演の記録を一時的に読み込めませんでした。");
+    await waitFor(() => expect(sent).toHaveLength(count));
+    await open("保存した同じ要求で確認する");
+  }
+  await waitFor(() => expect(sent).toHaveLength(3));
+  expect(sent[0]).toMatchObject({ command: "choose", evidence: [scene] });
+  expect(sent[1]).toEqual(sent[0]);
+  expect(sent[2]).toEqual(sent[0]);
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "保存した同じ要求で確認する" }),
+    ).toBeNull(),
+  );
+});
+
 test("技能は種類ごとの見出しで並び、種類の端から動かすと種類ごと入れ替える", async () => {
   view.belongings = {
     items: [],
@@ -3022,6 +3180,52 @@ test("BOOKは本人の手番を待つ間も開け、複数ページを一緒に�
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(posted).toEqual([]);
   expect(previews).toEqual([]);
+});
+
+test("BOOKの途中のページで実演を読めなくなっても残りを示し、読み直すとそろった一覧になる", async () => {
+  let down = true;
+  const requests: (string | null)[] = [];
+  const demo = { id: scene, label: "焼いた経験", kind: "experience" };
+  server.use(
+    http.get("*/api/worlds/:id/book", ({ request }) => {
+      const qs = new URL(request.url).searchParams;
+      requests.push(qs.get("experiences"));
+      const later = qs.has("after");
+      return json({
+        items: later
+          ? [
+              { id: peer, label: "白い鉢", kind: "item" },
+              ...(down ? [] : [{ ...demo, id: user, label: "削った経験" }]),
+            ]
+          : [demo],
+        ...(!later && { next: scene }),
+        ...(qs.get("after") === scene && {
+          next: world,
+          ...(down && { experienceState: "unavailable" }),
+        }),
+        ...(qs.get("after") === world && down
+          ? { items: [], experienceState: "unavailable" }
+          : {}),
+      });
+    }),
+  );
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "BOOK" }));
+  const book = within(await screen.findByRole("dialog", { name: "BOOK" }));
+  await book.findByText("白い鉢");
+  expect(book.getByText("焼いた経験")).toBeTruthy();
+  expect(book.getByText("実演を除いて2件")).toBeTruthy();
+  expect(
+    book.getByText("自分が行い、今も確定記録を読める実演を選べます。"),
+  ).toBeTruthy();
+  // 失敗した後のページでは、実演をもう一度待たない。
+  expect(requests).toEqual(["partial", "partial", "skip"]);
+  down = false;
+  fireEvent.click(book.getByRole("button", { name: "読み直す" }));
+  await book.findByText("削った経験");
+  expect(book.getByText("3件")).toBeTruthy();
+  expect(book.queryByRole("button", { name: "読み直す" })).toBeNull();
+  expect(requests.slice(3)).toEqual(["partial", "partial", "partial"]);
 });
 
 test("BOOKで本人の整理情報を保存・解除し、要約は拒否後に書き直して共有の定義を更新できる", async () => {

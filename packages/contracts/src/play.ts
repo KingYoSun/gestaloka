@@ -2011,7 +2011,17 @@ export const EvidenceOption = choiceOption.extend({
   required: z.boolean().optional(),
 });
 export type EvidenceOption = z.infer<typeof EvidenceOption>;
-export const BookQuery = z.object({
+// 実演だけが欠けた一覧を読めると示す合図。ない要求には、そろった一覧か取得エラーだけを返す（ADR-246）。
+// skip は、先のページで取得に失敗した後、残りのページで実演を待たないときに使う。
+export const ExperienceQuery = z.object({
+  experiences: z.enum(["partial", "skip"]).optional(),
+});
+export type ExperienceQuery = z.infer<typeof ExperienceQuery>;
+export const experienceGuide =
+  "自分が行い、今も確定記録を読める実演を選べます。";
+// 実演を取得できなかった印。件数やIDは示さず、0件とも区別する。
+const experienceState = z.literal("unavailable").optional();
+export const BookQuery = ExperienceQuery.extend({
   query: text.optional(),
   relatedTo: id.optional(),
   after: id.optional(),
@@ -2020,6 +2030,7 @@ export type BookQuery = z.infer<typeof BookQuery>;
 export const BookPage = z.object({
   items: z.array(EvidenceOption),
   next: id.optional(),
+  experienceState,
 });
 
 export const SelectionPreview = PlayQuote.partial().extend({
@@ -2034,6 +2045,7 @@ export const SelectionPreview = PlayQuote.partial().extend({
   ),
   evidence: z.array(EvidenceOption),
   nextEvidence: id.optional(),
+  experienceState,
   // 必須の項目を選び終え、容量に収まっている。記録との照合は送信後に行う。
   ready: z.boolean(),
   // 送信すると起きること。照合の時点、まだ照合していない素材の条件、規則で止まると分かっている理由。

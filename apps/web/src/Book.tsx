@@ -1,11 +1,11 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Bookmark, ChevronRight, Search } from "lucide-react";
-import type { EvidenceOption } from "@gestaloka/contracts";
+import { experienceGuide, type EvidenceOption } from "@gestaloka/contracts";
 import { api } from "./api.js";
 import { Button } from "./components/ui/button.js";
 import { Input } from "./components/ui/input.js";
-import { Problem } from "./presentation.js";
+import { MissingExperiences, Problem } from "./presentation.js";
 
 import { BookBookmark, BookForms, bookKinds, useBookEdit } from "./BookEdit.js";
 
@@ -105,6 +105,8 @@ function BookPage({
       // 全ページを結合してから絞り込み、検索結果全体を同じ順番で並べる。
       const entries = new Map<string, EvidenceOption>();
       let after: string | undefined;
+      // 一度読めなければ、残りのページでは実演を待たない。
+      let experiences: "partial" | "skip" = "partial";
       do {
         const { data } = await api.GET("/api/worlds/{id}/book", {
           params: {
@@ -114,15 +116,20 @@ function BookPage({
               ...(query && { query }),
               ...(relatedTo && { relatedTo }),
               ...(after && { after }),
+              experiences,
             },
           },
           signal,
         });
         if (!data) throw new Error("BOOKを読み込めませんでした。");
         for (const item of data.items) entries.set(item.id, item);
+        if (data.experienceState) experiences = "skip";
         after = data.next;
       } while (after);
-      return [...entries.values()];
+      return {
+        entries: [...entries.values()],
+        missing: experiences === "skip",
+      };
     },
     placeholderData: keepPreviousData,
     retry: false,
@@ -134,7 +141,9 @@ function BookPage({
       top.current = undefined;
     }
   }, [book.data]);
-  const rows = book.data ?? [];
+  const rows = book.data?.entries ?? [];
+  // 実演が欠けた一覧の件数は、全体の件数や0件として見せない。
+  const missing = !!book.data?.missing && (!kind || kind === "experience");
   const categories = [...new Set(rows.flatMap((r) => r.category ?? []))].sort(
     collator.compare,
   );
@@ -266,7 +275,11 @@ function BookPage({
             ? "検索中…"
             : book.error
               ? ""
-              : visible.length.toLocaleString() + "件"}
+              : missing
+                ? kind
+                  ? ""
+                  : "実演を除いて" + visible.length.toLocaleString() + "件"
+                : visible.length.toLocaleString() + "件"}
         </span>
         {(keyword || category || tag || kind || bookmarked) && (
           <Button
@@ -281,6 +294,10 @@ function BookPage({
           </Button>
         )}
       </div>
+      <p className="muted text-sm">{experienceGuide}</p>
+      {!busy && !book.error && missing && (
+        <MissingExperiences reload={() => void book.refetch()} />
+      )}
       {editor.feedback.message}
       <div
         ref={list}
@@ -358,7 +375,7 @@ function BookPage({
             </article>
           ))
         )}
-        {!busy && !book.error && !visible.length && (
+        {!busy && !book.error && !missing && !visible.length && (
           <p className="muted py-6 text-center">
             {keyword || tag || category || kind || bookmarked
               ? "条件に合う情報がありません。"

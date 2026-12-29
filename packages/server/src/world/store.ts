@@ -517,6 +517,8 @@ export class WorldContext {
     dependencies: readonly Dependency[] = [],
     readonly drafts: readonly { at: number; changes: Change }[] = [],
     readonly inventoryActors: InventoryActors = async () => new Set(),
+    // 指定すると、読み取りの取引をこの時間（ミリ秒）でDB側でも打ち切る。
+    readonly timeout?: number,
   ) {
     z.uuid().parse(worldId);
     for (const dependency of dependencies)
@@ -813,6 +815,10 @@ export class WorldContext {
     }
   }
 
+  get #readConfig() {
+    return this.timeout === undefined ? undefined : { timeout: this.timeout };
+  }
+
   async #read<T>(
     key: string,
     query: (tx: ManagedTransaction, revision: number) => Promise<T>,
@@ -828,7 +834,7 @@ export class WorldContext {
           throw new WorldConflict("文脈の取得中に依存が変わりました");
         this.#dependencies.set(key, revision);
         return data;
-      });
+      }, this.#readConfig);
     } finally {
       await session.close();
     }
@@ -855,7 +861,7 @@ export class WorldContext {
           })),
         );
         return data;
-      });
+      }, this.#readConfig);
     } finally {
       await session.close();
     }
@@ -913,12 +919,14 @@ export class WorldContext {
     return stored;
   }
 
+  // 複数の記録の関係を1回で読む。向きを指定しなければ、そこから出る関係を返す。
   async outgoingRelations(
     ids: Iterable<string>,
     kind: RelationKind,
     at: number,
     through: number = at,
     preview = false,
+    direction: Direction = "out",
   ) {
     const bySubject = new Map<string, JudgmentPreview<WorldEdge>[]>(
       [...ids].map((id) => [id, []]),
@@ -930,11 +938,13 @@ export class WorldContext {
       edge.period.from <= through &&
       (edge.period.until === undefined || at < edge.period.until);
     await this.#readMany(
-      subjects.map((id) => relationKey(id, kind, "out")),
+      subjects.map((id) => relationKey(id, kind, direction)),
       async (tx) => {
+        const pattern =
+          direction === "out" ? `(n)-[r:${kind}]->()` : `(n)<-[r:${kind}]-()`;
         const { records } = await tx.run(
           `UNWIND $subjects AS id MATCH (n:WorldNode {worldId:$worldId,id:id})
-           MATCH (n)-[r:${kind}]->() WHERE r.worldId=$worldId AND r.validFrom<=$through
+           MATCH ${pattern} WHERE r.worldId=$worldId AND r.validFrom<=$through
            AND (r.validTo IS NULL OR $at<r.validTo)
            WITH id,r.data AS data ${preview && kind === "has" ? judgmentProjection : "RETURN id,data"}`,
           {
@@ -954,7 +964,7 @@ export class WorldContext {
     for (const [id, edges] of bySubject)
       bySubject.set(
         id,
-        this.#merge(edges, id, kind, "out", accepts, (a, b) =>
+        this.#merge(edges, id, kind, direction, accepts, (a, b) =>
           a.id.localeCompare(b.id),
         ),
       );
@@ -3238,7 +3248,11 @@ export class WorldStore {
       await indexSemanticJudgmentEdge(this.driver, config, kind, worldId);
   }
 
-  context(worldId: string, dependencies: readonly Dependency[] = []) {
+  context(
+    worldId: string,
+    dependencies: readonly Dependency[] = [],
+    timeout?: number,
+  ) {
     const scope = this.#drafts.getStore();
     return new WorldContext(
       this.driver,
@@ -3246,6 +3260,7 @@ export class WorldStore {
       dependencies,
       scope?.worldId === worldId ? scope.drafts : [],
       this.inventoryActors,
+      timeout,
     );
   }
 

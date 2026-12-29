@@ -8069,6 +8069,7 @@ export interface paths {
             parameters: {
                 query?: {
                     actorId?: string;
+                    experiences?: "partial" | "skip";
                     query?: string;
                     relatedTo?: string;
                     after?: string;
@@ -8108,6 +8109,8 @@ export interface paths {
                             }[];
                             /** Format: uuid */
                             next?: string;
+                            /** @enum {string} */
+                            experienceState?: "unavailable";
                         };
                     };
                 };
@@ -8426,6 +8429,7 @@ export interface paths {
             parameters: {
                 query?: {
                     actorId?: string;
+                    experiences?: "partial" | "skip";
                 };
                 header?: never;
                 path: {
@@ -10312,6 +10316,8 @@ export interface paths {
                             }[];
                             /** Format: uuid */
                             nextEvidence?: string;
+                            /** @enum {string} */
+                            experienceState?: "unavailable";
                             ready: boolean;
                             notes?: string[];
                             summary?: string;

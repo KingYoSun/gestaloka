@@ -85,6 +85,7 @@ gestaloka play --template craft --pick product=part --pick method=process --pick
 
 - 選ぶたびに次の項目が変わります。前に選んだ値は毎回指定してください。`optional` が true の項目は省けます。
 - 今回の根拠に使う技能、所持品、状態や経験は、`evidence` の一覧から `--evidence <ID>` で選べます。複数ならこのオプションを繰り返します。法則を使うときは `report --laws` で条件を読み、候補の中から `--pick law=<法則ID>` で選びます。
+- 実演は、自分が行い、今も確定記録を読めるものを選べます。応答に `experienceState: "unavailable"` があれば、実演を一時的に読み込めていません。0件という意味ではなく、技能や品はそのまま使えます。同じ `--pick` と `--evidence` で実行し直してください。
 - `ready` が true になったら `summary`、`expectedSp`、`notes` を確認します。`ready` は必須の項目を選び終えて容量に収まったことを表し、申請が通ることは表しません。希望と合っていれば `--quote` を `--submit` に替えます。使ってよいSPを指定するには `--expected-sp 1` などを加えます。候補に希望する内容がないときは、そのまま実行せず、対象や手段を見直します。
 
 ### BOOKで補足を探して整理する

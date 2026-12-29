@@ -23848,6 +23848,18 @@
           {
             "schema": {
               "type": "string",
+              "enum": [
+                "partial",
+                "skip"
+              ]
+            },
+            "in": "query",
+            "name": "experiences",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string",
               "minLength": 1
             },
             "in": "query",
@@ -23976,6 +23988,12 @@
                       "type": "string",
                       "format": "uuid",
                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "experienceState": {
+                      "type": "string",
+                      "enum": [
+                        "unavailable"
+                      ]
                     }
                   },
                   "required": [
@@ -31169,6 +31187,18 @@
           {
             "schema": {
               "type": "string",
+              "enum": [
+                "partial",
+                "skip"
+              ]
+            },
+            "in": "query",
+            "name": "experiences",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string",
               "format": "uuid",
               "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
             },
@@ -31432,6 +31462,12 @@
                       "type": "string",
                       "format": "uuid",
                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "experienceState": {
+                      "type": "string",
+                      "enum": [
+                        "unavailable"
+                      ]
                     },
                     "ready": {
                       "type": "boolean"

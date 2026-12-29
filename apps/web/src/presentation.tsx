@@ -1,4 +1,5 @@
 import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert.js";
+import { Button } from "./components/ui/button.js";
 import { errorMessage } from "./api.js";
 import { WORLD_DAY_MS } from "@gestaloka/contracts";
 
@@ -18,6 +19,16 @@ export function Problem({ error }: { error: unknown }) {
       <AlertTitle>処理を確認できませんでした</AlertTitle>
       <AlertDescription>{errorMessage(error)}</AlertDescription>
     </Alert>
+  );
+}
+export function MissingExperiences({ reload }: { reload: () => void }) {
+  return (
+    <div role="status" className="notice grid justify-items-start gap-2">
+      実演を読み込めませんでした。ほかの候補はこのまま使えます。
+      <Button type="button" variant="outline" size="sm" onClick={reload}>
+        読み直す
+      </Button>
+    </div>
   );
 }
 export function Notice({ children }: { children: React.ReactNode }) {

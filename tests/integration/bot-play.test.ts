@@ -66712,7 +66712,9 @@ test.each(["確定の入口", "確定の中", "違う内容"])(
 // 出目だけ、計画、世界の確定、支払いのそれぞれを残して止まる。
 const stopAt = async (
   at: "出目の保存後" | "計画の保存後" | "世界の確定後" | "支払いの後",
-  t: Awaited<ReturnType<typeof traceFixture>>,
+  t: Pick<Awaited<ReturnType<typeof traceFixture>>, "db"> & {
+    f: Pick<Awaited<ReturnType<typeof fixture>>, "store">;
+  },
   work: () => Promise<unknown>,
 ) => {
   if (at === "世界の確定後") return cutBefore(beforeCount, work);
@@ -68227,6 +68229,426 @@ test.each([
     expect(await r.remaining()).toBe(before - 1);
   },
 );
+
+// 実演の照合だけを止める。ほかの記録の読み取りには触れない。
+function experienceReads(
+  f: Pick<Awaited<ReturnType<typeof fixture>>, "store">,
+) {
+  const context = f.store.context.bind(f.store);
+  let down = false;
+  vi.spyOn(f.store, "context").mockImplementation((...args) => {
+    const found = context(...args);
+    if (down && args[2] !== undefined)
+      vi.spyOn(found, "nodes").mockRejectedValue(new Error("接続できません"));
+    return found;
+  });
+  return {
+    stop: () => (down = true),
+    restore: () => (down = false),
+  };
+}
+const experienceUnread = { status: 503, code: "EXPERIENCE_UNAVAILABLE" };
+
+test.each([
+  "見積もりの後",
+  "照会の後",
+  "出目の保存後",
+  "計画の保存後",
+] as const)(
+  "%sに実演を一時的に読めなくても却下せず、読めるようになれば同じ要求で一度だけ抽選して一度だけSPを使う（ADR-246）",
+  async (at) => {
+    const r = await registration();
+    const db = isolated.databases.postgres;
+    const { dice, sent, demos, placeState } = r;
+    const reads = experienceReads(r.f);
+    const before = await r.remaining();
+    const command = await chosen(r.f, 0, r.request([demos[0]!, placeState]));
+    const submit = () => access.botCommand(r.user, r.f.world, command);
+    const saved = async () =>
+      (
+        await db.query(
+          `SELECT r.creation_rolls,r.creation_pending,r.sp_user,r.sp_reset,r.outcome,r.result,r.reservation->>'end' AS ended,p.plan,p.checkpoint,
+            (SELECT jsonb_agg(d ORDER BY d::text) FROM bot_dice d WHERE d.request=r.id) AS dice
+            FROM bot_request r LEFT JOIN bot_plan p ON p.id=r.id WHERE r.id=$1`,
+          [command.requestId],
+        )
+      ).rows;
+    const rolled = at === "出目の保存後" || at === "計画の保存後";
+    if (at === "照会の後") {
+      r.hooks.asked = async () => reads.stop();
+      await expect(submit()).rejects.toMatchObject(experienceUnread);
+      r.hooks.asked = undefined;
+    } else if (rolled) await stopAt(at, { db, f: r.f }, submit);
+    reads.stop();
+    const kept = await saved();
+    const asked = sent.length,
+      sp = await r.remaining();
+    expect(dice).toHaveBeenCalledTimes(rolled ? 1 : 0);
+    if (rolled) expect(kept[0]!.creation_rolls).toHaveLength(1);
+    // 却下して判定を破棄した印（ADR-243）を付けない。
+    if (at === "照会の後") expect(kept).toMatchObject([{ ended: null }]);
+    if (at === "計画の保存後") expect(kept[0]!.plan).toBeTruthy();
+    for (let i = 0; i < 2; i++)
+      await expect(submit()).rejects.toMatchObject(experienceUnread);
+    expect(await saved()).toEqual(kept);
+    expect(sent).toHaveLength(asked);
+    expect(await r.remaining()).toBe(sp);
+    expect(await r.registered()).toBeUndefined();
+
+    reads.restore();
+    // 抽選済みなら、引き直すと失敗になる出目へ替えておく。
+    if (rolled) dice.mockReturnValue(20);
+    const done = await submit();
+    expect(done).toMatchObject({
+      spentSp: 1,
+      outcome: { success: true, roll: 3 },
+    });
+    if (at !== "見積もりの後") expect(sent).toHaveLength(asked);
+    expect(dice).toHaveBeenCalledOnce();
+    expect(await r.registered()).toMatchObject({ capacity: { limitSlots: 5 } });
+    expect(await r.remaining()).toBe(before - 1);
+    // 確定した後の再送は、実演を読まずに同じ結果を返す。
+    reads.stop();
+    expect(await submit()).toMatchObject({
+      spentSp: 1,
+      outcome: { success: true, roll: 3 },
+    });
+    expect(await r.remaining()).toBe(before - 1);
+    expect(dice).toHaveBeenCalledOnce();
+  },
+  60000,
+);
+
+test.each(["出目の保存後", "計画の保存後", "世界の確定後"] as const)(
+  "%sに実演を読めないまま手番を終えても、確定した分だけSPを使って一度だけ精算する（ADR-246）",
+  async (at) => {
+    const r = await registration();
+    const db = isolated.databases.postgres;
+    const reads = experienceReads(r.f);
+    const before = await r.remaining();
+    const command = await chosen(r.f, 0, r.request([r.demos[0]!]));
+    const submit = () => access.botCommand(r.user, r.f.world, command);
+    const committed = at === "世界の確定後";
+    if (committed) {
+      const commit = r.f.store.commit.bind(r.f.store);
+      const stopped = vi
+        .spyOn(r.f.store, "commit")
+        .mockImplementationOnce(async (...args) => {
+          await commit(...args);
+          throw new Error("結果の保存前に中断");
+        });
+      await expect(submit()).rejects.toThrow("保存前に中断");
+      stopped.mockRestore();
+    } else await stopAt(at, { db, f: r.f }, submit);
+    reads.stop();
+    if (!committed)
+      await expect(submit()).rejects.toMatchObject(experienceUnread);
+    await r.f.send(0, { command: "end-turn" });
+    const result = await submit();
+    expect(result).toMatchObject(
+      committed
+        ? { state: "accepted", spentSp: 1, outcome: { success: true, roll: 3 } }
+        : { state: "cancelled", spentSp: 0 },
+    );
+    expect(await submit()).toMatchObject({
+      state: result.state,
+      spentSp: result.spentSp,
+    });
+    expect(r.dice).toHaveBeenCalledOnce();
+    expect(await r.remaining()).toBe(before - (committed ? 1 : 0));
+    expect(!!(await r.registered())).toBe(committed);
+  },
+  60000,
+);
+
+test("一時的に読めない間に実演の閲覧権限が失われたら、復帰しても使わず、存在も明かさない（ADR-246）", async () => {
+  const r = await registration();
+  const db = isolated.databases.postgres;
+  const reads = experienceReads(r.f);
+  const [demo, other] = r.demos as [string, string];
+  // 本人とその出来事を結ぶ確定記録が、有効でなくなるか元に戻る。
+  const link = (set: string) =>
+    isolated.databases.graph.executeQuery(
+      `MATCH (:WorldNode {worldId:$world,id:$actor})-[r:happen]->(:WorldNode {worldId:$world,id:$demo}) ${set}`,
+      { world: r.f.graph, actor: r.f.actors[0], demo },
+    );
+  const hide = () => link("SET r.validTo=r.validFrom");
+  const show = () => link("REMOVE r.validTo");
+  const before = await r.remaining();
+  const command = await chosen(r.f, 0, r.request([demo]));
+  const submit = () => access.botCommand(r.user, r.f.world, command);
+  await stopAt("出目の保存後", { db, f: r.f }, submit);
+  reads.stop();
+  await expect(submit()).rejects.toMatchObject(experienceUnread);
+  await hide();
+  await expect(submit()).rejects.toMatchObject(experienceUnread);
+  reads.restore();
+  const refusal = async (id: string) => {
+    const error = await access
+      .botChoices(r.user, r.f.world, r.request([id]))
+      .catch(
+        (e: unknown) => e as { status: number; code: string; message: string },
+      );
+    const { status, code, message } = error as Exclude<
+      typeof error,
+      { ready: boolean }
+    >;
+    return { status, code, message: message.replaceAll(id, "ID") };
+  };
+  await expect(submit()).rejects.toMatchObject({
+    code: "EVIDENCE_UNAVAILABLE",
+  });
+  // 読めない記録と、もともとない記録は、同じ案内になる。
+  expect(await refusal(demo)).toEqual(await refusal(randomUUID()));
+  expect((await refusal(demo)).code).toBe("EVIDENCE_UNAVAILABLE");
+  const list = async () =>
+    (await access.botChoices(r.user, r.f.world, r.request([]))).evidence
+      .filter((e) => e.kind === "experience")
+      .map((e) => e.id);
+  expect(await list()).toEqual([other]);
+  const book = await access.book(r.user, r.f.world, {});
+  expect(book).not.toHaveProperty("experienceState");
+  expect(book.items.map((e) => e.id)).toContain(other);
+  expect(JSON.stringify(book)).not.toContain(demo);
+  // 権限が戻れば、保存した出目のまま同じ要求で続けられる。
+  await show();
+  expect((await list()).toSorted()).toEqual([demo, other].toSorted());
+  r.dice.mockReturnValue(20);
+  expect(await submit()).toMatchObject({
+    spentSp: 1,
+    outcome: { success: true, roll: 3 },
+  });
+  expect(r.dice).toHaveBeenCalledOnce();
+  expect(await r.remaining()).toBe(before - 1);
+}, 60000);
+
+test("実演を読めない間は、対応版には印を付けてほかの候補を返し、印のない要求には取得エラーを返す（ADR-246）", async () => {
+  const r = await registration();
+  const reads = experienceReads(r.f);
+  const person = r.f.people[0]!;
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  try {
+    const call = async (
+      route: "book" | "session/choices",
+      query: Record<string, string> = {},
+      payload?: object,
+    ) => {
+      const response = await app.inject({
+        method: payload ? "POST" : "GET",
+        url: `/api/worlds/${r.f.world}/${route}`,
+        query,
+        headers: { cookie: person.cookie, "x-gestaloka-request": "1" },
+        ...(payload && { payload }),
+      });
+      return { status: response.statusCode, body: response.json() };
+    };
+    const [demo] = r.demos as [string];
+    const picked = r.request([demo, r.placeState]);
+    const ids = (page: { items: { id: string }[] }) =>
+      page.items.map(({ id }) => id);
+    const partial = { experiences: "partial" };
+
+    // 読める間は、合図の有無で一覧は変わらず、印も付かない。
+    const whole = await call("book");
+    expect(whole).toEqual(await call("book", partial));
+    expect(whole.body).not.toHaveProperty("experienceState");
+    expect(ids(whole.body)).toEqual(expect.arrayContaining(r.demos));
+    const quote = await call("session/choices", {}, picked);
+    expect(quote).toEqual(await call("session/choices", partial, picked));
+    expect(quote.body).toMatchObject({ ready: true });
+    expect(quote.body).not.toHaveProperty("experienceState");
+
+    reads.stop();
+    for (const old of [
+      await call("book"),
+      await call("book", { query: "燭台" }),
+      await call("session/choices", {}, r.request([])),
+      await call("session/choices", {}, picked),
+    ])
+      expect(old).toMatchObject({
+        status: 503,
+        body: { code: "EXPERIENCE_UNAVAILABLE" },
+      });
+    const part = await call("book", partial);
+    expect(part.body.experienceState).toBe("unavailable");
+    expect(ids(part.body)).toEqual(
+      ids(whole.body).filter((id) => !r.demos.includes(id)),
+    );
+    // 選んだ実演を黙って外さず、読めるまで申請へ進ませない。ほかの根拠は使える。
+    const waiting = await call("session/choices", partial, picked);
+    expect(waiting).toMatchObject({
+      status: 200,
+      body: { ready: false, experienceState: "unavailable" },
+    });
+    expect(waiting.body.summary).toContain("選択はそのまま");
+    expect(waiting.body).not.toHaveProperty("revision");
+    expect(JSON.stringify(waiting.body)).not.toContain(demo);
+    const others = r.request([r.placeState]);
+    expect(await call("session/choices", partial, others)).toMatchObject({
+      status: 200,
+      body: { ready: true, experienceState: "unavailable" },
+    });
+    // 実演を起点にした検索は、起点がないとは言わない。
+    expect(await call("book", { ...partial, relatedTo: demo })).toMatchObject({
+      status: 503,
+      body: { code: "EXPERIENCE_UNAVAILABLE" },
+    });
+
+    // skip は読みに行かず、読めるようになっても印を付ける。
+    reads.restore();
+    const skip = await call("book", { experiences: "skip" });
+    expect(skip).toEqual(part);
+    expect(await call("book", partial)).toEqual(whole);
+  } finally {
+    await app.close();
+  }
+}, 60000);
+
+test("CLIは実演の未取得と0件を区別し、送信後に読めなくなった申請をrecoverで一度だけ続ける（ADR-246）", async () => {
+  const r = await registration();
+  const db = isolated.databases.postgres;
+  const reads = experienceReads(r.f);
+  const [demo] = r.demos as [string];
+  const before = await r.remaining();
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  const cli = await playerCli(app);
+  const run = (...args: string[]) =>
+    cli.run(join(cli.directory, "demo.json"), ...args, "--full-ids");
+  try {
+    const { userCode } = await run(
+      "connect",
+      "--server",
+      cli.base,
+      "--world",
+      r.f.world,
+    );
+    expect(
+      (
+        await cli.approve(
+          r.f.people[0]!.cookie,
+          userCode,
+          `actor:${r.f.actors[0]}`,
+        )
+      ).statusCode,
+    ).toBe(302);
+    const base = ["play", "--template", "craft"];
+    const picks = [
+      ...base,
+      ...["product=grant", "slots=5"].flatMap((pick) => ["--pick", pick]),
+    ];
+    const picked = [...picks, "--evidence", demo];
+    const ids = (shown: { evidence: { id: string }[] }) =>
+      shown.evidence.map((e) => e.id);
+
+    const whole = await run(...picks);
+    expect(ids(whole)).toEqual(expect.arrayContaining(r.demos));
+    expect(whole.guide).toContain("今も確定記録を読める実演を選べます");
+    expect(whole).not.toHaveProperty("experienceMessage");
+
+    reads.stop();
+    const part = await run(...picks);
+    expect(ids(part)).toEqual(ids(whole).filter((id) => !r.demos.includes(id)));
+    expect(part).toMatchObject({
+      ready: true,
+      experienceState: "unavailable",
+      experienceMessage: expect.stringContaining("0件だからではありません"),
+    });
+    // 選んだ実演を読めない間は送らず、選択を残す。
+    expect(await run(...picked, "--submit")).toMatchObject({
+      state: "error",
+      code: "EXPERIENCE_UNAVAILABLE",
+      selectedEvidence: [demo],
+    });
+    const requests = async () =>
+      (
+        await db.query<{ id: string }>(
+          "SELECT id FROM bot_request WHERE actor_id=$1 AND command='update' AND judgment->'evidence'=$2::jsonb",
+          [r.f.actors[0], JSON.stringify([demo])],
+        )
+      ).rows.map(({ id }) => id);
+    expect(await requests()).toEqual([]);
+
+    // 送った後、抽選の前に読めなくなる。
+    reads.restore();
+    r.hooks.asked = async () => reads.stop();
+    const lost = await run(...picked, "--submit");
+    expect(lost).toMatchObject({
+      state: "error",
+      code: "EXPERIENCE_UNAVAILABLE",
+      requestId: expect.any(String),
+    });
+    r.hooks.asked = undefined;
+    expect(await run("recover")).toMatchObject({
+      code: "EXPERIENCE_UNAVAILABLE",
+      requestId: lost.requestId,
+    });
+    expect(r.dice).not.toHaveBeenCalled();
+    expect(await r.remaining()).toBe(before);
+    reads.restore();
+    const done = {
+      requestId: lost.requestId,
+      result: { spentSp: 1, outcome: { success: true, roll: 3 } },
+    };
+    expect(await run("recover")).toMatchObject(done);
+    expect(await run("recover", "--request", lost.requestId)).toMatchObject(
+      done,
+    );
+    expect(await requests()).toEqual([lost.requestId]);
+    expect(r.dice).toHaveBeenCalledOnce();
+    expect(await r.remaining()).toBe(before - 1);
+  } finally {
+    await cli.close();
+    await app.close();
+  }
+}, 90000);
+
+test("その場の個体への作用も、本人が読める確定記録があれば実演の候補になる（ADR-246）", async () => {
+  const f = await fixture(),
+    user = f.people[0]!.id,
+    source = randomUUID(),
+    bear = derivedId(source + ":manual:0");
+  await f.send(1, { command: "contact", targetId: f.actors[0] });
+  mockCraft();
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "クマが現れる",
+    instantNpcs: ["クマ"],
+  });
+  const requestId = randomUUID();
+  const hit = await f.send(0, {
+    command: "oppose",
+    requestId,
+    text: "クマの前脚を打つ",
+    performed: "人物0はクマの前脚を打った。",
+    dependencies: [],
+    effect: {
+      targetId: bear,
+      state: "前脚に傷が残る",
+      effects: [{ targetId: bear, states: [{ text: "前脚に傷がある。" }] }],
+    },
+  });
+  expect(hit.outcome).toMatchObject({ success: true });
+  const event = derivedId(requestId + ":action");
+  const { items } = await access.book(user, f.world, {});
+  const demos = items.filter((e) => e.kind === "experience");
+  expect(demos).toMatchObject([
+    { id: event, detail: expect.stringContaining("クマの前脚を打った") },
+  ]);
+  // 同席者には目撃として残り、本人の実演にはならない。
+  const seen = (await access.book(f.people[1]!.id, f.world, {})).items;
+  expect(seen.some((e) => e.kind === "experience")).toBe(false);
+});
 
 test("補足候補を検索して品の状態へ進み、整理情報を共有せず明示した記録だけを加点に使う", async () => {
   const { f, actor, item } = await needFixture({}, 2),

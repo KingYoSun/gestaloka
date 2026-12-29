@@ -1,5 +1,12 @@
 import { choices, chosenCommand, digest } from "./choices.js";
-import { researchChoices, saveNote, type BookFacts } from "./evidence.js";
+import {
+  experienceTimeout,
+  experienceUnavailable,
+  researchChoices,
+  saveNote,
+  type BookFacts,
+  type ExperienceScope,
+} from "./evidence.js";
 import {
   itemEffectText,
   lastingEffect,
@@ -35,6 +42,7 @@ import type {
   ChooseCommand,
   EvidenceEdit,
   BookQuery,
+  ExperienceQuery,
 } from "@gestaloka/contracts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isProfile, npcSelf, NpcRefusal } from "./npc-input.js";
@@ -26985,6 +26993,7 @@ export class BotPlay {
     input: Pick<PlaySelection, "picks" | "evidence" | "research"> & {
       template?: string;
     },
+    experiences: ExperienceScope = "selected",
     browse = false,
   ) {
     const w = await this.world(world);
@@ -27074,19 +27083,17 @@ export class BotPlay {
             ? index++
             : undefined;
         if (!o.success || o.roll === undefined || o.repeated) continue;
-        const id =
-          r.observation?.id ??
-          derivedId(
-            r.commitId +
-              (position === undefined
-                ? ":experience"
-                : ":proposal:" + position + ":experience"),
-          );
-        experience.set(id, {
-          id,
-          label: "本人の実演",
-          detail: attemptAction(o.text),
-        });
+        // その場の個体への作用は、出来事のIDの付け方が違う。どちらの記録かは照合で決まる。
+        for (const id of r.observation
+          ? [r.observation.id]
+          : position === undefined
+            ? [":experience", ":action"].map((k) => derivedId(r.commitId + k))
+            : [derivedId(`${r.commitId}:proposal:${position}:experience`)])
+          experience.set(id, {
+            id,
+            label: "本人の実演",
+            detail: attemptAction(o.text),
+          });
       }
     }
     const definitions = new Map(
@@ -27117,15 +27124,22 @@ export class BotPlay {
         states: physical.states,
         placeStates: states,
       },
+      this.store.context(w.id, [], experienceTimeout),
+      experiences,
     );
     return { ctx, locations, facts, ...research };
   }
 
-  async book(world: string, actor: string, query: BookQuery) {
+  async book(
+    world: string,
+    actor: string,
+    { experiences, ...research }: BookQuery,
+  ) {
     const { display } = await this.#bookFacts(
       world,
       actor,
-      { research: query, picks: {}, evidence: [] },
+      { research, picks: {}, evidence: [] },
+      experiences ?? "all",
       true,
     );
     return display();
@@ -27136,6 +27150,7 @@ export class BotPlay {
     actor: string,
     session: Session | undefined,
     input: PlaySelection,
+    scope?: ExperienceScope,
   ) {
     const {
       ctx,
@@ -27144,9 +27159,10 @@ export class BotPlay {
       experiences,
       records,
       products,
+      pending,
       display,
       sourcesFor,
-    } = await this.#bookFacts(world, actor, input);
+    } = await this.#bookFacts(world, actor, input, scope);
     const { requestId, template } = input;
     const first = book.places[0];
     const [near, needs, laws, routes, limits, access] = await Promise.all([
@@ -27452,7 +27468,7 @@ export class BotPlay {
         "CHOICE_CHANGED",
         opponentMissing((await ctx.nodes([opponent])).get(opponent)),
       );
-    const result = choices(input, facts, experiences, records);
+    const result = choices(input, facts, experiences, records, pending);
     const page = display(
       result.preview.evidence,
       result.selected,
@@ -27460,6 +27476,8 @@ export class BotPlay {
     );
     result.preview.evidence = page.items;
     if (page.next) result.preview.nextEvidence = page.next;
+    if (page.experienceState)
+      result.preview.experienceState = page.experienceState;
     return {
       ...result,
       facts,
@@ -27618,6 +27636,7 @@ export class BotPlay {
     actor: string,
     user: string,
     input: PlaySelection,
+    scope?: ExperienceScope,
   ) {
     const session = await this.current(world, actor);
     const {
@@ -27632,7 +27651,7 @@ export class BotPlay {
       stock,
       stagesMaterials,
       facts,
-    } = await this.#choiceFacts(world, actor, session, input);
+    } = await this.#choiceFacts(world, actor, session, input, scope);
     const supply =
       input.template === "consume"
         ? await this.#supplyGuide(world, actor, facts, preview, input.picks)
@@ -28087,8 +28106,12 @@ export class BotPlay {
     actor: string,
     user: string,
     input: PlaySelection,
+    query: ExperienceQuery = {},
   ) {
-    return (await this.#prepareChoice(world, actor, user, input)).preview;
+    // 根拠を選ばない直接の操作には、実演の一覧を出さない。
+    const scope = input.direct ? "selected" : (query.experiences ?? "all");
+    return (await this.#prepareChoice(world, actor, user, input, scope))
+      .preview;
   }
 
   async choose(
@@ -28888,7 +28911,7 @@ export class BotPlay {
     );
   }
   // 却下されて確定記録のない申請は、計画と途中の記録を残さない。次の実行は決め直しになる（ADR-114）。
-  // 運用の停止と、別の実行が判定中であることによる却下では残す。
+  // 運用の停止、別の実行が判定中、実演を一時的に読めないことによる中断では残す。
   async #discardRejected(
     db: Db,
     graph: string,
@@ -28898,7 +28921,9 @@ export class BotPlay {
     const rejection = playError(error);
     if (
       rejection instanceof AccessError &&
-      rejection.code !== "REQUEST_IN_PROGRESS" &&
+      !["REQUEST_IN_PROGRESS", experienceUnavailable].includes(
+        rejection.code,
+      ) &&
       !(error instanceof RuntimeStopped) &&
       !(await this.store.receipt(graph, request))
     )

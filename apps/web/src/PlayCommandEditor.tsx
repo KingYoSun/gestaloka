@@ -2,6 +2,7 @@ import { useState, type ChangeEvent } from "react";
 import { z } from "zod";
 import {
   PlayerPlayCommand,
+  experienceGuide,
   requiredTemplate,
   type PlaySelection,
   type SelectionPreview,
@@ -21,11 +22,11 @@ import {
   bookKinds as kinds,
   useBookEdit,
 } from "./BookEdit.js";
-import { $api } from "./api.js";
+import { $api, ApiFailure } from "./api.js";
 import { Button } from "./components/ui/button.js";
 import { Input } from "./components/ui/input.js";
 import { Textarea } from "./components/ui/textarea.js";
-import { Notice, Problem } from "./presentation.js";
+import { MissingExperiences, Notice, Problem } from "./presentation.js";
 import { itemText, type PlayScreen } from "./play-panels.js";
 
 const CommandObject = z.record(z.string(), z.unknown());
@@ -140,12 +141,15 @@ function EvidencePicker({
   request,
   panel,
   loading,
+  invalid,
   change,
   editor,
 }: {
   request: PlaySelection;
   panel: SelectionPreview | undefined;
   loading: boolean;
+  // 使えなくなったと確定した根拠。
+  invalid: string[];
   change: (ids: string[], research?: Research) => void;
   editor: ReturnType<typeof useBookEdit>;
 }) {
@@ -154,6 +158,8 @@ function EvidencePicker({
   const { research, evidence } = request;
   const feedback = editor.feedback;
   const origin = trail.at(-1)?.origin;
+  // 一覧を読めない間も、選んだ根拠の名前と件数を示し、1件ずつ外せるようにする。
+  const [picked, setPicked] = useState(new Map<string, EvidenceOption>());
   const go = (next?: Research, label?: string) => {
     setTrail([...trail, { filter: research, origin: label }]);
     change(evidence, next);
@@ -161,7 +167,13 @@ function EvidencePicker({
   const rows = panel?.evidence ?? [];
   const selected = (e: EvidenceOption) =>
     evidence.includes(e.id) || !!e.required;
-  const chosen = rows.filter(selected);
+  const chosen = [
+    ...rows.filter(selected),
+    ...evidence.flatMap((id) => {
+      const known = !rows.some((e) => e.id === id) && picked.get(id);
+      return known ? [known] : [];
+    }),
+  ];
   const editedSelection = chosen.some((e) => e.id === feedback.id);
   const available = rows.filter((e) => !selected(e));
   const categories = new Set(rows.flatMap((e) => e.category ?? []));
@@ -181,18 +193,22 @@ function EvidencePicker({
               className="mt-1 size-4 shrink-0 accent-primary"
               checked={selected(e)}
               disabled={e.required}
-              onChange={(event) =>
+              onChange={(event) => {
+                setPicked(new Map(picked).set(id, e));
                 change(
                   event.target.checked
                     ? [...evidence, id]
                     : evidence.filter((x) => x !== id),
                   research,
-                )
-              }
+                );
+              }}
             />
             <span className="min-w-0">
               {label}
               {e.required && <span className="muted">（必須）</span>}
+              {invalid.includes(id) && (
+                <span className="muted">（使えなくなった根拠）</span>
+              )}
             </span>
           </label>
           <BookBookmark entry={e} editor={editor} />
@@ -239,6 +255,7 @@ function EvidencePicker({
       <summary>BOOKから今回使う根拠を選ぶ（{chosen.length}件）</summary>
       <fieldset disabled={loading} className="mt-2 grid min-w-0 gap-2">
         <span className="muted text-sm">
+          {experienceGuide}
           今回の行動に役立つ記録を選んでください。絞り込んでも選んだ根拠は残ります。材料や技能として選んだ記録は1回だけ数えます。
         </span>
         {chosen.length > 0 && (
@@ -363,17 +380,25 @@ function EvidencePicker({
             )}
           </div>
         </form>
+        {panel?.experienceState && (
+          <MissingExperiences reload={() => change(evidence, research)} />
+        )}
         {panel && (
           <>
-            <h3>追加できる補足（{available.length}件）</h3>
+            <h3>
+              追加できる補足（{panel.experienceState && "実演を除いて"}
+              {available.length}件）
+            </h3>
             {available.length ? (
               <div className="grid max-h-96 min-w-0 gap-2 overflow-y-auto">
                 {available.map(row)}
               </div>
             ) : (
-              <p role="status" className="muted text-sm">
-                該当する追加の補足がありません。
-              </p>
+              !panel.experienceState && (
+                <p role="status" className="muted text-sm">
+                  該当する追加の補足がありません。
+                </p>
+              )
             )}
             {!editedSelection && feedback.message}
             {panel.nextEvidence && (
@@ -451,7 +476,10 @@ export function PlayCommandEditor({
     setRequest(next);
     choices.mutate(
       {
-        params: { path: { id: worldId }, query: { actorId } },
+        params: {
+          path: { id: worldId },
+          query: { actorId, experiences: "partial" },
+        },
         body: next as paths["/api/worlds/{id}/session/choices"]["post"]["requestBody"]["content"]["application/json"],
       },
       { onSuccess: () => setEditing(undefined) },
@@ -465,6 +493,14 @@ export function PlayCommandEditor({
   // 入力の見積もりが断られても、欄と下書きを残して修正できるようにする。
   const fields: SelectionPreview["fields"] | undefined =
     panel?.fields ?? (current && choices.error ? editing?.fields : undefined);
+  const failure = current ? choices.error : null;
+  // 一時的な失敗では選択を残す。使えなくなった根拠は、本人がその1件だけを外せるようにする。
+  const retryable =
+    !!failure && !(failure instanceof ApiFailure && failure.status < 500);
+  const lost =
+    failure instanceof ApiFailure && failure.code === "EVIDENCE_UNAVAILABLE"
+      ? (request?.evidence.filter((id) => failure.message.includes(id)) ?? [])
+      : [];
   const over =
     panel &&
     (panel.usedBytes > panel.limitBytes ||
@@ -595,13 +631,33 @@ export function PlayCommandEditor({
         {choices.error && (
           <>
             <Problem error={choices.error} />
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => preview(request?.template ?? "")}
-            >
-              候補を取り直す
-            </Button>
+            {request && (retryable || lost.length > 0) && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() =>
+                  preview(
+                    request.template,
+                    request.picks,
+                    request.evidence.filter((id) => !lost.includes(id)),
+                    request.research,
+                  )
+                }
+              >
+                {retryable
+                  ? "選択を残して読み直す"
+                  : "使えなくなった根拠だけを外す"}
+              </Button>
+            )}
+            {!retryable && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => preview(request?.template ?? "")}
+              >
+                候補を取り直す
+              </Button>
+            )}
           </>
         )}
         {request && fields && (
@@ -755,6 +811,7 @@ export function PlayCommandEditor({
             request={request}
             panel={panel}
             loading={choices.isPending || !!editing}
+            invalid={lost}
             editor={editEvidence}
             change={(evidence, research) =>
               preview(request.template, request.picks, evidence, research)

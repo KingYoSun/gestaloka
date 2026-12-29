@@ -76,6 +76,8 @@ export {
   EvidenceEdit,
   BookQuery,
   BookPage,
+  ExperienceQuery,
+  experienceGuide,
   ChooseCommand,
   SelectionPreview,
   requiredTemplate,

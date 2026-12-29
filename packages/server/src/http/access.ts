@@ -15,6 +15,7 @@ import type {
   PlaySelection,
   EvidenceEdit,
   BookQuery,
+  ExperienceQuery,
   InventoryBundleCommand,
   PlayerReportInput,
   ViewersInput,
@@ -418,6 +419,7 @@ export class WorldAccess {
     id: string,
     input: PlaySelection,
     actorId?: string,
+    query?: ExperienceQuery,
   ) {
     const grant = await this.authorize(
       subject,
@@ -426,7 +428,7 @@ export class WorldAccess {
       this.pool,
       actorId,
     );
-    return this.botPlay.preview(id, grant.actor_id!, subject, input);
+    return this.botPlay.preview(id, grant.actor_id!, subject, input, query);
   }
   async botCommand(
     subject: string,
