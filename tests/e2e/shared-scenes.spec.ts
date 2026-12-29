@@ -447,6 +447,7 @@ test("実APIの手番・個別検索・チャット・本人の終了を狭い�
       page.getByRole("heading", { name: "2人のセッション" }),
     ).toBeVisible();
     await expect(players.getByRole("tab")).toHaveText([
+      "NPC専用リスト",
       "プロフィール",
       "状態",
       "所持品",

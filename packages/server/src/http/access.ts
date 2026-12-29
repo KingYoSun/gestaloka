@@ -19,6 +19,7 @@ import type {
   InventoryBundleCommand,
   PlayerReportInput,
   ViewersInput,
+  NpcBaseListCommand,
   FriendCommand,
   AppointmentCommand,
   BoardCommand,
@@ -560,6 +561,47 @@ export class WorldAccess {
       actorId,
     );
     return this.botPlay.quote(id, grant.actor_id!, subject, input);
+  }
+  async npcBaseList(
+    subject: string,
+    id: string,
+    after?: string,
+    actorId?: string,
+  ) {
+    const grant = await this.authorize(
+      subject,
+      id,
+      "player",
+      this.pool,
+      actorId,
+    );
+    return this.botPlay.npcBaseList(id, subject, grant.actor_id!, after);
+  }
+
+  async updateNpcBaseList(
+    subject: string,
+    id: string,
+    input: z.infer<typeof NpcBaseListCommand>,
+    actorId?: string,
+  ) {
+    const grant = await this.authorize(
+      subject,
+      id,
+      "player",
+      this.pool,
+      actorId,
+    );
+    const actor = grant.actor_id!;
+    return this.#accept(
+      subject,
+      input.requestId,
+      { operation: "npc-base-list", worldId: id, actorId: actor, input },
+      "player",
+      async (db) => {
+        await RuntimeControl.check(db, { userId: subject }, true);
+        return this.botPlay.updateNpcBaseList(db, id, subject, actor, input);
+      },
+    );
   }
   async friendAvailable(
     subject: string,

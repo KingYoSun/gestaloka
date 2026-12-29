@@ -382,6 +382,16 @@ gestaloka memo --text <本文> [--participants <人物ID,人物ID>] [--deferred-
 
 実行例 `gestaloka memo --text '次に川岸で会う' --participants @12ab34cd`
 
+## npc-list
+
+拠点との紐づけを読めるNPCを本人の一覧に追加・解除する。list は確認できる所在地と照合時点を返す。登録は閲覧権を変えない。next があれば --after に指定して続けて読む。
+
+```text
+gestaloka npc-list <list [--after <ID>]|add --target <NPCのID>|remove --target <NPCのID>>
+```
+
+実行例 `gestaloka npc-list add --target @12ab34cd`
+
 ## friend
 
 同じ世界のプレイヤーにフレンド登録を提案する。相手には notices で提案者の名前と提案ID（通知のid）が届く。相手が accept すると成立する。相手から先に提案が届いていた場合、propose はその提案IDを返すので、accept で受領する。decline は辞退、withdraw は提案の撤回、remove は成立後の解除。message は、同じ場所にいるフレンドへ、今の場を離れずに500字までの伝言を notices で届ける。別のセッションにいて発言が届かない相手にも届き、どちらのセッションも変わらない。--join を付けると合流の申し出になり、相手が応じるなら contact で送り手のセッションへ移る。--check を付けると何も送らず、伝言と合流の申し出を今送れるかだけを available で返す。送れない理由は出ず、相手にも伝わらない。送れるかは送信時にも判定するので、確かめた後に断られることもある。確かめずに送ってもよい。手番と通常枠は使わない。
