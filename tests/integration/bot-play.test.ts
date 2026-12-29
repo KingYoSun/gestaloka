@@ -8783,7 +8783,7 @@ test("NPC専用リストは本人の登録だけを保存し、確定所在と�
     i: number,
     endpoint = "npc-base-list",
     payload?: Record<string, unknown>,
-    actorId = f.actors[i]!,
+    actorId: string = f.actors[i]!,
   ) =>
     app.inject({
       method: payload ? "POST" : "GET",
