@@ -75,7 +75,6 @@ import { orderStatus } from "../../packages/server/src/runtime/npc-work.js";
 import { unrolledReasons } from "../../packages/server/src/runtime/play-dice-messages.js";
 import { recordActionExperience } from "../../packages/server/src/runtime/play-applications.js";
 import { readPlayUsage } from "../../packages/server/src/runtime/play-usage.js";
-import { readReservationOutcomes } from "../../packages/server/src/runtime/reservation-outcomes.js";
 import {
   backfillNeedPlaces,
   hasActiveNeed,
@@ -117,6 +116,7 @@ import { join, resolve } from "node:path";
 import {
   broken,
   craftScores,
+  hour,
   hunger,
   mark,
   setupBotPlayFixture,
@@ -144,6 +144,7 @@ const {
   beforeQuery,
   cutReservation,
   endTurn,
+  outcomes,
   setFixtureResponse,
 } = botPlay;
 let runtime: typeof botPlay.runtime,
@@ -71218,47 +71219,6 @@ test.each([
 );
 
 // 付与・報酬返却と予約・通知の照合（#1756）。申請から巡回までを実際に処理し、残った記録を照会する。
-const hour = 3600000;
-async function outcomes(
-  f: Pick<Awaited<ReturnType<typeof fixture>>, "world" | "graph" | "store">,
-  scope: "open" | "received" | "started" = "received",
-  later = 2 * hour,
-) {
-  const now = Date.now();
-  const report = await new ReadSlots().run((within) =>
-    readReservationOutcomes(
-      isolated.databases.postgres,
-      f.store,
-      {
-        observedAt: new Date(now + later).toISOString(),
-        graph: f.graph,
-        within,
-      },
-      scope === "open"
-        ? { scope, worldId: f.world }
-        : {
-            scope,
-            worldId: f.world,
-            from: new Date(now - hour).toISOString(),
-            to: new Date(now + hour).toISOString(),
-          },
-    ),
-  );
-  // 0件の項目を除き、数えた項目だけを比べる。
-  const counted = (value: unknown): unknown =>
-    value && typeof value === "object"
-      ? Object.fromEntries(
-          Object.entries(value).flatMap(([key, v]) => {
-            const kept = key === "oldestAt" ? 0 : counted(v);
-            return kept === 0 ||
-              (typeof kept === "object" && !Object.keys(kept!).length)
-              ? []
-              : [[key, kept]];
-          }),
-        )
-      : value;
-  return { report, effects: counted(report.effects) };
-}
 // 世界を絞り、ほかの試験が中断のまま残した予約を巡回しない。
 const deliverAfter = (world: string, ms: number) =>
   new BotPlay(runtime, () => new Date(Date.now() + ms)).deliverReservations(

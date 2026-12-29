@@ -55,10 +55,10 @@ test("習得済みの技能は表記ゆれをそろえて本文を比べる", as
       ],
     ]),
   );
-  const context = { relations, nodes } satisfies Pick<
-    WorldContext,
-    "relations" | "nodes"
-  >;
+  const context: Pick<WorldContext, "relations" | "nodes"> = {
+    relations,
+    nodes,
+  };
   const latest = Number.MAX_SAFE_INTEGER;
 
   await expect(

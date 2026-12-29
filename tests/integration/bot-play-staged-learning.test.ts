@@ -11,8 +11,15 @@ import {
 } from "../support/bot-play-fixture.js";
 
 const botPlay = setupBotPlayFixture();
-const { isolated, fixture, chosen, mockCraft, cutReservation, endTurn } =
-  botPlay;
+const {
+  isolated,
+  fixture,
+  chosen,
+  mockCraft,
+  cutReservation,
+  endTurn,
+  outcomes,
+} = botPlay;
 let runtime: typeof botPlay.runtime, access: typeof botPlay.access;
 beforeAll(() => {
   ({ runtime, access } = botPlay);

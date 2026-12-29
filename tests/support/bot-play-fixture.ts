@@ -22,9 +22,13 @@ import { derivedId, type WorldStore } from "@gestaloka/server/world";
 import type { z } from "zod";
 import * as diceRuntime from "../../packages/server/dist/runtime/dice.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
+import { ReadSlots } from "../../packages/server/src/runtime/observation.js";
+import { readReservationOutcomes } from "../../packages/server/src/runtime/reservation-outcomes.js";
 import { fixtureAuth } from "./auth.js";
 import { isolatedDatabases } from "./isolated-db.js";
 import { fixtureRuntime } from "./provider.js";
+
+export const hour = 3600000;
 
 export const craftScores = {
   feasible: 1,
@@ -438,6 +442,50 @@ export function setupBotPlayFixture() {
     await access.botPlay.expire(f.world);
   };
 
+  async function outcomes(
+    f: Pick<Awaited<ReturnType<typeof fixture>>, "world" | "graph" | "store">,
+    scope: "open" | "received" | "started" = "received",
+    later = 2 * hour,
+  ): Promise<{
+    report: Awaited<ReturnType<typeof readReservationOutcomes>>;
+    effects: unknown;
+  }> {
+    const now = Date.now();
+    const report = await new ReadSlots().run((within) =>
+      readReservationOutcomes(
+        isolated.databases.postgres,
+        f.store,
+        {
+          observedAt: new Date(now + later).toISOString(),
+          graph: f.graph,
+          within,
+        },
+        scope === "open"
+          ? { scope, worldId: f.world }
+          : {
+              scope,
+              worldId: f.world,
+              from: new Date(now - hour).toISOString(),
+              to: new Date(now + hour).toISOString(),
+            },
+      ),
+    );
+    // 0件の項目を除き、数えた項目だけを比べる。
+    const counted = (value: unknown): unknown =>
+      value && typeof value === "object"
+        ? Object.fromEntries(
+            Object.entries(value).flatMap(([key, v]) => {
+              const kept = key === "oldestAt" ? 0 : counted(v);
+              return kept === 0 ||
+                (typeof kept === "object" && !Object.keys(kept!).length)
+                ? []
+                : [[key, kept]];
+            }),
+          )
+        : value;
+    return { report, effects: counted(report.effects) };
+  }
+
   return {
     isolated,
     get runtime(): FixtureRuntime {
@@ -456,6 +504,7 @@ export function setupBotPlayFixture() {
     beforeQuery,
     cutReservation,
     endTurn,
+    outcomes,
     setFixtureResponse(response: typeof fixtureResponse) {
       fixtureResponse = response;
     },
