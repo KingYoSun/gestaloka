@@ -59,12 +59,12 @@ export const isMissedRead = (
   error instanceof ApiFailure &&
   error.status === 404 &&
   missedReads[operation] === error.code;
-// 旧版のサーバーに同行NPCの詳細の経路がないときの404。認証より前に返り、本人もエラーの種類も示さない（ADR-245）。
-const companionRouteMissing = (request: Request, body: unknown) => {
+// 旧版に照会の経路がないときは、認証より前にルートの404が返る。
+const playerLookupRouteMissing = (request: Request, body: unknown) => {
   const { pathname, search } = new URL(request.url);
   return (
     request.method === "GET" &&
-    /^\/api\/worlds\/[^/]+\/companion$/.test(pathname) &&
+    /^\/api\/worlds\/[^/]+\/(companion|npc-base-list)$/.test(pathname) &&
     z
       .strictObject({
         message: z.literal(`Route GET:${pathname}${search} not found`),
@@ -125,7 +125,7 @@ export const api = createFetchClient<paths>({
           !(
             response.status === 404 &&
             identity === null &&
-            companionRouteMissing(request, body)
+            playerLookupRouteMissing(request, body)
           ) &&
           !(
             identity === session.id &&
