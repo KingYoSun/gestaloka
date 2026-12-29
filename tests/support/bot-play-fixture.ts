@@ -11,6 +11,7 @@ import {
 import {
   PlayerPlayCommand,
   PlayCommand,
+  type Change,
   type FriendCommand,
   type PlaySelection,
 } from "@gestaloka/contracts";
@@ -375,4 +376,34 @@ export function setupBotPlayFixture() {
       fixtureResponse = response;
     },
   };
+}
+
+export function mark(
+  change: Change,
+  source: string,
+  marker: string,
+  about: { id: string; text?: string }[] = [],
+) {
+  const script = randomUUID();
+  change.nodes.push({ id: script, kind: "script", text: marker });
+  change.edges.push(
+    {
+      id: randomUUID(),
+      kind: "status",
+      role: "content",
+      source,
+      target: script,
+      text: marker,
+      period: { from: 0 },
+    },
+    ...about.map(({ id, text }) => ({
+      id: randomUUID(),
+      kind: "status" as const,
+      role: "about" as const,
+      source: script,
+      target: id,
+      ...(text ? { text } : {}),
+      period: { from: 0 },
+    })),
+  );
 }

@@ -1,5 +1,11 @@
 import { choices, chosenCommand, digest } from "./choices.js";
 import {
+  newStorageTargets,
+  prepareStorageSlots,
+  readStorageRegistrationEvidence,
+  settleStorageSlots,
+} from "./storage-registration.js";
+import {
   experienceTimeout,
   experienceUnavailable,
   researchChoices,
@@ -16638,7 +16644,7 @@ export class BotPlay {
       const premise = (await this.construction.get(world)).initial_prompt;
       const environment = await this.#judgmentEnvironment(context, actor);
       const targets = await Promise.all(
-        fresh.map((p) => this.#newStorages(context, p.changes)),
+        fresh.map((p) => newStorageTargets(context, p.changes)),
       );
       // 前回の理由は再確認の手掛かりに限る。確定済みの事実や出目再利用の根拠にはしない。
       const priorShortages =
@@ -18235,36 +18241,15 @@ export class BotPlay {
             });
             continue;
           }
-          for (const id of targets[i]!) {
-            const sizes = new Set(
-              proposal.operations?.flatMap((op) =>
-                op.type === "grant" && op.storage === id && op.limitSlots
-                  ? [op.limitSlots]
-                  : [],
-              ),
-            );
-            if (sizes.size !== 1) {
-              refusals.set(proposal.index, {
-                success: false,
-                reason: "ITEM_POLICY_REJECTED",
-                message:
-                  "新しい保管先の大きさと用途に合わせ、grant.limitSlots に希望の枠数を一つ指定してください。",
-              });
-              break;
-            }
-            ops.push({ op: "revise", id, limitSlots: [...sizes][0]! });
-          }
+          const storageRefusal = prepareStorageSlots(
+            targets[i]!,
+            proposal.operations,
+            ops,
+          );
+          if (storageRefusal) refusals.set(proposal.index, storageRefusal);
           if (refusals.has(proposal.index)) continue;
-          // 登録の照合に渡す根拠と対象・場所の名前も読んでおき、抽選の後に変わったら確定の前に止める。
-          if (targets[i]!.length) {
-            const { selected = [], sources } = selection.getStore() ?? {};
-            for (const id of selected) {
-              const { target, place } = sources?.get(id) ?? {};
-              const edge = await context.edge(id);
-              for (const node of [edge?.target ?? id, target?.id, place?.id])
-                if (node) await context.node(node);
-            }
-          }
+          if (targets[i]!.length)
+            await readStorageRegistrationEvidence(context);
           const assessed = await judgeCraft(
             this.construction.agent.model,
             keys[proposal.index]!,
@@ -19196,28 +19181,6 @@ export class BotPlay {
         ? [{ id: node.id, text: node.text, relation: edge }]
         : [];
     });
-  }
-  async #newStorages(context: WorldContext, changes: Change) {
-    const ids = [
-      ...new Set(
-        changes.edges
-          .filter((edge) => edge.kind === "has" && edge.role === "use")
-          .map((edge) => edge.target),
-      ),
-    ];
-    const fresh = await Promise.all(
-      ids.map(async (id) => {
-        const node = await context.node(id);
-        return node?.kind === "existence" &&
-          node.storageLimitSlots === undefined &&
-          !(await context.relations(id, "has", "in", latest)).some(
-            (edge) => edge.role === "use",
-          )
-          ? id
-          : undefined;
-      }),
-    );
-    return fresh.filter((id) => id !== undefined);
   }
 
   async #receivedActions(
@@ -24805,19 +24768,7 @@ export class BotPlay {
           addStateCondition(changes, stateId, condition, actor, op.target);
       }
     }
-    // 新しく登録する保管先の枠数。GMが決めなければ世界の既定の枠数にする。
-    for (const id of await this.#newStorages(context, changes)) {
-      const node = await context.node(id);
-      if (node?.kind !== "existence") continue;
-      const limit = ops.find((op) => op.op === "revise" && op.id === id) as
-        Extract<SavedOp, { op: "revise" }> | undefined;
-      const storageLimitSlots =
-        limit?.limitSlots ?? (await context.inventoryLimits()).storageSlots;
-      const revised = changes.revisions.find((n) => n.id === id);
-      if (revised?.kind === "existence")
-        revised.storageLimitSlots = storageLimitSlots;
-      else changes.revisions.push({ ...node, storageLimitSlots });
-    }
+    await settleStorageSlots(context, changes, ops);
     if (dropped.size && setting)
       setting.ops = ops.filter((op) => !dropped.has(op));
     return this.#append(context, key + ":consume", at, changes, removes);
