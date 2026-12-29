@@ -18,13 +18,17 @@ import {
 import { WorldAccess } from "@gestaloka/server/access";
 import { changeBelongings } from "@gestaloka/server/belongings";
 import type { LlmClient } from "@gestaloka/server/llm";
-import type { WorldStore } from "@gestaloka/server/world";
+import { derivedId, type WorldStore } from "@gestaloka/server/world";
 import type { z } from "zod";
 import * as diceRuntime from "../../packages/server/dist/runtime/dice.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
+import { ReadSlots } from "../../packages/server/src/runtime/observation.js";
+import { readReservationOutcomes } from "../../packages/server/src/runtime/reservation-outcomes.js";
 import { fixtureAuth } from "./auth.js";
 import { isolatedDatabases } from "./isolated-db.js";
 import { fixtureRuntime } from "./provider.js";
+
+export const hour = 3600000;
 
 export const craftScores = {
   feasible: 1,
@@ -79,6 +83,10 @@ type FixtureRuntime = Awaited<ReturnType<typeof fixtureRuntime>>["runtime"];
 type FixtureAuth = Awaited<ReturnType<typeof fixtureAuth>>;
 type CompletionCalls = MockInstance<LlmClient["complete"]>;
 type DecisionCalls = MockInstance<LlmClient["decide"]>;
+
+export const broken = () => {
+  throw new Error("ここで切断");
+};
 
 export function setupBotPlayFixture() {
   const isolated = isolatedDatabases();
@@ -357,6 +365,127 @@ export function setupBotPlayFixture() {
       .mockResolvedValue({ ...craftScores, ...scores });
   }
 
+  // 接続を借りた処理が、指定した文で始まるSQLを送る直前に、before を挟む。
+  async function beforeQuery<T>(
+    sql: string | string[],
+    before: (sql: string) => unknown,
+    work: () => Promise<T>,
+  ) {
+    const db = isolated.databases.postgres;
+    const connect = db.connect.bind(db);
+    type Done = Parameters<typeof db.connect>[0];
+    const spy = vi.spyOn(db, "connect").mockImplementation((async (
+      done?: Done,
+    ) => {
+      if (done) return connect(done);
+      const client = await connect();
+      return new Proxy(client, {
+        get(target, key) {
+          const value = Reflect.get(target, key) as unknown;
+          if (typeof value !== "function") return value;
+          if (key !== "query") return value.bind(target);
+          return async (...args: unknown[]) => {
+            const found = [sql]
+              .flat()
+              .find((head) => String(args[0]).startsWith(head));
+            if (found) await before(found);
+            return value.apply(target, args);
+          };
+        },
+      });
+    }) as never);
+    try {
+      return await work();
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  // 予約を作る申請を、保存の途中の1か所で切る。世界の確定（commit）は、直前で切る（#1748）。
+  const reservationCuts = {
+    世界の確定の前: ["commit", ""],
+    報酬の取り置きの前: ["commit", ":escrow-commit"],
+    予約の保存の前: ["sql", "INSERT INTO bot_reservation"],
+    結果の保存の前: ["sql", "UPDATE bot_request SET result=$2"],
+  } as const;
+  const cutReservation = async (
+    f: Awaited<ReturnType<typeof fixture>>,
+    at: keyof typeof reservationCuts,
+    id: string,
+    work: () => Promise<unknown>,
+  ) => {
+    const [kind, point] = reservationCuts[at];
+    if (kind === "sql") {
+      await expect(beforeQuery(point, broken, work)).rejects.toThrow(
+        "ここで切断",
+      );
+      return;
+    }
+    const { store } = access.botPlay;
+    const commit = store.commit.bind(store);
+    const target = point ? derivedId(id + point) : id;
+    const spy = vi
+      .spyOn(store, "commit")
+      .mockImplementation(async (...args) => {
+        if (args[2].commitId === target) return broken();
+        return commit(...args);
+      });
+    try {
+      await expect(work()).rejects.toThrow("ここで切断");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await f.store.receiptIds(f.graph, [id])).toEqual(point ? [id] : []);
+  };
+  const endTurn = async (f: Awaited<ReturnType<typeof fixture>>) => {
+    await f.send(0, { command: "end-turn" });
+    await access.botPlay.expire(f.world);
+  };
+
+  async function outcomes(
+    f: Pick<Awaited<ReturnType<typeof fixture>>, "world" | "graph" | "store">,
+    scope: "open" | "received" | "started" = "received",
+    later = 2 * hour,
+  ): Promise<{
+    report: Awaited<ReturnType<typeof readReservationOutcomes>>;
+    effects: unknown;
+  }> {
+    const now = Date.now();
+    const report = await new ReadSlots().run((within) =>
+      readReservationOutcomes(
+        isolated.databases.postgres,
+        f.store,
+        {
+          observedAt: new Date(now + later).toISOString(),
+          graph: f.graph,
+          within,
+        },
+        scope === "open"
+          ? { scope, worldId: f.world }
+          : {
+              scope,
+              worldId: f.world,
+              from: new Date(now - hour).toISOString(),
+              to: new Date(now + hour).toISOString(),
+            },
+      ),
+    );
+    // 0件の項目を除き、数えた項目だけを比べる。
+    const counted = (value: unknown): unknown =>
+      value && typeof value === "object"
+        ? Object.fromEntries(
+            Object.entries(value).flatMap(([key, v]) => {
+              const kept = key === "oldestAt" ? 0 : counted(v);
+              return kept === 0 ||
+                (typeof kept === "object" && !Object.keys(kept!).length)
+                ? []
+                : [[key, kept]];
+            }),
+          )
+        : value;
+    return { report, effects: counted(report.effects) };
+  }
+
   return {
     isolated,
     get runtime(): FixtureRuntime {
@@ -372,6 +501,10 @@ export function setupBotPlayFixture() {
     chosen,
     needFixture,
     mockCraft,
+    beforeQuery,
+    cutReservation,
+    endTurn,
+    outcomes,
     setFixtureResponse(response: typeof fixtureResponse) {
       fixtureResponse = response;
     },
