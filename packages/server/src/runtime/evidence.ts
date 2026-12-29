@@ -111,10 +111,11 @@ function statusSource(
   };
 }
 
-// 実演の照合に使える時間の合計（ミリ秒）。旧CLIは一覧全体を15秒で打ち切るので、それより十分に短くする。
+// 直近の申請の履歴から確定記録との照合まで、実演の読み取りに使える時間の合計（ミリ秒）。旧CLIは一覧全体を15秒で打ち切るので、それより十分に短くする。
 export const experienceTimeout = 3000;
 export const experienceUnavailable = "EXPERIENCE_UNAVAILABLE";
-// 照合する実演の範囲。selected は選んだ分だけを、all は一覧の全件を照合し、読めなければ取得エラーにする。
+// 照合する実演の範囲。selected は選んだ分だけを、選んだ記録に実演があり得るときだけ読む。
+// all は一覧の全件を照合する。どちらも、読めなければ取得エラーにする。
 // partial と skip は、読めない実演を除いた一覧に印を付けて返す。skip は読まずに印を付ける。
 export type ExperienceScope = "selected" | "all" | "partial" | "skip";
 
@@ -128,7 +129,8 @@ export async function researchChoices(
     template?: string;
   },
   facts: BookFacts,
-  experience: Map<string, ChoiceOption>,
+  // 直近の申請の履歴から挙げた実演。遅れや失敗を、確定記録との照合と同じに扱う。
+  recent: () => Promise<Map<string, ChoiceOption>>,
   definitions: Map<string, string>,
   browse: boolean,
   current: Current,
@@ -138,15 +140,8 @@ export async function researchChoices(
 ) {
   const { actor, items, skills, states, places } = facts;
   const search = input.research;
-  if (scope === "selected")
-    for (const id of experience.keys())
-      if (!input.evidence.includes(id)) experience.delete(id);
-  const own = new Map(
-    [...items, ...skills, ...states, ...experience.values()].map((e) => [
-      e.id,
-      e,
-    ]),
-  );
+  const experience = new Map<string, ChoiceOption>();
+  const own = new Map([...items, ...skills, ...states].map((e) => [e.id, e]));
   const records = new Map<string, ChoiceOption>();
   const sources = new Map<string, EvidenceSource>();
   const links = new Map<string, string[]>();
@@ -406,10 +401,13 @@ export async function researchChoices(
     (id) => !own.has(id) && !records.has(id),
   );
   const edges = await ctx.edges(unknown);
-  await confirm([
-    ...experience.keys(),
-    ...unknown.filter((id) => !edges.has(id)),
-  ]);
+  // 残りの指定は、実演のIDかもしれない。
+  const events = unknown.filter((id) => !edges.has(id));
+  if (scope !== "selected" || events.length)
+    for (const [id, entry] of (await readProof(recent)) ?? [])
+      if (scope !== "selected" || events.includes(id))
+        experience.set(id, entry);
+  await confirm([...experience.keys(), ...events]);
   for (const id of requested) {
     if (own.has(id) || records.has(id)) continue;
     const edge = edges.get(id);

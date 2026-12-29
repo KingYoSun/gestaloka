@@ -21,12 +21,26 @@ export function Problem({ error }: { error: unknown }) {
     </Alert>
   );
 }
-export function MissingExperiences({ reload }: { reload: () => void }) {
+// 実演の取得が終わっていない一覧の件数。取得済みの分だけと分かるように示し、0件とは書かない。
+export const foundCount = (count: number, missing: boolean) =>
+  missing
+    ? (count ? `取得済み${count.toLocaleString()}件・` : "") +
+      "実演の取得は未完了"
+    : count.toLocaleString() + "件";
+export function MissingExperiences({
+  reload,
+  action = "読み直す",
+  children = "実演の取得が完了しませんでした。取得済みの候補はこのまま使えます。",
+}: {
+  reload: () => void;
+  action?: string;
+  children?: React.ReactNode;
+}) {
   return (
     <div role="status" className="notice grid justify-items-start gap-2">
-      実演を読み込めませんでした。ほかの候補はこのまま使えます。
+      {children}
       <Button type="button" variant="outline" size="sm" onClick={reload}>
-        読み直す
+        {action}
       </Button>
     </div>
   );

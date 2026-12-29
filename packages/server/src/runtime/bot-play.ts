@@ -46,6 +46,7 @@ import type {
 } from "@gestaloka/contracts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isProfile, npcSelf, NpcRefusal } from "./npc-input.js";
+import { readSnapshot } from "./observation.js";
 import { strictReviewPrompt } from "../llm/dice-instructions.js";
 import { conditionAnchors, instantPlaceEdge } from "../world/conditions.js";
 import {
@@ -8638,14 +8639,17 @@ export class BotPlay {
     }
     return result;
   }
-  async current(world: string, actor: string, db: Db = this.pool) {
-    const session = (
+  async #session(world: string, actor: string, db: Db) {
+    return (
       await db.query<Session>(
         `SELECT s.* FROM bot_scene p JOIN bot_session s ON s.id=p.session_id
       WHERE p.world_id=$1 AND p.actor_id=$2 AND NOT p.closed`,
         [world, actor],
       )
     ).rows[0];
+  }
+  async current(world: string, actor: string, db: Db = this.pool) {
+    const session = await this.#session(world, actor, db);
     if (!session) return undefined;
     // 更新前から継続する手番の発言は、すでに確定済みの観測から聞き手を復元する。
     let context: WorldContext | undefined;
@@ -19006,8 +19010,14 @@ export class BotPlay {
     for (const row of rows) result.set(row.id, row);
     return result;
   }
-  async #recentWitnessedEntries(world: string, actor: string, from = 0) {
-    const { rows } = await this.pool.query<{ entries: Entry[] }>(
+  // snapshot を渡すと、その接続だけで読む。発言の聞き手は復元しない。
+  async #recentWitnessedEntries(
+    world: string,
+    actor: string,
+    from = 0,
+    snapshot?: Db,
+  ) {
+    const { rows } = await (snapshot ?? this.pool).query<{ entries: Entry[] }>(
       `WITH scenes AS (
         (SELECT id FROM bot_scene WHERE world_id=$1 AND actor_id=$2 AND NOT closed)
         UNION ALL
@@ -19018,7 +19028,9 @@ export class BotPlay {
         ORDER BY c.id DESC LIMIT $3`,
       [world, actor, historyLimit, from],
     );
-    const session = await this.current(world, actor);
+    const session = snapshot
+      ? await this.#session(world, actor, snapshot)
+      : await this.current(world, actor);
     const member = session?.data.members.find((m) => m.actorId === actor);
     const pending =
       session?.data.entries
@@ -27001,14 +27013,12 @@ export class BotPlay {
     const locations = await this.#places(ctx, actor);
     const place = locations[0];
     const picked = Object.values(input.picks);
-    const [scope, physical, entries, placeNode, placeStates] =
-      await Promise.all([
-        readJudgmentScope(ctx, [actor], [], []),
-        this.#physicalStates(ctx, actor, picked, actor),
-        this.#recentWitnessedEntries(world, actor),
-        place ? ctx.node(place) : undefined,
-        place ? this.#physicalStates(ctx, place, true, actor) : undefined,
-      ]);
+    const [scope, physical, placeNode, placeStates] = await Promise.all([
+      readJudgmentScope(ctx, [actor], [], []),
+      this.#physicalStates(ctx, actor, picked, actor),
+      place ? ctx.node(place) : undefined,
+      place ? this.#physicalStates(ctx, place, true, actor) : undefined,
+    ]);
     const own = scope.get(actor)!;
     const held = await ctx.reservedItems(own.items.map((i) => i.id));
     const states = placeStates?.states ?? [];
@@ -27057,45 +27067,53 @@ export class BotPlay {
           ]
         : [],
     };
-    // 過去の自称や他者の承認待ちを実演扱いしない。
-    const experience = new Map<
-      string,
-      { id: string; label: string; detail: string }
-    >();
-    for (const e of entries) {
-      if (e.actorId !== actor) continue;
-      const r = e.result as
-        | {
-            commitId?: string;
-            outcome?: ProposalOutcome;
-            observation?: { id: string };
-          }
-        | undefined;
-      const outcome = r?.outcome;
-      if (!r?.commitId || !outcome) continue;
-      let index = 0;
-      for (const o of individualOutcomes(
-        outcome.proposals ?? [{ ...outcome, text: e.input }],
-      )) {
-        const position =
-          outcome.proposals &&
-          (o.roll !== undefined || o.success === false || "endEdges" in o)
-            ? index++
-            : undefined;
-        if (!o.success || o.roll === undefined || o.repeated) continue;
-        // その場の個体への作用は、出来事のIDの付け方が違う。どちらの記録かは照合で決まる。
-        for (const id of r.observation
-          ? [r.observation.id]
-          : position === undefined
-            ? [":experience", ":action"].map((k) => derivedId(r.commitId + k))
-            : [derivedId(`${r.commitId}:proposal:${position}:experience`)])
-          experience.set(id, {
-            id,
-            label: "本人の実演",
-            detail: attemptAction(o.text),
-          });
+    const recent = async () => {
+      const entries = await readSnapshot(
+        this.pool,
+        (db) => this.#recentWitnessedEntries(world, actor, 0, db),
+        experienceTimeout,
+      );
+      // 過去の自称や他者の承認待ちを実演扱いしない。
+      const experience = new Map<
+        string,
+        { id: string; label: string; detail: string }
+      >();
+      for (const e of entries) {
+        if (e.actorId !== actor) continue;
+        const r = e.result as
+          | {
+              commitId?: string;
+              outcome?: ProposalOutcome;
+              observation?: { id: string };
+            }
+          | undefined;
+        const outcome = r?.outcome;
+        if (!r?.commitId || !outcome) continue;
+        let index = 0;
+        for (const o of individualOutcomes(
+          outcome.proposals ?? [{ ...outcome, text: e.input }],
+        )) {
+          const position =
+            outcome.proposals &&
+            (o.roll !== undefined || o.success === false || "endEdges" in o)
+              ? index++
+              : undefined;
+          if (!o.success || o.roll === undefined || o.repeated) continue;
+          // その場の個体への作用は、出来事のIDの付け方が違う。どちらの記録かは照合で決まる。
+          for (const id of r.observation
+            ? [r.observation.id]
+            : position === undefined
+              ? [":experience", ":action"].map((k) => derivedId(r.commitId + k))
+              : [derivedId(`${r.commitId}:proposal:${position}:experience`)])
+            experience.set(id, {
+              id,
+              label: "本人の実演",
+              detail: attemptAction(o.text),
+            });
+        }
       }
-    }
+      return experience;
+    };
     const definitions = new Map(
       own.skills.filter((s) => s.text.trim()).map((s) => [s.id, s.text]),
     );
@@ -27115,7 +27133,7 @@ export class BotPlay {
       this.now().getTime(),
       input,
       facts,
-      experience,
+      recent,
       definitions,
       browse,
       {

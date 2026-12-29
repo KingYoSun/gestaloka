@@ -2362,11 +2362,11 @@ test("実演を読めない間も選択と件数を残して読み直せ、使�
   const demo = { id: scene, label: "焼いた経験", kind: "experience" };
   const other = { id: world, label: "削った経験", kind: "experience" };
   const bowl = { id: peer, label: "白い鉢", kind: "item" };
-  let mode: "ready" | "missing" | "down" | "gone" = "ready";
+  let mode: "ready" | "part" | "missing" | "down" | "gone" = "ready";
   const requests: { evidence: string[]; experiences: string | null }[] = [];
   server.use(
     http.post("*/api/worlds/:id/session/choices", async ({ request }) => {
-      const { evidence } = PlaySelection.parse(await request.json());
+      const { evidence, research } = PlaySelection.parse(await request.json());
       requests.push({
         evidence,
         experiences: new URL(request.url).searchParams.get("experiences"),
@@ -2393,8 +2393,13 @@ test("実演を読めない間も選択と件数を残して読み直せ、使�
       );
       return json({
         fields: [],
-        evidence: missing ? [bowl] : [bowl, ...demos],
-        ...(missing && { experienceState: "unavailable" }),
+        evidence:
+          missing || research?.kind === "item"
+            ? [bowl]
+            : mode === "part"
+              ? [bowl, other]
+              : [bowl, ...demos],
+        ...((missing || mode === "part") && { experienceState: "unavailable" }),
         ready: !missing || !evidence.some((id) => id !== peer),
         ...(!missing && { revision: "r1" }),
         expectedSp: 1,
@@ -2421,6 +2426,23 @@ test("実演を読めない間も選択と件数を残して読み直せ、使�
   expect(
     screen.getByText(/自分が行い、今も確定記録を読める実演を選べます。/),
   ).toBeTruthy();
+
+  // 一部の実演だけを取得できたら、その分も数え、全部とは示さない。
+  mode = "part";
+  await click("検索する");
+  await screen.findByText("追加できる補足（取得済み2件・実演の取得は未完了）");
+  expect(screen.getByLabelText(other.label)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("補足の種類"), {
+    target: { value: "item" },
+  });
+  await click("検索する");
+  await screen.findByText("追加できる補足（1件）");
+  await click("絞り込みを解除");
+  await screen.findByText("追加できる補足（取得済み2件・実演の取得は未完了）");
+  mode = "ready";
+  await click("読み直す");
+  await screen.findByText("追加できる補足（3件）");
+
   let picked = 0;
   for (const { label } of [demo, other, bowl]) {
     fireEvent.click(await screen.findByLabelText(label));
@@ -2431,8 +2453,8 @@ test("実演を読めない間も選択と件数を残して読み直せ、使�
   // 未取得は0件と区別し、選んだ実演の名前も残す。
   mode = "missing";
   await click("検索する");
-  await screen.findByText(/実演を読み込めませんでした。/);
-  expect(screen.getByText("追加できる補足（実演を除いて0件）")).toBeTruthy();
+  await screen.findByText(/実演の取得が完了しませんでした。/);
+  expect(screen.getByText("追加できる補足（実演の取得は未完了）")).toBeTruthy();
   expect(screen.queryByText("該当する追加の補足がありません。")).toBeNull();
   await count(3);
   for (const { label } of [demo, other, bowl])
@@ -2458,6 +2480,130 @@ test("実演を読めない間も選択と件数を残して読み直せ、使�
   expect(requests.at(-1)!.evidence).toEqual([world, peer]);
   expect(screen.queryByLabelText(demo.label)).toBeNull();
   expect(requests.every((r) => r.experiences === "partial")).toBe(true);
+});
+
+test("前のページで取得できなかった実演は、選択と絞り込みを残して先頭から読み直せる", async () => {
+  const demo = { id: scene, label: "焼いた経験", kind: "experience" };
+  const other = { id: world, label: "削った経験", kind: "experience" };
+  const bowl = { id: peer, label: "白い鉢", kind: "item" };
+  const plate = { id: actor, label: "白い皿", kind: "item" };
+  let down = false;
+  const requests: PlaySelection[] = [];
+  server.use(
+    http.post("*/api/worlds/:id/session/choices", async ({ request }) => {
+      const body = PlaySelection.parse(await request.json());
+      const { evidence, research } = body;
+      requests.push(body);
+      const items = research?.kind === "item";
+      const rows = research?.after
+        ? [plate]
+        : [...(items || down ? [] : [demo, other]), bowl];
+      // 選んだ候補は、どのページにも、絞り込んでも出る。読めない実演だけが欠ける。
+      const chosen = [demo, other, bowl, plate].filter(
+        (e) =>
+          evidence.includes(e.id) &&
+          !rows.includes(e) &&
+          !(down && e.kind === "experience"),
+      );
+      const waiting =
+        down && evidence.some((id) => [scene, world].includes(id));
+      return json({
+        fields: [],
+        evidence: [...chosen, ...rows],
+        ...(research && !research.after && { nextEvidence: bowl.id }),
+        ...(down && { experienceState: "unavailable" }),
+        ready: !waiting,
+        ...(!waiting && { revision: "r1" }),
+        expectedSp: 1,
+        usedBytes: 90,
+        materialBytes: 40,
+        limitBytes: 1000,
+        materialLimitBytes: 600,
+      });
+    }),
+  );
+  show();
+  await open("操作");
+  fireEvent.click(screen.getByText("プレイコマンド", { exact: true }));
+  fireEvent.change(screen.getByLabelText("判定を受ける操作"), {
+    target: { value: "observe" },
+  });
+  const click = async (name: string) =>
+    fireEvent.click(await screen.findByRole("button", { name }));
+  const picked = (n: number) =>
+    screen.findByText(`BOOKから今回使う根拠を選ぶ（${n}件）`);
+  const found = (text: string) =>
+    screen.findByText(`追加できる補足（${text}）`);
+  const submit = () =>
+    screen.getByRole("button", { name: "選択した内容で申請する" });
+  const again = () =>
+    screen.queryByRole("button", { name: "先頭から読み直す" });
+  fireEvent.click(await picked(0));
+  fireEvent.click(await screen.findByLabelText(demo.label));
+  await picked(1);
+
+  // 先頭で実演を取得できず、続きを開いたときには回復している。
+  down = true;
+  fireEvent.change(screen.getByLabelText("補足を検索"), {
+    target: { value: "焼き物" },
+  });
+  await click("検索する");
+  await found("取得済み1件・実演の取得は未完了");
+  expect(again()).toBeNull();
+  down = false;
+  await click("次の候補を見る");
+  // このページは読めても、前のページの実演が抜けていることを示す。技能・品と、選んだ実演は使える。
+  await found("取得済み1件・実演の取得は未完了");
+  expect(screen.getByLabelText(plate.label)).toBeTruthy();
+  expect(screen.queryByLabelText(other.label)).toBeNull();
+  expect(screen.queryByRole("button", { name: "読み直す" })).toBeNull();
+  expect(screen.getByLabelText(demo.label)).toHaveProperty("checked", true);
+  await waitFor(() => expect(submit()).toHaveProperty("disabled", false));
+  // 続きのページで選んでも、前のページが未完了だったことを忘れない。
+  fireEvent.click(screen.getByLabelText(plate.label));
+  await picked(2);
+  await found("実演の取得は未完了");
+  await click("先頭から読み直す");
+  await found("2件");
+  expect(requests.at(-1)).toMatchObject({
+    evidence: [scene, actor],
+    research: { query: "焼き物" },
+  });
+  expect(requests.at(-1)!.research).not.toHaveProperty("after");
+  expect(screen.getByLabelText("補足を検索")).toHaveProperty("value", "焼き物");
+  expect(screen.getByLabelText(other.label)).toBeTruthy();
+  await picked(2);
+  expect(again()).toBeNull();
+  // 前のページもそろっていれば、続きで未取得とは示さない。
+  await click("次の候補を見る");
+  await found("0件");
+  expect(again()).toBeNull();
+  await click("前の一覧へ戻る");
+  await found("2件");
+
+  // 品に絞った一覧は欠けたと示さず、選んだ実演だけを読み直せる。
+  down = true;
+  fireEvent.change(screen.getByLabelText("補足の種類"), {
+    target: { value: "item" },
+  });
+  await click("検索する");
+  await found("1件");
+  expect(screen.queryByText(/実演の取得が完了しませんでした。/)).toBeNull();
+  expect(
+    screen.getByText(
+      "選んだ実演を確かめられませんでした。下の一覧に欠けはありません。",
+    ),
+  ).toBeTruthy();
+  expect(submit()).toHaveProperty("disabled", true);
+  await picked(2);
+  await click("次の候補を見る");
+  await found("0件");
+  expect(again()).toBeNull();
+  down = false;
+  await click("読み直す");
+  await waitFor(() => expect(submit()).toHaveProperty("disabled", false));
+  expect(screen.queryByText(/選んだ実演を確かめられませんでした。/)).toBeNull();
+  expect(requests.at(-1)!.evidence).toEqual([scene, actor]);
 });
 
 test("送信後に実演を読めず取得エラーになった申請は、同じ内容の要求のまま確認し直せる", async () => {
@@ -3214,7 +3360,22 @@ test("BOOKの途中のページで実演を読めなくなっても残りを示�
   const book = within(await screen.findByRole("dialog", { name: "BOOK" }));
   await book.findByText("白い鉢");
   expect(book.getByText("焼いた経験")).toBeTruthy();
-  expect(book.getByText("実演を除いて2件")).toBeTruthy();
+  // 先のページで取得できた実演も数え、全部とは示さない。
+  const count = () => book.getAllByRole("status")[0]!.textContent;
+  expect(count()).toBe("取得済み2件・実演の取得は未完了");
+  const narrow = (label: string, value: string) =>
+    fireEvent.change(book.getByLabelText(label), { target: { value } });
+  narrow("種類", "experience");
+  expect(count()).toBe("取得済み1件・実演の取得は未完了");
+  narrow("種類", "item");
+  expect(count()).toBe("1件");
+  // 取得済みが条件に合わなくても、0件や該当なしとは示さない。
+  narrow("種類", "experience");
+  narrow("カテゴリ", "船具");
+  expect(count()).toBe("実演の取得は未完了");
+  expect(book.queryByText("条件に合う情報がありません。")).toBeNull();
+  fireEvent.click(book.getByRole("button", { name: "絞り込みを解除" }));
+  await waitFor(() => expect(count()).toBe("取得済み2件・実演の取得は未完了"));
   expect(
     book.getByText("自分が行い、今も確定記録を読める実演を選べます。"),
   ).toBeTruthy();

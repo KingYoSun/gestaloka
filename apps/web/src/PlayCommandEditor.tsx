@@ -26,7 +26,12 @@ import { $api, ApiFailure } from "./api.js";
 import { Button } from "./components/ui/button.js";
 import { Input } from "./components/ui/input.js";
 import { Textarea } from "./components/ui/textarea.js";
-import { MissingExperiences, Notice, Problem } from "./presentation.js";
+import {
+  foundCount,
+  MissingExperiences,
+  Notice,
+  Problem,
+} from "./presentation.js";
 import { itemText, type PlayScreen } from "./play-panels.js";
 
 const CommandObject = z.record(z.string(), z.unknown());
@@ -153,18 +158,42 @@ function EvidencePicker({
   change: (ids: string[], research?: Research) => void;
   editor: ReturnType<typeof useBookEdit>;
 }) {
-  type Page = { filter?: Research | undefined; origin?: string | undefined };
+  // gap は、開いたページより前で実演の取得が終わっていないこと。続きには、その実演は出ない。
+  type Page = {
+    filter?: Research | undefined;
+    origin?: string | undefined;
+    gap: boolean;
+  };
   const [trail, setTrail] = useState<Page[]>([]);
   const { research, evidence } = request;
   const feedback = editor.feedback;
   const origin = trail.at(-1)?.origin;
   // 一覧を読めない間も、選んだ根拠の名前と件数を示し、1件ずつ外せるようにする。
   const [picked, setPicked] = useState(new Map<string, EvidenceOption>());
+  const rows = panel?.evidence ?? [];
+  // 実演以外の種類に絞った一覧は、実演の取得が終わらなくてもそろっている。
+  const listed = !research?.kind || research.kind === "experience";
+  const unread = !!panel?.experienceState;
+  const gap = !!research?.after && !!trail.at(-1)?.gap;
+  const missing = listed && (unread || gap);
+  // 絞り込みにかかわらず、選んだ実演を確かめられなければ申請へ進めない。
+  const waiting =
+    unread && evidence.some((id) => !rows.some((e) => e.id === id));
   const go = (next?: Research, label?: string) => {
-    setTrail([...trail, { filter: research, origin: label }]);
+    setTrail([
+      ...trail,
+      { filter: research, origin: label, gap: !!next?.after && missing },
+    ]);
     change(evidence, next);
   };
-  const rows = panel?.evidence ?? [];
+  // 選択と絞り込みを残して、続きを開く前のページへ戻る。
+  const restart = () => {
+    let first = research;
+    const kept = [...trail];
+    while (first?.after && kept.length) first = kept.pop()!.filter;
+    setTrail(kept);
+    change(evidence, first);
+  };
   const selected = (e: EvidenceOption) =>
     evidence.includes(e.id) || !!e.required;
   const chosen = [
@@ -380,21 +409,28 @@ function EvidencePicker({
             )}
           </div>
         </form>
-        {panel?.experienceState && (
+        {gap && listed ? (
+          <MissingExperiences reload={restart} action="先頭から読み直す">
+            前のページで実演の取得が完了しませんでした。取得できなかった実演は、続きのページには出ません。
+          </MissingExperiences>
+        ) : missing ? (
           <MissingExperiences reload={() => change(evidence, research)} />
+        ) : (
+          waiting && (
+            <MissingExperiences reload={() => change(evidence, research)}>
+              選んだ実演を確かめられませんでした。下の一覧に欠けはありません。
+            </MissingExperiences>
+          )
         )}
         {panel && (
           <>
-            <h3>
-              追加できる補足（{panel.experienceState && "実演を除いて"}
-              {available.length}件）
-            </h3>
+            <h3>追加できる補足（{foundCount(available.length, missing)}）</h3>
             {available.length ? (
               <div className="grid max-h-96 min-w-0 gap-2 overflow-y-auto">
                 {available.map(row)}
               </div>
             ) : (
-              !panel.experienceState && (
+              !missing && (
                 <p role="status" className="muted text-sm">
                   該当する追加の補足がありません。
                 </p>

@@ -68080,6 +68080,8 @@ async function registration() {
   return {
     f,
     user,
+    room,
+    hall,
     placeState,
     demos,
     dice,
@@ -68230,33 +68232,128 @@ test.each([
   },
 );
 
-// 実演の照合だけを止める。ほかの記録の読み取りには触れない。
+// 実演の読み取りだけを止める。ほかの記録の読み取りには触れない。
+type ExperienceRead = "nodes" | "relevantExperiences" | "history" | "slow";
 function experienceReads(
   f: Pick<Awaited<ReturnType<typeof fixture>>, "store">,
 ) {
   const context = f.store.context.bind(f.store);
-  let down = false;
+  let down: ExperienceRead | undefined;
+  let histories = 0;
+  // 直近の申請の履歴は、専用の接続で読む。
+  const pool = isolated.databases.postgres;
+  const connect = pool.connect.bind(pool) as (
+    ...args: unknown[]
+  ) => Promise<PoolClient>;
+  vi.spyOn(pool, "connect").mockImplementation((async (...args: unknown[]) => {
+    const client = await connect(...args);
+    if (args.length) return client;
+    const query = client.query.bind(client) as (
+      ...args: unknown[]
+    ) => Promise<unknown>;
+    return new Proxy(client, {
+      get(target, key) {
+        if (key === "query")
+          return async (...sent: unknown[]) => {
+            if (String(sent[0]).startsWith("WITH scenes AS")) {
+              histories++;
+              if (down === "history") throw new Error("履歴を読めません");
+              if (down === "slow") await delay(5000);
+            }
+            return query(...sent);
+          };
+        const value: unknown = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  }) as never);
   vi.spyOn(f.store, "context").mockImplementation((...args) => {
     const found = context(...args);
-    if (down && args[2] !== undefined)
-      vi.spyOn(found, "nodes").mockRejectedValue(new Error("接続できません"));
+    if (
+      (down === "nodes" || down === "relevantExperiences") &&
+      args[2] !== undefined
+    )
+      vi.spyOn(found, down).mockRejectedValue(new Error("接続できません"));
     return found;
   });
   return {
-    stop: () => (down = true),
-    restore: () => (down = false),
+    stop: (read: ExperienceRead = "nodes") => (down = read),
+    histories: () => histories,
+    restore: () => (down = undefined),
   };
 }
 const experienceUnread = { status: 503, code: "EXPERIENCE_UNAVAILABLE" };
+type Registration = Awaited<ReturnType<typeof registration>>;
+// 本人とその出来事を結ぶ確定記録を、有効でなくするか元に戻す。
+function happened({ f }: Registration, demo: string) {
+  const link = (set: string) =>
+    isolated.databases.graph.executeQuery(
+      `MATCH (:WorldNode {worldId:$world,id:$actor})-[r:happen]->(:WorldNode {worldId:$world,id:$demo}) ${set}`,
+      { world: f.graph, actor: f.actors[0], demo },
+    );
+  return {
+    hide: () => link("SET r.validTo=r.validFrom"),
+    show: () => link("REMOVE r.validTo"),
+  };
+}
+// 手持ちの品を増やし、実演を最初のページに残したまま一覧を2ページにする。隣の広間への道も付ける。
+async function secondPage({ f, room, hall }: Registration) {
+  const change: Change = { nodes: [], edges: [], revisions: [], endEdges: [] };
+  const items = Array.from(
+    { length: 52 },
+    () => "ffffffff-ffff-4fff-8" + randomUUID().slice(20),
+  );
+  for (const [i, id] of items.entries()) {
+    change.nodes.push({
+      id,
+      kind: "existence",
+      text: `燭台の部品${i}`,
+      count: 1,
+    });
+    change.edges.push({
+      id: randomUUID(),
+      kind: "has",
+      source: f.actors[0]!,
+      target: id,
+      period: { from: 0 },
+    });
+  }
+  // BOOKは、整理した記録が50件を超えるとページを分ける。
+  await isolated.databases.postgres.query(
+    "INSERT INTO player_evidence(world_id,actor_id,record_id,notes) SELECT $1,$2,id,$4 FROM unnest($3::uuid[]) id",
+    [f.world, f.actors[0], items, { tags: ["燭台"] }],
+  );
+  linkRoute(
+    change,
+    randomUUID(),
+    0,
+    [
+      { id: room, text: "架空の小部屋" },
+      { id: hall, text: "架空の礼拝堂" },
+    ],
+    "短い廊下",
+  );
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    { commitId: randomUUID(), at: 0, changes: change },
+  );
+}
 
-test.each([
-  "見積もりの後",
-  "照会の後",
-  "出目の保存後",
-  "計画の保存後",
-] as const)(
-  "%sに実演を一時的に読めなくても却下せず、読めるようになれば同じ要求で一度だけ抽選して一度だけSPを使う（ADR-246）",
-  async (at) => {
+test.each(
+  (
+    ["見積もりの後", "照会の後", "出目の保存後", "計画の保存後"] as const
+  ).flatMap((at) =>
+    (
+      [
+        ["確定記録", "nodes"],
+        ["直近の履歴", "history"],
+      ] as const
+    ).map(([name, read]) => [at, name, read] as const),
+  ),
+)(
+  "%sに実演の%sを一時的に読めなくても却下せず、読めるようになれば同じ要求で一度だけ抽選して一度だけSPを使う（ADR-246）",
+  async (at, _name, read) => {
     const r = await registration();
     const db = isolated.databases.postgres;
     const { dice, sent, demos, placeState } = r;
@@ -68275,11 +68372,11 @@ test.each([
       ).rows;
     const rolled = at === "出目の保存後" || at === "計画の保存後";
     if (at === "照会の後") {
-      r.hooks.asked = async () => reads.stop();
+      r.hooks.asked = async () => reads.stop(read);
       await expect(submit()).rejects.toMatchObject(experienceUnread);
       r.hooks.asked = undefined;
     } else if (rolled) await stopAt(at, { db, f: r.f }, submit);
-    reads.stop();
+    reads.stop(read);
     const kept = await saved();
     const asked = sent.length,
       sp = await r.remaining();
@@ -68308,7 +68405,7 @@ test.each([
     expect(await r.registered()).toMatchObject({ capacity: { limitSlots: 5 } });
     expect(await r.remaining()).toBe(before - 1);
     // 確定した後の再送は、実演を読まずに同じ結果を返す。
-    reads.stop();
+    reads.stop(read);
     expect(await submit()).toMatchObject({
       spentSp: 1,
       outcome: { success: true, roll: 3 },
@@ -68366,14 +68463,7 @@ test("一時的に読めない間に実演の閲覧権限が失われたら、�
   const db = isolated.databases.postgres;
   const reads = experienceReads(r.f);
   const [demo, other] = r.demos as [string, string];
-  // 本人とその出来事を結ぶ確定記録が、有効でなくなるか元に戻る。
-  const link = (set: string) =>
-    isolated.databases.graph.executeQuery(
-      `MATCH (:WorldNode {worldId:$world,id:$actor})-[r:happen]->(:WorldNode {worldId:$world,id:$demo}) ${set}`,
-      { world: r.f.graph, actor: r.f.actors[0], demo },
-    );
-  const hide = () => link("SET r.validTo=r.validFrom");
-  const show = () => link("REMOVE r.validTo");
+  const { hide, show } = happened(r, demo);
   const before = await r.remaining();
   const command = await chosen(r.f, 0, r.request([demo]));
   const submit = () => access.botCommand(r.user, r.f.world, command);
@@ -68421,6 +68511,83 @@ test("一時的に読めない間に実演の閲覧権限が失われたら、�
   expect(r.dice).toHaveBeenCalledOnce();
   expect(await r.remaining()).toBe(before - 1);
 }, 60000);
+
+test.each([
+  ["足りる", 1],
+  ["足りない", 0],
+] as const)(
+  "抽選の後に実演を使えなくなったら元の要求は進まず、根拠を外した申請は別にSPを確保して抽選する（残りのSPが%s、ADR-246）",
+  async (_name, spare) => {
+    const r = await registration();
+    const db = isolated.databases.postgres;
+    const [demo] = r.demos as [string];
+    // 元の申請の1と、別の申請に使える spare だけを残す。
+    const { limit, remaining } = await access.botPlay.dailySp(
+      r.f.world,
+      r.f.actors[0]!,
+    );
+    await db.query(
+      "UPDATE world_construction SET daily_sp_limit=$2 WHERE id=$1",
+      [r.f.world, limit - remaining + 1 + spare],
+    );
+    const send = (command: Awaited<ReturnType<typeof chosen>>) =>
+      access.botCommand(r.user, r.f.world, command);
+    const first = await chosen(r.f, 0, r.request([demo]));
+    await stopAt("出目の保存後", { db, f: r.f }, () => send(first));
+    const saved = async () =>
+      (
+        await db.query(
+          "SELECT creation_rolls,creation_pending,sp_user,sp_amount,outcome,result FROM bot_request WHERE id=$1",
+          [first.requestId],
+        )
+      ).rows[0];
+    const kept = await saved();
+    expect(kept.creation_rolls).toHaveLength(1);
+    expect(await r.remaining()).toBe(spare);
+
+    // 元の要求は送り直しても断られ、出目もSPも変わらない。
+    await happened(r, demo).hide();
+    for (let i = 0; i < 2; i++)
+      await expect(send(first)).rejects.toMatchObject({
+        code: "EVIDENCE_UNAVAILABLE",
+      });
+    expect(await saved()).toEqual(kept);
+    expect(await r.remaining()).toBe(spare);
+
+    // 根拠を外した申請は、保存した出目を引き継がない。SPが足りなければ抽選しない。
+    r.dice.mockReturnValue(4);
+    const second = await chosen(r.f, 0, r.request([]));
+    const done = {
+      state: "accepted",
+      spentSp: 1,
+      outcome: { success: true, roll: 4 },
+    };
+    if (spare) expect(await send(second)).toMatchObject(done);
+    else
+      await expect(send(second)).rejects.toMatchObject({
+        code: "DAILY_SP_EXHAUSTED",
+      });
+    expect(r.dice).toHaveBeenCalledTimes(1 + spare);
+    expect(await saved()).toEqual(kept);
+    expect(await r.remaining()).toBe(0);
+
+    // 手番が終わると、元の申請だけを取り消してSPを1つ戻す。再送しても重ねない。
+    await r.f.send(0, { command: "end-turn" });
+    await access.botPlay.expire(r.f.world);
+    expect(await r.remaining()).toBe(1);
+    for (let i = 0; i < 2; i++) {
+      expect(await send(first)).toMatchObject({
+        state: "cancelled",
+        spentSp: 0,
+      });
+      if (spare) expect(await send(second)).toMatchObject(done);
+    }
+    expect(r.dice).toHaveBeenCalledTimes(1 + spare);
+    expect(await r.remaining()).toBe(1);
+    expect(!!(await r.registered())).toBe(!!spare);
+  },
+  60000,
+);
 
 test("実演を読めない間は、対応版には印を付けてほかの候補を返し、印のない要求には取得エラーを返す（ADR-246）", async () => {
   const r = await registration();
@@ -68499,15 +68666,204 @@ test("実演を読めない間は、対応版には印を付けてほかの候�
       body: { code: "EXPERIENCE_UNAVAILABLE" },
     });
 
-    // skip は読みに行かず、読めるようになっても印を付ける。
-    reads.restore();
+    // 直近の実演を照合できた後に、関連する実演の検索だけが失敗したら、照合できた分は残す。
+    reads.stop("relevantExperiences");
+    const found = await call("book", { ...partial, query: "燭台" });
+    expect(found.body.experienceState).toBe("unavailable");
+    expect(ids(found.body)).toEqual(expect.arrayContaining(r.demos));
+
+    // 直近の申請の履歴だけを読めないか遅れても、技能・品を待たせない。
+    for (const read of ["history", "slow"] as const) {
+      reads.stop(read);
+      const started = Date.now();
+      expect(await call("book", partial)).toEqual(part);
+      expect(Date.now() - started).toBeLessThan(4500);
+      expect(await call("book")).toMatchObject({
+        status: 503,
+        body: { code: "EXPERIENCE_UNAVAILABLE" },
+      });
+      expect(await call("session/choices", partial, picked)).toMatchObject({
+        body: { ready: false, experienceState: "unavailable" },
+      });
+    }
+    // skip と、実演を選ばない申請は、履歴を読みに行かない。
+    const read = reads.histories();
     const skip = await call("book", { experiences: "skip" });
     expect(skip).toEqual(part);
-    expect(await call("book", partial)).toEqual(whole);
+    const plain = await call(
+      "session/choices",
+      { experiences: "skip" },
+      others,
+    );
+    expect(plain.body).toMatchObject({ ready: true });
+    r.dice.mockClear();
+    expect(
+      await access.botCommand(r.user, r.f.world, {
+        ...others,
+        command: "choose",
+        revision: plain.body.revision,
+      }),
+    ).toMatchObject({ spentSp: 1, outcome: { success: true } });
+    expect(reads.histories()).toBe(read);
+
+    // 読めるようになっても、skip は印を付ける。
+    reads.restore();
+    expect((await call("book", { experiences: "skip" })).body).toHaveProperty(
+      "experienceState",
+    );
+    const again = await call("book", partial);
+    expect(again.body).not.toHaveProperty("experienceState");
+    expect(ids(again.body)).toEqual(expect.arrayContaining(r.demos));
   } finally {
     await app.close();
   }
 }, 60000);
+
+test("印のない要求には、一覧の途中のページと移動の見積もりでも取得エラーを返す（ADR-246）", async () => {
+  const r = await registration();
+  await secondPage(r);
+  const reads = experienceReads(r.f);
+  const book = (
+    query: Parameters<typeof access.book>[2],
+    scope?: "partial" | "skip",
+  ) => access.book(r.user, r.f.world, { ...query, experiences: scope });
+  const first = await book({});
+  expect(first.items.map(({ id }) => id)).toEqual(
+    expect.arrayContaining(r.demos),
+  );
+  const next = { after: first.next! };
+  const rest = await book(next);
+  expect(rest.items.length).toBeGreaterThan(0);
+  expect(rest).not.toHaveProperty("next");
+  const search = { ...r.request([]), research: { query: "燭台" } };
+  const choices = (input: PlaySelection, scope?: "partial") =>
+    access.botChoices(r.user, r.f.world, input, undefined, {
+      experiences: scope,
+    });
+  const { nextEvidence } = await choices(search);
+  const more = {
+    ...search,
+    research: { ...search.research, after: nextEvidence },
+  };
+  const travel = {
+    requestId: randomUUID(),
+    template: "travel" as const,
+    picks: { destination: r.hall },
+    evidence: [],
+  };
+
+  reads.stop();
+  for (const old of [
+    () => book(next),
+    () => choices(more),
+    () => choices(travel),
+  ])
+    await expect(old()).rejects.toMatchObject(experienceUnread);
+  // 対応版は、同じページと移動先を使える。
+  const mark = { experienceState: "unavailable" };
+  for (const scope of ["partial", "skip"] as const)
+    expect(await book(next, scope)).toEqual({ ...rest, ...mark });
+  expect(await choices(more, "partial")).toMatchObject(mark);
+  const { revision, ...quote } = await choices(travel, "partial");
+  expect(quote).toMatchObject({ ready: true, ...mark });
+  expect(
+    await access.botCommand(r.user, r.f.world, {
+      ...travel,
+      command: "choose",
+      revision: revision!,
+    }),
+  ).toMatchObject({ state: "accepted" });
+  expect(
+    await directPlaces(r.f.store.context(r.f.graph), r.f.actors[0]!),
+  ).toEqual([r.hall]);
+}, 60000);
+
+test("CLIは、前のページで取得できなかった実演を、絞り込みと選択を変えず先頭から読み直せる（ADR-246）", async () => {
+  const r = await registration();
+  await secondPage(r);
+  const reads = experienceReads(r.f);
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  const cli = await playerCli(app);
+  const run = (...args: string[]) =>
+    cli.run(join(cli.directory, "demo.json"), ...args, "--full-ids");
+  try {
+    const { userCode } = await run(
+      "connect",
+      "--server",
+      cli.base,
+      "--world",
+      r.f.world,
+    );
+    await cli.approve(
+      r.f.people[0]!.cookie,
+      userCode,
+      `actor:${r.f.actors[0]}`,
+    );
+    const [demo, other] = r.demos as [string, string];
+    const picks = [
+      ...["play", "--template", "craft"],
+      ...["product=grant", "slots=5"].flatMap((pick) => ["--pick", pick]),
+    ];
+    const search = [...picks, "--evidence", demo, "--query", "燭台"];
+    const ids = (shown: { evidence: { id: string }[] }) =>
+      shown.evidence.map((e) => e.id);
+    const again = "--after を付けずに先頭から読み直してください";
+    const guide = "--after を外して先頭から読み直してください";
+
+    // 先頭で取得できず、続きを読むときには回復している。
+    reads.stop();
+    const first = await run(...search);
+    expect(first).toMatchObject({
+      experienceState: "unavailable",
+      experienceMessage: expect.stringContaining(again),
+      nextEvidence: expect.any(String),
+      selectedEvidence: [demo],
+      ready: false,
+    });
+    expect(first.guide).not.toContain(guide);
+    reads.restore();
+    const page = await run(...search, "--after", first.nextEvidence);
+    // 続きだけでは前のページの状態は分からないので、取得できなかったとは断定しない。
+    expect(page).not.toHaveProperty("experienceState");
+    expect(page).not.toHaveProperty("experienceMessage");
+    expect(page.guide).toContain(guide);
+    expect(page).toMatchObject({ ready: true, selectedEvidence: [demo] });
+    expect(ids(page)).toContain(demo);
+    expect(ids(page)).not.toContain(other);
+    const whole = await run(...search);
+    expect(ids(whole)).toEqual(expect.arrayContaining(r.demos));
+    expect(whole).toMatchObject({ ready: true, selectedEvidence: [demo] });
+    expect(whole).not.toHaveProperty("experienceMessage");
+    expect(whole.guide).not.toContain(guide);
+
+    // 実演以外に絞った一覧は欠けたと示さず、選んだ実演だけを読み直せる。
+    reads.stop();
+    const items = [...picks, "--kind", "item", "--query", "燭台"];
+    const complete = "--kind で絞った一覧に欠けはありません";
+    const lost = "選んだ実演を確かめられませんでした";
+    const plain = await run(...items);
+    expect(plain.experienceMessage).toContain(complete);
+    expect(plain.experienceMessage).not.toContain(lost);
+    expect(plain.ready).toBe(true);
+    const waiting = await run(...items, "--evidence", demo);
+    expect(waiting.experienceMessage).toContain(complete);
+    expect(waiting.experienceMessage).toContain(lost);
+    expect(waiting).toMatchObject({ ready: false, selectedEvidence: [demo] });
+    expect(ids(waiting)).toEqual(ids(plain));
+    reads.restore();
+    const ready = await run(...items, "--evidence", demo);
+    expect(ready).toMatchObject({ ready: true, selectedEvidence: [demo] });
+    expect(ids(ready).toSorted()).toEqual([...ids(plain), demo].toSorted());
+  } finally {
+    await cli.close();
+    await app.close();
+  }
+}, 90000);
 
 test("CLIは実演の未取得と0件を区別し、送信後に読めなくなった申請をrecoverで一度だけ続ける（ADR-246）", async () => {
   const r = await registration();
@@ -68561,7 +68917,7 @@ test("CLIは実演の未取得と0件を区別し、送信後に読めなくな�
     expect(part).toMatchObject({
       ready: true,
       experienceState: "unavailable",
-      experienceMessage: expect.stringContaining("0件だからではありません"),
+      experienceMessage: expect.stringContaining("取得が完了しませんでした"),
     });
     // 選んだ実演を読めない間は送らず、選択を残す。
     expect(await run(...picked, "--submit")).toMatchObject({

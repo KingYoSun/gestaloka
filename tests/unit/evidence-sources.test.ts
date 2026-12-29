@@ -113,7 +113,7 @@ test("選択した材料・技能・状態・由来・観測だけを、現在�
     10,
     input,
     facts,
-    new Map(),
+    async () => new Map(),
     new Map([[item, origin.text]]),
     false,
     {
@@ -206,13 +206,15 @@ function performed() {
     hidden = randomUUID(),
     absent = randomUUID(),
     stranger = randomUUID();
-  const recent = () =>
-    new Map(
-      [own, observed, hidden, absent, stranger].map((id) => [
-        id,
-        { id, label: "本人の実演", detail: "申請時の主張" },
-      ]),
-    );
+  const recent = vi.fn(
+    async () =>
+      new Map(
+        [own, observed, hidden, absent, stranger].map((id) => [
+          id,
+          { id, label: "本人の実演", detail: "申請時の主張" },
+        ]),
+      ),
+  );
   const nodes = vi.fn(
     async (ids: string[]) =>
       new Map(
@@ -230,6 +232,7 @@ function performed() {
           ]),
       ),
   );
+  const relevantExperiences = vi.fn(async () => []);
   const outgoingRelations = vi.fn(
     async (ids: string[]) =>
       new Map(
@@ -251,7 +254,7 @@ function performed() {
     edges: async () => new Map(),
     nodes,
     outgoingRelations,
-    relevantExperiences: async () => [],
+    relevantExperiences,
     sceneObservations: async () => ({ items: [] }),
     historyPage: async () => [],
   } as unknown as WorldContext;
@@ -268,14 +271,17 @@ function performed() {
       10,
       { picks: {}, evidence: [], ...input },
       { actor, skills: [skill], items: [], states: [], places: [] },
-      recent(),
+      recent,
       new Map(),
       browse,
       empty,
       ctx,
       scope,
     );
-  return { own, observed, hidden, absent, stranger, skill, nodes, load };
+  return {
+    ...{ own, observed, hidden, absent, stranger, skill },
+    ...{ recent, nodes, relevantExperiences, load },
+  };
 }
 
 test("実演は、本人が読める確定した出来事だけを候補に出し、外した理由を区別しない", async () => {
@@ -345,57 +351,90 @@ test("申請では選んだ実演だけを照合する", async () => {
   const book = await f.load("selected", { evidence: [f.own] });
   expect(f.nodes).toHaveBeenCalledExactlyOnceWith([f.own]);
   expect(book.experiences.map((e) => e.id)).toEqual([f.own]);
+  // 実演を選ばない申請は、直近の履歴も確定記録も待たない。
+  f.recent.mockClear();
   await f.load("selected");
+  await f.load("selected", { evidence: [f.skill.id] });
+  expect(f.recent).not.toHaveBeenCalled();
   expect(f.nodes).toHaveBeenCalledTimes(1);
 });
 
-test("実演を読めないときは、対応版だけに印の付いた一覧を返し、ほかは取得エラーにする", async () => {
+test.each([
+  ["直近の履歴", "recent"],
+  ["確定記録", "nodes"],
+] as const)(
+  "実演の%sを読めないときは、対応版だけに印の付いた一覧を返し、ほかは取得エラーにする",
+  async (_name, read) => {
+    const f = performed();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    f[read].mockRejectedValue(new Error("読み取りの失敗"));
+    const unread = { status: 503, code: "EXPERIENCE_UNAVAILABLE" };
+    for (const browse of [false, true]) {
+      const page = (await f.load("partial", {}, browse)).display();
+      expect(page.experienceState).toBe("unavailable");
+      expect(page.items.map((e) => e.id)).toEqual([f.skill.id]);
+      expect(JSON.stringify(page)).not.toContain(f.own);
+      await expect(f.load("all", {}, browse)).rejects.toMatchObject(unread);
+    }
+    // 選んだ実演、関連の起点、続きの起点を読めないときは、無効や一覧の変化と取り違えない。
+    await expect(
+      f.load("selected", { evidence: [f.own] }),
+    ).rejects.toMatchObject(unread);
+    for (const id of [f.own, randomUUID()])
+      await expect(
+        f.load("partial", { research: { relatedTo: id } }),
+      ).rejects.toMatchObject(unread);
+    const next = await f.load("partial", { research: { after: f.own } });
+    expect(() => next.display()).toThrow(
+      expect.objectContaining({ code: "EXPERIENCE_UNAVAILABLE" }),
+    );
+    // 選んだ分は候補から黙って外さず、見積もりを完了させない。
+    const picked = await f.load("partial", { evidence: [f.own] });
+    expect([...picked.pending]).toContain(f.own);
+    // 読めるようになれば、同じ選択がそのまま通る。
+    f.recent.mockReset();
+    f.nodes.mockReset();
+    expect((await f.load("skip")).display().experienceState).toBe(
+      "unavailable",
+    );
+    expect(f.recent).not.toHaveBeenCalled();
+    expect(f.nodes).not.toHaveBeenCalled();
+  },
+);
+
+test("照合の後に関連する実演の検索だけが失敗したら、照合できた分を残して印を付ける", async () => {
   const f = performed();
   vi.spyOn(console, "error").mockImplementation(() => undefined);
-  f.nodes.mockRejectedValue(new Error("読み取りの失敗"));
-  const unread = { status: 503, code: "EXPERIENCE_UNAVAILABLE" };
-  for (const browse of [false, true]) {
-    const page = (await f.load("partial", {}, browse)).display();
-    expect(page.experienceState).toBe("unavailable");
-    expect(page.items.map((e) => e.id)).toEqual([f.skill.id]);
-    expect(JSON.stringify(page)).not.toContain(f.own);
-    await expect(f.load("all", {}, browse)).rejects.toMatchObject(unread);
-  }
-  // 選んだ実演、関連の起点、続きの起点を読めないときは、無効や一覧の変化と取り違えない。
-  await expect(f.load("selected", { evidence: [f.own] })).rejects.toMatchObject(
-    unread,
+  f.relevantExperiences.mockRejectedValue(new Error("読み取りの失敗"));
+  const book = await f.load("partial", { research: { query: "主張" } }, true);
+  const page = book.display();
+  expect(page.experienceState).toBe("unavailable");
+  expect(page.items.map((e) => e.id).toSorted()).toEqual(
+    [f.own, f.observed].toSorted(),
   );
-  for (const id of [f.own, randomUUID()])
-    await expect(
-      f.load("partial", { research: { relatedTo: id } }),
-    ).rejects.toMatchObject(unread);
-  const next = await f.load("partial", { research: { after: f.own } });
-  expect(() => next.display()).toThrow(
-    expect.objectContaining({ code: "EXPERIENCE_UNAVAILABLE" }),
-  );
-  // 選んだ分は候補から黙って外さず、見積もりを完了させない。
-  const picked = await f.load("partial", { evidence: [f.own] });
-  expect([...picked.pending]).toContain(f.own);
-  // 読めるようになれば、同じ選択がそのまま通る。
-  f.nodes.mockReset();
-  expect((await f.load("skip")).display().experienceState).toBe("unavailable");
-  expect(f.nodes).not.toHaveBeenCalled();
+  expect(book.pending.size).toBe(0);
 });
 
-test("実演の照合が終わらなくても、決めた時間でほかの候補を返す", async () => {
-  vi.useFakeTimers();
-  try {
-    const f = performed();
-    f.nodes.mockReturnValue(new Promise(() => undefined));
-    const loading = f.load("partial");
-    await vi.advanceTimersByTimeAsync(experienceTimeout);
-    const page = (await loading).display();
-    expect(page.experienceState).toBe("unavailable");
-    expect(page.items.map((e) => e.id)).toEqual([f.skill.id]);
-  } finally {
-    vi.useRealTimers();
-  }
-});
+test.each([
+  ["直近の履歴", "recent"],
+  ["確定記録", "nodes"],
+] as const)(
+  "実演の%sの読み取りが終わらなくても、決めた時間でほかの候補を返す",
+  async (_name, read) => {
+    vi.useFakeTimers();
+    try {
+      const f = performed();
+      f[read].mockImplementation(() => new Promise<never>(() => undefined));
+      const loading = f.load("partial");
+      await vi.advanceTimersByTimeAsync(experienceTimeout);
+      const page = (await loading).display();
+      expect(page.experienceState).toBe("unavailable");
+      expect(page.items.map((e) => e.id)).toEqual([f.skill.id]);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 test("BOOKで以前の製作物を品名から見つけ、検索を外しても選んだ品だけを目標にできる", async () => {
   const label = "手縫いの帳面";
@@ -447,7 +486,7 @@ test("BOOKで以前の製作物を品名から見つけ、検索を外しても�
       Date.now(),
       input,
       facts,
-      new Map(),
+      async () => new Map(),
       new Map(),
       browse,
       empty,

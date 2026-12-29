@@ -5,7 +5,7 @@ import { experienceGuide, type EvidenceOption } from "@gestaloka/contracts";
 import { api } from "./api.js";
 import { Button } from "./components/ui/button.js";
 import { Input } from "./components/ui/input.js";
-import { MissingExperiences, Problem } from "./presentation.js";
+import { foundCount, MissingExperiences, Problem } from "./presentation.js";
 
 import { BookBookmark, BookForms, bookKinds, useBookEdit } from "./BookEdit.js";
 
@@ -142,7 +142,7 @@ function BookPage({
     }
   }, [book.data]);
   const rows = book.data?.entries ?? [];
-  // 実演が欠けた一覧の件数は、全体の件数や0件として見せない。
+  // 実演の取得が終わっていない一覧の件数は、全体の件数や0件として見せない。
   const missing = !!book.data?.missing && (!kind || kind === "experience");
   const categories = [...new Set(rows.flatMap((r) => r.category ?? []))].sort(
     collator.compare,
@@ -275,11 +275,7 @@ function BookPage({
             ? "検索中…"
             : book.error
               ? ""
-              : missing
-                ? kind
-                  ? ""
-                  : "実演を除いて" + visible.length.toLocaleString() + "件"
-                : visible.length.toLocaleString() + "件"}
+              : foundCount(visible.length, missing)}
         </span>
         {(keyword || category || tag || kind || bookmarked) && (
           <Button

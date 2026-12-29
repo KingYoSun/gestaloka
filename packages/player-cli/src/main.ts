@@ -64,6 +64,7 @@ import {
 
 import {
   craftGuide,
+  pageGuide,
   playerHelp,
   playerOptions,
   proposalGuide,
@@ -709,6 +710,7 @@ async function selectPlay(
   const waiting =
     preview.experienceState &&
     selection.evidence.some((id) => !preview.evidence.some((e) => e.id === id));
+  const listed = !research?.kind || research.kind === "experience";
   const result = {
     template: selection.template,
     ...preview,
@@ -717,12 +719,21 @@ async function selectPlay(
     remainingMaterialBytes: materialLimitBytes - materialBytes,
     ...(research && { research }),
     ...(preview.experienceState && {
-      experienceMessage:
-        "実演を一時的に読み込めませんでした。evidence にないのは0件だからではありません。技能・品などはこのまま使えます。同じ --pick と --evidence で読み直せます。",
+      // 実演以外の種類に絞った一覧は、実演の取得が終わらなくてもそろっている。
+      experienceMessage: listed
+        ? "実演の取得が完了しませんでした。evidence にある候補はこのまま使えます。実演は、これで全部とも0件とも限りません。" +
+          (research?.after || preview.nextEvidence
+            ? "続きのページには、ここまでに取得できなかった実演は出ません。同じ --pick、--evidence、絞り込みのまま、--after を付けずに先頭から読み直してください。"
+            : "同じ --pick と --evidence で読み直せます。")
+        : (waiting
+            ? "選んだ実演を確かめられませんでした。同じ --pick と --evidence で読み直せます。"
+            : "") +
+          "取得が完了していないのは実演だけで、--kind で絞った一覧に欠けはありません。",
     }),
     guide:
       experienceGuide +
       "\n" +
+      (research?.after && listed ? pageGuide + "\n" : "") +
       (selection.template === "craft" ? craftGuide + "\n" : "") +
       (preview.fields.some((f) => f.input === "text")
         ? proposalGuide + "\n"
