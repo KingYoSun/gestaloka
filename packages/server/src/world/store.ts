@@ -2463,7 +2463,7 @@ export class WorldContext {
         `UNWIND $missing AS target
          WITH target,'"' + target + '"' AS needle
          CALL (target,needle) {
-           CALL db.index.fulltext.queryRelationships('WorldEdge_see_references',needle) YIELD relationship AS r
+           CALL db.index.fulltext.queryRelationships('WorldEdge_see_scoped_references',$scope + needle) YIELD relationship AS r
            WITH r,target,needle
            WHERE r.worldId=$worldId AND startNode(r).id=$observer
              AND (endNode(r).id=target OR needle IN split(split(split(r.data,'"sourceIds":[')[1],']')[0],','))
@@ -2473,6 +2473,8 @@ export class WorldContext {
         {
           worldId,
           observer,
+          // WorldEdgeの保存順は kind, source, target。観測本文中の単独UUIDは観測者の条件にしない。
+          scope: `worldId:"${worldId}" AND data:"kind see source ${observer} target" AND data:`,
           missing: targets.filter((id) => !matches.has(id)),
         },
       );
@@ -2972,10 +2974,13 @@ export class WorldStore {
     }
     // 同名確認は索引を指定して引くので、作成中の索引を使わせない。
     await this.driver.executeQuery(
-      "CREATE FULLTEXT INDEX WorldEdge_see_references IF NOT EXISTS FOR ()-[r:see]-() ON EACH [r.data]",
+      "CREATE FULLTEXT INDEX WorldEdge_see_scoped_references IF NOT EXISTS FOR ()-[r:see]-() ON EACH [r.worldId,r.data]",
     );
     await this.driver.executeQuery(
       "CREATE INDEX WorldGuard_observation_reference_pending IF NOT EXISTS FOR (g:WorldGuard) ON (g.observationReferencePending)",
+    );
+    await this.driver.executeQuery(
+      "CREATE INDEX WorldGuard_observation_reference_pending_world IF NOT EXISTS FOR (g:WorldGuard) ON (g.worldId,g.observationReferencePending)",
     );
     await this.driver.executeQuery("CALL db.awaitIndexes(300)");
     await this.#queueExistingObservationReferences();
@@ -3119,56 +3124,99 @@ export class WorldStore {
   async backfillObservationReferences() {
     const batchSize = 64;
     const referenceLimit = 128;
+    const cursorWorld = "00000000-0000-0000-0000-000000000000";
+    const cursorKey = "observation-reference-backfill";
+    const cursor = { cursorWorld, cursorKey };
     const session = this.driver.session();
     try {
-      const page = await session.executeRead(async (tx) => {
+      const job = await session.executeWrite(async (tx) => {
+        const version = await lock(tx, cursorWorld, cursorKey);
+        const { records: saved } = await tx.run(
+          `MATCH (g:WorldGuard {worldId:$cursorWorld,key:$cursorKey})
+           RETURN g.world AS worldId,g.observers AS observers,g.versions AS versions,
+                  g.after AS after,coalesce(g.offset,0) AS offset`,
+          cursor,
+        );
+        const active = saved[0]!;
+        if (active.get("worldId"))
+          return {
+            version,
+            worldId: active.get("worldId") as string,
+            observers: active.get("observers") as string[],
+            versions: (active.get("versions") as unknown[]).map(Number),
+            after: active.get("after") as string | null,
+            offset: Number(active.get("offset")),
+          };
+
+        // 同じ世界の観測者をまとめ、走査開始前にそれぞれの版を固定する。
         const { records: pending } = await tx.run(
           `MATCH (g:WorldGuard {observationReferencePending:true})
            WHERE g.version>coalesce(g.observationReferenceVersion,0)
-           RETURN g.worldId AS worldId,g.key AS key,g.version AS revision,
-                  g.observationReferenceScanVersion AS scanVersion,
-                  g.observationReferenceAfter AS after,
-                  coalesce(g.observationReferenceOffset,0) AS offset LIMIT 1`,
+           WITH g.worldId AS worldId LIMIT 1
+           CALL (worldId) {
+             MATCH (g:WorldGuard {worldId:worldId,observationReferencePending:true})
+             WHERE g.version>coalesce(g.observationReferenceVersion,0)
+             WITH g LIMIT 64
+             RETURN collect(split(g.key,':')[1]) AS observers,collect(g.version) AS versions
+           }
+           RETURN worldId,observers,versions`,
         );
         const row = pending[0];
-        if (!row) return;
+        if (!row?.get("observers").length) return;
         const worldId = row.get("worldId") as string;
-        const key = row.get("key") as string;
-        const after = row.get("after") as string | null;
-        const savedVersion = row.get("scanVersion");
-        const scanVersion = savedVersion == null ? null : Number(savedVersion);
-        const revision = scanVersion ?? Number(row.get("revision"));
-        const { records } = await tx.run(
-          `MATCH (s:WorldNode {worldId:$worldId,id:$observer})-[r:see {worldId:$worldId}]->()
-           USING INDEX s:WorldNode(worldId,id)
-           WHERE r.id>$after
-           WITH r ORDER BY r.id LIMIT $limit
-           RETURN r.id AS id,r.data AS data`,
+        const observers = row.get("observers") as string[];
+        const versions = (row.get("versions") as unknown[]).map(Number);
+        await tx.run(
+          `MATCH (g:WorldGuard {worldId:$cursorWorld,key:$cursorKey})
+           SET g.world=$worldId,g.observers=$observers,g.versions=$versions,g.version=g.version+1`,
           {
+            ...cursor,
             worldId,
-            observer: key.split(":")[1],
-            after: after ?? "",
-            limit: int(batchSize),
+            observers,
+            versions: versions.map((value) => int(value)),
           },
         );
         return {
+          version: version + 1,
           worldId,
-          key,
-          after,
-          scanVersion,
-          revision,
-          offset: Number(row.get("offset")),
-          records,
+          observers,
+          versions,
+          after: null,
+          offset: 0,
         };
       });
-      if (!page) return;
-      const { records, ...state } = page;
-      let next = state.after;
-      let offset = state.offset;
+      if (!job) return;
+
+      // 複合索引と同じ順序にし、本文を読む前に関係64件で止める。
+      const records = await session.executeRead(
+        async (tx) =>
+          (
+            await tx.run(
+              `MATCH ()-[r:see]->() USING RANGE INDEX r:see(worldId,id)
+           WHERE r.worldId=$worldId AND r.id>$after
+           WITH r ORDER BY r.worldId,r.id LIMIT $limit
+           RETURN r.id AS id,
+                  CASE WHEN startNode(r).id IN $observers THEN r.data ELSE null END AS data`,
+              {
+                worldId: job.worldId,
+                observers: job.observers,
+                after: job.after ?? "",
+                limit: int(batchSize),
+              },
+            )
+          ).records,
+      );
+      let next = job.after;
+      let offset = job.offset;
       let complete = records.length < batchSize;
       const references: ObservationReference[] = [];
       for (const row of records) {
-        const edge = WorldEdge.parse(JSON.parse(row.get("data")));
+        const data = row.get("data") as string | null;
+        if (data === null) {
+          next = row.get("id");
+          continue;
+        }
+        const edge = WorldEdge.parse(JSON.parse(data));
         const targets = observationTargets(edge);
         const selected = targets.slice(
           offset,
@@ -3186,38 +3234,42 @@ export class WorldStore {
         offset = 0;
       }
       await session.executeWrite(async (tx) => {
-        await lock(tx, state.worldId, state.key);
-        const { records: open } = await tx.run(
-          `MATCH (g:WorldGuard {worldId:$worldId,key:$key,observationReferencePending:true})
-           WHERE coalesce(g.observationReferenceAfter,'')=coalesce($after,'')
-             AND coalesce(g.observationReferenceScanVersion,-1)=coalesce($scanVersion,-1)
-             AND coalesce(g.observationReferenceOffset,0)=$offset
-             AND coalesce(g.observationReferenceVersion,0)<$revision
-           RETURN g.key`,
-          state,
-        );
-        if (!open.length) return;
-        await indexObservationReferences(tx, state.worldId, references);
-        if (!complete) {
+        if ((await lock(tx, cursorWorld, cursorKey)) !== job.version) return;
+        if (complete) {
+          // 通常の観測確定と同じ順に版を押さえ、索引に反映された版だけを確定する。
+          const members = job.observers.map((observer, i) => ({
+            key: relationKey(observer, "see", "out"),
+            revision: int(job.versions[i]!),
+          }));
           await tx.run(
-            `MATCH (g:WorldGuard {worldId:$worldId,key:$key})
-             SET g.observationReferenceScanVersion=$revision,g.observationReferenceAfter=$next,
-                 g.observationReferenceOffset=$nextOffset`,
-            { ...state, next, nextOffset: offset },
-          );
-        } else {
-          // 開始時点までの走査と、新版が連続して索引へ反映した版だけを確定する。
-          await tx.run(
-            `MATCH (g:WorldGuard {worldId:$worldId,key:$key})
-             WITH g, CASE WHEN g.observationReferenceTail[0]<=$revision
-               AND g.observationReferenceTail[1]=g.version THEN g.version ELSE $revision END AS complete
+            `UNWIND $members AS member MATCH (g:WorldGuard {worldId:$worldId,key:member.key})
+             WITH g,member ORDER BY g.key
+             SET g._lock=true REMOVE g._lock
+             WITH g, CASE
+               WHEN coalesce(g.observationReferenceVersion,0)>=g.version THEN g.version
+               WHEN g.observationReferenceTail[0]<=member.revision
+                 AND g.observationReferenceTail[1]=g.version THEN g.version
+               ELSE member.revision END AS complete
              SET g.observationReferenceVersion=complete,
                  g.observationReferencePending=CASE WHEN g.version>complete THEN true ELSE null END,
-                 g.observationReferenceTail=CASE WHEN g.version>complete THEN g.observationReferenceTail ELSE null END
-             REMOVE g.observationReferenceScanVersion,g.observationReferenceAfter,g.observationReferenceOffset`,
-            state,
+                 g.observationReferenceTail=CASE WHEN g.version>complete THEN g.observationReferenceTail ELSE null END`,
+            { worldId: job.worldId, members },
           );
         }
+        await indexObservationReferences(tx, job.worldId, references);
+        if (complete)
+          await tx.run(
+            `MATCH (g:WorldGuard {worldId:$cursorWorld,key:$cursorKey})
+             SET g.version=g.version+1
+             REMOVE g.world,g.observers,g.versions,g.after,g.offset`,
+            cursor,
+          );
+        else
+          await tx.run(
+            `MATCH (g:WorldGuard {worldId:$cursorWorld,key:$cursorKey})
+             SET g.version=g.version+1,g.after=$next,g.offset=$offset`,
+            { ...cursor, next, offset },
+          );
       });
     } finally {
       await session.close();

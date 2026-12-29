@@ -9287,18 +9287,22 @@ test("観測参照の初回補完は巡回で小分けに再開し、途中の�
       pathIds: [],
     },
   };
-  await writeUnindexedObservations(f.graph, recorded);
+  await writeUnindexedObservations(f.graph, [
+    ...recorded,
+    { ...edge(140, indirect), source: direct },
+  ]);
   await db.executeQuery(
     "MATCH (g:WorldGuard {key:'migration:observation-reference-queue'}) DELETE g",
   );
   await f.store.setup();
-  const state = async () => {
+  const state = async (observer = reader) => {
     const { records } = await db.executeQuery(
       `MATCH (g:WorldGuard {worldId:$world,key:$key})
+       OPTIONAL MATCH (cursor:WorldGuard {worldId:'00000000-0000-0000-0000-000000000000',key:'observation-reference-backfill'})
        RETURN g.version AS revision,g.observationReferenceVersion AS indexed,
-              g.observationReferenceAfter AS after,g.observationReferencePending AS pending,
-              coalesce(g.observationReferenceOffset,0) AS offset`,
-      { world: f.graph, key: `relations:${reader}:see:out` },
+              cursor.after AS after,g.observationReferencePending AS pending,
+              coalesce(cursor.offset,0) AS offset,coalesce(cursor.observers,[]) AS observers`,
+      { world: f.graph, key: `relations:${observer}:see:out` },
     );
     const row = records[0]!;
     return {
@@ -9307,30 +9311,46 @@ test("観測参照の初回補完は巡回で小分けに再開し、途中の�
       after: row.get("after") as string | null,
       pending: row.get("pending") === true,
       offset: Number(row.get("offset")),
+      observers: (row.get("observers") as string[]).toSorted(),
     };
   };
   const ready = await state();
   expect(ready).toMatchObject({ pending: true, indexed: 0, after: null });
-  await f.store.backfillObservationReferences();
-  const firstPage = await state();
-  expect(firstPage).toEqual({ ...ready, after: recorded[63]!.id });
+  const observers = [reader, direct].toSorted();
+  // 同じ隔離DBには、この試験より先に登録された世界の補完も残り得る。
+  let firstPage = ready;
+  for (
+    let page = 0;
+    page < 16 && !firstPage.observers.includes(reader);
+    page++
+  ) {
+    await f.store.backfillObservationReferences();
+    firstPage = await state();
+  }
+  expect(firstPage).toEqual({ ...ready, after: recorded[63]!.id, observers });
 
   // 書き終えた直後に失敗しても、書いた一群とその進行位置を一緒に巻き戻す。
   const broken = db.session();
   const write = broken.executeWrite.bind(broken);
-  vi.spyOn(broken, "executeWrite").mockImplementationOnce((work, config) =>
-    write(async (tx) => {
-      await work(tx);
-      throw new Error("架空の補完失敗");
-    }, config),
-  );
+  vi.spyOn(broken, "executeWrite")
+    .mockImplementationOnce((work, config) => write(work, config))
+    .mockImplementationOnce((work, config) =>
+      write(async (tx) => {
+        await work(tx);
+        throw new Error("架空の補完失敗");
+      }, config),
+    );
   vi.spyOn(db, "session").mockReturnValueOnce(broken);
   await expect(f.store.backfillObservationReferences()).rejects.toThrow(
     "架空の補完失敗",
   );
   expect(await state()).toEqual(firstPage);
   await f.store.backfillObservationReferences();
-  expect(await state()).toEqual({ ...ready, after: recorded[127]!.id });
+  expect(await state()).toEqual({
+    ...ready,
+    after: recorded[127]!.id,
+    observers,
+  });
 
   // 既に通過したIDに旧APIが追加しても、その新しい版を完了扱いしない。
   const late = edge(1, reader);
@@ -9341,6 +9361,7 @@ test("観測参照の初回補完は巡回で小分けに再開し、途中の�
     revision: ready.revision + 1,
     after: recorded[128]!.id,
     offset: 127,
+    observers,
   });
   await f.store.backfillObservationReferences();
   expect(await state()).toEqual({
@@ -9349,7 +9370,17 @@ test("観測参照の初回補完は巡回で小分けに再開し、途中の�
     after: null,
     pending: true,
     offset: 0,
+    observers: [],
   });
+  const second = await state(direct);
+  expect(second).toMatchObject({
+    pending: false,
+    after: null,
+    indexed: second.revision,
+  });
+  expect(
+    await f.store.context(f.graph).observedReferences(direct, [indirect]),
+  ).toEqual(new Set([indirect]));
   const expected = new Set([direct, indirect, reader]);
   expect(
     await f.store
@@ -9383,6 +9414,7 @@ test("観測参照の初回補完は巡回で小分けに再開し、途中の�
     after: null,
     pending: false,
     offset: 0,
+    observers: [],
   });
   expect(
     await f.store
