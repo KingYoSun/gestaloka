@@ -457,6 +457,7 @@ import {
   recipientFactorMessages,
   type LearningFactor,
 } from "./learning-factors.js";
+import { learningPreviewNote } from "./learning-preview.js";
 import {
   completeJudgmentPreview,
   judgmentLabels,
@@ -28267,13 +28268,13 @@ export class BotPlay {
           `新しい抽選に必要な日次SPは${sp}、利用可能残量は${remaining}です。次の回復は${resetsAt}です。`,
         );
     }
-    if (input.template === "learn")
-      notes.push(
-        input.picks.consumeSkill
-          ? "失う元技能に選んだだけでは、加点の対象に入りません。練習の題材や根拠にも選んだ技能は、今回の習得に役立つかを内容で照合します。"
-          : ((await context.skillCapacityError(actor))?.message ??
-              "失う元技能を選んでいないので、成功しても今までの技能は残ります。置き換えるときは「発展・統合で失う元技能」で選んでください。"),
-      );
+    if (input.template === "learn") {
+      const replacesSkill = !!input.picks.consumeSkill;
+      const capacityMessage = replacesSkill
+        ? undefined
+        : (await context.skillCapacityError(actor))?.message;
+      notes.push(learningPreviewNote(replacesSkill, capacityMessage));
+    }
     const clip = (text: string) =>
       text.length > 40 ? text.slice(0, 40) + "…" : text;
     const need = (

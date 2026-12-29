@@ -53,15 +53,19 @@ jobs:
   tests:
     needs: proofs
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ matrix.suite == 'bot-play' && 60 || 45 }}
+    timeout-minutes: ${{ matrix.suite == 'standard' && 45 || 60 }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - suite: standard
-            integration-args: --exclude tests/integration/bot-play.test.ts
+            integration-args: --exclude tests/integration/bot-play.test.ts --exclude tests/integration/bot-play-learning-preview.test.ts
           - suite: bot-play
-            integration-args: tests/integration/bot-play.test.ts
+            shard: 1
+          - suite: bot-play
+            shard: 2
+          - suite: bot-play-learning-preview
+            integration-args: tests/integration/bot-play-learning-preview.test.ts
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -87,7 +91,12 @@ jobs:
         run: pnpm test:deployment
       - run: pnpm env:init
       - run: pnpm db:up
-      - run: pnpm test:integration ${{ matrix.integration-args }}
+      - if: matrix.suite != 'bot-play'
+        run: pnpm test:integration ${{ matrix.integration-args }}
+      - if: matrix.suite == 'bot-play'
+        run: |
+          pnpm test:integration:build
+          node --env-file=.env --env-file=tests/support/operator.env scripts/test-bot-play-shard.mjs ${{ matrix.shard }}
       - if: matrix.suite == 'standard'
         run: pnpm auth:up
       - if: matrix.suite == 'standard'
