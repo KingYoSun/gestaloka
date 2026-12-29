@@ -338,6 +338,6 @@ pnpm test:e2e
 
 ## 設計資料
 
-作業・設計の原則は [AGENTS.md](AGENTS.md)、視覚ルールは [DESIGN.md](DESIGN.md)、製品全体で守る条件と利用場面は[製品の受入条件](documents/product-acceptance.md)、個別の設計判断は[ADR](documents/adr)にあります。実装対象は [#25](https://github.com/KingYoSun/gestaloka/issues/25) と関連Issueです。この開発基盤は [#29](https://github.com/KingYoSun/gestaloka/issues/29) の最初の実装単位です。
+作業・設計の原則は [AGENTS.md](AGENTS.md)、視覚ルールは [DESIGN.md](DESIGN.md)、製品全体で守る条件と利用場面は[製品の受入条件](documents/product-acceptance.md)、個別の設計判断は[ADR](documents/adr)にあります。PRを統合する順序と再検査の条件は[通常PRの統合順](documents/pull-request-integration.md)にあります。実装対象は [#25](https://github.com/KingYoSun/gestaloka/issues/25) と関連Issueです。この開発基盤は [#29](https://github.com/KingYoSun/gestaloka/issues/29) の最初の実装単位です。
 
 公開契約は [Fastify Zod provider](https://github.com/fastify/fastify-type-provider-zod)、疎通配信は [Fastify SSE](https://github.com/fastify/sse)、チェックポイントの再利用は [LangGraph Functional API](https://docs.langchain.com/oss/javascript/langgraph/functional-api) の仕様に従います。TypeScriptはtypescript-eslintとopenapi-typescriptの両方の対応範囲に合わせて6.0.3へ固定しています。
