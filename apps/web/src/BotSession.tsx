@@ -1068,6 +1068,7 @@ export function BotSession({
       left={
         <PlayerPanel
           world={id}
+          knownPeople={view.characters.filter((person) => !person.instant)}
           player={player}
           needs={view.needs}
           dailySp={view.dailySp}

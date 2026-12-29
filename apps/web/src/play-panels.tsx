@@ -1,4 +1,5 @@
 import {
+  useId,
   useEffect,
   useRef,
   useState,
@@ -33,6 +34,7 @@ import {
   DeferredApplication,
   ExchangeOffer,
   type InventoryBundleCommand,
+  NpcBaseListCommand,
   PlayerCharacter,
   type PlayerNotices,
 } from "@gestaloka/contracts";
@@ -1145,6 +1147,162 @@ export function NoticeList({
     <p className="muted">通知はありません</p>
   );
 }
+function NpcBaseListPanel({
+  world,
+  actorId,
+  known,
+}: {
+  world: string;
+  actorId: string;
+  known: Character[];
+}) {
+  const suggestions = useId();
+  const [after, setAfter] = useState<string>();
+  const [target, setTarget] = useState("");
+  const [problem, setProblem] = useState<unknown>(null);
+  const [saving, setSaving] = useState(false);
+  const path = "/api/worlds/{id}/npc-base-list";
+  const params = {
+    path: { id: world },
+    query: { actorId, ...(after && { after }) },
+  };
+  const list = $api.useQuery(
+    "get",
+    path,
+    { params },
+    {
+      gcTime: 0,
+      retry: false,
+      refetchOnMount: "always",
+    },
+  );
+  const unavailable =
+    list.error instanceof ApiFailure && list.error.status === 404;
+  const save = async (action: "add" | "remove", targetId: string) => {
+    const input = { action, targetId, requestId: crypto.randomUUID() };
+    if (!NpcBaseListCommand.safeParse(input).success) {
+      setProblem(new Error("NPCのIDを入力してください"));
+      return;
+    }
+    setProblem(null);
+    setSaving(true);
+    try {
+      await api.POST(path, {
+        params: { path: { id: world }, query: { actorId } },
+        body: input,
+      });
+      if (action === "add") setTarget("");
+      await list.refetch();
+    } catch (error) {
+      setProblem(error);
+      await list.refetch();
+    } finally {
+      setSaving(false);
+    }
+  };
+  if (unavailable)
+    return <Notice>このサーバーではNPC専用リストを利用できません。</Notice>;
+  const busy = saving || list.isFetching;
+  const data = !busy && !list.error ? list.data : undefined;
+  return (
+    <section className="space-y-3" aria-busy={busy}>
+      <form
+        className="space-y-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save("add", target.trim());
+        }}
+      >
+        <label className="block">
+          NPCのID
+          <Input
+            list={suggestions}
+            value={target}
+            onChange={(event) => setTarget(event.target.value)}
+          />
+          <datalist id={suggestions}>
+            {known
+              .filter((person) => person.actorId !== actorId)
+              .map((person) => (
+                <option key={person.actorId} value={person.actorId}>
+                  {characterName(person)}
+                </option>
+              ))}
+          </datalist>
+        </label>
+        <Button disabled={busy || !target.trim()} type="submit">
+          追加
+        </Button>
+      </form>
+      <Button
+        type="button"
+        variant="outline"
+        disabled={busy}
+        onClick={() => void list.refetch()}
+      >
+        最新の所在を確認
+      </Button>
+      {problem ? <Problem error={problem} /> : null}
+      {busy ? <p role="status">確認中</p> : null}
+      {list.error ? <p role="status">確認できません</p> : null}
+      {data && (
+        <>
+          {data.items.length ? (
+            <ul className="play-list">
+              {data.items.map(({ targetId, name, location }) => (
+                <li key={targetId}>
+                  <span>{name ?? targetId}</span>
+                  <p>
+                    {location ? (
+                      <>
+                        {location.atBase ? "拠点に在席 · " : ""}
+                        {location.place}
+                        {" · 照合 "}
+                        <time dateTime={location.checkedAt}>
+                          {realTime(location.checkedAt)}
+                        </time>
+                      </>
+                    ) : (
+                      "確認できません"
+                    )}
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => void save("remove", targetId)}
+                  >
+                    解除
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p>登録はありません</p>
+          )}
+          {after && (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setAfter(undefined)}
+            >
+              最初のページ
+            </Button>
+          )}
+          {data.next && (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setAfter(data.next ?? undefined)}
+            >
+              次のページ
+            </Button>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 export function PlayerPanel({
   world,
   player,
@@ -1155,9 +1313,11 @@ export function PlayerPanel({
   sceneId,
   notices,
   bundlePlay,
+  knownPeople,
 }: {
   world: string;
   player: Character;
+  knownPeople: Character[];
   needs: z.infer<typeof Needs>;
   dailySp: { remaining: number; limit: number } | undefined;
   screen: Screen;
@@ -1175,6 +1335,10 @@ export function PlayerPanel({
   };
 }) {
   const { belongings, own, past } = screen;
+  const visible = useSyncExternalStore(
+    watchVisibility,
+    () => document.visibilityState !== "hidden",
+  );
   return (
     <>
       <div className="play-profile">
@@ -1194,6 +1358,7 @@ export function PlayerPanel({
       </div>
       <Tabs.Root defaultValue={sceneId ? "past" : "profile"}>
         <Tabs.List className="play-tabs" aria-label="プレイヤー情報の種類">
+          <Tabs.Trigger value="npc-base-list">NPC専用リスト</Tabs.Trigger>
           {Object.entries(tabs).map(([key, label]) => (
             <Tabs.Trigger key={key} value={key}>
               {label}
@@ -1302,6 +1467,16 @@ export function PlayerPanel({
             <summary>本人のこれまでの履歴</summary>
             {history}
           </details>
+        </Tabs.Content>
+        <Tabs.Content value="npc-base-list">
+          {visible && (
+            <NpcBaseListPanel
+              key={`${world}:${player.actorId}`}
+              world={world}
+              actorId={player.actorId}
+              known={knownPeople}
+            />
+          )}
         </Tabs.Content>
         <Tabs.Content value="notices">
           <label>

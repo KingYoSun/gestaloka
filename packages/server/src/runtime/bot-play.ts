@@ -163,6 +163,9 @@ import {
   type NoticeCategory,
   PlayerNotices,
   type FriendCommand,
+  NpcBaseList,
+  NpcBaseListCommand,
+  NpcBaseListResult,
   FriendResult,
   ViewersInput,
   ConditionExpression,
@@ -3150,6 +3153,10 @@ export class BotPlay {
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS prepared_turn text;
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS status_dependencies jsonb, ADD COLUMN IF NOT EXISTS creation_pending jsonb;
       CREATE INDEX IF NOT EXISTS bot_request_pending_creation_turn ON bot_request(world_id,actor_id,prepared_turn) WHERE creation_pending IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS player_npc_base_list (
+        world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
+        user_id uuid NOT NULL,actor_id uuid NOT NULL,npc_id uuid NOT NULL,
+        PRIMARY KEY(user_id,world_id,actor_id,npc_id));
       CREATE TABLE IF NOT EXISTS player_friend (
         id uuid PRIMARY KEY,world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
         proposer uuid NOT NULL,recipient uuid NOT NULL,accepted boolean NOT NULL DEFAULT false,
@@ -3562,6 +3569,179 @@ export class BotPlay {
           reason: "伝言を送れるのは承認済みのフレンドだけです",
         };
   }
+  async #npcBaseSubject(
+    db: Db,
+    world: string,
+    context: WorldContext,
+    actor: string,
+    target: string,
+  ) {
+    const companion = await this.companions.of(db, world, target);
+    const owner = companion?.actor_id === actor;
+    const canSee = await this.#canSee(
+      db,
+      world,
+      this.store.context(context.worldId),
+      actor,
+      target,
+    );
+    if (
+      !(await this.#subjectAccessible(
+        db,
+        world,
+        context,
+        actor,
+        target,
+        owner,
+        canSee,
+      ))
+    )
+      return;
+    const node = await context.node(target);
+    if (
+      node?.kind !== "existence" ||
+      !visibleTo(node, actor, true) ||
+      !(await playerMaterial(context, { node }, [], actor, {
+        id: target,
+        kind: "subject",
+      }))
+    )
+      return;
+    return { name: node.text, owner, canSee };
+  }
+
+  async #npcBaseIds(
+    context: WorldContext,
+    actor: string,
+    npc: string,
+    owner: boolean,
+  ) {
+    const uses = (await context.relations(npc, "has", "out", latest))
+      .filter((edge) => edge.role === "use")
+      .map((edge) => edge.target);
+    const nodes = await context.nodes(uses);
+    return uses.filter((id) => {
+      const node = nodes.get(id);
+      return (
+        node?.kind === "existence" && (owner || visibleTo(node, actor, false))
+      );
+    });
+  }
+
+  async npcBaseList(
+    world: string,
+    user: string,
+    actor: string,
+    after?: string,
+  ) {
+    return this.#withWorldReadLock(
+      world,
+      async (db): Promise<z.infer<typeof NpcBaseList>> => {
+        await requireMember(db, user);
+        const context = this.store.context((await this.world(world, db)).id);
+        const pageSize = 20;
+        const { rows } = await db.query<{
+          npc_id: string;
+          registered: boolean;
+        }>(
+          `SELECT l.npc_id, n.actor_id IS NOT NULL AS registered FROM player_npc_base_list l
+         LEFT JOIN bot_npc n ON n.world_id=l.world_id AND n.actor_id=l.npc_id
+         WHERE l.user_id=$1 AND l.world_id=$2 AND l.actor_id=$3 AND ($4::uuid IS NULL OR l.npc_id>$4)
+         ORDER BY l.npc_id LIMIT $5`,
+          [user, world, actor, after ?? null, pageSize + 1],
+        );
+        const items: z.infer<typeof NpcBaseList>["items"] = [];
+        for (const { npc_id: targetId, registered } of rows.slice(
+          0,
+          pageSize,
+        )) {
+          const npc =
+            registered &&
+            (await this.#npcBaseSubject(db, world, context, actor, targetId));
+          const [placeId] =
+            npc && npc.canSee ? await directPlaces(context, targetId) : [];
+          const place = placeId ? await context.node(placeId) : undefined;
+          const readablePlace =
+            place?.kind === "existence" &&
+            visibleTo(place, actor, true) &&
+            !(
+              await db.query(
+                `SELECT 1 FROM bot_npc WHERE world_id=$1 AND actor_id=$2
+             UNION ALL SELECT 1 FROM world_access WHERE construction_id=$1 AND actor_id=$2 LIMIT 1`,
+                [world, placeId],
+              )
+            ).rowCount;
+          if (!npc || !placeId || !readablePlace) {
+            items.push({
+              targetId,
+              name: npc ? npc.name : null,
+              location: null,
+              message: "確認できません",
+            });
+            continue;
+          }
+          const bases = await this.#npcBaseIds(
+            context,
+            actor,
+            targetId,
+            npc.owner,
+          );
+          items.push({
+            targetId,
+            name: npc.name,
+            location: {
+              place: place.text,
+              checkedAt: this.now().toISOString(),
+              ...(bases.includes(placeId) ? { atBase: true } : {}),
+            },
+          });
+        }
+        return {
+          items,
+          next: rows.length > pageSize ? rows[pageSize - 1]!.npc_id : null,
+        };
+      },
+      "npc-base-list",
+    );
+  }
+
+  async updateNpcBaseList(
+    db: Db,
+    world: string,
+    user: string,
+    actor: string,
+    input: z.infer<typeof NpcBaseListCommand>,
+  ): Promise<z.infer<typeof NpcBaseListResult>> {
+    const { action, targetId } = input;
+    if (action === "remove") {
+      await db.query(
+        "DELETE FROM player_npc_base_list WHERE user_id=$1 AND world_id=$2 AND actor_id=$3 AND npc_id=$4",
+        [user, world, actor, targetId],
+      );
+      return { targetId, state: "removed" };
+    }
+    await acquireWorldLock(db, world, "read");
+    const context = this.store.context((await this.world(world, db)).id);
+    const registered = await db.query(
+      `SELECT 1 FROM bot_npc WHERE world_id=$1 AND actor_id=$3
+       AND NOT EXISTS (SELECT 1 FROM bot_npc WHERE world_id=$1 AND actor_id=$2)`,
+      [world, actor, targetId],
+    );
+    const npc =
+      registered.rowCount &&
+      (await this.#npcBaseSubject(db, world, context, actor, targetId));
+    if (
+      !npc ||
+      !(await this.#npcBaseIds(context, actor, targetId, npc.owner)).length
+    )
+      reject("NPC_BASE_LIST_UNAVAILABLE", "追加できるNPCを確認できません");
+    await db.query(
+      "INSERT INTO player_npc_base_list(user_id,world_id,actor_id,npc_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+      [user, world, actor, targetId],
+    );
+    return { targetId, state: "added" };
+  }
+
   // 送れない理由は、相手の所在や隠密の手掛かりになるので返さない（ADR-186）。
   async friendAvailable(world: string, actor: string, target: string) {
     await RuntimeControl.check(this.pool).catch((error) => {
@@ -13869,6 +14049,50 @@ export class BotPlay {
       "search",
     );
   }
+  async #subjectAccessible(
+    db: Db,
+    world: string,
+    context: WorldContext,
+    actor: string,
+    target: string,
+    owner: boolean,
+    canSee: boolean,
+    current = () => this.current(world, actor, db),
+  ) {
+    const at = latest;
+    return (
+      target === actor ||
+      owner ||
+      (canSee &&
+        ((await this.#heldItemInReach(context, actor, target, db)) ||
+          (await this.#nearby(context, actor, world, db)).has(target))) ||
+      (await context.relations(actor, "has", "out", at)).some(
+        (e) => e.target === target,
+      ) ||
+      (await locationRecords(context, actor)).some((r) =>
+        r.aboutIds.includes(target),
+      ) ||
+      (await context.history(actor, "see", "out", at)).some(
+        (e) => e.target === target || e.observation?.sourceIds.includes(target),
+      ) ||
+      // いまいる場所の記録が参照している対象。道しるべや行き来の記述から、行く前に相手を調べられる。
+      (
+        await Promise.all(
+          (await locationRecords(context, actor))
+            .flatMap((r) => r.aboutIds)
+            .map((place) => this.#states(context, place)),
+        )
+      ).some((states) =>
+        states.some((s) => s.about.some((a) => a.target === target)),
+      ) ||
+      // 同席している出現個体は、その場にいる間だけ残った状態を調べられる。
+      !!(await current())?.data.members.some(
+        (m) => m.instant && m.actorId === target,
+      ) ||
+      (await this.#listed(world, context, actor, target, db))
+    );
+  }
+
   async #search(
     world: string,
     actor: string,
@@ -14194,37 +14418,16 @@ export class BotPlay {
         actor,
         target,
       );
-      const accessible =
-        target === actor ||
-        owner ||
-        (canSee &&
-          ((await this.#heldItemInReach(context, actor, target, db)) ||
-            (await this.#nearby(context, actor, world, db)).has(target))) ||
-        (await context.relations(actor, "has", "out", at)).some(
-          (e) => e.target === target,
-        ) ||
-        (await locationRecords(context, actor)).some((r) =>
-          r.aboutIds.includes(target),
-        ) ||
-        (await context.history(actor, "see", "out", at)).some(
-          (e) =>
-            e.target === target || e.observation?.sourceIds.includes(target),
-        ) ||
-        // いまいる場所の記録が参照している対象。道しるべや行き来の記述から、行く前に相手を調べられる。
-        (
-          await Promise.all(
-            (await locationRecords(context, actor))
-              .flatMap((r) => r.aboutIds)
-              .map((place) => this.#states(context, place)),
-          )
-        ).some((states) =>
-          states.some((s) => s.about.some((a) => a.target === target)),
-        ) ||
-        // 同席している出現個体は、その場にいる間だけ残った状態を調べられる。
-        !!(await (turn ??= this.current(world, actor, db)))?.data.members.some(
-          (m) => m.instant && m.actorId === target,
-        ) ||
-        (await this.#listed(world, context, actor, target, db));
+      const accessible = await this.#subjectAccessible(
+        db,
+        world,
+        context,
+        actor,
+        target,
+        owner,
+        canSee,
+        () => (turn ??= this.current(world, actor, db)),
+      );
       const draw = canSee ? await drawDetails(target) : {};
       if (
         !accessible &&

@@ -936,6 +936,110 @@ test("通知の未読をプレイヤー情報に示し、「通知を読む」�
   await screen.findByRole("button", { name: "プレイヤー情報" });
 });
 
+test("NPC専用リストは照合中と失敗時に前回の所在地を消す", async () => {
+  let verified = true;
+  let fail = false;
+  const at = "2026-12-29T05:00:00.000Z";
+  const updates: unknown[] = [];
+  server.use(
+    http.get("*/api/worlds/:id/npc-base-list", () =>
+      fail
+        ? json({ code: "UNAVAILABLE", message: "通信エラー" }, 503)
+        : json({
+            items: [
+              {
+                targetId: peer,
+                name: "架空のNPC",
+                location: verified
+                  ? { place: "架空の工房", checkedAt: at, atBase: true }
+                  : null,
+              },
+            ],
+            next: null,
+          }),
+    ),
+    http.post("*/api/worlds/:id/npc-base-list", async ({ request }) => {
+      updates.push(await request.json());
+      return json({ targetId: peer, state: "removed" });
+    }),
+  );
+  show();
+  const player = await screen.findByRole(
+    "complementary",
+    {
+      name: "プレイヤー情報",
+    },
+    { timeout: 7000 },
+  );
+  fireEvent.mouseDown(
+    within(player).getByRole("tab", { name: "NPC専用リスト" }),
+    {
+      button: 0,
+      ctrlKey: false,
+    },
+  );
+  await within(player).findByText(/拠点に在席.*架空の工房/);
+  verified = false;
+  fireEvent.click(
+    within(player).getByRole("button", { name: "最新の所在を確認" }),
+  );
+  await within(player).findByText("確認できません");
+  expect(within(player).queryByText(/架空の工房/)).toBeNull();
+  fireEvent.click(within(player).getByRole("button", { name: "解除" }));
+  await waitFor(() =>
+    expect(updates).toEqual([
+      { action: "remove", targetId: peer, requestId: expect.any(String) },
+    ]),
+  );
+  await within(player).findByText("確認できません");
+  verified = true;
+  fireEvent.click(
+    within(player).getByRole("button", { name: "最新の所在を確認" }),
+  );
+  await within(player).findByText(/架空の工房/);
+  fail = true;
+  fireEvent.click(
+    within(player).getByRole("button", { name: "最新の所在を確認" }),
+  );
+  await within(player).findByText("確認できません");
+  expect(within(player).queryByText(/架空の工房/)).toBeNull();
+}, 12000);
+
+test("旧サーバーでNPC専用の照会がなくてもプレイ画面を開いたままにできる", async () => {
+  server.use(
+    http.get("*/api/worlds/:id/npc-base-list", ({ request }) => {
+      const { pathname, search } = new URL(request.url);
+      return HttpResponse.json(
+        {
+          message: `Route GET:${pathname}${search} not found`,
+          error: "Not Found",
+          statusCode: 404,
+        },
+        { status: 404 },
+      );
+    }),
+  );
+  show();
+  const player = await screen.findByRole(
+    "complementary",
+    {
+      name: "プレイヤー情報",
+    },
+    { timeout: 7000 },
+  );
+  fireEvent.mouseDown(
+    within(player).getByRole("tab", { name: "NPC専用リスト" }),
+    {
+      button: 0,
+      ctrlKey: false,
+    },
+  );
+  await within(player).findByText(
+    "このサーバーではNPC専用リストを利用できません。",
+  );
+  expect(within(player).getByRole("tab", { name: "通知" })).toBeTruthy();
+}, 12000);
+
 test("通知タブの開閉と種類の選択では読まず、押したときに選んだ種類だけを読み、失敗しても前の結果や全部を出さない", async () => {
   const at = "2026-11-21T04:00:00.000Z",
     reads: string[] = [];

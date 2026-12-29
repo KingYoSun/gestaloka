@@ -8733,6 +8733,218 @@ test("待受が止まった本人にも接触でき、戻ると不在の間の�
   expect(f.calls).not.toHaveBeenCalled();
 });
 
+test("NPC専用リストは本人の登録だけを保存し、確定所在と拠点の閲覧権を再照合する", async () => {
+  const f = await fixture();
+  const [reader, npc, other] = f.actors as [string, string, string];
+  await setNpc(f, 1, "bot");
+  const room = randomUUID(),
+    unseen = randomUUID(),
+    setup: Change = {
+      nodes: [{ id: room, kind: "existence", text: "架空の奥の部屋" }],
+      edges: [
+        {
+          id: randomUUID(),
+          kind: "see",
+          source: reader,
+          target: npc,
+          period: { from: 0 },
+        },
+      ],
+      revisions: [],
+      endEdges: [],
+    };
+  const commit = async (changes: Change) => {
+    const commitId = randomUUID();
+    await f.store.commit(
+      await f.store.claim(f.graph, commitId),
+      f.store.context(f.graph),
+      { commitId, at: Date.now(), changes },
+    );
+  };
+  mark(setup, room, "広場の内側", [{ id: f.place, text: "part-of" }]);
+  await commit(setup);
+  await registerStorage(f, npc, f.place);
+  const viewers = (id: string, text: string, readers: string[]) =>
+    commit({
+      nodes: [],
+      edges: [],
+      endEdges: [],
+      revisions: [{ id, kind: "existence", text, viewers: readers }],
+    });
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  const cli = await playerCli(app);
+  const profile = join(cli.directory, "npc-list.json");
+  const request = (
+    i: number,
+    endpoint = "npc-base-list",
+    payload?: Record<string, unknown>,
+    actorId = f.actors[i]!,
+  ) =>
+    app.inject({
+      method: payload ? "POST" : "GET",
+      url: `/api/worlds/${f.world}/${endpoint}?actorId=${actorId}`,
+      headers: { cookie: f.people[i]!.cookie, "x-gestaloka-request": "1" },
+      ...(payload ? { payload: { requestId: randomUUID(), ...payload } } : {}),
+    });
+  const add = (targetId: string) =>
+    request(0, "npc-base-list", { action: "add", targetId });
+  const list = async (i: number) => {
+    const response = await request(i);
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    return response.json();
+  };
+  try {
+    const unavailable = (await add(unseen)).json();
+    expect(unavailable.code).toBe("NPC_BASE_LIST_UNAVAILABLE");
+    expect((await add(npc)).json()).toEqual(unavailable);
+    expect((await add(other)).json()).toEqual(unavailable);
+
+    await viewers(f.place, "広場", [reader]);
+    expect((await add(npc)).json()).toEqual({ targetId: npc, state: "added" });
+    expect((await add(npc)).json()).toEqual({ targetId: npc, state: "added" });
+    expect(await list(0)).toEqual({
+      items: [
+        {
+          targetId: npc,
+          name: "人物1",
+          location: {
+            place: "広場",
+            checkedAt: expect.any(String),
+            atBase: true,
+          },
+        },
+      ],
+      next: null,
+    });
+    const entry = await cli.run(
+      profile,
+      "connect",
+      "--server",
+      cli.base,
+      "--world",
+      f.world,
+    );
+    expect(
+      (
+        await cli.approve(
+          f.people[0]!.cookie,
+          entry.userCode,
+          `actor:${reader}`,
+        )
+      ).statusCode,
+    ).toBe(302);
+    expect(
+      await cli.run(profile, "npc-list", "add", "--target", npc, "--full-ids"),
+    ).toMatchObject({ result: { targetId: npc, state: "added" } });
+    expect(
+      await cli.run(profile, "npc-list", "list", "--full-ids"),
+    ).toMatchObject({
+      state: "npc-list",
+      items: [{ targetId: npc, location: { atBase: true } }],
+    });
+    expect(await list(2)).toEqual({ items: [], next: null });
+    expect(
+      (await request(2, "npc-base-list", undefined, reader)).statusCode,
+    ).toBe(404);
+    expect(
+      (await request(2, "npc-base-list", { action: "remove", targetId: npc }))
+        .statusCode,
+    ).toBe(200);
+    await isolated.databases.postgres.query(
+      "INSERT INTO world_access(subject_id,construction_id,role,actor_id) VALUES($1,$2,'player',$3)",
+      [f.people[2]!.id, f.world, reader],
+    );
+    const assignedList = await request(2, "npc-base-list", undefined, reader);
+    expect(assignedList.statusCode).toBe(200);
+    expect(assignedList.json()).toEqual({ items: [], next: null });
+    expect(
+      (
+        await request(
+          2,
+          "npc-base-list",
+          { action: "remove", targetId: npc },
+          reader,
+        )
+      ).statusCode,
+    ).toBe(200);
+    expect((await list(0)).items).toHaveLength(1);
+
+    await f.move(1, room, Date.now());
+    expect((await list(0)).items[0].location).toEqual({
+      place: "架空の奥の部屋",
+      checkedAt: expect.any(String),
+    });
+    await viewers(f.place, "広場", []);
+    expect((await list(0)).items[0].location).toEqual({
+      place: "架空の奥の部屋",
+      checkedAt: expect.any(String),
+    });
+    await viewers(room, "架空の奥の部屋", []);
+    expect((await list(0)).items[0]).toEqual({
+      targetId: npc,
+      name: "人物1",
+      location: null,
+      message: "確認できません",
+    });
+    const active = await locationRecords(f.store.context(f.graph), npc);
+    await commit({
+      nodes: [],
+      edges: [],
+      revisions: [],
+      endEdges: active.map(({ id }) => id),
+    });
+    await viewers(room, "架空の奥の部屋", [reader]);
+    expect((await list(0)).items[0]).toMatchObject({
+      location: null,
+      message: "確認できません",
+    });
+    await viewers(npc, "人物1", []);
+    expect((await list(0)).items[0]).toEqual({
+      targetId: npc,
+      name: null,
+      location: null,
+      message: "確認できません",
+    });
+    expect(
+      await cli.run(
+        profile,
+        "npc-list",
+        "remove",
+        "--target",
+        npc,
+        "--full-ids",
+      ),
+    ).toMatchObject({ result: { targetId: npc, state: "removed" } });
+    expect(await list(0)).toEqual({ items: [], next: null });
+
+    const oldFriend = await request(0, "friends", {
+      action: "propose",
+      targetId: other,
+    });
+    expect(oldFriend.json()).toEqual({
+      offerId: expect.any(String),
+      proposerId: reader,
+      recipientId: other,
+      state: "pending",
+    });
+    expect(
+      (
+        await request(0, "friends", { action: "propose", targetId: npc })
+      ).json(),
+    ).toMatchObject({ code: "FRIEND_TARGET_REQUIRED" });
+    expect(f.calls).not.toHaveBeenCalled();
+  } finally {
+    await cli.close();
+    await app.close();
+  }
+});
+
 test("CLIでフレンド提案を受領すると遠くの人物と滞在先を調べられ、解除すると双方の公開が終わる", async () => {
   const f = await fixture();
   const app = await createApp(

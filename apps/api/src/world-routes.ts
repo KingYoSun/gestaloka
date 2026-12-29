@@ -35,6 +35,9 @@ import {
   PlayerReportStatus,
   NoticeCategory,
   PlayerNotices,
+  NpcBaseList,
+  NpcBaseListCommand,
+  NpcBaseListResult,
   FriendCommand,
   FriendResult,
   FriendQuery,
@@ -164,6 +167,7 @@ export async function worldRoutes(
         "/api/worlds/:id/notices",
         "/api/worlds/:id/notices/filtered",
         "/api/worlds/:id/viewers",
+        "/api/worlds/:id/npc-base-list",
         "/api/worlds/:id/friends",
         "/api/worlds/:id/appointments",
         "/api/worlds/:id/board",
@@ -1215,6 +1219,43 @@ export async function worldRoutes(
         request.params.id,
         request.query.actorId,
         request.query.category,
+      ),
+  );
+  app.get(
+    "/api/worlds/:id/npc-base-list",
+    {
+      schema: {
+        params: ResourceId,
+        querystring: ActorQuery.extend({ after: z.uuid().optional() }),
+        response: { 200: NpcBaseList, ...errors },
+      },
+    },
+    async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      return service().npcBaseList(
+        await subject(request),
+        request.params.id,
+        request.query.after,
+        request.query.actorId,
+      );
+    },
+  );
+  app.post(
+    "/api/worlds/:id/npc-base-list",
+    {
+      schema: {
+        params: ResourceId,
+        querystring: ActorQuery,
+        body: NpcBaseListCommand,
+        response: { 200: NpcBaseListResult, ...errors },
+      },
+    },
+    async (request) =>
+      service().updateNpcBaseList(
+        await subject(request),
+        request.params.id,
+        request.body,
+        request.query.actorId,
       ),
   );
   app.get(

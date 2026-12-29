@@ -2171,6 +2171,32 @@ export const FriendResult = z.object({
 });
 // 伝言を今送れるかだけを返し、送れない理由は区別しない（ADR-186）。
 export const FriendAvailability = z.object({ available: z.boolean() }).strict();
+export const NpcBaseListCommand = z.strictObject({
+  ...request,
+  action: z.enum(["add", "remove"]),
+  targetId: id,
+});
+export const NpcBaseListResult = z.strictObject({
+  targetId: id,
+  state: z.enum(["added", "removed"]),
+});
+export const NpcBaseList = z.strictObject({
+  items: z.array(
+    z.strictObject({
+      targetId: id,
+      name: z.string().nullable(),
+      location: z
+        .strictObject({
+          place: z.string(),
+          checkedAt: z.iso.datetime(),
+          atBase: z.literal(true).optional(),
+        })
+        .nullable(),
+      message: z.literal("確認できません").optional(),
+    }),
+  ),
+  next: id.nullable(),
+});
 // 本人だけが読む予定。時刻の前に本人の通知へ一度だけ届ける（ADR-199）。
 const appointmentAt = z.iso.datetime({
   error: "日時は2026-01-31T21:00+09:00のように、ZかUTCとの差を付けて指定する",
