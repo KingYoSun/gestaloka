@@ -8,6 +8,11 @@ import {
   type ExperienceScope,
 } from "./evidence.js";
 import {
+  attemptAction,
+  individualOutcomes,
+  recentExperienceCandidates,
+} from "./recent-experience.js";
+import {
   itemEffectText,
   lastingEffect,
   recoveryPortions,
@@ -2556,8 +2561,6 @@ const itemGeneration = (operations: BelongingOp[] | undefined) =>
     (op) =>
       op.type === "create" || (op.type === "update" && op.count !== undefined),
   );
-const attemptAction = (text: string) =>
-  text.length > 400 ? text.slice(0, 400) + "…" : text;
 type CreationAttempt = {
   scope: string;
   text: string;
@@ -2817,8 +2820,6 @@ function judgmentConsumables(materials: unknown[], consumables: Consumable[]) {
     return label === undefined ? [] : [{ ...item, label }];
   });
 }
-const individualOutcomes = (proposals: ProposalOutcome[]) =>
-  proposals.flatMap((p) => p.proposals ?? [p]);
 // 操作が成立したか。受領待ち・却下・不成立・判定の失敗は成立に数えない。
 // 確定時と、保存済みの結果を回収するときで同じ判定を使う。
 function operationSucceeded(result: Record<string, unknown>) {
@@ -27303,46 +27304,7 @@ export class BotPlay {
         (db) => this.#recentWitnessedEntries(world, actor, 0, db),
         experienceTimeout,
       );
-      // 過去の自称や他者の承認待ちを実演扱いしない。
-      const experience = new Map<
-        string,
-        { id: string; label: string; detail: string }
-      >();
-      for (const e of entries) {
-        if (e.actorId !== actor) continue;
-        const r = e.result as
-          | {
-              commitId?: string;
-              outcome?: ProposalOutcome;
-              observation?: { id: string };
-            }
-          | undefined;
-        const outcome = r?.outcome;
-        if (!r?.commitId || !outcome) continue;
-        let index = 0;
-        for (const o of individualOutcomes(
-          outcome.proposals ?? [{ ...outcome, text: e.input }],
-        )) {
-          const position =
-            outcome.proposals &&
-            (o.roll !== undefined || o.success === false || "endEdges" in o)
-              ? index++
-              : undefined;
-          if (!o.success || o.roll === undefined || o.repeated) continue;
-          // その場の個体への作用は、出来事のIDの付け方が違う。どちらの記録かは照合で決まる。
-          for (const id of r.observation
-            ? [r.observation.id]
-            : position === undefined
-              ? [":experience", ":action"].map((k) => derivedId(r.commitId + k))
-              : [derivedId(`${r.commitId}:proposal:${position}:experience`)])
-            experience.set(id, {
-              id,
-              label: "本人の実演",
-              detail: attemptAction(o.text),
-            });
-        }
-      }
-      return experience;
+      return recentExperienceCandidates(actor, entries);
     };
     const definitions = new Map(
       own.skills.filter((s) => s.text.trim()).map((s) => [s.id, s.text]),
