@@ -1,8 +1,8 @@
 // 通常PRの統合順を、GitHubの状態から計算して示す。GitHubへは書き込まない。
 // 手順は documents/pull-request-integration.md。
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 type Check = {
@@ -391,6 +391,7 @@ function cli([command, file, ...options]: string[]) {
     "使い方: pr-order.ts fetch <状態.json> | plan <状態.json> [--after 後:先]... [--reviewed 番号:SHA]...";
   if (!file) throw new Error(usage);
   if (command === "fetch" && !options.length) {
+    mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify(fetchState(), null, 2) + "\n");
     return;
   }
