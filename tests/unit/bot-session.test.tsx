@@ -1005,6 +1005,55 @@ test("NPC専用リストは照合中と失敗時に前回の所在地を消す",
   expect(within(player).queryByText(/架空の工房/)).toBeNull();
 }, 12000);
 
+test("NPC専用リストはオフラインでの再確認時に所在地を消し、接続復帰で読み直す", async () => {
+  let place = "架空の工房";
+  let reads = 0;
+  server.use(
+    http.get("*/api/worlds/:id/npc-base-list", () => {
+      reads++;
+      return json({
+        items: [
+          {
+            targetId: peer,
+            name: "架空のNPC",
+            location: { place, checkedAt: "2026-12-29T05:00:00.000Z" },
+          },
+        ],
+        next: null,
+      });
+    }),
+  );
+  show();
+  const player = await screen.findByRole(
+    "complementary",
+    { name: "プレイヤー情報" },
+    { timeout: 7000 },
+  );
+  const panel = within(player);
+  fireEvent.mouseDown(panel.getByRole("tab", { name: "NPC専用リスト" }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  await panel.findByText(/架空の工房/);
+  const initialReads = reads;
+  fireEvent(window, new Event("offline"));
+  try {
+    fireEvent.click(panel.getByRole("button", { name: "最新の所在を確認" }));
+    await panel.findByText("確認できません");
+    expect(panel.queryByText(/架空の工房/)).toBeNull();
+    expect(reads).toBe(initialReads);
+
+    place = "架空の広場";
+    fireEvent(window, new Event("online"));
+    await panel.findByText(/架空の広場/);
+    expect(reads).toBeGreaterThan(initialReads);
+    expect(panel.queryByText(/架空の工房/)).toBeNull();
+    expect(panel.queryByText("確認できません")).toBeNull();
+  } finally {
+    fireEvent(window, new Event("online"));
+  }
+}, 12000);
+
 test("旧サーバーでNPC専用の照会がなくてもプレイ画面を開いたままにできる", async () => {
   server.use(
     http.get("*/api/worlds/:id/npc-base-list", ({ request }) => {

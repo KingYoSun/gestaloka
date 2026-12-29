@@ -1203,7 +1203,8 @@ function NpcBaseListPanel({
   if (unavailable)
     return <Notice>このサーバーではNPC専用リストを利用できません。</Notice>;
   const busy = saving || list.isFetching;
-  const data = !busy && !list.error ? list.data : undefined;
+  const unconfirmed = list.isPaused || list.isError;
+  const data = !busy && !unconfirmed ? list.data : undefined;
   return (
     <section className="space-y-3" aria-busy={busy}>
       <form
@@ -1243,8 +1244,11 @@ function NpcBaseListPanel({
         最新の所在を確認
       </Button>
       {problem ? <Problem error={problem} /> : null}
-      {busy ? <p role="status">確認中</p> : null}
-      {list.error ? <p role="status">確認できません</p> : null}
+      {unconfirmed ? (
+        <p role="status">確認できません</p>
+      ) : busy ? (
+        <p role="status">確認中</p>
+      ) : null}
       {data && (
         <>
           {data.items.length ? (
