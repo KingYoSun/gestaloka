@@ -24,7 +24,6 @@ import {
   recoveryPortions,
   selfStateTextLimit,
   alreadyLearned,
-  skillDefinition,
   stageMaterials,
   supplyNotes,
   type ChoiceFacts,
@@ -469,6 +468,12 @@ import {
   type LearningFactor,
 } from "./learning-factors.js";
 import { learningPreviewNote } from "./learning-preview.js";
+import {
+  hasLearned,
+  learningSame,
+  stagedLearning,
+  type StagedLearning,
+} from "./staged-learning.js";
 import {
   completeJudgmentPreview,
   judgmentLabels,
@@ -1577,8 +1582,6 @@ const stageNeedsText = ({ needs, waitMinutes, when }: Stage) =>
   ].join("、");
 // 多段の予約で、成立した段の成果と時刻。
 type CompletedStage = { text: string; at: string };
-// 選択式の二段階で習得する技能。段の成果は「名前：本文」の1文なので、分けた形を別に持つ（#1751）。
-type StagedLearning = { name?: string; text: string };
 // 照合した技能の記録が、二段階の習得を確定するまでに続けて変わった。予約を残し、次の巡回で確かめる。
 class SkillsChanged extends WorldConflict {}
 // 予約の表に入れる内容。受領が要る予約は、承認されるまで受領の記録に持つ（ADR-144）。
@@ -1698,26 +1701,6 @@ function stageSeed(
     learning: base.learning,
     targetIds: [base.target],
   };
-}
-// 選択式で申請した習得案の、技能の名前と本文。「今すぐ」でも二段階でも返す。直接の申請とNPCの段取りでは返さない。
-const stagedLearning = (
-  operations: readonly BelongingOp[] | undefined,
-): StagedLearning | undefined => {
-  const op = operations?.[0];
-  return selection.getStore()?.template === "learn" && op?.type === "learn"
-    ? { ...(op.name && { name: op.name }), text: op.text }
-    : undefined;
-};
-// 同じ本文の技能を今習得しているか。比べ方は選択式の受付にそろえる。技能枠は世界ごとの設定なので、件数では打ち切らない。
-async function hasLearned(context: WorldContext, actor: string, text: string) {
-  const skills = await context.relations(actor, "has", "out", latest, latest, {
-    role: "skill",
-    limit: latest,
-  });
-  const nodes = await context.nodes(skills.map((edge) => edge.target));
-  return [...nodes.values()].some(
-    (node) => skillDefinition(node.text) === skillDefinition(text),
-  );
 }
 // 予約で成立する状態・技能の関係。多段の予約で、後の段が置き換える。
 const outcomeEdges = (changes: Change) =>
@@ -26363,13 +26346,6 @@ export class BotPlay {
         "GROWTH_EXISTS",
         "この対象には、作成中のものを含めて、多段の予約が3件あります。どれかが成立するか取りやめになってから申請してください。進み具合は search の pendingStates で確かめられ、withdraw に予約のIDを指定すると取り下げられます。作成中のものは一覧に出ず、取り下げられません",
       );
-    const learningSame = (rows: { skill: string | null }[]) =>
-      !!learning &&
-      rows.some(
-        ({ skill }) =>
-          skill !== null &&
-          skillDefinition(skill) === skillDefinition(learning.text),
-      );
     const same = () =>
       refuse(
         "CHOICE_CONFLICT",
@@ -26380,7 +26356,7 @@ export class BotPlay {
       [world, [target]],
     );
     if (
-      learningSame(reserved) ||
+      learningSame(learning, reserved) ||
       (learning &&
         (await hasLearned(this.store.context(graph), target, learning.text)))
     )
@@ -26401,7 +26377,12 @@ export class BotPlay {
       graph,
       rows.slice(0, growingPlanLimit).map(({ id }) => id),
     );
-    if (learningSame(rows.filter(({ id }) => confirmed.includes(id))))
+    if (
+      learningSame(
+        learning,
+        rows.filter(({ id }) => confirmed.includes(id)),
+      )
+    )
       return same();
     if (confirmed.length >= free) return full();
     if (rows.length > growingPlanLimit)
