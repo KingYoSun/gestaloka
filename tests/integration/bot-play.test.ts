@@ -8945,6 +8945,30 @@ test("NPC専用リストは本人の登録だけを保存し、確定所在と�
   }
 });
 
+// 旧APIは元の関係とその版を確定し、参照索引には触れない。
+async function writeUnindexedObservations(world: string, edges: WorldEdge[]) {
+  await isolated.databases.graph.executeQuery(
+    `UNWIND $observations AS e
+     MATCH (s:WorldNode {worldId:$world,id:e.source}), (t:WorldNode {worldId:$world,id:e.target})
+     CREATE (s)-[:see {worldId:$world,id:e.id,data:e.data,validFrom:e.from,validTo:e.until}]->(t)
+     WITH collect(DISTINCT 'relations:'+e.source+':see:out') +
+          collect(DISTINCT 'relations:'+e.target+':see:in') AS keys
+     UNWIND keys AS key MERGE (g:WorldGuard {worldId:$world,key:key})
+     SET g.version=coalesce(g.version,0)+1`,
+    {
+      world,
+      observations: edges.map((edge) => ({
+        id: edge.id,
+        source: edge.source,
+        target: edge.target,
+        data: JSON.stringify(edge),
+        from: edge.period.from,
+        until: edge.period.until ?? null,
+      })),
+    },
+  );
+}
+
 test("NPC専用リストは古い観測の参照をまとめて読み、設置棚を場所の拠点に含めない", async () => {
   const f = await fixture(4);
   const [reader, first, second, stranger] = f.actors as [
@@ -9040,7 +9064,7 @@ test("NPC専用リストは古い観測の参照をまとめて読み、設置�
       target: f.place,
       period: ended,
       observation: {
-        aspect: "広場の記録",
+        aspect: "架空の観測本文 ".repeat(12000),
         through: 0,
         sourceIds: [f.place, second],
         pathIds: [],
@@ -9054,27 +9078,7 @@ test("NPC専用リストは古い観測の参照をまとめて読み、設置�
       period: ended,
     },
   ];
-  // 旧APIと同じく元の観測と関係の版だけを書き、索引は更新しない。
-  await db.executeQuery(
-    `UNWIND $observations AS e
-     MATCH (s:WorldNode {worldId:$world,id:e.source}), (t:WorldNode {worldId:$world,id:e.target})
-     CREATE (s)-[:see {worldId:$world,id:e.id,data:e.data,validFrom:e.from,validTo:e.until}]->(t)
-     WITH collect(DISTINCT 'relations:'+e.source+':see:out') +
-          collect(DISTINCT 'relations:'+e.target+':see:in') AS keys
-     UNWIND keys AS key MERGE (g:WorldGuard {worldId:$world,key:key})
-     SET g.version=coalesce(g.version,0)+1`,
-    {
-      world: f.graph,
-      observations: oldObservations.map((edge) => ({
-        id: edge.id,
-        source: edge.source,
-        target: edge.target,
-        data: JSON.stringify(edge),
-        from: ended.from,
-        until: ended.until,
-      })),
-    },
-  );
+  await writeUnindexedObservations(f.graph, oldObservations);
   // 新版による確定を挟んでから照合する。新しい観測だけでは旧APIとの差は解消しない。
   await observe({
     nodes: [],
@@ -9134,6 +9138,16 @@ test("NPC専用リストは古い観測の参照をまとめて読み、設置�
     target: string,
   ) => items.find(({ targetId }) => targetId === target)?.location;
   try {
+    expect(
+      (
+        await f.send(0, {
+          command: "search",
+          query: { kind: "subject", targetId: second },
+        })
+      ).material,
+    ).toMatchObject({ node: { id: second } });
+    expect(await version()).toEqual(behind);
+
     const missing = await add(randomUUID());
     const shelfOnly = await add(first);
     expect(shelfOnly.statusCode).toBe(409);
@@ -9154,19 +9168,8 @@ test("NPC専用リストは古い観測の参照をまとめて読み、設置�
       targetId: second,
       state: "added",
     });
-    expect(
-      (
-        await f.send(0, {
-          command: "search",
-          query: { kind: "subject", targetId: second },
-        })
-      ).material,
-    ).toMatchObject({ node: { id: second } });
 
-    expect(await version()).toEqual({
-      current: behind.current,
-      indexed: behind.current,
-    });
+    expect(await version()).toEqual(behind);
     expect(
       await f.store
         .context(f.graph)
@@ -9212,6 +9215,20 @@ test("NPC専用リストは古い観測の参照をまとめて読み、設置�
       place: "離れた場所",
       atBase: true,
     });
+    expect(await version()).toEqual(behind);
+    for (let i = 0; i < 2; i++) await f.store.backfillObservationReferences();
+    expect(await version()).toEqual({
+      current: behind.current,
+      indexed: behind.current,
+    });
+    expect((await add(first)).json()).toEqual({
+      targetId: first,
+      state: "added",
+    });
+    expect(location((await list()).items, second)).toMatchObject({
+      place: "離れた場所",
+      atBase: true,
+    });
     await f.move(1, f.place, Date.now());
     expect(location((await list()).items, first)).toEqual({
       place: "広場",
@@ -9235,6 +9252,143 @@ test("NPC専用リストは古い観測の参照をまとめて読み、設置�
   } finally {
     await app.close();
   }
+});
+
+test("観測参照の初回補完は巡回で小分けに再開し、途中の旧版追記を確定済みにしない", async () => {
+  const f = await fixture();
+  const [reader, direct, indirect] = f.actors as [string, string, string];
+  const edge = (n: number, target: string): WorldEdge => ({
+    id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+    kind: "see",
+    source: reader,
+    target,
+    period: { from: 0, until: 1 },
+  });
+  const db = isolated.databases.graph;
+  const targets = Array.from({ length: 128 }, () => randomUUID());
+  await db.executeQuery(
+    `UNWIND $nodes AS n CREATE (:WorldNode {worldId:$world,id:n.id,kind:'existence',data:n.data,knownFrom:0})`,
+    {
+      world: f.graph,
+      nodes: targets.map((id) => ({
+        id,
+        data: JSON.stringify({ id, kind: "existence", text: "架空の参照先" }),
+      })),
+    },
+  );
+  const recorded = Array.from({ length: 130 }, (_, i) => edge(i + 10, direct));
+  // 最後の区切りにしか入らない参照を用意する。
+  recorded[129] = {
+    ...edge(139, f.place),
+    observation: {
+      aspect: "過去の観測",
+      through: 0,
+      sourceIds: [f.place, indirect, ...targets],
+      pathIds: [],
+    },
+  };
+  await writeUnindexedObservations(f.graph, recorded);
+  await db.executeQuery(
+    "MATCH (g:WorldGuard {key:'migration:observation-reference-queue'}) DELETE g",
+  );
+  await f.store.setup();
+  const state = async () => {
+    const { records } = await db.executeQuery(
+      `MATCH (g:WorldGuard {worldId:$world,key:$key})
+       RETURN g.version AS revision,g.observationReferenceVersion AS indexed,
+              g.observationReferenceAfter AS after,g.observationReferencePending AS pending,
+              coalesce(g.observationReferenceOffset,0) AS offset`,
+      { world: f.graph, key: `relations:${reader}:see:out` },
+    );
+    const row = records[0]!;
+    return {
+      revision: Number(row.get("revision")),
+      indexed: Number(row.get("indexed")),
+      after: row.get("after") as string | null,
+      pending: row.get("pending") === true,
+      offset: Number(row.get("offset")),
+    };
+  };
+  const ready = await state();
+  expect(ready).toMatchObject({ pending: true, indexed: 0, after: null });
+  await f.store.backfillObservationReferences();
+  const firstPage = await state();
+  expect(firstPage).toEqual({ ...ready, after: recorded[63]!.id });
+
+  // 書き終えた直後に失敗しても、書いた一群とその進行位置を一緒に巻き戻す。
+  const broken = db.session();
+  const write = broken.executeWrite.bind(broken);
+  vi.spyOn(broken, "executeWrite").mockImplementationOnce((work, config) =>
+    write(async (tx) => {
+      await work(tx);
+      throw new Error("架空の補完失敗");
+    }, config),
+  );
+  vi.spyOn(db, "session").mockReturnValueOnce(broken);
+  await expect(f.store.backfillObservationReferences()).rejects.toThrow(
+    "架空の補完失敗",
+  );
+  expect(await state()).toEqual(firstPage);
+  await f.store.backfillObservationReferences();
+  expect(await state()).toEqual({ ...ready, after: recorded[127]!.id });
+
+  // 既に通過したIDに旧APIが追加しても、その新しい版を完了扱いしない。
+  const late = edge(1, reader);
+  await writeUnindexedObservations(f.graph, [late]);
+  await f.store.backfillObservationReferences();
+  expect(await state()).toEqual({
+    ...ready,
+    revision: ready.revision + 1,
+    after: recorded[128]!.id,
+    offset: 127,
+  });
+  await f.store.backfillObservationReferences();
+  expect(await state()).toEqual({
+    revision: ready.revision + 1,
+    indexed: ready.revision,
+    after: null,
+    pending: true,
+    offset: 0,
+  });
+  const expected = new Set([direct, indirect, reader]);
+  expect(
+    await f.store
+      .context(f.graph)
+      .observedReferences(reader, [direct, indirect, reader]),
+  ).toEqual(expected);
+  expect((await state()).indexed).toBe(ready.revision);
+
+  // 次の走査中の新版書き込みは、その取引で索引にも入る。
+  await f.store.backfillObservationReferences();
+  const commitId = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    {
+      commitId,
+      at: Date.now(),
+      changes: {
+        nodes: [],
+        revisions: [],
+        endEdges: [],
+        edges: [edge(2, f.far)],
+      },
+    },
+  );
+  expect((await state()).indexed).toBe(ready.revision);
+  for (let i = 0; i < 3; i++) await f.store.backfillObservationReferences();
+  expect(await state()).toEqual({
+    revision: ready.revision + 2,
+    indexed: ready.revision + 2,
+    after: null,
+    pending: false,
+    offset: 0,
+  });
+  expect(
+    await f.store
+      .context(f.graph)
+      .observedReferences(reader, [direct, indirect, reader, f.far]),
+  ).toEqual(new Set([...expected, f.far]));
 });
 
 test("NPC専用リストの一覧・追加は公開範囲の確定を待ち、依存の途中変更も旧値で返さない", async () => {

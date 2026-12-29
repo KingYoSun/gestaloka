@@ -72,6 +72,9 @@ try {
     async () => {
       await Promise.all([
         play.npcWork.indexMemory().catch(console.error),
+        construction.agent.store
+          .backfillObservationReferences()
+          .catch(console.error),
         summarizeCostHour(databases.postgres).catch(console.error),
         indexJudgmentMaterials(
           construction.agent.store,
