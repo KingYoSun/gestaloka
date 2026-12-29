@@ -45,7 +45,7 @@ GitHubの成功表示は先頭のコミットに付くため、基準がmainに�
 - 検査した基準が、現在のmainの先頭と同じ。
 - 基準枝を変えたPRでは、最後の変更より後に作られた実行である。基準のSHAが変更前と同じでも、変更前の成功は使わない。
 
-検査した対象は、ジョブの記録にあるcheckoutの `refs/remotes/pull/番号/merge` と「Merge 先頭 into 基準」から読みます。Actionsの実行に付く `pull_requests` は現在のPRの値を返すため、使えません。記録の保存期間を過ぎたなどで対象を読めない検査は、再検査とします。GitGuardianのような外部の検査は基準を示さないため、先頭と、基準枝を変えた時刻だけを照合します。
+検査した対象は、ジョブの記録にあるcheckoutの `refs/remotes/pull/番号/merge` と「Merge 先頭 into 基準」から読みます。Actionsの実行に付く `pull_requests` は現在のPRの値を返すため、使えません。記録の保存期間を過ぎたなどで対象を読めない検査は、再検査とします。実行中の検査も、同じ実行の終わったジョブから対象を確かめます。対象が分からない間は「対象のPRは未確認」と示し、前の成功では統合候補にしません。GitGuardianのような外部の検査は基準を示さないため、先頭と、基準枝を変えた時刻だけを照合します。
 
 mainが進むたびに、残りのPRは再検査になります。Actionsの「Re-run」は[元の実行と同じコミット](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)を検査し、基準の切り替えだけでは[検査は始まりません](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)。
 

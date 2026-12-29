@@ -144,7 +144,10 @@ export function plan(
         recheck.push(
           `${name}: 先頭 ${short(tested?.head ?? check.head)} の検査。現在は ${short(pr.headRefOid)}`,
         );
-      else if (!check.conclusion) running.push(`${name}: 実行中`);
+      else if (!check.conclusion)
+        running.push(
+          `${name}: 実行中${tested === null ? "（対象のPRは未確認）" : ""}`,
+        );
       else if (tested === null)
         recheck.push(`${name}: 検査した対象を確認できない`);
       else if (tested && tested.base !== tip)
@@ -238,7 +241,7 @@ export function testedMerge(log: string) {
 const mergeBase = (base: string, head: string): string =>
   api(`compare/${base}...${head}?per_page=1`).merge_base_commit.sha;
 
-type CheckRun = {
+export type CheckRun = {
   id: number;
   name: string;
   status: string;
@@ -253,33 +256,30 @@ type Required = { context: string; integration_id?: number };
 const runPath = (check: CheckRun) =>
   /\/actions\/runs\/\d+/.exec(check.details_url)?.[0].slice(1);
 
-/** 実行の pull_requests は現在のPRの値を返すため、検査した基準の確認には使えない。 */
-function fetchTested(run: string, jobs: CheckRun[]) {
-  for (const job of jobs) {
-    if (runPath(job) !== run || job.status !== "completed") continue;
-    try {
-      const tested = testedMerge(
-        gh(
-          "api",
-          "--allow-escape-sequences",
-          `repos/{owner}/{repo}/actions/jobs/${job.id}/logs`,
-        ),
-      );
-      if (tested) return tested;
-    } catch (error) {
-      // 保存期間を過ぎた記録だけを「確認できない」とし、通信の失敗では止まる。
-      if (!/HTTP (404|410)/.test(String(error))) throw error;
-    }
+/** ジョブの記録。保存期間を過ぎたものと、まだ読めないものは空にする。 */
+function readLog(job: number): string {
+  try {
+    return gh(
+      "api",
+      "--allow-escape-sequences",
+      `repos/{owner}/{repo}/actions/jobs/${job}/logs`,
+    );
+  } catch (error) {
+    // 通信の失敗は「確認できない」と区別し、ここで止まる。
+    if (!/HTTP (404|410)/.test(String(error))) throw error;
+    return "";
   }
-  return null;
 }
 
-function fetchChecks(sha: string, required: Required[]): Check[] {
-  const found = (
-    api(`commits/${sha}/check-runs?per_page=100`).check_runs as CheckRun[]
-  ).sort((a, b) => b.id - a.id);
+export function requiredChecks(
+  found: CheckRun[],
+  required: Required[],
+  log = readLog,
+  createdAt = (run: string): string => api(run).created_at,
+): Check[] {
+  const jobs = [...found].sort((a, b) => b.id - a.id);
   const runs = new Map<string, Pick<Check, "tested" | "startedAt">>();
-  return found.flatMap((check) => {
+  return jobs.flatMap((check) => {
     if (
       !required.some(
         ({ context, integration_id: app }) =>
@@ -295,12 +295,16 @@ function fetchChecks(sha: string, required: Required[]): Check[] {
     };
     if (check.app.slug !== "github-actions") return [result];
     const run = runPath(check);
-    if (!run || !result.conclusion) return [{ ...result, tested: null }];
-    if (!runs.has(run))
-      runs.set(run, {
-        tested: fetchTested(run, found),
-        startedAt: api(run).created_at as string,
-      });
+    if (!run) return [{ ...result, tested: null }];
+    if (!runs.has(run)) {
+      // 実行の pull_requests は現在のPRの値を返すため、検査した対象の確認には使えない。
+      // 検査が実行中でも、同じ実行の終わったジョブから対象が分かる。
+      let tested: Check["tested"] = null;
+      for (const job of jobs)
+        if (!tested && runPath(job) === run && job.status === "completed")
+          tested = testedMerge(log(job.id));
+      runs.set(run, { tested, startedAt: createdAt(run) });
+    }
     return [{ ...result, ...runs.get(run) }];
   });
 }
@@ -383,7 +387,10 @@ function fetchState(): State {
       mergeBase: mergeBase(pr.baseRefName, pr.headRefOid),
       baseChangedAt: changes.at(-1)?.createdAt ?? null,
       leftovers,
-      checks: fetchChecks(pr.headRefOid, required),
+      checks: requiredChecks(
+        api(`commits/${pr.headRefOid}/check-runs?per_page=100`).check_runs,
+        required,
+      ),
     };
   });
   // 検査の記録より後に読み、取得中に進んだ基準を見落とさない。

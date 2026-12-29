@@ -3,7 +3,9 @@ import { expect, test } from "vitest";
 import {
   format,
   plan,
+  requiredChecks,
   testedMerge,
+  type CheckRun,
   type Pull,
   type State,
 } from "../../scripts/pr-order.js";
@@ -321,6 +323,55 @@ test("同じ先頭を持つ別のPRの成功は、基準のSHAと時刻が合っ
     status([{ ...other, conclusion: "failure" }, verify, recovery, secrets])!
       .status,
   ).toBe("統合候補");
+});
+
+test("実行中の検査は、終わったジョブから対象のPRを確かめ、別のPRなら除く", () => {
+  const job = (
+    id: number,
+    run: number,
+    name: string,
+    done = true,
+  ): CheckRun => ({
+    id,
+    name,
+    status: done ? "completed" : "in_progress",
+    conclusion: done ? "success" : null,
+    head_sha: sha("3"),
+    details_url: `https://github.com/o/r/actions/runs/${run}/job/${id}`,
+    started_at: "2026-01-01T00:00:00Z",
+    app: { id: 1, slug: "github-actions" },
+  });
+  const status = (started: CheckRun[], logs: Record<number, number> = {}) => {
+    const log = (id: number) =>
+      logs[id]
+        ? `refs/remotes/pull/${logs[id]}/merge\nHEAD is now at 1234567 Merge ${sha("3")} into ${sha("a")}`
+        : "";
+    const list = requiredChecks(
+      [job(1, 10, "proofs"), job(2, 10, "verify"), ...started],
+      [{ context: "verify", integration_id: 1 }],
+      (id) => (id < 3 ? log(1) : log(id)),
+      () => "2026-01-01T00:00:00Z",
+    );
+    const input = state([pull(3, { checks: list })], { required: ["verify"] });
+    return plan(input, [], reviewed)[0];
+  };
+  const running = [job(3, 20, "proofs"), job(4, 20, "verify", false)];
+  // このPRの成功は、別のPRの新しい実行に隠れない。
+  expect(status(running, { 1: 3, 3: 9 })).toMatchObject({
+    status: "統合候補",
+    reasons: [],
+  });
+  expect(status(running, { 1: 3, 3: 3 })).toMatchObject({
+    status: "検査中",
+    reasons: ["verify: 実行中"],
+  });
+  // 対象が分からない間は、古い成功で候補にしない。
+  const unknown = {
+    status: "検査中",
+    reasons: ["verify: 実行中（対象のPRは未確認）"],
+  };
+  expect(status(running, { 1: 3 })).toMatchObject(unknown);
+  expect(status(running.slice(1), { 1: 3 })).toMatchObject(unknown);
 });
 
 test("先頭が同じでも、基準の変更で差分が変われば再レビューを求める", () => {
