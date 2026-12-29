@@ -2437,15 +2437,59 @@ export class WorldContext {
 
   async observedReferences(observer: string, targets: readonly string[]) {
     if (!targets.length) return new Set<string>();
-    return this.#read(relationKey(observer, "see", "out"), async (tx) => {
+    const worldId = this.worldId;
+    const key = relationKey(observer, "see", "out");
+    const indexedVersion = async (tx: ManagedTransaction) => {
+      const { records } = await tx.run(
+        `MATCH (g:WorldGuard {worldId:$worldId,key:$key})
+         RETURN g.observationReferenceVersion AS version`,
+        { worldId, key },
+      );
+      return Number(records[0]?.get("version") ?? 0);
+    };
+    const lookup = async (tx: ManagedTransaction) => {
       const { records } = await tx.run(
         `UNWIND $targets AS target
-         MATCH (n:WorldObservationReference {worldId:$worldId,observer:$observer,target:target})
+         MATCH (:WorldObservationReference {worldId:$worldId,observer:$observer,target:target})
          RETURN target`,
-        { worldId: this.worldId, observer, targets },
+        { worldId, observer, targets },
       );
       return new Set(records.map((row) => row.get("target") as string));
-    });
+    };
+    const current = await this.#read(key, async (tx, revision) =>
+      (await indexedVersion(tx)) === revision ? lookup(tx) : undefined,
+    );
+    if (current) return current;
+
+    // 旧APIも更新する see/out の版で不足を検出する。補完中は同じ観測者への確定を待たせる。
+    const session = this.driver.session();
+    try {
+      const { revision, found } = await session.executeWrite(async (tx) => {
+        const revision = await lock(tx, worldId, key);
+        if ((await indexedVersion(tx)) !== revision) {
+          const { records } = await tx.run(
+            `MATCH (:WorldNode {worldId:$worldId,id:$observer})-[r:see {worldId:$worldId}]->()
+             RETURN r.data AS data`,
+            { worldId, observer },
+          );
+          await indexObservationReferences(
+            tx,
+            worldId,
+            records.map((row) => WorldEdge.parse(JSON.parse(row.get("data")))),
+          );
+          await tx.run(
+            `MATCH (g:WorldGuard {worldId:$worldId,key:$key})
+             SET g.observationReferenceVersion=g.version`,
+            { worldId, key },
+          );
+        }
+        return { revision, found: await lookup(tx) };
+      });
+      this.dependOn([{ key, version: revision }]);
+      return found;
+    } finally {
+      await session.close();
+    }
   }
 
   async relevantExperiences(
@@ -2932,7 +2976,6 @@ export class WorldStore {
     await this.driver.executeQuery("CALL db.awaitIndexes(300)");
     await this.#replaceExperienceIndex();
     await this.#indexExperienceTargets();
-    await this.#indexObservationReferences();
     await this.#indexStateOrigins();
     // ADR-072: 物品を持つ関係は役割なしのhas。旧版が役割holdで記録した関係を書き換える。
     await this.driver.executeQuery(
@@ -3008,63 +3051,6 @@ export class WorldStore {
             { worldId, keys },
           );
         });
-      }
-    } finally {
-      await session.close();
-    }
-  }
-
-  // 古い観測から索引を作る。世界・関係IDの索引順で少しずつ処理し、再起動時は続きから読む。
-  async #indexObservationReferences() {
-    const cursorWorld = "00000000-0000-0000-0000-000000000000";
-    const key = "migration:observation-references";
-    const session = this.driver.session();
-    try {
-      for (;;) {
-        const done = await session.executeWrite(async (tx) => {
-          if ((await lock(tx, cursorWorld, key)) > 0) return true;
-          const cursor = (
-            await tx.run(
-              `MATCH (g:WorldGuard {worldId:$cursorWorld,key:$key})
-             RETURN coalesce(g.world,'') AS world,coalesce(g.edge,'') AS edge`,
-              { cursorWorld, key },
-            )
-          ).records[0]!;
-          const edge = cursor.get("edge") as string;
-          let world = cursor.get("world") as string;
-          if (!edge)
-            world =
-              (
-                await tx.run(
-                  `MATCH ()-[r:see]->() WHERE r.worldId>$world AND r.id IS NOT NULL
-               RETURN r.worldId AS world ORDER BY r.worldId,r.id LIMIT 1`,
-                  { world },
-                )
-              ).records[0]?.get("world") ?? "";
-          let last = "";
-          if (world) {
-            const { records } = await tx.run(
-              `MATCH ()-[r:see {worldId:$world}]->() WHERE r.id>$edge
-               RETURN r.id AS id,r.data AS data ORDER BY r.id LIMIT 128`,
-              { world, edge },
-            );
-            await indexObservationReferences(
-              tx,
-              world,
-              records.map((row) =>
-                WorldEdge.parse(JSON.parse(row.get("data"))),
-              ),
-            );
-            if (records.length === 128) last = records.at(-1)!.get("id");
-          }
-          await tx.run(
-            `MATCH (g:WorldGuard {worldId:$cursorWorld,key:$key})
-             SET g.world=$world,g.edge=$last,g.version=$version`,
-            { cursorWorld, key, world, last, version: world ? 0 : 1 },
-          );
-          return !world;
-        });
-        if (done) return;
       }
     } finally {
       await session.close();
@@ -5332,6 +5318,21 @@ export class WorldStore {
           throw bindingError(binding.kind, binding.id, issue);
         }
         await indexObservationReferences(tx, worldId, canonicalEdges);
+        const observations = [
+          ...new Set(
+            [...canonicalEdges, ...ended]
+              .filter((edge) => edge.kind === "see")
+              .map((edge) => relationKey(edge.source, "see", "out")),
+          ),
+        ].filter((key) => touched.has(key));
+        if (observations.length)
+          // 旧版が先に書いた分が残っていれば、新しい書き込みだけで補完済みにしない。
+          await tx.run(
+            `UNWIND $observations AS key MATCH (g:WorldGuard {worldId:$worldId,key:key})
+             WHERE coalesce(g.observationReferenceVersion,0)=g.version-1
+             SET g.observationReferenceVersion=g.version`,
+            { worldId, observations },
+          );
         const receipt: Receipt = {
           ...(storageEffect ? { storageEffect } : {}),
           commitId,

@@ -8998,27 +8998,7 @@ test("NPC専用リストは古い観測の参照をまとめて読み、設置�
           id: randomUUID(),
           kind: "see",
           source: reader,
-          target: first,
-          period: { from: 0, until: 1 },
-        },
-        {
-          id: observed,
-          kind: "see",
-          source: reader,
           target: f.place,
-          period: { from: 0, until: 1 },
-          observation: {
-            aspect: "広場の記録",
-            through: 0,
-            sourceIds: [second],
-            pathIds: [],
-          },
-        },
-        {
-          id: randomUUID(),
-          kind: "see",
-          source: stranger,
-          target: second,
           period: { from: 0 },
         },
       ],
@@ -9040,25 +9020,98 @@ test("NPC専用リストは古い観測の参照をまとめて読み、設置�
   await registerStorage(f, first, shelf);
 
   const db = isolated.databases.graph;
-  // 既存DBに索引がない状態を模し、起動時の補完で終了済みの直接・間接観測を復元する。
-  await db.executeQuery(
-    `MATCH (n:WorldObservationReference {worldId:$world}) DELETE n`,
-    { world: f.graph },
-  );
-  await db.executeQuery(
-    `MATCH (g:WorldGuard {key:'migration:observation-references'}) DELETE g`,
-  );
-  await f.store.setup();
   const context = f.store.context(f.graph);
   expect(
-    await context.observedReferences(reader, [first, second, stranger]),
-  ).toEqual(new Set([first, second]));
-  expect(await context.observedReferences(stranger, [first, second])).toEqual(
-    new Set([second]),
+    await context.observedReferences(reader, [f.place, first, second]),
+  ).toEqual(new Set([f.place]));
+  const ended = { from: 0, until: 1 };
+  const oldObservations: Change["edges"] = [
+    {
+      id: randomUUID(),
+      kind: "see",
+      source: reader,
+      target: first,
+      period: ended,
+    },
+    {
+      id: observed,
+      kind: "see",
+      source: reader,
+      target: f.place,
+      period: ended,
+      observation: {
+        aspect: "広場の記録",
+        through: 0,
+        sourceIds: [f.place, second],
+        pathIds: [],
+      },
+    },
+    {
+      id: randomUUID(),
+      kind: "see",
+      source: stranger,
+      target: second,
+      period: ended,
+    },
+  ];
+  // 旧APIと同じく元の観測と関係の版だけを書き、索引は更新しない。
+  await db.executeQuery(
+    `UNWIND $observations AS e
+     MATCH (s:WorldNode {worldId:$world,id:e.source}), (t:WorldNode {worldId:$world,id:e.target})
+     CREATE (s)-[:see {worldId:$world,id:e.id,data:e.data,validFrom:e.from,validTo:e.until}]->(t)
+     WITH collect(DISTINCT 'relations:'+e.source+':see:out') +
+          collect(DISTINCT 'relations:'+e.target+':see:in') AS keys
+     UNWIND keys AS key MERGE (g:WorldGuard {worldId:$world,key:key})
+     SET g.version=coalesce(g.version,0)+1`,
+    {
+      world: f.graph,
+      observations: oldObservations.map((edge) => ({
+        id: edge.id,
+        source: edge.source,
+        target: edge.target,
+        data: JSON.stringify(edge),
+        from: ended.from,
+        until: ended.until,
+      })),
+    },
   );
+  // 新版による確定を挟んでから照合する。新しい観測だけでは旧APIとの差は解消しない。
+  await observe({
+    nodes: [],
+    revisions: [],
+    endEdges: [],
+    edges: [
+      {
+        id: randomUUID(),
+        kind: "see",
+        source: reader,
+        target: shelf,
+        period: { from: 0 },
+      },
+    ],
+  });
+  const version = async () => {
+    const { records } = await db.executeQuery(
+      `MATCH (g:WorldGuard {worldId:$world,key:$key})
+       RETURN g.version AS version,g.observationReferenceVersion AS indexed`,
+      { world: f.graph, key: `relations:${reader}:see:out` },
+    );
+    const [row] = records;
+    return {
+      current: Number(row!.get("version")),
+      indexed: Number(row!.get("indexed")),
+    };
+  };
+  const behind = await version();
+  expect(behind.current).toBeGreaterThan(behind.indexed);
   expect(await context.edge(observed)).toMatchObject({
     observation: { sourceIds: expect.arrayContaining([second]) },
   });
+  expect(
+    await f.store
+      .context(f.graph)
+      .observedReferences(stranger, [first, second]),
+  ).toEqual(new Set([second]));
 
   const app = await createApp(
     access,
@@ -9109,6 +9162,16 @@ test("NPC専用リストは古い観測の参照をまとめて読み、設置�
         })
       ).material,
     ).toMatchObject({ node: { id: second } });
+
+    expect(await version()).toEqual({
+      current: behind.current,
+      indexed: behind.current,
+    });
+    expect(
+      await f.store
+        .context(f.graph)
+        .observedReferences(reader, [first, second, shelf, stranger]),
+    ).toEqual(new Set([first, second, shelf]));
 
     const lookup = vi.spyOn(WorldContext.prototype, "observedReferences");
     const noFullHistory = vi.spyOn(WorldContext.prototype, "history");
