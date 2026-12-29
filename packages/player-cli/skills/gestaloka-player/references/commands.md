@@ -85,6 +85,7 @@ gestaloka play --template craft --pick product=part --pick method=process --pick
 
 - 選ぶたびに次の項目が変わります。前に選んだ値は毎回指定してください。`optional` が true の項目は省けます。
 - 今回の根拠に使う技能、所持品、状態や経験は、`evidence` の一覧から `--evidence <ID>` で選べます。複数ならこのオプションを繰り返します。法則を使うときは `report --laws` で条件を読み、候補の中から `--pick law=<法則ID>` で選びます。
+- 実演は、自分が行い、今も確定記録を読めるものを選べます。応答に `experienceState: "unavailable"` があれば、実演の取得が完了していません。`evidence` にある候補はそのまま使えますが、実演はこれで全部とも0件とも限りません。同じ `--pick` と `--evidence` で実行し直してください。
 - `ready` が true になったら `summary`、`expectedSp`、`notes` を確認します。`ready` は必須の項目を選び終えて容量に収まったことを表し、申請が通ることは表しません。希望と合っていれば `--quote` を `--submit` に替えます。使ってよいSPを指定するには `--expected-sp 1` などを加えます。候補に希望する内容がないときは、そのまま実行せず、対象や手段を見直します。
 
 ### BOOKで補足を探して整理する
@@ -104,7 +105,7 @@ gestaloka play --template craft --pick product=part --pick method=process --kind
 ```
 
 - `--kind` には品（`item`）、技能（`skill`）、実演（`experience`）、状態（`state`）、記録（`record`）を指定できます。`--tag <タグ>`、`--category <カテゴリ>`、`--bookmarked` でも絞れます。
-- `--related <根拠ID>` で関連をたどります。次のページは `--after <nextEvidenceの値>` で開きます。戻るには前の検索条件でもう一度表示します。絞り込んでも、すでに指定した根拠は表示されます。
+- `--related <根拠ID>` で関連をたどります。次のページは `--after <nextEvidenceの値>` で開きます。前のページの応答に `experienceState: "unavailable"` があったなら、`--after` を外して先頭から読み直してください。続きのページには、前のページで取得できなかった実演は出ません。戻るには前の検索条件でもう一度表示します。絞り込んでも、すでに指定した根拠は表示されます。
 - `reason` は候補の出所です。検索や閲覧だけで任意の補足が判定に使われることはありません。
 - 必須項目を選び終えると、各候補の使用量が `cost.materialBytes`（資料）と `cost.usedBytes`（全体）に表示されます。材料や技能など、選んだ手段に必要な記録には `required: true` が付きます。`--evidence` で同じ記録を添えても、容量に数えるのは1回だけです。`selectedEvidence` で自分が添えた根拠を確認できます。
 

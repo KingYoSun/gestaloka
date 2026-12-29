@@ -358,6 +358,7 @@ fields で input が text の欄には、候補の文字列を使うか、自分
 method=process では材料が必須で技能は任意です。method=skill では skill が必須で、法則などの条件に応じて材料も選びます。材料は5種類まで、method=buy の代価は1種類です。呼称と系列が同じ品は複数の束でも1種類と数えます。次の束は material2 と quantity2 で指定します。
 最初の材料の小片は product=part、束は product=bundle、技能と同じ呼称の品は product=sample です。保管先の登録は product=grant、場所の説明にある現物の特定は product=place-item を選びます。依頼の推奨工程は候補にあれば procedure=order で選べます。plan=now を選ぶときも所要時間を確認してください。
 BOOKの補足は --query で検索し、種類、カテゴリ、タグやブックマークで絞れます。--related で候補に関連する記録を開き、--after に nextEvidence を指定して続きを読みます。戻るには前の検索条件で再表示します。検索だけで補足が選ばれることはありません。
+根拠には、自分が行い、今も確定記録を読める実演を選べます。応答に experienceState: unavailable があれば、実演の取得が完了していません。evidence にある候補はそのまま使えますが、実演はこれで全部とも0件とも限りません。同じ --pick と --evidence で実行し直してください。--after で続きを読むとき、前のページの応答に experienceState: unavailable があったなら、--after を外して先頭から読み直してください。続きのページには、前のページで取得できなかった実演は出ません。--kind で実演以外に絞った一覧は、実演の取得が完了していなくても欠けません。--submit を付けて送った後に EXPERIENCE_UNAVAILABLE が返り、応答に requestId があれば、recover で同じ要求を再送します。EVIDENCE_UNAVAILABLE で根拠を外した申請は、元の要求とは別に抽選し、SPも別に使います。
 申請の容量は選んだ項目と根拠だけで計算します。材料や技能として選んだ記録を数えるのは1回だけです。世界の制約、行動制限、自分に不利な条件や相手の抵抗はサーバーが別に確認します。remainingBytes（申請全体）か remainingMaterialBytes（選んだ資料）が負なら申請を止めます。
 自分で自分に付ける状態は予約を含めて12件まで、新しい本文は1件200字までです。上限を超えている状態も残り、end で終了を、treat で手当てを、replace で置き換えを申請できます。同席者（出現個体を含む）、手持ちの品とその場の品、現在地の状態を変えるときは、先に --pick target=<対象のID> を指定します。状態が多く候補に出ないものは、search で調べた状態のID（relation.id）を --pick state=<状態ID> に指定します。人物の状態は相手が承認すると変わります。
 行動の申請には --submit が必要です。ready が true になったら summary と expectedSp を読み、同じ選択に --submit を付けて申請します。見積もりは成功を保証しません。候補や根拠を変えて見積もると、使用量と残りのバイト数を比べられます。

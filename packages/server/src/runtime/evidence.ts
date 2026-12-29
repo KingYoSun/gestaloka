@@ -14,7 +14,14 @@ import { locationRecords } from "../world/locations.js";
 import type { WorldContext } from "../world/store.js";
 import type { ChoiceFacts, ChoiceOption } from "./choice-actions.js";
 import { digest, evidenceRows } from "./choices.js";
+import { readWithin } from "./observation.js";
 
+const unread = () =>
+  new AccessError(
+    503,
+    experienceUnavailable,
+    "実演の記録を一時的に読み込めませんでした。選んだ内容は変えずに、時間をおいて同じ操作をやり直してください。申請を送った後なら、新しく申請し直さず、同じ要求を再送してください（CLIでは recover）。",
+  );
 type Notes = Pick<EvidenceOption, "category" | "tags" | "bookmarked">;
 
 const fold = (value: string) => value.normalize("NFKC").toLowerCase();
@@ -104,6 +111,14 @@ function statusSource(
   };
 }
 
+// 直近の申請の履歴から確定記録との照合まで、実演の読み取りに使える時間の合計（ミリ秒）。旧CLIは一覧全体を15秒で打ち切るので、それより十分に短くする。
+export const experienceTimeout = 3000;
+export const experienceUnavailable = "EXPERIENCE_UNAVAILABLE";
+// 照合する実演の範囲。selected は選んだ分だけを、選んだ記録に実演があり得るときだけ読む。
+// all は一覧の全件を照合する。どちらも、読めなければ取得エラーにする。
+// partial と skip は、読めない実演を除いた一覧に印を付けて返す。skip は読まずに印を付ける。
+export type ExperienceScope = "selected" | "all" | "partial" | "skip";
+
 // BOOKの閲覧も申請も、現在本人からたどれる記録で候補を組み立て直す。整理情報は参照権を与えない。
 export async function researchChoices(
   pool: pg.Pool,
@@ -114,19 +129,19 @@ export async function researchChoices(
     template?: string;
   },
   facts: BookFacts,
-  experience: Map<string, ChoiceOption>,
+  // 直近の申請の履歴から挙げた実演。遅れや失敗を、確定記録との照合と同じに扱う。
+  recent: () => Promise<Map<string, ChoiceOption>>,
   definitions: Map<string, string>,
   browse: boolean,
   current: Current,
+  // 実演の照合だけに使う文脈。遅れや失敗を、ほかの候補の読み取りへ広げない。
+  proof: WorldContext,
+  scope: ExperienceScope,
 ) {
   const { actor, items, skills, states, places } = facts;
   const search = input.research;
-  const own = new Map(
-    [...items, ...skills, ...states, ...experience.values()].map((e) => [
-      e.id,
-      e,
-    ]),
-  );
+  const experience = new Map<string, ChoiceOption>();
+  const own = new Map([...items, ...skills, ...states].map((e) => [e.id, e]));
   const records = new Map<string, ChoiceOption>();
   const sources = new Map<string, EvidenceSource>();
   const links = new Map<string, string[]>();
@@ -323,44 +338,81 @@ export async function researchChoices(
       text: first.text,
     });
   };
-  const past = async (id: string) => {
-    if (sources.has(id)) return;
-    const node = await ctx.node(id);
-    if (
-      node?.kind !== "event" ||
-      node.period.from > at ||
-      node.appearances?.length ||
-      !visibleTo(node, actor, true)
-    )
-      return;
-    const owners = await ctx.relations(id, "happen", "in", at);
-    const owner = owners.find(
-      (e) => e.source === actor && e.text === actionExperience,
-    );
-    if (!owner) return;
-    // 同席者も観察結果を受け取るが、観察した本人の実演とは区別する。
-    const witnessed = owner.id === derivedId(id + ":happen:" + actor);
-    sources.set(id, {
-      kind: witnessed ? "observation" : "experience",
-      subjectId: id,
-      at: node.period.from,
-      ...(witnessed ? { observerId: actor } : { holderId: actor }),
-      text: node.text,
-    });
-    if (own.has(id)) return;
-    const entry = { id, label: "本人の実演", detail: node.text };
-    experience.set(id, entry);
-    own.set(id, entry);
+  // 照合できなかった実演のID。無効と確定したものと区別し、本人が選んだ分の案内にだけ使う。
+  const pending = new Set<string>();
+  let unavailable = scope === "skip";
+  let left = experienceTimeout;
+  const readProof = async <T>(read: () => Promise<T>) => {
+    if (unavailable) return;
+    const started = Date.now();
+    const result = await readWithin(read(), left);
+    left -= Date.now() - started;
+    unavailable = result === undefined;
+    if (unavailable && (scope === "all" || scope === "selected"))
+      throw unread();
+    return result;
   };
+  // 本人が読める確定した出来事だけを実演の候補に残す。
+  // 記録がない、読めない、本人のものでない、は区別せずに外す。
+  const confirm = async (ids: Iterable<string>) => {
+    const wanted = [...new Set(ids)].filter((id) => !sources.has(id));
+    if (!wanted.length) return;
+    const found = await readProof(() =>
+      Promise.all([
+        proof.nodes(wanted),
+        proof.outgoingRelations(wanted, "happen", at, at, false, "in"),
+      ]),
+    );
+    for (const id of wanted) {
+      const entry = experience.get(id);
+      experience.delete(id);
+      own.delete(id);
+      if (!found) {
+        pending.add(id);
+        continue;
+      }
+      const node = found[0].get(id);
+      const owner = found[1]
+        .get(id)
+        ?.find((e) => e.source === actor && e.text === actionExperience);
+      if (
+        node?.kind !== "event" ||
+        node.period.from > at ||
+        node.appearances?.length ||
+        !visibleTo(node, actor, true) ||
+        !owner
+      )
+        continue;
+      // 同席者も観察結果を受け取るが、観察した本人の実演とは区別する。
+      const witnessed = owner.id === derivedId(id + ":happen:" + actor);
+      sources.set(id, {
+        kind: witnessed ? "observation" : "experience",
+        subjectId: id,
+        at: node.period.from,
+        ...(witnessed ? { observerId: actor } : { holderId: actor }),
+        text: node.text,
+      });
+      const row = entry ?? { id, label: "本人の実演", detail: node.text };
+      experience.set(id, row);
+      own.set(id, row);
+    }
+  };
+  const unknown = [...requested].filter(
+    (id) => !own.has(id) && !records.has(id),
+  );
+  const edges = await ctx.edges(unknown);
+  // 残りの指定は、実演のIDかもしれない。
+  const events = unknown.filter((id) => !edges.has(id));
+  if (scope !== "selected" || events.length)
+    for (const [id, entry] of (await readProof(recent)) ?? [])
+      if (scope !== "selected" || events.includes(id))
+        experience.set(id, entry);
+  await confirm([...experience.keys(), ...events]);
   for (const id of requested) {
     if (own.has(id) || records.has(id)) continue;
-    const edge = await ctx.edge(id);
-    if (!edge) await past(id);
-    else if (
-      edge.kind === "see" &&
-      edge.source === actor &&
-      edge.period.from <= at
-    )
+    const edge = edges.get(id);
+    if (!edge) continue;
+    if (edge.kind === "see" && edge.source === actor && edge.period.from <= at)
       observation(edge);
     else if (edge.kind === "status") await itemState(edge);
     else if (edge.kind === "has" && held.has(edge.target))
@@ -369,11 +421,13 @@ export async function researchChoices(
   const anchor = search?.relatedTo;
   const source = anchor && (own.get(anchor) ?? records.get(anchor));
   if (anchor && !source)
-    throw new AccessError(
-      409,
-      "EVIDENCE_UNAVAILABLE",
-      "調べる起点が見つかりません。本人が読める候補を選び直してください。",
-    );
+    throw pending.has(anchor)
+      ? unread()
+      : new AccessError(
+          409,
+          "EVIDENCE_UNAVAILABLE",
+          "調べる起点が見つかりません。本人が読める候補を選び直してください。",
+        );
   const focus = source
     ? [source]
     : Object.values(input.picks).flatMap((id) => own.get(id) ?? []);
@@ -388,15 +442,17 @@ export async function researchChoices(
     }
     const query = search.query ?? focus.map(content).join(" ");
     if (query || focus.length) {
-      const hits = await ctx.relevantExperiences(
-        actor,
-        at,
-        query,
-        focus.map((e) => e.id),
+      const found = await readProof(() =>
+        proof.relevantExperiences(
+          actor,
+          at,
+          query,
+          focus.map((e) => e.id),
+        ),
       );
+      const hits = found?.filter((hit) => !hit.state) ?? [];
+      await confirm(hits.map(({ id }) => id).filter((id) => !own.has(id)));
       for (const hit of hits) {
-        if (hit.state) continue;
-        if (!own.has(hit.id)) await past(hit.id);
         if (hit.sharedReferences.length)
           links.set(
             hit.id,
@@ -433,6 +489,7 @@ export async function researchChoices(
     experiences,
     records: extra,
     products: [...products.values()],
+    pending,
     display,
     sourcesFor,
   };
@@ -480,10 +537,8 @@ export async function researchChoices(
     for (const { relation, text } of current.placeStates)
       if (ids.has(relation.id))
         sources.set(relation.id, statusSource("placeState", relation, text));
-    // 直近の実演候補の表示文は申請の抜粋。確定イベントが読める場合だけ照合に使う。
     const result = new Map<string, EvidenceSource>();
     for (const id of ids) {
-      if (experience.has(id)) await past(id);
       const source = sources.get(id);
       if (source)
         result.set(
@@ -574,16 +629,19 @@ export async function researchChoices(
         ? rest.findIndex((x) => x.e.id === search.after) + 1
         : 0;
     if (!browse && !filter && search?.after && !offset)
-      throw new AccessError(
-        409,
-        "CHOICE_CHANGED",
-        "一覧が変わりました。先頭から検索し直してください。",
-      );
+      throw unavailable
+        ? unread()
+        : new AccessError(
+            409,
+            "CHOICE_CHANGED",
+            "一覧が変わりました。先頭から検索し直してください。",
+          );
     const page = search ? rest.slice(offset, offset + limit) : rest;
     const next = offset + page.length < rest.length ? page.at(-1)!.e.id : more;
     return {
       items: [...sorted.filter((r) => r.pinned), ...page].map((r) => r.e),
       ...(next && { next }),
+      ...(unavailable && { experienceState: "unavailable" as const }),
     };
   }
 }

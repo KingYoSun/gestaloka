@@ -870,7 +870,10 @@ export function BotSession({
         selection.picks.destination = destination;
       }
       const preview = await choices.mutateAsync({
-        params: { path: { id }, query: actorId ? { actorId } : {} },
+        params: {
+          path: { id },
+          query: { ...(actorId && { actorId }), experiences: "partial" },
+        },
         body: selection as paths["/api/worlds/{id}/session/choices"]["post"]["requestBody"]["content"]["application/json"],
       });
       if (

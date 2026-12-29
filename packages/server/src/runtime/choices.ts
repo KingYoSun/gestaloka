@@ -46,6 +46,8 @@ export function choices(
   facts: ChoiceFacts,
   experience: ChoiceOption[],
   records: ChoiceOption[] = [],
+  // 一時的に照合できない実演。選択に残し、読めるまで見積もりを完了させない。
+  pending: ReadonlySet<string> = new Set(),
 ) {
   const fields: SelectionPreview["fields"] = [];
   const unmet = new Map<string, string>();
@@ -234,7 +236,7 @@ export function choices(
       `この選択と併用できない指定があります。外す項目は ${unexpected.join("、")} です。`,
     );
   const evidence = evidenceRows(facts, experience, records);
-  const selected = input.evidence.map((id, i) => {
+  const selected = input.evidence.flatMap((id, i) => {
     if (input.evidence.indexOf(id) !== i)
       throw new AccessError(
         400,
@@ -242,6 +244,7 @@ export function choices(
         `根拠 ${id} が重複しています。`,
       );
     const entry = evidence.find((e) => e.id === id);
+    if (!entry && pending.has(id)) return [];
     if (!entry)
       throw new AccessError(
         409,
@@ -293,6 +296,11 @@ export function choices(
       : missing?.options.length
         ? `「${missing.label}」を --pick ${missing.slot}=候補ID で選んでください。`
         : `「${missing?.label ?? input.template}」に使える候補がありません。${unmet.get(missing?.slot ?? "") ?? "使用可能な品、現在地、同席者を確認してください。"}`;
+    return { preview, selected, mandatory: [...mandatory] };
+  }
+  if (input.evidence.some((id) => pending.has(id))) {
+    preview.summary =
+      "選んだ実演を一時的に読み込めないため、見積もりを完了できません。選択はそのままです。時間をおいて読み直すか、その実演を外してください。";
     return { preview, selected, mandatory: [...mandatory] };
   }
   const parsed = PlayerPlayCommand.safeParse(generated);

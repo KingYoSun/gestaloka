@@ -18,6 +18,7 @@ import {
   EvidenceEdit,
   BookQuery,
   BookPage,
+  ExperienceQuery,
   EvidenceOption,
   SelectionPreview,
   requiredTemplate,
@@ -1025,7 +1026,7 @@ export async function worldRoutes(
     {
       schema: {
         params: ResourceId,
-        querystring: ActorQuery,
+        querystring: ActorQuery.extend(ExperienceQuery.shape),
         body: PlaySelection,
         response: { 200: SelectionPreview, ...errors, 409: PlayError },
       },
@@ -1036,6 +1037,7 @@ export async function worldRoutes(
         request.params.id,
         request.body,
         request.query.actorId,
+        request.query,
       ),
   );
   app.post(

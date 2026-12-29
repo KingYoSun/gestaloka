@@ -36,12 +36,15 @@ export function useBookEdit(
     "/api/worlds/{id}/session/evidence",
     {
       onSuccess: (updated, { body }) => {
-        client.setQueriesData<EvidenceOption[]>(
+        client.setQueriesData<{ entries: EvidenceOption[]; missing: boolean }>(
           { queryKey: ["book", worldId, actorId] },
-          (rows) =>
-            rows?.map((e) =>
-              e.id === updated.id ? { ...updated, reason: e.reason } : e,
-            ),
+          (book) =>
+            book && {
+              ...book,
+              entries: book.entries.map((e) =>
+                e.id === updated.id ? { ...updated, reason: e.reason } : e,
+              ),
+            },
         );
         if (body.summary && updated.kind === "item")
           void client.invalidateQueries({

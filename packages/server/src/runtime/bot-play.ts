@@ -1,5 +1,12 @@
 import { choices, chosenCommand, digest } from "./choices.js";
-import { researchChoices, saveNote, type BookFacts } from "./evidence.js";
+import {
+  experienceTimeout,
+  experienceUnavailable,
+  researchChoices,
+  saveNote,
+  type BookFacts,
+  type ExperienceScope,
+} from "./evidence.js";
 import {
   itemEffectText,
   lastingEffect,
@@ -35,9 +42,11 @@ import type {
   ChooseCommand,
   EvidenceEdit,
   BookQuery,
+  ExperienceQuery,
 } from "@gestaloka/contracts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isProfile, npcSelf, NpcRefusal } from "./npc-input.js";
+import { readSnapshot } from "./observation.js";
 import { strictReviewPrompt } from "../llm/dice-instructions.js";
 import { conditionAnchors, instantPlaceEdge } from "../world/conditions.js";
 import {
@@ -8630,14 +8639,17 @@ export class BotPlay {
     }
     return result;
   }
-  async current(world: string, actor: string, db: Db = this.pool) {
-    const session = (
+  async #session(world: string, actor: string, db: Db) {
+    return (
       await db.query<Session>(
         `SELECT s.* FROM bot_scene p JOIN bot_session s ON s.id=p.session_id
       WHERE p.world_id=$1 AND p.actor_id=$2 AND NOT p.closed`,
         [world, actor],
       )
     ).rows[0];
+  }
+  async current(world: string, actor: string, db: Db = this.pool) {
+    const session = await this.#session(world, actor, db);
     if (!session) return undefined;
     // 更新前から継続する手番の発言は、すでに確定済みの観測から聞き手を復元する。
     let context: WorldContext | undefined;
@@ -18998,8 +19010,14 @@ export class BotPlay {
     for (const row of rows) result.set(row.id, row);
     return result;
   }
-  async #recentWitnessedEntries(world: string, actor: string, from = 0) {
-    const { rows } = await this.pool.query<{ entries: Entry[] }>(
+  // snapshot を渡すと、その接続だけで読む。発言の聞き手は復元しない。
+  async #recentWitnessedEntries(
+    world: string,
+    actor: string,
+    from = 0,
+    snapshot?: Db,
+  ) {
+    const { rows } = await (snapshot ?? this.pool).query<{ entries: Entry[] }>(
       `WITH scenes AS (
         (SELECT id FROM bot_scene WHERE world_id=$1 AND actor_id=$2 AND NOT closed)
         UNION ALL
@@ -19010,7 +19028,9 @@ export class BotPlay {
         ORDER BY c.id DESC LIMIT $3`,
       [world, actor, historyLimit, from],
     );
-    const session = await this.current(world, actor);
+    const session = snapshot
+      ? await this.#session(world, actor, snapshot)
+      : await this.current(world, actor);
     const member = session?.data.members.find((m) => m.actorId === actor);
     const pending =
       session?.data.entries
@@ -26985,6 +27005,7 @@ export class BotPlay {
     input: Pick<PlaySelection, "picks" | "evidence" | "research"> & {
       template?: string;
     },
+    experiences: ExperienceScope = "selected",
     browse = false,
   ) {
     const w = await this.world(world);
@@ -26992,14 +27013,12 @@ export class BotPlay {
     const locations = await this.#places(ctx, actor);
     const place = locations[0];
     const picked = Object.values(input.picks);
-    const [scope, physical, entries, placeNode, placeStates] =
-      await Promise.all([
-        readJudgmentScope(ctx, [actor], [], []),
-        this.#physicalStates(ctx, actor, picked, actor),
-        this.#recentWitnessedEntries(world, actor),
-        place ? ctx.node(place) : undefined,
-        place ? this.#physicalStates(ctx, place, true, actor) : undefined,
-      ]);
+    const [scope, physical, placeNode, placeStates] = await Promise.all([
+      readJudgmentScope(ctx, [actor], [], []),
+      this.#physicalStates(ctx, actor, picked, actor),
+      place ? ctx.node(place) : undefined,
+      place ? this.#physicalStates(ctx, place, true, actor) : undefined,
+    ]);
     const own = scope.get(actor)!;
     const held = await ctx.reservedItems(own.items.map((i) => i.id));
     const states = placeStates?.states ?? [];
@@ -27048,47 +27067,53 @@ export class BotPlay {
           ]
         : [],
     };
-    // 過去の自称や他者の承認待ちを実演扱いしない。
-    const experience = new Map<
-      string,
-      { id: string; label: string; detail: string }
-    >();
-    for (const e of entries) {
-      if (e.actorId !== actor) continue;
-      const r = e.result as
-        | {
-            commitId?: string;
-            outcome?: ProposalOutcome;
-            observation?: { id: string };
-          }
-        | undefined;
-      const outcome = r?.outcome;
-      if (!r?.commitId || !outcome) continue;
-      let index = 0;
-      for (const o of individualOutcomes(
-        outcome.proposals ?? [{ ...outcome, text: e.input }],
-      )) {
-        const position =
-          outcome.proposals &&
-          (o.roll !== undefined || o.success === false || "endEdges" in o)
-            ? index++
-            : undefined;
-        if (!o.success || o.roll === undefined || o.repeated) continue;
-        const id =
-          r.observation?.id ??
-          derivedId(
-            r.commitId +
-              (position === undefined
-                ? ":experience"
-                : ":proposal:" + position + ":experience"),
-          );
-        experience.set(id, {
-          id,
-          label: "本人の実演",
-          detail: attemptAction(o.text),
-        });
+    const recent = async () => {
+      const entries = await readSnapshot(
+        this.pool,
+        (db) => this.#recentWitnessedEntries(world, actor, 0, db),
+        experienceTimeout,
+      );
+      // 過去の自称や他者の承認待ちを実演扱いしない。
+      const experience = new Map<
+        string,
+        { id: string; label: string; detail: string }
+      >();
+      for (const e of entries) {
+        if (e.actorId !== actor) continue;
+        const r = e.result as
+          | {
+              commitId?: string;
+              outcome?: ProposalOutcome;
+              observation?: { id: string };
+            }
+          | undefined;
+        const outcome = r?.outcome;
+        if (!r?.commitId || !outcome) continue;
+        let index = 0;
+        for (const o of individualOutcomes(
+          outcome.proposals ?? [{ ...outcome, text: e.input }],
+        )) {
+          const position =
+            outcome.proposals &&
+            (o.roll !== undefined || o.success === false || "endEdges" in o)
+              ? index++
+              : undefined;
+          if (!o.success || o.roll === undefined || o.repeated) continue;
+          // その場の個体への作用は、出来事のIDの付け方が違う。どちらの記録かは照合で決まる。
+          for (const id of r.observation
+            ? [r.observation.id]
+            : position === undefined
+              ? [":experience", ":action"].map((k) => derivedId(r.commitId + k))
+              : [derivedId(`${r.commitId}:proposal:${position}:experience`)])
+            experience.set(id, {
+              id,
+              label: "本人の実演",
+              detail: attemptAction(o.text),
+            });
+        }
       }
-    }
+      return experience;
+    };
     const definitions = new Map(
       own.skills.filter((s) => s.text.trim()).map((s) => [s.id, s.text]),
     );
@@ -27108,7 +27133,7 @@ export class BotPlay {
       this.now().getTime(),
       input,
       facts,
-      experience,
+      recent,
       definitions,
       browse,
       {
@@ -27117,15 +27142,22 @@ export class BotPlay {
         states: physical.states,
         placeStates: states,
       },
+      this.store.context(w.id, [], experienceTimeout),
+      experiences,
     );
     return { ctx, locations, facts, ...research };
   }
 
-  async book(world: string, actor: string, query: BookQuery) {
+  async book(
+    world: string,
+    actor: string,
+    { experiences, ...research }: BookQuery,
+  ) {
     const { display } = await this.#bookFacts(
       world,
       actor,
-      { research: query, picks: {}, evidence: [] },
+      { research, picks: {}, evidence: [] },
+      experiences ?? "all",
       true,
     );
     return display();
@@ -27136,6 +27168,7 @@ export class BotPlay {
     actor: string,
     session: Session | undefined,
     input: PlaySelection,
+    scope?: ExperienceScope,
   ) {
     const {
       ctx,
@@ -27144,9 +27177,10 @@ export class BotPlay {
       experiences,
       records,
       products,
+      pending,
       display,
       sourcesFor,
-    } = await this.#bookFacts(world, actor, input);
+    } = await this.#bookFacts(world, actor, input, scope);
     const { requestId, template } = input;
     const first = book.places[0];
     const [near, needs, laws, routes, limits, access] = await Promise.all([
@@ -27452,7 +27486,7 @@ export class BotPlay {
         "CHOICE_CHANGED",
         opponentMissing((await ctx.nodes([opponent])).get(opponent)),
       );
-    const result = choices(input, facts, experiences, records);
+    const result = choices(input, facts, experiences, records, pending);
     const page = display(
       result.preview.evidence,
       result.selected,
@@ -27460,6 +27494,8 @@ export class BotPlay {
     );
     result.preview.evidence = page.items;
     if (page.next) result.preview.nextEvidence = page.next;
+    if (page.experienceState)
+      result.preview.experienceState = page.experienceState;
     return {
       ...result,
       facts,
@@ -27618,6 +27654,7 @@ export class BotPlay {
     actor: string,
     user: string,
     input: PlaySelection,
+    scope?: ExperienceScope,
   ) {
     const session = await this.current(world, actor);
     const {
@@ -27632,7 +27669,7 @@ export class BotPlay {
       stock,
       stagesMaterials,
       facts,
-    } = await this.#choiceFacts(world, actor, session, input);
+    } = await this.#choiceFacts(world, actor, session, input, scope);
     const supply =
       input.template === "consume"
         ? await this.#supplyGuide(world, actor, facts, preview, input.picks)
@@ -28087,8 +28124,12 @@ export class BotPlay {
     actor: string,
     user: string,
     input: PlaySelection,
+    query: ExperienceQuery = {},
   ) {
-    return (await this.#prepareChoice(world, actor, user, input)).preview;
+    // 根拠を選ばない直接の操作には、実演の一覧を出さない。
+    const scope = input.direct ? "selected" : (query.experiences ?? "all");
+    return (await this.#prepareChoice(world, actor, user, input, scope))
+      .preview;
   }
 
   async choose(
@@ -28888,7 +28929,7 @@ export class BotPlay {
     );
   }
   // 却下されて確定記録のない申請は、計画と途中の記録を残さない。次の実行は決め直しになる（ADR-114）。
-  // 運用の停止と、別の実行が判定中であることによる却下では残す。
+  // 運用の停止、別の実行が判定中、実演を一時的に読めないことによる中断では残す。
   async #discardRejected(
     db: Db,
     graph: string,
@@ -28898,7 +28939,9 @@ export class BotPlay {
     const rejection = playError(error);
     if (
       rejection instanceof AccessError &&
-      rejection.code !== "REQUEST_IN_PROGRESS" &&
+      !["REQUEST_IN_PROGRESS", experienceUnavailable].includes(
+        rejection.code,
+      ) &&
       !(error instanceof RuntimeStopped) &&
       !(await this.store.receipt(graph, request))
     )

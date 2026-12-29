@@ -24,6 +24,7 @@ import {
   EvidenceEdit,
   PlaySelection,
   SelectionPreview,
+  experienceGuide,
   requiredTemplate,
   locatedIssues,
   PlayerDeviceStatus,
@@ -63,6 +64,7 @@ import {
 
 import {
   craftGuide,
+  pageGuide,
   playerHelp,
   playerOptions,
   proposalGuide,
@@ -692,7 +694,7 @@ async function selectPlay(
   const preview = SelectionPreview.parse(
     await http(
       profile,
-      sessionPath + "/choices",
+      sessionPath + "/choices?experiences=partial",
       PlaySelection.parse({ ...selection, research, terms: values.quote }),
     ),
   );
@@ -704,6 +706,11 @@ async function selectPlay(
     materialBytes,
     materialLimitBytes,
   } = preview;
+  // 選んだ根拠のうち、一時的に読めない実演だけが evidence から欠ける。
+  const waiting =
+    preview.experienceState &&
+    selection.evidence.some((id) => !preview.evidence.some((e) => e.id === id));
+  const listed = !research?.kind || research.kind === "experience";
   const result = {
     template: selection.template,
     ...preview,
@@ -711,7 +718,22 @@ async function selectPlay(
     remainingBytes: limitBytes - usedBytes,
     remainingMaterialBytes: materialLimitBytes - materialBytes,
     ...(research && { research }),
+    ...(preview.experienceState && {
+      // 実演以外の種類に絞った一覧は、実演の取得が終わらなくてもそろっている。
+      experienceMessage: listed
+        ? "実演の取得が完了しませんでした。evidence にある候補はこのまま使えます。実演は、これで全部とも0件とも限りません。" +
+          (research?.after || preview.nextEvidence
+            ? "続きのページには、ここまでに取得できなかった実演は出ません。同じ --pick、--evidence、絞り込みのまま、--after を付けずに先頭から読み直してください。"
+            : "同じ --pick と --evidence で読み直せます。")
+        : (waiting
+            ? "選んだ実演を確かめられませんでした。同じ --pick と --evidence で読み直せます。"
+            : "") +
+          "取得が完了していないのは実演だけで、--kind で絞った一覧に欠けはありません。",
+    }),
     guide:
+      experienceGuide +
+      "\n" +
+      (research?.after && listed ? pageGuide + "\n" : "") +
       (selection.template === "craft" ? craftGuide + "\n" : "") +
       (preview.fields.some((f) => f.input === "text")
         ? proposalGuide + "\n"
@@ -730,7 +752,8 @@ async function selectPlay(
     );
   if (!ready || !revision)
     return blocked(
-      "SELECTION_REQUIRED",
+      // 選んだ実演を読めずに止まったときは、選び直しではなく読み直しを促す。
+      waiting ? "EXPERIENCE_UNAVAILABLE" : "SELECTION_REQUIRED",
       preview.summary ||
         "選択が完了していません。fields の必須項目を確認してください。",
     );
