@@ -1,0 +1,88 @@
+{
+  "fetchedAt": "2026-12-29T09:25:27.099Z",
+  "required": ["verify", "recovery", "GitGuardian Security Checks"],
+  "tips": {
+    "main": "740e7229e7557e212aa34763f2bf28747c40ee5e",
+    "codex/split-learning-preview": "c47c162dbb20165c5e32c4b6f8ff6715598bfae4"
+  },
+  "open": [
+    {
+      "baseRefName": "codex/split-learning-preview",
+      "headRefName": "codex/parallel-bot-play-ci",
+      "headRefOid": "0037cc290261cccd0919c360ee380a46777809df",
+      "isDraft": true,
+      "mergeable": "MERGEABLE",
+      "number": 1816,
+      "reviewDecision": "",
+      "title": "Verify v3 の bot-play 結合試験を別ランナーで並列実行する",
+      "versioning": false,
+      "baseChangedAt": null,
+      "leftovers": [],
+      "checks": [
+        {
+          "name": "verify",
+          "conclusion": "success",
+          "head": "0037cc290261cccd0919c360ee380a46777809df",
+          "startedAt": "2026-12-29T08:37:28Z",
+          "base": "c47c162dbb20165c5e32c4b6f8ff6715598bfae4"
+        },
+        {
+          "name": "recovery",
+          "conclusion": "success",
+          "head": "0037cc290261cccd0919c360ee380a46777809df",
+          "startedAt": "2026-12-29T08:37:28Z",
+          "base": "c47c162dbb20165c5e32c4b6f8ff6715598bfae4"
+        },
+        {
+          "name": "GitGuardian Security Checks",
+          "conclusion": "success",
+          "head": "0037cc290261cccd0919c360ee380a46777809df",
+          "startedAt": "2026-12-29T08:37:30Z"
+        }
+      ]
+    },
+    {
+      "baseRefName": "main",
+      "headRefName": "codex/split-learning-preview",
+      "headRefOid": "c47c162dbb20165c5e32c4b6f8ff6715598bfae4",
+      "isDraft": false,
+      "mergeable": "MERGEABLE",
+      "number": 1815,
+      "reviewDecision": "",
+      "title": "技能習得の見積もり案内と即時習得・発展・統合の結合試験を分離する",
+      "versioning": false,
+      "baseChangedAt": null,
+      "leftovers": [],
+      "checks": [
+        {
+          "name": "verify",
+          "conclusion": "success",
+          "head": "c47c162dbb20165c5e32c4b6f8ff6715598bfae4",
+          "startedAt": "2026-12-29T08:18:07Z",
+          "base": "740e7229e7557e212aa34763f2bf28747c40ee5e"
+        },
+        {
+          "name": "recovery",
+          "conclusion": "success",
+          "head": "c47c162dbb20165c5e32c4b6f8ff6715598bfae4",
+          "startedAt": "2026-12-29T08:18:07Z",
+          "base": "740e7229e7557e212aa34763f2bf28747c40ee5e"
+        },
+        {
+          "name": "GitGuardian Security Checks",
+          "conclusion": "success",
+          "head": "c47c162dbb20165c5e32c4b6f8ff6715598bfae4",
+          "startedAt": "2026-12-29T08:18:06Z"
+        }
+      ]
+    }
+  ],
+  "closed": [
+    {
+      "headRefName": "codex/npc-base-list",
+      "headRefOid": "d26b8f1c6fb39be964ebc9542d2fe531ce9c947f",
+      "number": 1814,
+      "state": "MERGED"
+    }
+  ]
+}

@@ -1,0 +1,418 @@
+// 通常PRの統合順を、GitHubの状態から計算して示す。GitHubへは書き込まない。
+// 手順は documents/pull-request-integration.md。
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+type Check = {
+  name: string;
+  /** null は実行中。 */
+  conclusion: string | null;
+  head: string;
+  /** 検査した基準のSHA。null は確認できない。項目がなければ基準を取り込まない外部の検査。 */
+  base?: string | null;
+  /** 検査対象が決まった時刻。やり直し（Re-run）では変わらない。 */
+  startedAt: string;
+};
+export type Pull = {
+  number: number;
+  title: string;
+  isDraft: boolean;
+  baseRefName: string;
+  headRefName: string;
+  headRefOid: string;
+  mergeable: string;
+  reviewDecision: string;
+  versioning: boolean;
+  /** 基準枝を最後に変えた時刻。 */
+  baseChangedAt: string | null;
+  /** 以前の基準だった未統合のPRのうち、そのコミットがこの枝に残るもの。 */
+  leftovers: number[];
+  checks: Check[];
+};
+export type State = {
+  fetchedAt: string;
+  required: string[];
+  /** 基準枝の現在の先頭。 */
+  tips: Record<string, string>;
+  open: Pull[];
+  /** 統合済み（MERGED）と取り下げ（CLOSED）。新しい順。 */
+  closed: (Pick<Pull, "number" | "headRefName" | "headRefOid"> & {
+    state: string;
+  })[];
+};
+const statuses = [
+  "統合候補",
+  "検査できる",
+  "検査中",
+  "確認待ち",
+  "待ち",
+  "停止",
+  "対象外",
+] as const;
+export type Row = {
+  number: number;
+  title: string;
+  status: (typeof statuses)[number];
+  waits: { kind: "依存" | "順序"; number: number }[];
+  recheck: string[];
+  reasons: string[];
+};
+
+const short = (sha: string) => sha.slice(0, 8);
+
+export function plan(
+  state: State,
+  /** [後のPR, 先のPR]。競合を避けるための順序で、変更の依存ではない。 */
+  after: [number, number][] = [],
+  /** PR番号 → 独立レビューを終えた先頭のSHA。 */
+  reviewed: Record<number, string> = {},
+): Row[] {
+  const main = state.tips.main;
+  if (!main || !state.required.length)
+    throw new Error("mainの先頭か必須検査が入力にありません");
+  const known = [...state.open, ...state.closed];
+  for (const number of after.flat())
+    if (!known.some((p) => p.number === number))
+      throw new Error(`順序に指定した #${number} が入力にありません`);
+
+  const rows = new Map<number, Row>();
+  const judge = (pr: Pull, path: number[]): Row => {
+    const done = rows.get(pr.number);
+    if (done) return done;
+    if (path.includes(pr.number))
+      throw new Error(
+        `統合順が循環しています: ${[...path, pr.number].map((n) => `#${n}`).join(" → ")}`,
+      );
+    const row = (status: Row["status"], reasons: string[]): Row => {
+      const { number, title } = pr;
+      const result = { number, title, status, waits, recheck, reasons };
+      rows.set(number, result);
+      return result;
+    };
+    const waits: Row["waits"] = [];
+    const recheck: string[] = [];
+    if (pr.versioning) return row("対象外", ["版管理のPR"]);
+
+    const stops: string[] = [];
+    const holds: string[] = [];
+    const running: string[] = [];
+    const notes: string[] = [];
+    const wait = (kind: "依存" | "順序", prior: Pull) => {
+      waits.push({ kind, number: prior.number });
+      const { status } = judge(prior, [...path, pr.number]);
+      notes.push(`${kind}: #${prior.number}（${status}）の統合を待つ`);
+    };
+
+    if (pr.baseRefName !== "main") {
+      const from = (p: { headRefName: string }) =>
+        p.headRefName === pr.baseRefName;
+      const prior = state.open.find(from);
+      const past = state.closed.find(from);
+      if (prior) wait("依存", prior);
+      else if (past?.state === "MERGED")
+        stops.push(`先行 #${past.number} は統合済み。基準をmainに切り替える`);
+      else if (past)
+        stops.push(`先行 #${past.number} は取り下げ。基準と差分を見直す`);
+      else stops.push(`基準枝 ${pr.baseRefName} のPRが見つからない`);
+    }
+    for (const number of pr.leftovers) {
+      const prior = state.open.find((p) => p.number === number);
+      if (prior) wait("依存", prior);
+      else
+        stops.push(
+          `取り下げた先行 #${number} のコミットが残る。枝を整理し、差分を再レビューする`,
+        );
+    }
+    for (const [later, earlier] of after) {
+      const prior = state.open.find((p) => p.number === earlier);
+      if (later === pr.number && prior) wait("順序", prior);
+    }
+
+    for (const name of state.required) {
+      const check = pr.checks.find((c) => c.name === name);
+      const tip = state.tips[pr.baseRefName];
+      if (!check) recheck.push(`${name}: 未実行`);
+      else if (check.head !== pr.headRefOid)
+        recheck.push(
+          `${name}: 先頭 ${short(check.head)} の検査。現在は ${short(pr.headRefOid)}`,
+        );
+      else if (!check.conclusion) running.push(`${name}: 実行中`);
+      else if (check.base === null)
+        recheck.push(`${name}: 検査した基準を確認できない`);
+      else if (check.base !== undefined && check.base !== tip)
+        recheck.push(
+          `${name}: 基準 ${short(check.base)} の検査。現在の ${pr.baseRefName} は ${short(tip ?? "不明")}`,
+        );
+      else if (pr.baseChangedAt && check.startedAt <= pr.baseChangedAt)
+        recheck.push(`${name}: 基準枝を変える前の検査`);
+      else if (check.conclusion !== "success")
+        stops.push(`${name}: ${check.conclusion}`);
+      else if (check.base !== undefined && check.base !== main)
+        recheck.push(
+          `${name}: 先行枝 ${short(check.base)} での成功。mainでは未検査`,
+        );
+    }
+
+    if (pr.mergeable === "CONFLICTING") stops.push("基準と競合");
+    else if (pr.mergeable !== "MERGEABLE")
+      holds.push("競合の有無をGitHubが計算中。状態を取り直す");
+    if (pr.reviewDecision === "CHANGES_REQUESTED")
+      stops.push("GitHubのレビューで変更を求められている");
+    else if (pr.reviewDecision === "REVIEW_REQUIRED")
+      holds.push("GitHubで必須のレビューが未承認");
+    if (pr.isDraft) holds.push("ドラフト");
+    const seen = reviewed[pr.number];
+    if (!seen) holds.push("独立レビューが未確認");
+    else if (!pr.headRefOid.startsWith(seen))
+      holds.push(
+        `独立レビューは ${short(seen)} が対象。現在の先頭は ${short(pr.headRefOid)}`,
+      );
+
+    const status = stops.length
+      ? "停止"
+      : waits.length
+        ? "待ち"
+        : running.length
+          ? "検査中"
+          : recheck.length
+            ? "検査できる"
+            : holds.length
+              ? "確認待ち"
+              : "統合候補";
+    return row(status, [...stops, ...notes, ...running, ...holds]);
+  };
+  return state.open
+    .map((pr) => judge(pr, []))
+    .sort(
+      (a, b) =>
+        statuses.indexOf(a.status) - statuses.indexOf(b.status) ||
+        a.number - b.number,
+    );
+}
+
+export function format(state: State, rows: Row[]): string {
+  const lines = [
+    `取得 ${state.fetchedAt} / main ${short(state.tips.main ?? "")}`,
+    ...rows.flatMap((r) => [
+      `[${r.status}] #${r.number} ${r.title}`,
+      ...r.reasons.map((reason) => `  - ${reason}`),
+      ...r.recheck.map((reason) => `  - 要検査 ${reason}`),
+    ]),
+  ];
+  if (rows.filter((r) => r.status === "統合候補").length > 1)
+    lines.push("統合候補は1件だけ統合し、状態を取り直してから次を決める。");
+  return lines.join("\n");
+}
+
+const gh = (...args: string[]) =>
+  execFileSync("gh", args, {
+    encoding: "utf8",
+    maxBuffer: 2 ** 28,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+const api = (path: string) =>
+  JSON.parse(gh("api", `repos/{owner}/{repo}/${path}`));
+
+/** checkoutの記録から、ジョブが実際に検査した先頭と基準を読む。 */
+export function testedCommits(log: string) {
+  const found =
+    /HEAD is now at [0-9a-f]+ Merge ([0-9a-f]{40}) into ([0-9a-f]{40})/.exec(
+      log,
+    );
+  return found && { head: found[1]!, base: found[2]! };
+}
+
+type CheckRun = {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  head_sha: string;
+  details_url: string;
+  started_at: string;
+  app: { id: number };
+};
+type Required = { context: string; integration_id?: number };
+
+const runPath = (check: CheckRun) =>
+  /\/actions\/runs\/\d+/.exec(check.details_url)?.[0].slice(1);
+
+/** 実行の pull_requests は現在のPRの値を返すため、検査した基準の確認には使えない。 */
+function fetchTested(run: string, jobs: CheckRun[]) {
+  for (const job of jobs) {
+    if (runPath(job) !== run || job.status !== "completed") continue;
+    try {
+      const commits = testedCommits(
+        gh(
+          "api",
+          "--allow-escape-sequences",
+          `repos/{owner}/{repo}/actions/jobs/${job.id}/logs`,
+        ),
+      );
+      if (commits) return commits;
+    } catch (error) {
+      // 保存期間を過ぎた記録だけを「確認できない」とし、通信の失敗では止まる。
+      if (!/HTTP (404|410)/.test(String(error))) throw error;
+    }
+  }
+  return { base: null };
+}
+
+function fetchChecks(sha: string, required: Required[]): Check[] {
+  const found = (
+    api(`commits/${sha}/check-runs?per_page=100`).check_runs as CheckRun[]
+  ).sort((a, b) => b.id - a.id);
+  const runs = new Map<string, Pick<Check, "base" | "startedAt">>();
+  return required.flatMap(({ context, integration_id }) => {
+    const check = found.find(
+      (c) =>
+        c.name === context && (!integration_id || c.app.id === integration_id),
+    );
+    if (!check) return [];
+    const result = {
+      name: context,
+      conclusion: check.status === "completed" ? check.conclusion : null,
+      head: check.head_sha,
+      startedAt: check.started_at,
+    };
+    const run = runPath(check);
+    if (!run || !result.conclusion) return [result];
+    if (!runs.has(run))
+      runs.set(run, {
+        ...fetchTested(run, found),
+        startedAt: api(run).created_at as string,
+      });
+    return [{ ...result, ...runs.get(run) }];
+  });
+}
+
+const baseChanges = `query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+    timelineItems(last: 100, itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]) { nodes {
+      ... on BaseRefChangedEvent { createdAt from: previousRefName }
+      ... on AutomaticBaseChangeSucceededEvent { createdAt from: oldBase }
+    } }
+  } }
+}`;
+
+function fetchState(): State {
+  const fetchedAt = new Date().toISOString();
+  const required = (
+    api("rules/branches/main") as {
+      parameters?: { required_status_checks?: Required[] };
+    }[]
+  ).flatMap((rule) => rule.parameters?.required_status_checks ?? []);
+  const list = (state: string, limit: string, fields: string) =>
+    JSON.parse(
+      gh("pr", "list", "--state", state, "--limit", limit, "--json", fields),
+    );
+  const pulls: Omit<
+    Pull,
+    "versioning" | "baseChangedAt" | "leftovers" | "checks"
+  >[] = list(
+    "open",
+    "1000",
+    "number,title,isDraft,baseRefName,headRefName,headRefOid,mergeable,reviewDecision",
+  );
+  const closed: State["closed"] = list(
+    "closed",
+    "200",
+    "number,state,headRefName,headRefOid",
+  );
+  const open = pulls.map((pr): Pull => {
+    const changes: { createdAt: string; from: string }[] = JSON.parse(
+      gh(
+        "api",
+        "graphql",
+        "-F",
+        "owner={owner}",
+        "-F",
+        "repo={repo}",
+        "-F",
+        `number=${pr.number}`,
+        "-f",
+        `query=${baseChanges}`,
+      ),
+    ).data.repository.pullRequest.timelineItems.nodes;
+    const former = new Set(changes.map((change) => change.from));
+    former.delete("main");
+    former.delete(pr.baseRefName);
+    const leftovers = [...former].flatMap((name) => {
+      const from = (p: { headRefName: string }) => p.headRefName === name;
+      const past = closed.find(from);
+      const prior = pulls.find(from) ?? past;
+      if (!prior)
+        throw new Error(
+          `#${pr.number} の以前の基準 ${name} のPRが見つからない`,
+        );
+      if (prior === past && past.state === "MERGED") return [];
+      const shared = api(
+        `compare/${prior.headRefOid}...${pr.headRefOid}?per_page=1`,
+      ).merge_base_commit.sha;
+      const { ahead_by } = api(`compare/main...${shared}?per_page=1`);
+      return ahead_by ? [prior.number] : [];
+    });
+    return {
+      ...pr,
+      versioning: gh(
+        "api",
+        "--paginate",
+        `repos/{owner}/{repo}/pulls/${pr.number}/files?per_page=100`,
+        "--jq",
+        ".[].filename",
+      )
+        .split("\n")
+        .includes("packages/player-cli/gameplay-changes.json"),
+      baseChangedAt: changes.at(-1)?.createdAt ?? null,
+      leftovers,
+      checks: fetchChecks(pr.headRefOid, required),
+    };
+  });
+  // 検査の記録より後に読み、取得中に進んだ基準を見落とさない。
+  const tips = Object.fromEntries(
+    ["main", ...pulls.map((pr) => pr.baseRefName)].map((name) => [
+      name,
+      api(`git/ref/heads/${name}`).object.sha as string,
+    ]),
+  );
+  return {
+    fetchedAt,
+    required: required.map((r) => r.context),
+    tips,
+    open,
+    closed,
+  };
+}
+
+function cli([command, file, ...options]: string[]) {
+  const usage =
+    "使い方: pr-order.ts fetch <状態.json> | plan <状態.json> [--after 後:先]... [--reviewed 番号:SHA]...";
+  if (!file) throw new Error(usage);
+  if (command === "fetch" && !options.length) {
+    writeFileSync(file, JSON.stringify(fetchState(), null, 2) + "\n");
+    return;
+  }
+  if (command !== "plan") throw new Error(usage);
+  const after: [number, number][] = [];
+  const reviewed: Record<number, string> = {};
+  for (let i = 0; i < options.length; i += 2) {
+    const value = options[i + 1] ?? "";
+    const order = /^(\d+):(\d+)$/.exec(value);
+    const review = /^(\d+):([0-9a-f]{7,40})$/.exec(value);
+    if (options[i] === "--after" && order)
+      after.push([Number(order[1]), Number(order[2])]);
+    else if (options[i] === "--reviewed" && review)
+      reviewed[Number(review[1])] = review[2]!;
+    else throw new Error(usage);
+  }
+  const state = JSON.parse(readFileSync(file, "utf8")) as State;
+  console.log(format(state, plan(state, after, reviewed)));
+}
+
+if (
+  process.argv[1] &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+)
+  cli(process.argv.slice(2));
