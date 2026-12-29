@@ -11,12 +11,16 @@ import {
 } from "./bot-play-fixture.js";
 import { fixtureBody, modelEnvironment } from "./model.js";
 
+type BotPlayFixture = ReturnType<typeof setupBotPlayFixture>;
+type FixtureWorld = Omit<
+  Awaited<ReturnType<BotPlayFixture["fixture"]>>,
+  "calls"
+>;
+
 // 選択式の初回登録。別の部屋で行った実演を根拠に選べる。照会は偽の応答を返す本物の経路を通し、送信内容を残す。
-export async function registration(
-  botPlay: ReturnType<typeof setupBotPlayFixture>,
-) {
+export async function registration(botPlay: BotPlayFixture) {
   const { access, chosen, fixture, isolated, mockCraft } = botPlay;
-  const f = await fixture(1),
+  const f: FixtureWorld = await fixture(1),
     actor = f.actors[0]!,
     user = f.people[0]!.id,
     db = isolated.databases.postgres;
