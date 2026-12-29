@@ -8945,6 +8945,354 @@ test("NPC専用リストは本人の登録だけを保存し、確定所在と�
   }
 });
 
+test("NPC専用リストは古い観測の参照をまとめて読み、設置棚を場所の拠点に含めない", async () => {
+  const f = await fixture(4);
+  const [reader, first, second, stranger] = f.actors as [
+    string,
+    string,
+    string,
+    string,
+  ];
+  await setNpc(f, 1, "bot");
+  await setNpc(f, 2, "bot");
+  await f.move(1, f.far, Date.now());
+  const shelf = randomUUID();
+  const observed = randomUUID();
+  const observe = async (
+    changes: Change,
+    storageEffect?: Parameters<typeof f.store.commit>[2]["storageEffect"],
+  ) => {
+    const commitId = randomUUID();
+    return f.store.commit(
+      await f.store.claim(f.graph, commitId),
+      f.store.context(f.graph),
+      {
+        commitId,
+        at: Date.now(),
+        changes,
+        ...(storageEffect && {
+          storageEffect,
+          management: {
+            editorId: f.admin.id,
+            reason: "架空の設置・移設",
+            requestHash: "0".repeat(64),
+          },
+        }),
+      },
+    );
+  };
+  await observe(
+    {
+      nodes: [
+        {
+          id: shelf,
+          kind: "existence",
+          text: "架空の受け渡し棚",
+          viewers: "all",
+        },
+      ],
+      revisions: [],
+      endEdges: [],
+      edges: [
+        {
+          id: randomUUID(),
+          kind: "see",
+          source: reader,
+          target: first,
+          period: { from: 0, until: 1 },
+        },
+        {
+          id: observed,
+          kind: "see",
+          source: reader,
+          target: f.place,
+          period: { from: 0, until: 1 },
+          observation: {
+            aspect: "広場の記録",
+            through: 0,
+            sourceIds: [second],
+            pathIds: [],
+          },
+        },
+        {
+          id: randomUUID(),
+          kind: "see",
+          source: stranger,
+          target: second,
+          period: { from: 0 },
+        },
+      ],
+    },
+    {
+      type: "install",
+      storageId: shelf,
+      placeId: f.far,
+      managerId: first,
+      policy: { relocatable: true },
+    },
+  );
+  // 棚が直接滞在先として参照されたことがあっても、設置物として扱う。
+  await f.apply([
+    { type: "locate", subjectId: shelf, text: "離れた場所", aboutIds: [f.far] },
+    { type: "locate", subjectId: stranger, text: "棚の上", aboutIds: [shelf] },
+  ]);
+  await f.move(3, f.place, Date.now());
+  await registerStorage(f, first, shelf);
+
+  const db = isolated.databases.graph;
+  // 既存DBに索引がない状態を模し、起動時の補完で終了済みの直接・間接観測を復元する。
+  await db.executeQuery(
+    `MATCH (n:WorldObservationReference {worldId:$world}) DELETE n`,
+    { world: f.graph },
+  );
+  await db.executeQuery(
+    `MATCH (g:WorldGuard {key:'migration:observation-references'}) DELETE g`,
+  );
+  await f.store.setup();
+  const context = f.store.context(f.graph);
+  expect(
+    await context.observedReferences(reader, [first, second, stranger]),
+  ).toEqual(new Set([first, second]));
+  expect(await context.observedReferences(stranger, [first, second])).toEqual(
+    new Set([second]),
+  );
+  expect(await context.edge(observed)).toMatchObject({
+    observation: { sourceIds: expect.arrayContaining([second]) },
+  });
+
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  const url = `/api/worlds/${f.world}/npc-base-list?actorId=${reader}`;
+  const headers = { cookie: f.people[0]!.cookie, "x-gestaloka-request": "1" };
+  const add = (targetId: string) =>
+    app.inject({
+      method: "POST",
+      url,
+      headers,
+      payload: { requestId: randomUUID(), action: "add", targetId },
+    });
+  const list = async () => (await app.inject({ url, headers })).json();
+  const location = (
+    items: { targetId: string; location: unknown }[],
+    target: string,
+  ) => items.find(({ targetId }) => targetId === target)?.location;
+  try {
+    const missing = await add(randomUUID());
+    const shelfOnly = await add(first);
+    expect(shelfOnly.statusCode).toBe(409);
+    expect(shelfOnly.statusCode).toBe(missing.statusCode);
+    expect(shelfOnly.json()).toEqual(missing.json());
+    await registerStorage(f, first, f.far);
+    const shelfAndPrivatePlace = await add(first);
+    expect(shelfAndPrivatePlace.statusCode).toBe(missing.statusCode);
+    expect(shelfAndPrivatePlace.json()).toEqual(missing.json());
+
+    await registerStorage(f, second, f.far);
+    await f.view(1, f.far, [reader]);
+    expect((await add(first)).json()).toEqual({
+      targetId: first,
+      state: "added",
+    });
+    expect((await add(second)).json()).toEqual({
+      targetId: second,
+      state: "added",
+    });
+    expect(
+      (
+        await f.send(0, {
+          command: "search",
+          query: { kind: "subject", targetId: second },
+        })
+      ).material,
+    ).toMatchObject({ node: { id: second } });
+
+    const lookup = vi.spyOn(WorldContext.prototype, "observedReferences");
+    const noFullHistory = vi.spyOn(WorldContext.prototype, "history");
+    const initial = (await list()).items;
+    expect(location(initial, first)).toMatchObject({
+      place: "離れた場所",
+      atBase: true,
+    });
+    expect(location(initial, second)).toMatchObject({
+      place: "離れた場所",
+      atBase: true,
+    });
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(lookup.mock.calls[0]?.[1]).toEqual(
+      expect.arrayContaining([first, second]),
+    );
+    expect(
+      noFullHistory.mock.calls.some(
+        ([id, kind]) => id === reader && kind === "see",
+      ),
+    ).toBe(false);
+
+    expect(
+      await f.send(1, {
+        command: "storage-relocate",
+        storageId: shelf,
+        placeId: f.place,
+      }),
+    ).toMatchObject({ storageId: shelf, placeId: f.place });
+    expect(await directPlaces(f.store.context(f.graph), shelf)).toEqual([
+      f.place,
+    ]);
+    expect((await add(first)).json()).toEqual({
+      targetId: first,
+      state: "added",
+    });
+    expect(location((await list()).items, first)).toMatchObject({
+      place: "離れた場所",
+      atBase: true,
+    });
+    await f.move(1, f.place, Date.now());
+    expect(location((await list()).items, first)).toEqual({
+      place: "広場",
+      checkedAt: expect.any(String),
+    });
+    const locationGrant = (
+      await f.store
+        .context(f.graph)
+        .relations(first, "has", "out", Number.MAX_SAFE_INTEGER)
+    ).find((edge) => edge.role === "use" && edge.target === f.far)!;
+    await observe({
+      nodes: [],
+      edges: [],
+      revisions: [],
+      endEdges: [locationGrant.id],
+    });
+    const shelfOnlyAfterMove = await add(first);
+    expect(shelfOnlyAfterMove.statusCode).toBe(missing.statusCode);
+    expect(shelfOnlyAfterMove.json()).toEqual(missing.json());
+    expect(f.calls).not.toHaveBeenCalled();
+  } finally {
+    await app.close();
+  }
+});
+
+test("NPC専用リストの一覧・追加は公開範囲の確定を待ち、依存の途中変更も旧値で返さない", async () => {
+  const f = await fixture(2);
+  const [reader, npc] = f.actors as [string, string];
+  await setNpc(f, 1, "bot");
+  await registerStorage(f, npc, f.place);
+  await withOneConnection(() => f.view(1, f.place, [reader]));
+  const user = f.people[0]!.id;
+  const add = () =>
+    access.updateNpcBaseList(
+      user,
+      f.world,
+      {
+        requestId: randomUUID(),
+        action: "add",
+        targetId: npc,
+      },
+      reader,
+    );
+  const list = () => access.npcBaseList(user, f.world, undefined, reader);
+  const unavailable = { status: 409, code: "NPC_BASE_LIST_UNAVAILABLE" };
+  await expect(withOneConnection(add)).resolves.toMatchObject({
+    state: "added",
+  });
+  await expect(withOneConnection(list)).resolves.toMatchObject({
+    items: [{ location: { atBase: true } }],
+  });
+
+  const storeCommit = f.store.commit;
+  let entered!: () => void;
+  let continueWrite!: () => void;
+  const writing = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const held = new Promise<void>((resolve) => {
+    continueWrite = resolve;
+  });
+  vi.spyOn(f.store, "commit").mockImplementationOnce(async function (
+    this: typeof f.store,
+    ...args
+  ) {
+    entered();
+    await held;
+    return storeCommit.apply(this, args);
+  });
+  const hide = f.view(1, f.place, []);
+  await Promise.race([writing, hide]);
+  const read = list();
+  const added = add().catch((error: unknown) => error);
+  try {
+    await vi.waitFor(
+      async () => {
+        const { rows } = await isolated.databases.postgres.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM pg_stat_activity
+         WHERE datname=current_database() AND wait_event='advisory'
+           AND query LIKE 'SELECT pg_advisory_xact_lock_shared%'`,
+        );
+        expect(rows[0]!.n).toBe(2);
+      },
+      { timeout: 3000 },
+    );
+  } finally {
+    continueWrite();
+    await Promise.allSettled([hide, read, added]);
+  }
+  await hide;
+  expect(await added).toMatchObject(unavailable);
+  expect((await read).items[0]).toMatchObject({
+    location: null,
+    message: "確認できません",
+  });
+
+  const { at } = await access.botPlay.world(f.world);
+  const hideDuringValidation = () => {
+    const validate = WorldContext.prototype.validate;
+    vi.spyOn(WorldContext.prototype, "validate").mockImplementationOnce(
+      async function (this: WorldContext) {
+        const commitId = randomUUID();
+        await f.store.commit(
+          await f.store.claim(f.graph, commitId),
+          f.store.context(f.graph),
+          {
+            commitId,
+            at,
+            changes: {
+              nodes: [],
+              edges: [],
+              endEdges: [],
+              revisions: [
+                { id: f.place, kind: "existence", text: "広場", viewers: [] },
+              ],
+            },
+          },
+        );
+        return validate.call(this);
+      },
+    );
+  };
+  await f.view(1, f.place, [reader]);
+  hideDuringValidation();
+  expect((await list()).items).toEqual([
+    { targetId: npc, name: null, location: null, message: "確認できません" },
+  ]);
+  await access.updateNpcBaseList(
+    user,
+    f.world,
+    {
+      requestId: randomUUID(),
+      action: "remove",
+      targetId: npc,
+    },
+    reader,
+  );
+  await f.view(1, f.place, [reader]);
+  hideDuringValidation();
+  await expect(add()).rejects.toMatchObject(unavailable);
+  expect(await list()).toEqual({ items: [], next: null });
+  expect(f.calls).not.toHaveBeenCalled();
+});
+
 test("CLIでフレンド提案を受領すると遠くの人物と滞在先を調べられ、解除すると双方の公開が終わる", async () => {
   const f = await fixture();
   const app = await createApp(

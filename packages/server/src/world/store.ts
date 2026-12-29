@@ -450,6 +450,28 @@ const observationKeys = (edge: WorldEdge) => [
   ...(edge.observation?.pathIds ?? []).map(edgeKey),
 ];
 
+// 直接の観測先と間接参照を同じ索引で引く。過去の観測が終わっても参照できる。
+async function indexObservationReferences(
+  tx: ManagedTransaction,
+  worldId: string,
+  edges: readonly WorldEdge[],
+) {
+  const references = edges.flatMap((edge) =>
+    edge.kind === "see"
+      ? [...new Set([edge.target, ...(edge.observation?.sourceIds ?? [])])].map(
+          (target) => ({ observer: edge.source, target }),
+        )
+      : [],
+  );
+  if (!references.length) return;
+  await tx.run(
+    `UNWIND $references AS r
+     WITH DISTINCT r.observer AS observer,r.target AS target ORDER BY observer,target
+     MERGE (:WorldObservationReference {worldId:$worldId,observer:observer,target:target})`,
+    { worldId, references },
+  );
+}
+
 async function version(tx: ManagedTransaction, worldId: string, key: string) {
   const result = await tx.run(
     "MATCH (g:WorldGuard {worldId: $worldId, key: $key}) RETURN g.version AS version",
@@ -2032,6 +2054,38 @@ export class WorldContext {
       return new Set(records.map((r) => r.get("id") as string));
     });
   }
+  // 移設先の照合と同じ場所の根拠を使い、設置物を拠点から除く。
+  async registeredBasePlaces(ids: readonly string[]) {
+    if (!ids.length) return new Set<string>();
+    return this.#readMany(
+      ids.flatMap((id) => [
+        placeKey(id),
+        relationKey(id, "has", "in"),
+        relationKey(id, "status", "in"),
+        relationKey(id, "status", "out"),
+      ]),
+      async (tx) => {
+        const { records } = await tx.run(
+          `UNWIND $ids AS id
+         MATCH (n:WorldNode {worldId:$world,id:id,kind:'existence'})
+         WHERE NOT n:InstalledStorage AND (n.fixedPlace OR (
+           NOT EXISTS { MATCH ()-[h:has]->(n) WHERE h.validTo IS NULL AND h.role IS NULL }
+           AND (EXISTS {
+             MATCH (n)-[r:status {role:'content'}]->()
+             WHERE r.validTo IS NULL AND r.data CONTAINS '"text":"route"'
+           } OR EXISTS {
+             MATCH (n)<-[a:status {role:'about'}]-()<- [c:status {role:'content'}]-()
+             WHERE a.data CONTAINS '"text":"direct-place"' AND c.data CONTAINS '"text":"location"'
+           })
+         ))
+         RETURN id`,
+          { world: this.worldId, ids },
+        );
+        return new Set(records.map((row) => row.get("id") as string));
+      },
+    );
+  }
+
   // 近隣の候補にない呼称でも、登録済みか所在に使われた同名の場所を見つける。
   async namedPlaces(label: string) {
     const { records } = await this.driver.executeQuery(
@@ -2379,6 +2433,19 @@ export class WorldContext {
       (a, b) => a.period.from - b.period.from || a.id.localeCompare(b.id),
       page?.limit,
     );
+  }
+
+  async observedReferences(observer: string, targets: readonly string[]) {
+    if (!targets.length) return new Set<string>();
+    return this.#read(relationKey(observer, "see", "out"), async (tx) => {
+      const { records } = await tx.run(
+        `UNWIND $targets AS target
+         MATCH (n:WorldObservationReference {worldId:$worldId,observer:$observer,target:target})
+         RETURN target`,
+        { worldId: this.worldId, observer, targets },
+      );
+      return new Set(records.map((row) => row.get("target") as string));
+    });
   }
 
   async relevantExperiences(
@@ -2761,6 +2828,9 @@ export class WorldStore {
       );
     }
     await this.driver.executeQuery(
+      "CREATE CONSTRAINT WorldObservationReference_identity IF NOT EXISTS FOR (n:WorldObservationReference) REQUIRE (n.worldId,n.observer,n.target) IS UNIQUE",
+    );
+    await this.driver.executeQuery(
       "CREATE CONSTRAINT WorldRevision_identity IF NOT EXISTS FOR (n:WorldRevision) REQUIRE (n.worldId, n.nodeId, n.version) IS UNIQUE",
     );
     await this.driver.executeQuery(
@@ -2862,6 +2932,7 @@ export class WorldStore {
     await this.driver.executeQuery("CALL db.awaitIndexes(300)");
     await this.#replaceExperienceIndex();
     await this.#indexExperienceTargets();
+    await this.#indexObservationReferences();
     await this.#indexStateOrigins();
     // ADR-072: 物品を持つ関係は役割なしのhas。旧版が役割holdで記録した関係を書き換える。
     await this.driver.executeQuery(
@@ -2937,6 +3008,63 @@ export class WorldStore {
             { worldId, keys },
           );
         });
+      }
+    } finally {
+      await session.close();
+    }
+  }
+
+  // 古い観測から索引を作る。世界・関係IDの索引順で少しずつ処理し、再起動時は続きから読む。
+  async #indexObservationReferences() {
+    const cursorWorld = "00000000-0000-0000-0000-000000000000";
+    const key = "migration:observation-references";
+    const session = this.driver.session();
+    try {
+      for (;;) {
+        const done = await session.executeWrite(async (tx) => {
+          if ((await lock(tx, cursorWorld, key)) > 0) return true;
+          const cursor = (
+            await tx.run(
+              `MATCH (g:WorldGuard {worldId:$cursorWorld,key:$key})
+             RETURN coalesce(g.world,'') AS world,coalesce(g.edge,'') AS edge`,
+              { cursorWorld, key },
+            )
+          ).records[0]!;
+          const edge = cursor.get("edge") as string;
+          let world = cursor.get("world") as string;
+          if (!edge)
+            world =
+              (
+                await tx.run(
+                  `MATCH ()-[r:see]->() WHERE r.worldId>$world AND r.id IS NOT NULL
+               RETURN r.worldId AS world ORDER BY r.worldId,r.id LIMIT 1`,
+                  { world },
+                )
+              ).records[0]?.get("world") ?? "";
+          let last = "";
+          if (world) {
+            const { records } = await tx.run(
+              `MATCH ()-[r:see {worldId:$world}]->() WHERE r.id>$edge
+               RETURN r.id AS id,r.data AS data ORDER BY r.id LIMIT 128`,
+              { world, edge },
+            );
+            await indexObservationReferences(
+              tx,
+              world,
+              records.map((row) =>
+                WorldEdge.parse(JSON.parse(row.get("data"))),
+              ),
+            );
+            if (records.length === 128) last = records.at(-1)!.get("id");
+          }
+          await tx.run(
+            `MATCH (g:WorldGuard {worldId:$cursorWorld,key:$key})
+             SET g.world=$world,g.edge=$last,g.version=$version`,
+            { cursorWorld, key, world, last, version: world ? 0 : 1 },
+          );
+          return !world;
+        });
+        if (done) return;
       }
     } finally {
       await session.close();
@@ -5203,6 +5331,7 @@ export class WorldStore {
           const binding = bindings[index]!;
           throw bindingError(binding.kind, binding.id, issue);
         }
+        await indexObservationReferences(tx, worldId, canonicalEdges);
         const receipt: Receipt = {
           ...(storageEffect ? { storageEffect } : {}),
           commitId,

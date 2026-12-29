@@ -3575,16 +3575,11 @@ export class BotPlay {
     context: WorldContext,
     actor: string,
     target: string,
+    observed?: ReadonlySet<string>,
   ) {
     const companion = await this.companions.of(db, world, target);
     const owner = companion?.actor_id === actor;
-    const canSee = await this.#canSee(
-      db,
-      world,
-      this.store.context(context.worldId),
-      actor,
-      target,
-    );
+    const canSee = await this.#canSee(db, world, context, actor, target);
     if (
       !(await this.#subjectAccessible(
         db,
@@ -3594,6 +3589,8 @@ export class BotPlay {
         target,
         owner,
         canSee,
+        undefined,
+        observed && (() => observed.has(target)),
       ))
     )
       return;
@@ -3620,12 +3617,13 @@ export class BotPlay {
       .filter((edge) => edge.role === "use")
       .map((edge) => edge.target);
     const nodes = await context.nodes(uses);
-    return uses.filter((id) => {
+    const readable = uses.filter((id) => {
       const node = nodes.get(id);
       return (
         node?.kind === "existence" && (owner || visibleTo(node, actor, false))
       );
     });
+    return context.registeredBasePlaces(readable);
   }
 
   async npcBaseList(
@@ -3650,56 +3648,70 @@ export class BotPlay {
          ORDER BY l.npc_id LIMIT $5`,
           [user, world, actor, after ?? null, pageSize + 1],
         );
-        const items: z.infer<typeof NpcBaseList>["items"] = [];
-        for (const { npc_id: targetId, registered } of rows.slice(
-          0,
-          pageSize,
-        )) {
-          const npc =
-            registered &&
-            (await this.#npcBaseSubject(db, world, context, actor, targetId));
-          const [placeId] =
-            npc && npc.canSee ? await directPlaces(context, targetId) : [];
-          const place = placeId ? await context.node(placeId) : undefined;
-          const readablePlace =
-            place?.kind === "existence" &&
-            visibleTo(place, actor, true) &&
-            !(
-              await db.query(
-                `SELECT 1 FROM bot_npc WHERE world_id=$1 AND actor_id=$2
+        const page = rows.slice(0, pageSize);
+        const next = rows.length > pageSize ? page.at(-1)!.npc_id : null;
+        const unconfirmed = (targetId: string, name: string | null = null) => ({
+          targetId,
+          name,
+          location: null,
+          message: "確認できません" as const,
+        });
+        try {
+          const observed = await context.observedReferences(
+            actor,
+            page.filter((row) => row.registered).map((row) => row.npc_id),
+          );
+          const items: z.infer<typeof NpcBaseList>["items"] = [];
+          for (const { npc_id: targetId, registered } of page) {
+            const npc =
+              registered &&
+              (await this.#npcBaseSubject(
+                db,
+                world,
+                context,
+                actor,
+                targetId,
+                observed,
+              ));
+            const [placeId] =
+              npc && npc.canSee ? await directPlaces(context, targetId) : [];
+            const place = placeId ? await context.node(placeId) : undefined;
+            const readablePlace =
+              place?.kind === "existence" &&
+              visibleTo(place, actor, true) &&
+              !(
+                await db.query(
+                  `SELECT 1 FROM bot_npc WHERE world_id=$1 AND actor_id=$2
              UNION ALL SELECT 1 FROM world_access WHERE construction_id=$1 AND actor_id=$2 LIMIT 1`,
-                [world, placeId],
-              )
-            ).rowCount;
-          if (!npc || !placeId || !readablePlace) {
+                  [world, placeId],
+                )
+              ).rowCount;
+            if (!npc || !placeId || !readablePlace) {
+              items.push(unconfirmed(targetId, npc ? npc.name : null));
+              continue;
+            }
+            const bases = await this.#npcBaseIds(
+              context,
+              actor,
+              targetId,
+              npc.owner,
+            );
             items.push({
               targetId,
-              name: npc ? npc.name : null,
-              location: null,
-              message: "確認できません",
+              name: npc.name,
+              location: {
+                place: place.text,
+                checkedAt: this.now().toISOString(),
+                ...(bases.has(placeId) ? { atBase: true } : {}),
+              },
             });
-            continue;
           }
-          const bases = await this.#npcBaseIds(
-            context,
-            actor,
-            targetId,
-            npc.owner,
-          );
-          items.push({
-            targetId,
-            name: npc.name,
-            location: {
-              place: place.text,
-              checkedAt: this.now().toISOString(),
-              ...(bases.includes(placeId) ? { atBase: true } : {}),
-            },
-          });
+          await context.validate();
+          return { items, next };
+        } catch (error) {
+          if (!(error instanceof WorldConflict)) throw error;
+          return { items: page.map((row) => unconfirmed(row.npc_id)), next };
         }
-        return {
-          items,
-          next: rows.length > pageSize ? rows[pageSize - 1]!.npc_id : null,
-        };
       },
       "npc-base-list",
     );
@@ -3727,14 +3739,20 @@ export class BotPlay {
        AND NOT EXISTS (SELECT 1 FROM bot_npc WHERE world_id=$1 AND actor_id=$2)`,
       [world, actor, targetId],
     );
-    const npc =
-      registered.rowCount &&
-      (await this.#npcBaseSubject(db, world, context, actor, targetId));
-    if (
-      !npc ||
-      !(await this.#npcBaseIds(context, actor, targetId, npc.owner)).length
-    )
+    try {
+      const npc =
+        registered.rowCount &&
+        (await this.#npcBaseSubject(db, world, context, actor, targetId));
+      if (
+        !npc ||
+        !(await this.#npcBaseIds(context, actor, targetId, npc.owner)).size
+      )
+        reject("NPC_BASE_LIST_UNAVAILABLE", "追加できるNPCを確認できません");
+      await context.validate();
+    } catch (error) {
+      if (!(error instanceof WorldConflict)) throw error;
       reject("NPC_BASE_LIST_UNAVAILABLE", "追加できるNPCを確認できません");
+    }
     await db.query(
       "INSERT INTO player_npc_base_list(user_id,world_id,actor_id,npc_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
       [user, world, actor, targetId],
@@ -14058,6 +14076,8 @@ export class BotPlay {
     owner: boolean,
     canSee: boolean,
     current = () => this.current(world, actor, db),
+    observed: () => boolean | Promise<boolean> = async () =>
+      (await context.observedReferences(actor, [target])).has(target),
   ) {
     const at = latest;
     return (
@@ -14072,9 +14092,7 @@ export class BotPlay {
       (await locationRecords(context, actor)).some((r) =>
         r.aboutIds.includes(target),
       ) ||
-      (await context.history(actor, "see", "out", at)).some(
-        (e) => e.target === target || e.observation?.sourceIds.includes(target),
-      ) ||
+      (await observed()) ||
       // いまいる場所の記録が参照している対象。道しるべや行き来の記述から、行く前に相手を調べられる。
       (
         await Promise.all(
@@ -14930,73 +14948,81 @@ export class BotPlay {
         "VIEWERS_SETTING_REQUIRED",
         "対象と読める相手か種類、または技能の並びだけを指定してください",
       );
-    const w = await this.world(world),
-      context = this.store.context(w.id);
-    await this.#requireLivingActor(context, actor);
-    let layout: SkillPlace[] | undefined;
-    if (input.order || input.group !== undefined) {
-      const skills = arrangeSkills(
-        (await readBelongings(context, actor, latest, undefined, false)).skills,
-        await this.#skillLayout(world, actor),
-      );
-      const ids = input.order ?? [input.targetId!];
-      if (
-        new Set(ids).size < ids.length ||
-        ids.some((id) => !skills.some((skill) => skill.id === id))
-      )
-        reject(
-          "SKILL_REQUIRED",
-          "本人が習得している技能を重複なく指定してください",
+    return RuntimeControl.withActiveRuntime(this.pool, async (db) => {
+      if (input.viewers !== undefined) await acquireWorldLock(db, world);
+      const w = await this.world(world, db),
+        context = this.store.context(w.id);
+      await this.#requireLivingActor(context, actor);
+      let layout: SkillPlace[] | undefined;
+      if (input.order || input.group !== undefined) {
+        const skills = arrangeSkills(
+          (await readBelongings(context, actor, latest, undefined, false))
+            .skills,
+          await this.#skillLayout(world, actor, db),
         );
-      layout = (
-        input.order
-          ? [
-              ...ids.map((id) => skills.find((skill) => skill.id === id)!),
-              ...skills.filter((skill) => !ids.includes(skill.id)),
-            ]
-          : skills.map((skill) =>
-              skill.id === input.targetId
-                ? { ...skill, group: input.group }
-                : skill,
-            )
-      ).map(({ id, group }) => (group ? { id, group } : { id }));
-    }
-    const viewers = input.viewers;
-    if (viewers !== undefined) {
-      const node = await context.node(input.targetId!);
-      if (
-        !node ||
-        node.kind === "event" ||
-        ![
-          ...(await context.relations(actor, "has", "out", latest)),
-          ...(await context.relations(actor, "status", "out", latest)),
-        ].some((e) => e.target === node.id && e.role !== "about")
-      )
-        reject(
-          "VIEW_TARGET_REQUIRED",
-          "本人の物・保管先・技能・状態を指定してください",
+        const ids = input.order ?? [input.targetId!];
+        if (
+          new Set(ids).size < ids.length ||
+          ids.some((id) => !skills.some((skill) => skill.id === id))
+        )
+          reject(
+            "SKILL_REQUIRED",
+            "本人が習得している技能を重複なく指定してください",
+          );
+        layout = (
+          input.order
+            ? [
+                ...ids.map((id) => skills.find((skill) => skill.id === id)!),
+                ...skills.filter((skill) => !ids.includes(skill.id)),
+              ]
+            : skills.map((skill) =>
+                skill.id === input.targetId
+                  ? { ...skill, group: input.group }
+                  : skill,
+              )
+        ).map(({ id, group }) => (group ? { id, group } : { id }));
+      }
+      const viewers = input.viewers;
+      if (viewers !== undefined) {
+        const node = await context.node(input.targetId!);
+        if (
+          !node ||
+          node.kind === "event" ||
+          ![
+            ...(await context.relations(actor, "has", "out", latest)),
+            ...(await context.relations(actor, "status", "out", latest)),
+          ].some((e) => e.target === node.id && e.role !== "about")
+        )
+          reject(
+            "VIEW_TARGET_REQUIRED",
+            "本人の物・保管先・技能・状態を指定してください",
+          );
+        if (viewers !== "all")
+          for (const id of viewers)
+            if ((await context.node(id))?.kind !== "existence")
+              reject(
+                "VIEWER_NOT_FOUND",
+                "読める相手には人物を指定してください",
+              );
+        const changes = { ...empty(), revisions: [{ ...node, viewers }] };
+        const scope = directChangeScope(changes);
+        await this.#commit(
+          w.id,
+          requestId,
+          { context, at: w.at, changes },
+          scope,
         );
-      if (viewers !== "all")
-        for (const id of viewers)
-          if ((await context.node(id))?.kind !== "existence")
-            reject("VIEWER_NOT_FOUND", "読める相手には人物を指定してください");
-      const changes = { ...empty(), revisions: [{ ...node, viewers }] };
-      const scope = directChangeScope(changes);
-      await RuntimeControl.withActiveRuntime(this.pool, () =>
-        this.#commit(w.id, requestId, { context, at: w.at, changes }, scope),
-      ).catch((error) => {
-        throw playError(error);
-      });
-    }
-    if (layout)
-      await RuntimeControl.withActiveRuntime(this.pool, (db) =>
-        db.query(
+      }
+      if (layout)
+        await db.query(
           `INSERT INTO skill_layout(world_id,actor_id,skills) VALUES($1,$2,$3)
            ON CONFLICT (world_id,actor_id) DO UPDATE SET skills=excluded.skills`,
           [world, actor, JSON.stringify(layout)],
-        ),
-      );
-    return input;
+        );
+      return input;
+    }).catch((error) => {
+      throw playError(error);
+    });
   }
   async dailySp(
     world: string,
