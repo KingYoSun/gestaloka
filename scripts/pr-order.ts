@@ -10,8 +10,8 @@ type Check = {
   /** null は実行中。 */
   conclusion: string | null;
   head: string;
-  /** 検査した基準のSHA。null は確認できない。項目がなければ基準を取り込まない外部の検査。 */
-  base?: string | null;
+  /** Actionsが検査した対象。null は確認できない。項目がなければ基準を取り込まない外部の検査。 */
+  tested?: { pr: number; head: string; base: string } | null;
   /** 検査対象が決まった時刻。やり直し（Re-run）では変わらない。 */
   startedAt: string;
 };
@@ -25,10 +25,13 @@ export type Pull = {
   mergeable: string;
   reviewDecision: string;
   versioning: boolean;
+  /** 基準との分岐点。PRの差分は mergeBase..headRefOid で決まる。 */
+  mergeBase: string;
   /** 基準枝を最後に変えた時刻。 */
   baseChangedAt: string | null;
   /** 以前の基準だった未統合のPRのうち、そのコミットがこの枝に残るもの。 */
   leftovers: number[];
+  /** 新しい順。同じ先頭を持つ別のPRの検査も含む。 */
   checks: Check[];
 };
 export type State = {
@@ -66,8 +69,8 @@ export function plan(
   state: State,
   /** [後のPR, 先のPR]。競合を避けるための順序で、変更の依存ではない。 */
   after: [number, number][] = [],
-  /** PR番号 → 独立レビューを終えた先頭のSHA。 */
-  reviewed: Record<number, string> = {},
+  /** PR番号 → 独立レビューを終えた差分 [分岐点, 先頭]。 */
+  reviewed: Record<number, [string, string]> = {},
 ): Row[] {
   const main = state.tips.main;
   if (!main || !state.required.length)
@@ -131,27 +134,30 @@ export function plan(
     }
 
     for (const name of state.required) {
-      const check = pr.checks.find((c) => c.name === name);
+      const check = pr.checks.find(
+        (c) => c.name === name && (!c.tested || c.tested.pr === pr.number),
+      );
+      const tested = check?.tested;
       const tip = state.tips[pr.baseRefName];
       if (!check) recheck.push(`${name}: 未実行`);
-      else if (check.head !== pr.headRefOid)
+      else if ((tested?.head ?? check.head) !== pr.headRefOid)
         recheck.push(
-          `${name}: 先頭 ${short(check.head)} の検査。現在は ${short(pr.headRefOid)}`,
+          `${name}: 先頭 ${short(tested?.head ?? check.head)} の検査。現在は ${short(pr.headRefOid)}`,
         );
       else if (!check.conclusion) running.push(`${name}: 実行中`);
-      else if (check.base === null)
-        recheck.push(`${name}: 検査した基準を確認できない`);
-      else if (check.base !== undefined && check.base !== tip)
+      else if (tested === null)
+        recheck.push(`${name}: 検査した対象を確認できない`);
+      else if (tested && tested.base !== tip)
         recheck.push(
-          `${name}: 基準 ${short(check.base)} の検査。現在の ${pr.baseRefName} は ${short(tip ?? "不明")}`,
+          `${name}: 基準 ${short(tested.base)} の検査。現在の ${pr.baseRefName} は ${short(tip ?? "不明")}`,
         );
       else if (pr.baseChangedAt && check.startedAt <= pr.baseChangedAt)
         recheck.push(`${name}: 基準枝を変える前の検査`);
       else if (check.conclusion !== "success")
         stops.push(`${name}: ${check.conclusion}`);
-      else if (check.base !== undefined && check.base !== main)
+      else if (tested && tested.base !== main)
         recheck.push(
-          `${name}: 先行枝 ${short(check.base)} での成功。mainでは未検査`,
+          `${name}: 先行枝 ${short(tested.base)} での成功。mainでは未検査`,
         );
     }
 
@@ -164,10 +170,14 @@ export function plan(
       holds.push("GitHubで必須のレビューが未承認");
     if (pr.isDraft) holds.push("ドラフト");
     const seen = reviewed[pr.number];
-    if (!seen) holds.push("独立レビューが未確認");
-    else if (!pr.headRefOid.startsWith(seen))
+    const diff = `${short(pr.mergeBase)}..${short(pr.headRefOid)}`;
+    if (!seen) holds.push(`独立レビューが未確認（現在の差分 ${diff}）`);
+    else if (
+      !pr.mergeBase.startsWith(seen[0]) ||
+      !pr.headRefOid.startsWith(seen[1])
+    )
       holds.push(
-        `独立レビューは ${short(seen)} が対象。現在の先頭は ${short(pr.headRefOid)}`,
+        `独立レビューは ${seen.map(short).join("..")} が対象。現在の差分は ${diff}`,
       );
 
     const status = stops.length
@@ -215,14 +225,18 @@ const gh = (...args: string[]) =>
 const api = (path: string) =>
   JSON.parse(gh("api", `repos/{owner}/{repo}/${path}`));
 
-/** checkoutの記録から、ジョブが実際に検査した先頭と基準を読む。 */
-export function testedCommits(log: string) {
+/** checkoutの記録から、ジョブが実際に検査したPR・先頭・基準を読む。 */
+export function testedMerge(log: string) {
+  const pr = /refs\/remotes\/pull\/(\d+)\/merge/.exec(log);
   const found =
     /HEAD is now at [0-9a-f]+ Merge ([0-9a-f]{40}) into ([0-9a-f]{40})/.exec(
       log,
     );
-  return found && { head: found[1]!, base: found[2]! };
+  return pr && found && { pr: Number(pr[1]), head: found[1]!, base: found[2]! };
 }
+
+const mergeBase = (base: string, head: string): string =>
+  api(`compare/${base}...${head}?per_page=1`).merge_base_commit.sha;
 
 type CheckRun = {
   id: number;
@@ -232,7 +246,7 @@ type CheckRun = {
   head_sha: string;
   details_url: string;
   started_at: string;
-  app: { id: number };
+  app: { id: number; slug: string };
 };
 type Required = { context: string; integration_id?: number };
 
@@ -244,44 +258,47 @@ function fetchTested(run: string, jobs: CheckRun[]) {
   for (const job of jobs) {
     if (runPath(job) !== run || job.status !== "completed") continue;
     try {
-      const commits = testedCommits(
+      const tested = testedMerge(
         gh(
           "api",
           "--allow-escape-sequences",
           `repos/{owner}/{repo}/actions/jobs/${job.id}/logs`,
         ),
       );
-      if (commits) return commits;
+      if (tested) return tested;
     } catch (error) {
       // 保存期間を過ぎた記録だけを「確認できない」とし、通信の失敗では止まる。
       if (!/HTTP (404|410)/.test(String(error))) throw error;
     }
   }
-  return { base: null };
+  return null;
 }
 
 function fetchChecks(sha: string, required: Required[]): Check[] {
   const found = (
     api(`commits/${sha}/check-runs?per_page=100`).check_runs as CheckRun[]
   ).sort((a, b) => b.id - a.id);
-  const runs = new Map<string, Pick<Check, "base" | "startedAt">>();
-  return required.flatMap(({ context, integration_id }) => {
-    const check = found.find(
-      (c) =>
-        c.name === context && (!integration_id || c.app.id === integration_id),
-    );
-    if (!check) return [];
+  const runs = new Map<string, Pick<Check, "tested" | "startedAt">>();
+  return found.flatMap((check) => {
+    if (
+      !required.some(
+        ({ context, integration_id: app }) =>
+          check.name === context && (!app || check.app.id === app),
+      )
+    )
+      return [];
     const result = {
-      name: context,
+      name: check.name,
       conclusion: check.status === "completed" ? check.conclusion : null,
       head: check.head_sha,
       startedAt: check.started_at,
     };
+    if (check.app.slug !== "github-actions") return [result];
     const run = runPath(check);
-    if (!run || !result.conclusion) return [result];
+    if (!run || !result.conclusion) return [{ ...result, tested: null }];
     if (!runs.has(run))
       runs.set(run, {
-        ...fetchTested(run, found),
+        tested: fetchTested(run, found),
         startedAt: api(run).created_at as string,
       });
     return [{ ...result, ...runs.get(run) }];
@@ -310,7 +327,7 @@ function fetchState(): State {
     );
   const pulls: Omit<
     Pull,
-    "versioning" | "baseChangedAt" | "leftovers" | "checks"
+    "versioning" | "mergeBase" | "baseChangedAt" | "leftovers" | "checks"
   >[] = list(
     "open",
     "1000",
@@ -348,9 +365,7 @@ function fetchState(): State {
           `#${pr.number} の以前の基準 ${name} のPRが見つからない`,
         );
       if (prior === past && past.state === "MERGED") return [];
-      const shared = api(
-        `compare/${prior.headRefOid}...${pr.headRefOid}?per_page=1`,
-      ).merge_base_commit.sha;
+      const shared = mergeBase(prior.headRefOid, pr.headRefOid);
       const { ahead_by } = api(`compare/main...${shared}?per_page=1`);
       return ahead_by ? [prior.number] : [];
     });
@@ -365,6 +380,7 @@ function fetchState(): State {
       )
         .split("\n")
         .includes("packages/player-cli/gameplay-changes.json"),
+      mergeBase: mergeBase(pr.baseRefName, pr.headRefOid),
       baseChangedAt: changes.at(-1)?.createdAt ?? null,
       leftovers,
       checks: fetchChecks(pr.headRefOid, required),
@@ -388,7 +404,7 @@ function fetchState(): State {
 
 function cli([command, file, ...options]: string[]) {
   const usage =
-    "使い方: pr-order.ts fetch <状態.json> | plan <状態.json> [--after 後:先]... [--reviewed 番号:SHA]...";
+    "使い方: pr-order.ts fetch <状態.json> | plan <状態.json> [--after 後:先]... [--reviewed 番号:分岐点..先頭]...";
   if (!file) throw new Error(usage);
   if (command === "fetch" && !options.length) {
     mkdirSync(dirname(file), { recursive: true });
@@ -397,15 +413,15 @@ function cli([command, file, ...options]: string[]) {
   }
   if (command !== "plan") throw new Error(usage);
   const after: [number, number][] = [];
-  const reviewed: Record<number, string> = {};
+  const reviewed: Record<number, [string, string]> = {};
   for (let i = 0; i < options.length; i += 2) {
     const value = options[i + 1] ?? "";
     const order = /^(\d+):(\d+)$/.exec(value);
-    const review = /^(\d+):([0-9a-f]{7,40})$/.exec(value);
+    const review = /^(\d+):([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})$/.exec(value);
     if (options[i] === "--after" && order)
       after.push([Number(order[1]), Number(order[2])]);
     else if (options[i] === "--reviewed" && review)
-      reviewed[Number(review[1])] = review[2]!;
+      reviewed[Number(review[1])] = [review[2]!, review[3]!];
     else throw new Error(usage);
   }
   const state = JSON.parse(readFileSync(file, "utf8")) as State;

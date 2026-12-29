@@ -3,21 +3,30 @@ import { expect, test } from "vitest";
 import {
   format,
   plan,
-  testedCommits,
+  testedMerge,
   type Pull,
   type State,
 } from "../../scripts/pr-order.js";
 
 const sha = (char: string) => char.repeat(40);
 const required = ["verify", "recovery", "secrets"];
+// PR番号は pull が埋める。
+const tested = (head: string, base: string | null) =>
+  base ? { pr: 0, head, base } : null;
 const checks = (
   head: string,
   base: string | null,
   conclusion: string | null = "success",
   startedAt = "2026-01-01T00:00:00Z",
 ) => [
-  { name: "verify", conclusion, head, base, startedAt },
-  { name: "recovery", conclusion: "success", head, base, startedAt },
+  { name: "verify", conclusion, head, startedAt, tested: tested(head, base) },
+  {
+    name: "recovery",
+    conclusion: "success",
+    head,
+    startedAt,
+    tested: tested(head, base),
+  },
   // 基準を取り込まない外部の検査。
   { name: "secrets", conclusion: "success", head, startedAt },
 ];
@@ -29,7 +38,7 @@ const closed = (number: number, state: string) => ({
 });
 const pull = (number: number, over: Partial<Pull> = {}): Pull => {
   const head = over.headRefOid ?? sha(String(number));
-  return {
+  const pr = {
     number,
     title: `変更${number}`,
     isDraft: false,
@@ -39,11 +48,14 @@ const pull = (number: number, over: Partial<Pull> = {}): Pull => {
     mergeable: "MERGEABLE",
     reviewDecision: "",
     versioning: false,
+    mergeBase: sha("a"),
     baseChangedAt: null,
     leftovers: [],
     checks: checks(head, sha("a")),
     ...over,
   };
+  for (const { tested } of pr.checks) if (tested) tested.pr ||= number;
+  return pr;
 };
 const state = (open: Pull[], over: Partial<State> = {}): State => ({
   fetchedAt: "2026-01-01T00:00:00.000Z",
@@ -56,12 +68,18 @@ const state = (open: Pull[], over: Partial<State> = {}): State => ({
   closed: [],
   ...over,
 });
-const reviewed = { 1: sha("1"), 2: sha("2"), 3: sha("3") };
+type Reviewed = Record<number, [string, string]>;
+const reviewed: Reviewed = {
+  1: [sha("a"), sha("1")],
+  2: [sha("1"), sha("2")],
+  3: [sha("a"), sha("3")],
+};
 const statuses = (s: State, after: [number, number][] = [], seen = reviewed) =>
   Object.fromEntries(plan(s, after, seen).map((r) => [r.number, r.status]));
 const stacked = (over: Partial<Pull> = {}) =>
   pull(2, {
     baseRefName: "branch-1",
+    mergeBase: sha("1"),
     checks: checks(sha("2"), sha("1")),
     ...over,
   });
@@ -74,8 +92,8 @@ const merged = sha("d");
 
 test("#1815 → #1816 の実例で、先行枝での成功をmainでの成功と見なさない", () => {
   const rows = plan(example, [], {
-    1815: first.headRefOid,
-    1816: follower.headRefOid,
+    1815: [first.mergeBase, first.headRefOid],
+    1816: [follower.mergeBase, follower.headRefOid],
   });
   expect(rows).toMatchObject([
     { number: 1815, status: "統合候補", waits: [], recheck: [] },
@@ -98,7 +116,8 @@ test("先行の統合後、先頭が同じまま基準だけmainに変わった�
     open: [{ ...follower, isDraft: false, ...over }],
     closed: [{ ...first, state: "MERGED" }, ...example.closed],
   });
-  const seen = { 1816: follower.headRefOid };
+  // 先行をマージコミットで統合すると、分岐点も差分も変わらず、レビューは有効のまま。
+  const seen: Reviewed = { 1816: [follower.mergeBase, follower.headRefOid] };
   expect(plan(after({}), [], seen)[0]).toMatchObject({
     status: "停止",
     reasons: ["先行 #1815 は統合済み。基準をmainに切り替える"],
@@ -117,7 +136,7 @@ test("先行の統合後、先頭が同じまま基準だけmainに変わった�
     follower.checks.map((c) => ({
       ...c,
       startedAt,
-      ...(c.base && { base: merged }),
+      ...(c.tested && { tested: { ...c.tested, base: merged } }),
     }));
   const status = (startedAt: string) =>
     plan(after({ ...switched, checks: checksAt(startedAt) }), [], seen)[0]!
@@ -138,7 +157,9 @@ test("先行の更新で、先行の検査とレビュー、後続の検査が�
     {
       number: 1,
       status: "検査できる",
-      reasons: ["独立レビューは 11111111 が対象。現在の先頭は bbbbbbbb"],
+      reasons: [
+        "独立レビューは aaaaaaaa..11111111 が対象。現在の差分は aaaaaaaa..bbbbbbbb",
+      ],
     },
     { number: 2, status: "待ち" },
   ]);
@@ -204,7 +225,8 @@ test("依存先を取り下げて基準だけmainに変えても、差分の整�
     });
   const withdrawn = { closed: [closed(1, "CLOSED")] };
   // mainでの検査とレビューがそろっていても、先行分が残る間は止める。
-  expect(plan(state([switched()], withdrawn), [], reviewed)[0]).toMatchObject({
+  const seen: Reviewed = { ...reviewed, 2: [sha("a"), sha("2")] };
+  expect(plan(state([switched()], withdrawn), [], seen)[0]).toMatchObject({
     status: "停止",
     reasons: [
       "取り下げた先行 #1 のコミットが残る。枝を整理し、差分を再レビューする",
@@ -230,7 +252,7 @@ test("依存先を取り下げて基準だけmainに変えても、差分の整�
     );
   expect(statuses(rebuilt({ checks: [] }))).toEqual({ 2: "検査できる" });
   expect(statuses(rebuilt())).toEqual({ 2: "確認待ち" });
-  expect(statuses(rebuilt(), [], { ...reviewed, 2: sha("c") })).toEqual({
+  expect(statuses(rebuilt(), [], { 2: [sha("a"), sha("c")] })).toEqual({
     2: "統合候補",
   });
 });
@@ -275,10 +297,59 @@ test.each<[string, Partial<Pull>]>([
   expect(statuses(state([pull(1, over)]))).toEqual({ 1: status });
 });
 
+test("同じ先頭を持つ別のPRの成功は、基準のSHAと時刻が合っても使わない", () => {
+  const baseChangedAt = "2026-01-02T00:00:00Z";
+  const [verify, recovery, secrets] = checks(
+    sha("3"),
+    sha("a"),
+    "success",
+    "2026-01-03T00:00:00Z",
+  ) as [Pull["checks"][0], Pull["checks"][0], Pull["checks"][0]];
+  const other = {
+    ...verify,
+    tested: { pr: 9, head: sha("3"), base: sha("a") },
+  };
+  const status = (list: Pull["checks"]) =>
+    plan(state([pull(3, { baseChangedAt, checks: list })]), [], reviewed)[0];
+  expect(status([other, recovery, secrets])).toMatchObject({
+    status: "検査できる",
+    recheck: ["verify: 未実行"],
+  });
+  // 別のPRの新しい結果に隠れず、このPRの検査で判定する。
+  expect(status([other, verify, recovery, secrets])!.status).toBe("統合候補");
+  expect(
+    status([{ ...other, conclusion: "failure" }, verify, recovery, secrets])!
+      .status,
+  ).toBe("統合候補");
+});
+
+test("先頭が同じでも、基準の変更で差分が変われば再レビューを求める", () => {
+  // 先行をsquashで統合すると、mainとの分岐点が先行の前に戻り、先行分が差分に現れる。
+  const switched = pull(2, {
+    mergeBase: sha("a"),
+    baseChangedAt: "2026-01-02T00:00:00Z",
+    checks: checks(sha("2"), merged, "success", "2026-01-03T00:00:00Z"),
+  });
+  const after = state([switched], {
+    tips: { main: merged },
+    closed: [closed(1, "MERGED")],
+  });
+  expect(plan(after, [], reviewed)[0]).toMatchObject({
+    status: "確認待ち",
+    recheck: [],
+    reasons: [
+      "独立レビューは 11111111..22222222 が対象。現在の差分は aaaaaaaa..22222222",
+    ],
+  });
+  expect(statuses(after, [], { 2: [sha("a"), sha("2")] })).toEqual({
+    2: "統合候補",
+  });
+});
+
 test("独立レビューの確認がなければ統合候補にしない", () => {
   expect(plan(state([pull(1)]))[0]).toMatchObject({
     status: "確認待ち",
-    reasons: ["独立レビューが未確認"],
+    reasons: ["独立レビューが未確認（現在の差分 aaaaaaaa..11111111）"],
   });
 });
 
@@ -289,11 +360,15 @@ test("循環、入力にないPR、必須検査の欠けた入力では計算し
   expect(() => plan(state(open, { required: [] }))).toThrow("必須検査");
 });
 
-test("checkoutの記録から、検査した先頭と基準を読む", () => {
+test("checkoutの記録から、検査したPR・先頭・基準を読む", () => {
+  const ref = `+${sha("e")}:refs/remotes/pull/12/merge\n`;
   const line = `HEAD is now at 1234567 Merge ${sha("2")} into ${sha("1")}\n`;
-  expect(testedCommits(`前の行\n2026-01-01T00:00:00Z ${line}`)).toEqual({
+  expect(testedMerge(`git fetch ${ref}2026-01-01T00:00:00Z ${line}`)).toEqual({
+    pr: 12,
     head: sha("2"),
     base: sha("1"),
   });
-  expect(testedCommits("HEAD is now at 1234567 普通のコミット")).toBeNull();
+  // PRの検査と確かめられない記録は使わない。
+  expect(testedMerge(line)).toBeNull();
+  expect(testedMerge(`${ref}HEAD is now at 1234567 普通のコミット`)).toBeNull();
 });

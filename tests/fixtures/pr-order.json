@@ -1,5 +1,5 @@
 {
-  "fetchedAt": "2026-12-29T09:25:27.099Z",
+  "fetchedAt": "2026-12-29T09:31:37.600Z",
   "required": ["verify", "recovery", "GitGuardian Security Checks"],
   "tips": {
     "main": "740e7229e7557e212aa34763f2bf28747c40ee5e",
@@ -16,6 +16,7 @@
       "reviewDecision": "",
       "title": "Verify v3 の bot-play 結合試験を別ランナーで並列実行する",
       "versioning": false,
+      "mergeBase": "c47c162dbb20165c5e32c4b6f8ff6715598bfae4",
       "baseChangedAt": null,
       "leftovers": [],
       "checks": [
@@ -24,20 +25,28 @@
           "conclusion": "success",
           "head": "0037cc290261cccd0919c360ee380a46777809df",
           "startedAt": "2026-12-29T08:37:28Z",
-          "base": "c47c162dbb20165c5e32c4b6f8ff6715598bfae4"
-        },
-        {
-          "name": "recovery",
-          "conclusion": "success",
-          "head": "0037cc290261cccd0919c360ee380a46777809df",
-          "startedAt": "2026-12-29T08:37:28Z",
-          "base": "c47c162dbb20165c5e32c4b6f8ff6715598bfae4"
+          "tested": {
+            "pr": 1816,
+            "head": "0037cc290261cccd0919c360ee380a46777809df",
+            "base": "c47c162dbb20165c5e32c4b6f8ff6715598bfae4"
+          }
         },
         {
           "name": "GitGuardian Security Checks",
           "conclusion": "success",
           "head": "0037cc290261cccd0919c360ee380a46777809df",
           "startedAt": "2026-12-29T08:37:30Z"
+        },
+        {
+          "name": "recovery",
+          "conclusion": "success",
+          "head": "0037cc290261cccd0919c360ee380a46777809df",
+          "startedAt": "2026-12-29T08:37:28Z",
+          "tested": {
+            "pr": 1816,
+            "head": "0037cc290261cccd0919c360ee380a46777809df",
+            "base": "c47c162dbb20165c5e32c4b6f8ff6715598bfae4"
+          }
         }
       ]
     },
@@ -51,6 +60,7 @@
       "reviewDecision": "",
       "title": "技能習得の見積もり案内と即時習得・発展・統合の結合試験を分離する",
       "versioning": false,
+      "mergeBase": "740e7229e7557e212aa34763f2bf28747c40ee5e",
       "baseChangedAt": null,
       "leftovers": [],
       "checks": [
@@ -59,14 +69,22 @@
           "conclusion": "success",
           "head": "c47c162dbb20165c5e32c4b6f8ff6715598bfae4",
           "startedAt": "2026-12-29T08:18:07Z",
-          "base": "740e7229e7557e212aa34763f2bf28747c40ee5e"
+          "tested": {
+            "pr": 1815,
+            "head": "c47c162dbb20165c5e32c4b6f8ff6715598bfae4",
+            "base": "740e7229e7557e212aa34763f2bf28747c40ee5e"
+          }
         },
         {
           "name": "recovery",
           "conclusion": "success",
           "head": "c47c162dbb20165c5e32c4b6f8ff6715598bfae4",
           "startedAt": "2026-12-29T08:18:07Z",
-          "base": "740e7229e7557e212aa34763f2bf28747c40ee5e"
+          "tested": {
+            "pr": 1815,
+            "head": "c47c162dbb20165c5e32c4b6f8ff6715598bfae4",
+            "base": "740e7229e7557e212aa34763f2bf28747c40ee5e"
+          }
         },
         {
           "name": "GitGuardian Security Checks",

@@ -8,21 +8,21 @@ Node.jsと、ログイン済みのGitHub CLI（`gh` 2.108.0で確認）を使い
 
 ```powershell
 node scripts/pr-order.ts fetch artifacts/pr-state.json
-node scripts/pr-order.ts plan artifacts/pr-state.json --reviewed 1815:c47c162d
+node scripts/pr-order.ts plan artifacts/pr-state.json --reviewed 1815:740e7229..c47c162d
 ```
 
 `fetch` は現在の状態をファイルに保存し、`plan` はそのファイルだけから計算します。統合の直前と、1件統合した後は、`fetch` からやり直します。
 
 - **依存**は、PRの基準枝をほかのPRの先頭枝にして表します（Stacked PR）。基準枝から自動で読み取ります。
 - **順序**は、互いに依存しないものの競合しやすいPRに `--after 後:先` で指定します。先のPRが統合されるか取り下げられると、待ちが外れます。先のPRが失敗などで停止しているときに後のPRを先へ進める場合は、この指定を外します。
-- **独立レビュー**は、GitHubの必須条件になっていないため、終えた先頭のSHAを `--reviewed 番号:SHA` で渡します。先頭が変わると無効です。
+- **独立レビュー**は、GitHubの必須条件になっていないため、終えた差分を `--reviewed 番号:分岐点..先頭` で渡します。分岐点は、基準枝とPRの先頭の共通の祖先（`git merge-base`）です。未確認か無効のときは、現在の値が `plan` に表示されます。mainが進んだだけなら差分は変わらず有効です。先頭が変わったときと、先行のsquash統合などで基準の変更後に差分が変わったときは無効になります。
 
 `--after` と `--reviewed` は複数指定できます。保存されないため、毎回渡します。
 
 保存済みの[実例](../tests/fixtures/pr-order.json)（2026-12-29の #1815 → #1816）は、通信なしで再現できます。
 
 ```powershell
-node scripts/pr-order.ts plan tests/fixtures/pr-order.json --reviewed 1815:c47c162d
+node scripts/pr-order.ts plan tests/fixtures/pr-order.json --reviewed 1815:740e7229..c47c162d
 ```
 
 ## 表示の読み方
@@ -40,13 +40,22 @@ node scripts/pr-order.ts plan tests/fixtures/pr-order.json --reviewed 1815:c47c1
 
 GitHubの成功表示は先頭のコミットに付くため、基準がmainに変わっても、先行枝での成功が残ります。mainの設定も、最新のmainでの検査を必須にしていません。そのためこのツールは、必須検査ごとに次をすべて満たす場合だけ、結果を使います。
 
+- Actionsの検査は、そのPRを対象にした実行である。同じ先頭を持つ別のPRの成功は使わない。
 - 検査した先頭が、PRの現在の先頭と同じ。
 - 検査した基準が、現在のmainの先頭と同じ。
 - 基準枝を変えたPRでは、最後の変更より後に作られた実行である。基準のSHAが変更前と同じでも、変更前の成功は使わない。
 
-検査した基準は、ジョブの記録にあるcheckoutの「Merge 先頭 into 基準」から読みます。Actionsの実行に付く `pull_requests` は現在のPRの値を返すため、使えません。記録の保存期間を過ぎたなどで基準を読めない検査は、再検査とします。GitGuardianのような外部の検査は基準を示さないため、先頭と、基準枝を変えた時刻だけを照合します。
+検査した対象は、ジョブの記録にあるcheckoutの `refs/remotes/pull/番号/merge` と「Merge 先頭 into 基準」から読みます。Actionsの実行に付く `pull_requests` は現在のPRの値を返すため、使えません。記録の保存期間を過ぎたなどで対象を読めない検査は、再検査とします。GitGuardianのような外部の検査は基準を示さないため、先頭と、基準枝を変えた時刻だけを照合します。
 
-mainが進むたびに、残りのPRは再検査になります。Actionsの「Re-run」は[元の実行と同じコミット](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)を検査し、基準の切り替えだけでは[検査は始まりません](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)。基準をmainにしてから、mainを取り込んでpushします。
+mainが進むたびに、残りのPRは再検査になります。Actionsの「Re-run」は[元の実行と同じコミット](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)を検査し、基準の切り替えだけでは[検査は始まりません](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)。
+
+新しい検査は、次の手順で始めます。
+
+1. 基準がmainでなければ、mainに切り替えます。
+2. PRの枝にmainを取り込んでpushします。
+3. mainをすでに取り込み済みで更新がないときは、空のコミット（`git commit --allow-empty`）を足してpushします。
+
+どちらのpushでも先頭が変わるため、独立レビューの指定は無効になります。空のコミットなら `git diff 前の先頭 新しい先頭` が空であることを、mainを取り込んだなら競合の解消を含めた現在の差分を、レビュー担当が確かめます。その後、新しい「分岐点..先頭」で指定し直します。
 
 ## 先行を取り下げたとき
 
