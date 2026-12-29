@@ -1,0 +1,378 @@
+import { randomUUID } from "node:crypto";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  vi,
+  type MockInstance,
+} from "vitest";
+import {
+  PlayerPlayCommand,
+  PlayCommand,
+  type FriendCommand,
+  type PlaySelection,
+} from "@gestaloka/contracts";
+import { WorldAccess } from "@gestaloka/server/access";
+import { changeBelongings } from "@gestaloka/server/belongings";
+import type { LlmClient } from "@gestaloka/server/llm";
+import type { WorldStore } from "@gestaloka/server/world";
+import type { z } from "zod";
+import * as diceRuntime from "../../packages/server/dist/runtime/dice.js";
+import { decisionSettings } from "../../packages/server/src/llm/config.js";
+import { fixtureAuth } from "./auth.js";
+import { isolatedDatabases } from "./isolated-db.js";
+import { fixtureRuntime } from "./provider.js";
+
+export const craftScores = {
+  feasible: 1,
+  recorded: 0,
+  fabled: 0,
+  boundless: 0,
+  precious: 0,
+  impossible: 0,
+  short: 0,
+  registered: 0,
+  appearanceConflict: 0,
+  storageConflict: 0,
+  reservationConflict: 0,
+  advance0: 0,
+  advance1: 0,
+  advance2: 0,
+  productConflict: 0,
+  pickup0: 0,
+  routeConflict: 0,
+  meansConflict: 0,
+  claimConflict: 0,
+  ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => ["same" + i, 0])),
+  revisionConflict: 0,
+  supplyLimit: 1,
+  oppositionConflict: 0,
+  priorRemainsRequired: 0,
+  stateConflict: 0,
+  forbidden: 0,
+  materialConflict: 0,
+  overclaim: 0,
+  risk: 0,
+  fumbleFits: 1,
+  skillConflict: 0,
+  aidConflict: 0,
+  excess: 0,
+  personEffect: 0,
+};
+
+// 3d6の出目は試験では9に固定されるので、上限0は発生せず、上限18は必ず発生する。
+export const hunger = (id: string, overrides: object = {}) => ({
+  id,
+  label: "空腹",
+  text: "空腹で力が入らない。",
+  turns: 2,
+  through: 0,
+  throughAtZero: 18,
+  instantThrough: 0,
+  ...overrides,
+});
+
+type FixtureRuntime = Awaited<ReturnType<typeof fixtureRuntime>>["runtime"];
+type FixtureAuth = Awaited<ReturnType<typeof fixtureAuth>>;
+type CompletionCalls = MockInstance<LlmClient["complete"]>;
+type DecisionCalls = MockInstance<LlmClient["decide"]>;
+
+export function setupBotPlayFixture() {
+  const isolated = isolatedDatabases();
+  let runtime: FixtureRuntime,
+    access: WorldAccess,
+    auth: FixtureAuth,
+    fixtureResponse: Parameters<typeof fixtureRuntime>[1];
+  const graphs: string[] = [];
+  // 世界の処理を検証する試験では各ダイスの出目を中央に固定する。
+  beforeEach(() => {
+    const roll = diceRuntime.rollDice;
+    vi.spyOn(diceRuntime, "rollDice").mockImplementation((setting) =>
+      roll(setting, (_min, max) => Math.floor(max / 2)),
+    );
+  });
+
+  afterEach(async () => {
+    fixtureResponse = undefined;
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await isolated.databases.postgres.query("DELETE FROM bot_npc");
+    await isolated.databases.postgres.query(
+      "UPDATE player_report_policy SET daily_limit=10,turns_per_report=3,max_characters=1200",
+    );
+  });
+  beforeAll(async () => {
+    await isolated.setup();
+    ({ runtime } = await fixtureRuntime(
+      `bot-play-${randomUUID()}`,
+      (...args) => fixtureResponse?.(...args),
+      isolated.databases,
+    ));
+    auth = await fixtureAuth(isolated.databases.postgres);
+    access = new WorldAccess(runtime);
+    await access.setup();
+  }, 60000);
+  afterAll(async () => {
+    await isolated.databases.queue.stop();
+    for (const world of graphs)
+      await isolated.databases.graph.executeQuery(
+        "MATCH(n {worldId:$world}) DETACH DELETE n",
+        { world },
+      );
+    await isolated.close();
+  }, 120000);
+
+  async function fixture(playerCount = 3, combatMode: "pve" | "pvp" = "pvp") {
+    const admin = await auth.person(),
+      world = (
+        await access.create(admin.id, {
+          requestId: randomUUID(),
+          budgetUsd: 10,
+          prompt: "独立したbotの検証世界",
+        })
+      ).id;
+    await isolated.databases.postgres.query(
+      "UPDATE world_construction SET combat_mode=$2 WHERE id=$1",
+      [world, combatMode],
+    );
+    await runtime.tick(world);
+    const graph = (await runtime.get(world)).world_id!;
+    graphs.push(graph);
+    const people = await Promise.all(
+      Array.from({ length: playerCount }, () => auth.person("user")),
+    );
+    const actors = people.map(() => randomUUID()),
+      place = randomUUID(),
+      far = randomUUID();
+    const store: WorldStore = runtime.agent.store;
+    await store.commit(
+      await store.claim(graph, randomUUID()),
+      store.context(graph),
+      {
+        commitId: randomUUID(),
+        at: 0,
+        changes: {
+          nodes: [
+            ...actors.map((id, i) => ({
+              id,
+              kind: "existence" as const,
+              text: `人物${i}`,
+            })),
+            { id: place, kind: "existence", text: "広場" },
+            { id: far, kind: "existence", text: "離れた場所" },
+          ],
+          edges: [],
+          revisions: [],
+          endEdges: [],
+        },
+      },
+    );
+    for (const [i, p] of people.entries()) {
+      await isolated.databases.postgres.query(
+        "INSERT INTO world_subject(id,user_id) VALUES($1,$1)",
+        [p.id],
+      );
+      await isolated.databases.postgres.query(
+        "INSERT INTO world_access(subject_id,construction_id,role,actor_id) VALUES($1,$2,'player',$3)",
+        [p.id, world, actors[i]],
+      );
+      await isolated.databases.postgres.query(
+        "INSERT INTO world_controlled_actor(world_id,actor_id) VALUES($1,$2)",
+        [graph, actors[i]],
+      );
+    }
+    const apply = async (ops: unknown): ReturnType<typeof changeBelongings> =>
+      changeBelongings(store, await store.claim(graph, randomUUID()), {
+        commitId: randomUUID(),
+        at: 0,
+        ops,
+      });
+    const move = async (i: number, location: string, at = 0) => {
+      await changeBelongings(store, await store.claim(graph, randomUUID()), {
+        commitId: randomUUID(),
+        at,
+        ops: [
+          {
+            type: "locate",
+            subjectId: actors[i],
+            text: location === place ? "広場" : "離れた場所",
+            aboutIds: [location],
+          },
+        ],
+      });
+    };
+    for (const i of people.keys()) await move(i, i === 2 ? far : place);
+    const send = (
+      i: number,
+      input: Record<string, unknown>,
+    ): ReturnType<WorldAccess["botCommand"]> =>
+      access.botCommand(
+        people[i]!.id,
+        world,
+        (input.command === "apply" || input.command === "observe"
+          ? PlayerPlayCommand
+          : PlayCommand
+        ).parse({
+          requestId: randomUUID(),
+          ...input,
+        }),
+        actors[i],
+      );
+    const status = (i: number): ReturnType<WorldAccess["botStatus"]> =>
+      access.botStatus(people[i]!.id, world, actors[i]);
+    for (const i of people.keys()) await send(i, { command: "start" });
+    const calls: CompletionCalls = vi.spyOn(runtime.agent.model, "complete");
+    return {
+      world,
+      admin,
+      graph,
+      people,
+      actors,
+      place,
+      far,
+      store,
+      send,
+      status,
+      move,
+      calls,
+      apply,
+      friend: (
+        i: number,
+        input: z.infer<typeof FriendCommand>,
+      ): ReturnType<WorldAccess["friend"]> =>
+        access.friend(people[i]!.id, world, input, actors[i]),
+      view: (
+        i: number,
+        targetId: string,
+        viewers: "all" | string[],
+      ): ReturnType<WorldAccess["setViewers"]> =>
+        access.setViewers(
+          people[i]!.id,
+          world,
+          { requestId: randomUUID(), targetId, viewers },
+          actors[i],
+        ),
+    };
+  }
+
+  async function chosen(
+    f: Pick<Awaited<ReturnType<typeof fixture>>, "actors" | "people" | "world">,
+    member: number,
+    selection: PlaySelection,
+  ) {
+    const { revision } = await access.botChoices(
+      f.people[member]!.id,
+      f.world,
+      selection,
+      f.actors[member],
+    );
+    expect(revision).toBeTruthy();
+    return { ...selection, command: "choose" as const, revision: revision! };
+  }
+
+  async function needFixture(overrides: object = {}, players = 1) {
+    const f = await fixture(players);
+    const actor = f.actors[0]!;
+    const needId = randomUUID();
+    const admin = await auth.person();
+    const configured = await auth.operations.execute(
+      admin.id,
+      randomUUID(),
+      {
+        operation: "worlds.configure",
+        worldId: f.world,
+        title: "欲求の試験",
+        description: "",
+        reason: "隔離した世界で欲求を定義する",
+        published: false,
+        accepting: false,
+        needs: [hunger(needId, overrides)],
+      },
+      { players: access.players },
+    );
+    expect(configured).toMatchObject({ needs: [hunger(needId, overrides)] });
+    const self = async () =>
+      (await f.send(0, { command: "search", query: { kind: "self" } }))
+        .material as {
+        needs?: { id: string; remaining: number; active: boolean }[];
+        states: {
+          relation: {
+            id: string;
+            text?: string;
+            turns?: number;
+            release?: string;
+          };
+          node: { text: string };
+        }[];
+        belongings: { items: { id: string; count?: number; use?: unknown }[] };
+      };
+    const item = async (
+      label: string,
+      count: number,
+      use?: object,
+      holder: string = actor,
+    ) => {
+      const { changes } = await f.apply([
+        { type: "create", label, count, holder, basis: "用意した" },
+      ]);
+      const node = changes.nodes.find((n) => n.text === label)!;
+      if (use)
+        await f.store.commit(
+          await f.store.claim(f.graph, randomUUID()),
+          f.store.context(f.graph),
+          {
+            commitId: randomUUID(),
+            at: 0,
+            changes: {
+              nodes: [],
+              edges: [],
+              endEdges: [],
+              revisions: [{ ...node, use }],
+            },
+          },
+        );
+      return node.id;
+    };
+    const consume = (id: string, requestId = randomUUID(), use?: object) =>
+      f.send(0, {
+        requestId,
+        command: "update",
+        text: "食べる",
+        operations: [{ type: "consume", id, count: 1, onSelf: true, use }],
+        dependencies: [],
+      });
+    const endTurn = () => f.send(0, { command: "end-turn" });
+    return { f, actor, needId, self, item, consume, endTurn };
+  }
+
+  function mockCraft(scores: Record<string, number> = {}): DecisionCalls {
+    vi.spyOn(runtime.agent.model, "decision", "get").mockReturnValue(
+      decisionSettings({ LLM_DECISION_MODEL: "fixture/decision" }),
+    );
+    return vi
+      .spyOn(runtime.agent.model, "decide")
+      .mockResolvedValue({ ...craftScores, ...scores });
+  }
+
+  return {
+    isolated,
+    get runtime(): FixtureRuntime {
+      return runtime;
+    },
+    get access(): WorldAccess {
+      return access;
+    },
+    get auth(): FixtureAuth {
+      return auth;
+    },
+    fixture,
+    chosen,
+    needFixture,
+    mockCraft,
+    setFixtureResponse(response: typeof fixtureResponse) {
+      fixtureResponse = response;
+    },
+  };
+}

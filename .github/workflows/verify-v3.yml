@@ -59,9 +59,9 @@ jobs:
       matrix:
         include:
           - suite: standard
-            integration-args: --exclude tests/integration/bot-play.test.ts
+            integration-args: --exclude tests/integration/bot-play.test.ts --exclude tests/integration/bot-play-learning-preview.test.ts
           - suite: bot-play
-            integration-args: tests/integration/bot-play.test.ts
+            integration-args: tests/integration/bot-play.test.ts tests/integration/bot-play-learning-preview.test.ts
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6

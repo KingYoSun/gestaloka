@@ -9,9 +9,6 @@ import { inspect, promisify } from "node:util";
 import { readFile, readdir, unlink, writeFile } from "node:fs/promises";
 import {
   beforeAll,
-  beforeEach,
-  afterAll,
-  afterEach,
   describe,
   expect,
   test,
@@ -117,9 +114,11 @@ import { cliVersionHeader, playerCli } from "../support/player-cli.js";
 import { localTime } from "../../packages/player-cli/src/references.js";
 import type { z } from "zod";
 import { join, resolve } from "node:path";
-import { isolatedDatabases } from "../support/isolated-db.js";
-import { fixtureRuntime } from "../support/provider.js";
-import { fixtureAuth } from "../support/auth.js";
+import {
+  craftScores,
+  hunger,
+  setupBotPlayFixture,
+} from "../support/bot-play-fixture.js";
 import { fixtureBody, modelEnvironment } from "../support/model.js";
 import { createCountedClient } from "../support/token-counting.js";
 import { startPlayLoop } from "../../apps/worker/src/play-loop.js";
@@ -132,67 +131,26 @@ import { vehicleOperator } from "../../packages/server/src/runtime/vehicles.js";
 import * as diceRuntime from "../../packages/server/dist/runtime/dice.js";
 import * as drawRuntime from "../../packages/server/dist/runtime/draw.js";
 
-const isolated = isolatedDatabases();
-let runtime: Awaited<ReturnType<typeof fixtureRuntime>>["runtime"],
-  access: WorldAccess,
-  auth: Awaited<ReturnType<typeof fixtureAuth>>,
-  fixtureResponse: Parameters<typeof fixtureRuntime>[1];
-const graphs: string[] = [];
-// 世界の処理を検証する試験では各ダイスの出目を中央に固定する。
-beforeEach(() => {
-  const roll = diceRuntime.rollDice;
-  vi.spyOn(diceRuntime, "rollDice").mockImplementation((setting) =>
-    roll(setting, (_min, max) => Math.floor(max / 2)),
-  );
+const botPlay = setupBotPlayFixture();
+const {
+  isolated,
+  fixture,
+  chosen,
+  needFixture,
+  mockCraft,
+  setFixtureResponse,
+} = botPlay;
+let runtime: typeof botPlay.runtime,
+  access: typeof botPlay.access,
+  auth: typeof botPlay.auth;
+beforeAll(() => {
+  ({ runtime, access, auth } = botPlay);
 });
+
 const sure = {
   thresholdBasis: "申請の手順で対象に直接働きかけられる。",
   successThrough: 17,
 };
-const craftScores = {
-  feasible: 1,
-  recorded: 0,
-  fabled: 0,
-  boundless: 0,
-  precious: 0,
-  impossible: 0,
-  short: 0,
-  registered: 0,
-  appearanceConflict: 0,
-  storageConflict: 0,
-  reservationConflict: 0,
-  advance0: 0,
-  advance1: 0,
-  advance2: 0,
-  productConflict: 0,
-  pickup0: 0,
-  routeConflict: 0,
-  meansConflict: 0,
-  claimConflict: 0,
-  ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => ["same" + i, 0])),
-  revisionConflict: 0,
-  supplyLimit: 1,
-  oppositionConflict: 0,
-  priorRemainsRequired: 0,
-  stateConflict: 0,
-  forbidden: 0,
-  materialConflict: 0,
-  overclaim: 0,
-  risk: 0,
-  fumbleFits: 1,
-  skillConflict: 0,
-  aidConflict: 0,
-  excess: 0,
-  personEffect: 0,
-};
-function mockCraft(scores: Record<string, number> = {}) {
-  vi.spyOn(runtime.agent.model, "decision", "get").mockReturnValue(
-    decisionSettings({ LLM_DECISION_MODEL: "fixture/decision" }),
-  );
-  return vi
-    .spyOn(runtime.agent.model, "decide")
-    .mockResolvedValue({ ...craftScores, ...scores });
-}
 // 製作・習得の主な照会。手段が成り立つか（workCheck）は、申請文を持たない別の照会で尋ねる。
 const craftFacts = (decide: ReturnType<typeof mockCraft>) =>
   decide.mock.calls.flatMap(([, , state]) =>
@@ -1528,161 +1486,8 @@ const answer = (id: string, content: unknown) => ({
     prompt_cache_miss_tokens: 1,
   },
 });
-afterEach(async () => {
-  fixtureResponse = undefined;
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-  await isolated.databases.postgres.query("DELETE FROM bot_npc");
-  await isolated.databases.postgres.query(
-    "UPDATE player_report_policy SET daily_limit=10,turns_per_report=3,max_characters=1200",
-  );
-});
-beforeAll(async () => {
-  await isolated.setup();
-  ({ runtime } = await fixtureRuntime(
-    `bot-play-${randomUUID()}`,
-    (...args) => fixtureResponse?.(...args),
-    isolated.databases,
-  ));
-  auth = await fixtureAuth(isolated.databases.postgres);
-  access = new WorldAccess(runtime);
-  await access.setup();
-}, 60000);
-afterAll(async () => {
-  await isolated.databases.queue.stop();
-  for (const world of graphs)
-    await isolated.databases.graph.executeQuery(
-      "MATCH(n {worldId:$world}) DETACH DELETE n",
-      { world },
-    );
-  await isolated.close();
-}, 120000);
-
 const actionText = (result: Record<string, unknown>) =>
   (result.action as { message: string }).message;
-
-async function fixture(playerCount = 3, combatMode: "pve" | "pvp" = "pvp") {
-  const admin = await auth.person(),
-    world = (
-      await access.create(admin.id, {
-        requestId: randomUUID(),
-        budgetUsd: 10,
-        prompt: "独立したbotの検証世界",
-      })
-    ).id;
-  await isolated.databases.postgres.query(
-    "UPDATE world_construction SET combat_mode=$2 WHERE id=$1",
-    [world, combatMode],
-  );
-  await runtime.tick(world);
-  const graph = (await runtime.get(world)).world_id!;
-  graphs.push(graph);
-  const people = await Promise.all(
-    Array.from({ length: playerCount }, () => auth.person("user")),
-  );
-  const actors = people.map(() => randomUUID()),
-    place = randomUUID(),
-    far = randomUUID();
-  const store = runtime.agent.store;
-  await store.commit(
-    await store.claim(graph, randomUUID()),
-    store.context(graph),
-    {
-      commitId: randomUUID(),
-      at: 0,
-      changes: {
-        nodes: [
-          ...actors.map((id, i) => ({
-            id,
-            kind: "existence" as const,
-            text: `人物${i}`,
-          })),
-          { id: place, kind: "existence", text: "広場" },
-          { id: far, kind: "existence", text: "離れた場所" },
-        ],
-        edges: [],
-        revisions: [],
-        endEdges: [],
-      },
-    },
-  );
-  for (const [i, p] of people.entries()) {
-    await isolated.databases.postgres.query(
-      "INSERT INTO world_subject(id,user_id) VALUES($1,$1)",
-      [p.id],
-    );
-    await isolated.databases.postgres.query(
-      "INSERT INTO world_access(subject_id,construction_id,role,actor_id) VALUES($1,$2,'player',$3)",
-      [p.id, world, actors[i]],
-    );
-    await isolated.databases.postgres.query(
-      "INSERT INTO world_controlled_actor(world_id,actor_id) VALUES($1,$2)",
-      [graph, actors[i]],
-    );
-  }
-  const apply = async (ops: unknown) =>
-    changeBelongings(store, await store.claim(graph, randomUUID()), {
-      commitId: randomUUID(),
-      at: 0,
-      ops,
-    });
-  const move = async (i: number, location: string, at = 0) => {
-    await changeBelongings(store, await store.claim(graph, randomUUID()), {
-      commitId: randomUUID(),
-      at,
-      ops: [
-        {
-          type: "locate",
-          subjectId: actors[i],
-          text: location === place ? "広場" : "離れた場所",
-          aboutIds: [location],
-        },
-      ],
-    });
-  };
-  for (const i of people.keys()) await move(i, i === 2 ? far : place);
-  const send = (i: number, input: Record<string, unknown>) =>
-    access.botCommand(
-      people[i]!.id,
-      world,
-      (input.command === "apply" || input.command === "observe"
-        ? PlayerPlayCommand
-        : PlayCommand
-      ).parse({
-        requestId: randomUUID(),
-        ...input,
-      }),
-      actors[i],
-    );
-  const status = (i: number) =>
-    access.botStatus(people[i]!.id, world, actors[i]);
-  for (const i of people.keys()) await send(i, { command: "start" });
-  const calls = vi.spyOn(runtime.agent.model, "complete");
-  return {
-    world,
-    admin,
-    graph,
-    people,
-    actors,
-    place,
-    far,
-    store,
-    send,
-    status,
-    move,
-    calls,
-    apply,
-    friend: (i: number, input: z.infer<typeof FriendCommand>) =>
-      access.friend(people[i]!.id, world, input, actors[i]),
-    view: (i: number, targetId: string, viewers: "all" | string[]) =>
-      access.setViewers(
-        people[i]!.id,
-        world,
-        { requestId: randomUUID(), targetId, viewers },
-        actors[i],
-      ),
-  };
-}
 
 // プールの残りを1本にして実行する。世界のロックを持つ取引が別の接続を取ると、完了しない（ADR-096）。
 async function withOneConnection<T>(work: () => Promise<T>) {
@@ -1890,21 +1695,6 @@ function directPreview(
     },
     f.actors[member],
   );
-}
-
-async function chosen(
-  f: Pick<Awaited<ReturnType<typeof fixture>>, "actors" | "people" | "world">,
-  member: number,
-  selection: PlaySelection,
-) {
-  const { revision } = await access.botChoices(
-    f.people[member]!.id,
-    f.world,
-    selection,
-    f.actors[member],
-  );
-  expect(revision).toBeTruthy();
-  return { ...selection, command: "choose" as const, revision: revision! };
 }
 
 test.each([false, true])(
@@ -49930,7 +49720,7 @@ test.each([false, true])(
     }
     const handoffId = await f.exhaust();
     const transport = vi.fn((content: unknown) => content);
-    fixtureResponse = transport;
+    setFixtureResponse(transport);
     const submit = vi.spyOn(access.botPlay, "submit");
 
     await access.botPlay.tickNpcs(f.world);
@@ -54623,92 +54413,6 @@ test("同席者のいないサーバー担当NPCは、期限内の本人宛て�
   await later.tickNpcs(f.world);
   expect(judged.sort()).toEqual(answered);
 });
-
-// 3d6の出目は試験では9に固定されるので、上限0は発生せず、上限18は必ず発生する。
-const hunger = (id: string, overrides: object = {}) => ({
-  id,
-  label: "空腹",
-  text: "空腹で力が入らない。",
-  turns: 2,
-  through: 0,
-  throughAtZero: 18,
-  instantThrough: 0,
-  ...overrides,
-});
-async function needFixture(overrides: object = {}, players = 1) {
-  const f = await fixture(players);
-  const actor = f.actors[0]!;
-  const needId = randomUUID();
-  const admin = await auth.person();
-  const configured = await auth.operations.execute(
-    admin.id,
-    randomUUID(),
-    {
-      operation: "worlds.configure",
-      worldId: f.world,
-      title: "欲求の試験",
-      description: "",
-      reason: "隔離した世界で欲求を定義する",
-      published: false,
-      accepting: false,
-      needs: [hunger(needId, overrides)],
-    },
-    { players: access.players },
-  );
-  expect(configured).toMatchObject({ needs: [hunger(needId, overrides)] });
-  const self = async () =>
-    (await f.send(0, { command: "search", query: { kind: "self" } }))
-      .material as {
-      needs?: { id: string; remaining: number; active: boolean }[];
-      states: {
-        relation: {
-          id: string;
-          text?: string;
-          turns?: number;
-          release?: string;
-        };
-        node: { text: string };
-      }[];
-      belongings: { items: { id: string; count?: number; use?: unknown }[] };
-    };
-  const item = async (
-    label: string,
-    count: number,
-    use?: object,
-    holder: string = actor,
-  ) => {
-    const { changes } = await f.apply([
-      { type: "create", label, count, holder, basis: "用意した" },
-    ]);
-    const node = changes.nodes.find((n) => n.text === label)!;
-    if (use)
-      await f.store.commit(
-        await f.store.claim(f.graph, randomUUID()),
-        f.store.context(f.graph),
-        {
-          commitId: randomUUID(),
-          at: 0,
-          changes: {
-            nodes: [],
-            edges: [],
-            endEdges: [],
-            revisions: [{ ...node, use }],
-          },
-        },
-      );
-    return node.id;
-  };
-  const consume = (id: string, requestId = randomUUID(), use?: object) =>
-    f.send(0, {
-      requestId,
-      command: "update",
-      text: "食べる",
-      operations: [{ type: "consume", id, count: 1, onSelf: true, use }],
-      dependencies: [],
-    });
-  const endTurn = () => f.send(0, { command: "end-turn" });
-  return { f, actor, needId, self, item, consume, endTurn };
-}
 
 test.each([
   { subject: "川魚四匹", purpose: "川魚の査定", registered: false },
@@ -60999,206 +60703,6 @@ test("選択式で系列品を増やすとき、払い手と対価を確かめ�
   await access.botCommand(user, f.world, command);
   expect(await counts()).toEqual([103, 1]);
   expect(diceRuntime.rollDice).toHaveBeenCalledTimes(1);
-});
-
-test.each([
-  ["既定の説明", 1],
-  ["自分で書いた説明", 0.79],
-] as const)(
-  "選択式の習得は、成果の範囲や禁止への抵触をはっきり認めなければ抽選に進む（%s）",
-  async (kind, overclaim) => {
-    const { f, actor, item } = await needFixture();
-    const subject = await item("麻ひも", 1);
-    const decide = mockCraft({
-      blocked: 0,
-      valid: 1,
-      overclaim,
-      forbidden: 0.79,
-    });
-    const property = "結び目で荷を見分け、見た人の目を引きつける。";
-    const proposed = kind === "自分で書いた説明";
-    const cmd = await chosen(f, 0, {
-      requestId: randomUUID(),
-      template: "learn",
-      picks: {
-        subject,
-        plan: "now",
-        ...(proposed && { design: "compose", title: "荷印の結び方", property }),
-      },
-      evidence: [],
-    });
-    expect(
-      await access.botCommand(f.people[0]!.id, f.world, cmd),
-    ).toMatchObject({ outcome: { success: true }, spentSp: 1 });
-    expect(
-      decide.mock.calls.some(([, , , questions]) => questions.overclaim),
-    ).toBe(proposed);
-    const { skills } = await readBelongings(f.store.context(f.graph), actor);
-    expect(skills).toContainEqual(
-      expect.objectContaining({
-        text: proposed ? property : expect.stringContaining("麻ひもの扱い方"),
-      }),
-    );
-  },
-);
-
-test("選択式の技能発展は、名前か使用条件が通らなければ直す欄を返し、成立したときだけ選んだ元技能を一度入れ替える", async () => {
-  const { f, actor, item } = await needFixture();
-  const user = f.people[0]!.id;
-  const tool = await item("麻縄", 1);
-  const seed = await f.apply([
-    { type: "learn", person: actor, text: "縄を固く結ぶ", basis: "港で習った" },
-  ]);
-  const old = seed.changes.edges.find((e) => e.role === "skill")!.target;
-  const now = async () => ({
-    skills: (await readBelongings(f.store.context(f.graph), actor)).skills.map(
-      (s) => s.name ?? s.id,
-    ),
-    tool: (await f.store.context(f.graph).holding(tool))?.source,
-    sp: (await access.botPlay.dailySp(f.world, actor)).remaining,
-  });
-  const before = await now();
-  expect(before).toMatchObject({ skills: [old], tool: actor });
-  let valid = 0.2,
-    forbidden = 0.8;
-  // 題材の道具と失う元技能はサーバーが確かめるので、この2つの答えでは止まらない。
-  const decide = mockCraft().mockImplementation(async (_, __, ___, qs) =>
-    qs.valid
-      ? { valid }
-      : qs.skillConflict
-        ? { ...craftScores, skillConflict: 1, materialConflict: 0.5 }
-        : { ...craftScores, forbidden },
-  );
-  const develop = (picks: Record<string, string> = { consumeSkill: old }) =>
-    chosen(f, 0, {
-      requestId: randomUUID(),
-      template: "learn",
-      picks: {
-        design: "compose",
-        title: "ほどける結び",
-        property: "縄を固く結び、片手で引いてほどける",
-        subject: tool,
-        plan: "now",
-        ...picks,
-      },
-      evidence: [],
-    });
-  await expect(
-    access.botCommand(user, f.world, await develop()),
-  ).rejects.toMatchObject({
-    code: "SKILL_NAME_REJECTED",
-    message: expect.stringMatching(/「ほどける結び」.*（title）/),
-  });
-  expect(decide).toHaveBeenCalledTimes(1);
-  valid = 0.21;
-  const refused = await access.botCommand(user, f.world, await develop());
-  expect(refused).toMatchObject({
-    spentSp: 0,
-    outcome: {
-      success: false,
-      message: expect.stringMatching(
-        /（subject）.*（consumeSkill）.*手段か対象を選び直してください/,
-      ),
-    },
-  });
-  expect(await now()).toEqual(before);
-  // 禁止に当たるか決めきれない案は抽選に進む。
-  forbidden = 0.79;
-  const kept = "今までの技能は残っています。";
-  const cmd = await develop();
-  const result = await access.botCommand(user, f.world, cmd);
-  expect(result).toMatchObject({
-    spentSp: 1,
-    outcome: { success: true },
-    action: { message: expect.not.stringContaining(kept) },
-  });
-  const after = { ...before, skills: ["ほどける結び"], sp: before.sp - 1 };
-  expect(await now()).toEqual(after);
-  await expect(access.botCommand(user, f.world, cmd)).resolves.toMatchObject({
-    commitId: cmd.requestId,
-  });
-  expect(await now()).toEqual(after);
-  // 本文に失うと書いても、選んでいない元技能は残り、そのことを応答で伝える（#1671）。
-  const unselected = await develop({
-    title: "二重の結び",
-    property: "縄を二重に結べる。ほどける結びを失い、新しい技能に置き換える",
-  });
-  await expect(
-    access.botCommand(user, f.world, unselected),
-  ).resolves.toMatchObject({
-    outcome: { success: true },
-    action: { message: expect.stringContaining(kept) },
-  });
-  expect((await now()).skills.toSorted()).toEqual(
-    ["ほどける結び", "二重の結び"].toSorted(),
-  );
-});
-
-test("技能統合の見積もりは、失う指定だけでは加点の対象に入らないと一度だけ示し、題材や根拠にも選んだ元技能だけを加点の照合に渡す（#1739）", async () => {
-  const { f, actor, item } = await needFixture();
-  const user = f.people[0]!.id;
-  const tool = await item("麻縄", 1);
-  vi.mocked(diceRuntime.rollDice).mockReturnValue(3);
-  for (const [chosenAs, limit] of [
-    ["失う指定だけ", 10],
-    ["題材", 12],
-    ["根拠", 12],
-  ] as const) {
-    const seed = await f.apply(
-      ["縄を固く結ぶ", "縄の傷みを見分ける"].map((text) => ({
-        type: "learn" as const,
-        person: actor,
-        text: `${text}（${chosenAs}）`,
-        basis: "港で習った",
-      })),
-    );
-    const [old, other] = seed.changes.nodes.map((n) => n.id) as [
-      string,
-      string,
-    ];
-    const decide = mockCraft({ skill: 1, valid: 1 }).mockClear();
-    const req = {
-      requestId: randomUUID(),
-      template: "learn" as const,
-      picks: {
-        design: "compose",
-        title: "ほどける結び" + limit,
-        property: `縄を固く結び、片手で引いてほどける（${chosenAs}）`,
-        subject: chosenAs === "題材" ? old : tool,
-        consumeSkill: old,
-        consumeSkill2: other,
-        plan: "now",
-      },
-      evidence: chosenAs === "根拠" ? [old] : [],
-    };
-    const { notes, revision } = await access.botChoices(user, f.world, req);
-    expect(notes).toEqual([
-      expect.stringContaining("照合は送信後"),
-      expect.stringMatching(
-        /^失う元技能に選んだだけでは、加点の対象に入りません。.*内容で照合します。$/,
-      ),
-    ]);
-    expect(
-      await access.botCommand(user, f.world, {
-        ...req,
-        command: "choose",
-        revision: revision!,
-      }),
-    ).toMatchObject({
-      spentSp: 1,
-      outcome: { success: true, setting: { successThrough: limit } },
-    });
-    expect(
-      decide.mock.calls.flatMap(([, , state, questions]) =>
-        "skill" in questions
-          ? [(state as { evidence: { id: string } }).evidence.id]
-          : [],
-      ),
-    ).toEqual(limit === 12 ? [old] : []);
-    const held = (await readBelongings(f.store.context(f.graph), actor)).skills;
-    for (const id of [old, other])
-      expect(held.map((s) => s.id)).not.toContain(id);
-  }
 });
 
 test("見積もりは照合の時点を添え、手番・SP・技能枠で止まると分かるときはその理由と、行動で進める予約の要件の候補も返す", async () => {
