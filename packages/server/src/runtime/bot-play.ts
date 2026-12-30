@@ -426,6 +426,7 @@ import {
   canReadTradeResponse,
   demandTradeReceived,
   readTradeReceipt,
+  recoveredTradeItems,
   settledTrade,
   tradeReceiptParty,
 } from "./trade-receipt.js";
@@ -8411,6 +8412,8 @@ export class BotPlay {
                 instant: true,
               });
               if (completed.recovered) {
+                if (await this.#turnCallsExhausted(db, current))
+                  await this.#next(db, current);
                 await this.#save(db, current, before);
                 await db.query("DELETE FROM bot_plan WHERE id=$1", [request]);
                 await settle("COMMIT");
@@ -10453,7 +10456,7 @@ export class BotPlay {
     const r = session.data.receiving!;
     const world = session.world_id;
     const receipt = isTrade(r)
-      ? await this.store.receipt((await this.world(world, db)).id, r.id)
+      ? await this.#readSettledTrade((await this.world(world, db)).id, r.id)
       : undefined;
     if (!receipt) return this.#settle(db, session, outcome);
     await this.#recoverReceipt(db, session, receipt);
@@ -10492,7 +10495,9 @@ export class BotPlay {
     const r = session.data.receiving!;
     const world = session.world_id;
     const w = await this.world(world, db);
-    const prior = await this.store.receipt(w.id, r.id);
+    const prior = isTrade(r)
+      ? await this.#readSettledTrade(w.id, r.id)
+      : await this.store.receipt(w.id, r.id);
     if (prior && isTrade(r)) {
       await beforeWrite?.();
       await this.#recoverReceipt(db, session, prior);
@@ -26319,7 +26324,7 @@ export class BotPlay {
     )
       return false;
     const scope = { world, actor, user, id };
-    const receipt = await this.store.receipt(
+    const receipt = await this.#readSettledTrade(
       (await this.world(world, db)).id,
       id,
     );
@@ -26356,6 +26361,10 @@ export class BotPlay {
          OR a.share ? 'seriesExchange' OR a.share#>>'{trade,terms,paymentLabel}' IS NOT NULL
          OR (r.command='offer-exchange' AND r.result->>'applicationId'=r.id::text
            AND r.result->>'state' IN ('receiving','pending'))
+         OR (r.command='demand' AND r.result->>'state'='receiving'
+           AND r.result#>>'{receiving,applicationId}'=r.id::text
+           AND r.result#>>'{receiving,senderId}'<>r.actor_id::text
+           AND r.result#>'{receiving,recipients}' ? r.actor_id::text)
          OR (r.command='say' AND r.result->>'applicationId'=r.id::text
            AND r.result#>>'{receiving,applicationId}'=r.id::text
            AND split_part(r.result#>>'{receiving,text}',chr(10),-1)
@@ -26515,6 +26524,8 @@ export class BotPlay {
     input: Input | z.infer<typeof PlayerPlayCommand>,
     result: Record<string, unknown>,
   ) {
+    if (result.code === tradeAlreadySettled.code)
+      reject(tradeAlreadySettled.code, tradeAlreadySettled.message);
     const application =
       input.command === "receive" ? input.applicationId : input.requestId;
     const paid =
@@ -26554,8 +26565,6 @@ export class BotPlay {
         !input.reservationId &&
         input.applicationId)
     ) {
-      if (result.code === tradeAlreadySettled.code)
-        reject(tradeAlreadySettled.code, tradeAlreadySettled.message);
       const id = input.applicationId;
       const room = result.application as
         { applicationId?: string; state?: string } | undefined;
@@ -26600,7 +26609,7 @@ export class BotPlay {
           Array.isArray(result.items) &&
           typeof result.message === "string"
         ) {
-          const receipt = await this.store.receipt(
+          const receipt = await this.#readSettledTrade(
             (await this.world(world)).id,
             input.applicationId,
           );
@@ -29215,8 +29224,19 @@ export class BotPlay {
     return (
       !!(await settledTrade(this.pool, world, application)) ||
       (!!(await this.#storedTradeApplicant(this.pool, world, application)) &&
-        !!(await this.store.receipt((await this.world(world)).id, application)))
+        !!(await this.#readSettledTrade(
+          (await this.world(world)).id,
+          application,
+        )))
     );
+  }
+
+  async #readSettledTrade(graph: string, id: string) {
+    return this.store
+      .receipt(graph, id)
+      .catch(() =>
+        reject(tradeResultRequired.code, tradeResultRequired.message),
+      );
   }
 
   // 売買の明細は、旧名や申請文を含みうるほかの結果と合わせずに返す。
@@ -30041,7 +30061,10 @@ export class BotPlay {
     let blueprintDecision: BlueprintJudgement | undefined;
     let materialFit: MaterialFit | undefined;
     let seeking: { context: WorldContext; results: SeekResult[] } | undefined;
-    const committed = !!(await this.store.receipt(w.id, input.requestId));
+    const committed = !!(await (tradeRequest(input) ||
+    input.command === "receive"
+      ? this.#readSettledTrade(w.id, input.requestId)
+      : this.store.receipt(w.id, input.requestId)));
     // 申請者が検索で得た依存版は申請の時点で確かめる。計画には操作が読んだ記録の版だけを残す。
     const rejected = async (error: unknown) => {
       if (adjudicationOwner)
@@ -30342,6 +30365,16 @@ export class BotPlay {
         await settle("COMMIT");
         return this.#replay(world, actor, user, input, saved.result);
       }
+      // 世界で確定していて結果だけが未保存でも、自動手番の設定者には明細を再現しない。
+      const hidePurchaseRecovery =
+        !choice?.orchestration &&
+        (input.command === "exchange" ||
+          (input.command === "demand" &&
+            input.terms.kind === "trade" &&
+            input.terms.buy &&
+            plan?.items?.some(({ holding }) => holding?.toId === actor))) &&
+        (await automaticTradeStep(db, world, actor, input.requestId)) &&
+        !!(await this.#readSettledTrade(w.id, input.requestId));
       await this.#requireLivingActor(this.store.context(w.id), actor);
       if (inquiry) {
         const judging = await this.judging(world, actor, db);
@@ -30436,6 +30469,23 @@ export class BotPlay {
       });
       const finish = async (result: Record<string, unknown>) => {
         worldLockPhase("assemble-response");
+        if (hidePurchaseRecovery) {
+          await this.#saveResult(
+            db,
+            input.requestId,
+            {
+              state: "confirmed",
+              ...tradeAlreadySettled,
+            },
+            { ...payment, end: reservationEnd(result, false) },
+          );
+          committedRejection = new AccessError(
+            409,
+            tradeAlreadySettled.code,
+            tradeAlreadySettled.message,
+          );
+          throw committedRejection;
+        }
         const succeeded = operationSucceeded(result);
         if (succeeded && choice?.endOnSuccess) {
           const active = await this.current(world, actor, db);
@@ -31024,7 +31074,7 @@ export class BotPlay {
             input.applicationId,
             actor,
           )) &&
-          (await this.store.receipt(w.id, input.applicationId))
+          (await this.#readSettledTrade(w.id, input.applicationId))
         ) {
           committedRejection = new AccessError(
             409,
@@ -31238,6 +31288,8 @@ export class BotPlay {
                 completion.recovered.committedAt,
                 false,
               ));
+            if (await this.#turnCallsExhausted(db, session))
+              await this.#next(db, session);
             await this.#save(db, session, before);
             if (!allowed) {
               await this.#saveResult(db, input.requestId, {
@@ -31251,15 +31303,18 @@ export class BotPlay {
               );
               throw committedRejection;
             }
-            const items = receiving.items ?? [];
-            const details = await itemOutcomeMessage(
-              this.store.context(w.id),
-              items,
-            );
-            const payment = receiving.seriesExchange?.payment;
-            const message = payment
-              ? `この交換はすでに成立しています。代価：${payment.label}×${payment.count}。${details}`
-              : `この売買はすでに成立しています。${details}`;
+            const items = await recoveredTradeItems(
+              this.store,
+              w.id,
+              completion.recovered,
+              receiving,
+            ).catch(() => []);
+            const details = items.length
+              ? await itemOutcomeMessage(this.store.context(w.id), items).catch(
+                  () => "",
+                )
+              : "";
+            const message = `この売買はすでに成立しています。${details || "現在の所持品などで結果を確認してください"}`;
             await this.#saveResult(db, input.requestId, {
               state: "confirmed",
               applicationId: id,

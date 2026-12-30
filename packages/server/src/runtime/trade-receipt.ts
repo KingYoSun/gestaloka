@@ -6,7 +6,8 @@ import type {
   SeriesPayment,
   TradeReceipt,
 } from "@gestaloka/contracts";
-import type { WorldStore } from "../world/store.js";
+import { derivedId } from "../world/model.js";
+import type { Receipt, WorldStore } from "../world/store.js";
 import { exchangeMessage, notifiedTradeParty } from "./exchange-notice.js";
 import type { ReceiptTrade } from "./play-applications.js";
 import {
@@ -53,6 +54,185 @@ const moved = (items: ItemOutcome[] | null | undefined): Line[] =>
       : [],
   );
 
+type TradePlan = {
+  sender: string;
+  recipients: readonly string[];
+  trade?: ReceiptTrade | undefined;
+  seriesExchange?: unknown;
+};
+
+// 復旧では申請時の品を使わない。新しい所持、分割元、終わった所持を確定の控えと照合する。
+export async function recoveredTradeItems(
+  store: Pick<WorldStore, "context" | "edges" | "itemsBefore">,
+  graph: string,
+  receipt: Receipt,
+  { sender, recipients, trade, seriesExchange }: TradePlan,
+): Promise<ItemOutcome[]> {
+  if (recipients.length !== 1) return [];
+  const [recipient] = recipients;
+  const parties = new Set([sender, recipient!]);
+  const { changes, versions } = receipt;
+  const holdings = changes.edges.filter(
+    ({ kind, role, source }) => kind === "has" && !role && parties.has(source),
+  );
+  const revised = changes.revisions.filter((node) => node.kind === "existence");
+  if (!holdings.length && !revised.length) return [];
+
+  const created = new Map(changes.nodes.map((node) => [node.id, node]));
+  const ended = changes.endEdges.length
+    ? await store.edges(graph, changes.endEdges)
+    : new Map<string, Receipt["changes"]["edges"][number]>();
+  const endedHolds = [...ended.values()].filter(
+    ({ kind, role }) => kind === "has" && !role,
+  );
+  const ids = [
+    ...new Set([
+      ...holdings
+        .map(
+          ({ target, splitDescription }) => splitDescription?.source ?? target,
+        )
+        .filter((id) => !created.has(id)),
+      ...revised.map(({ id }) => id),
+      ...endedHolds
+        .filter(({ source }) => parties.has(source))
+        .map(({ target }) => target),
+    ]),
+  ];
+  const entries = ids.flatMap((id) => {
+    const version = versions?.[`node:${id}`]?.before;
+    const source = versions?.[`source:${id}`]?.after;
+    return source === undefined
+      ? []
+      : [{ id, version: version ?? null, source }];
+  });
+  const live = await store.context(graph).holdings(ids);
+  // 現在の所持を使う場合は、確定から品の版が進んでいないことも確かめる。
+  const stable = await store.itemsBefore(
+    graph,
+    entries.map(({ id, source }) => ({
+      id,
+      source,
+      version: null,
+    })),
+  );
+  const before = await store.itemsBefore(
+    graph,
+    entries
+      .filter(({ version }) => version !== null)
+      .map(({ id, version }) => ({ id, version, source: null })),
+  );
+  const items: ItemOutcome[] = [];
+  for (const { id, target, source: toId, splitDescription } of holdings) {
+    const source = splitDescription?.source ?? target;
+    const endedForItem = endedHolds.filter(({ target }) => target === source);
+    const current = stable.has(source) ? live.get(source) : undefined;
+    const giver =
+      endedForItem.length === 1
+        ? endedForItem[0]?.source
+        : splitDescription && endedForItem.length === 0
+          ? current?.source
+          : undefined;
+    const made =
+      target === derivedId(`${receipt.commitId}:0:node`) &&
+      id === derivedId(`${receipt.commitId}:0:hold`) &&
+      created.has(target);
+    if (!made && (!giver || giver === toId || !parties.has(giver))) continue;
+    const node =
+      created.get(target) ?? before.get(target) ?? stable.get(target);
+    if (node?.kind !== "existence") continue;
+    items.push({
+      itemId: target,
+      label: node.text,
+      ...(node.count === undefined ? {} : { count: node.count }),
+      holding: { fromId: made ? null : giver!, toId },
+      ...(made && { created: true }),
+    });
+  }
+  // 合流先に新しい所持はできない。両側の増減が一意に対応した束だけ、増えた個数を返す。
+  const movedByEdge = new Set(
+    holdings.flatMap(({ target, splitDescription }) =>
+      splitDescription ? [target, splitDescription.source] : [target],
+    ),
+  );
+  const changesByItem = new Map(revised.map((node) => [node.id, node]));
+  const deltas = ids.flatMap((id) => {
+    if (movedByEdge.has(id) || !stable.has(id)) return [];
+    const released = endedHolds.filter(({ target }) => target === id);
+    const owner = released.length
+      ? released.length === 1
+        ? released[0]?.source
+        : undefined
+      : live.get(id)?.source;
+    const after = changesByItem.get(id);
+    const prior =
+      before.get(id) ??
+      (released.length && !after ? stable.get(id) : undefined);
+    if (
+      !owner ||
+      !parties.has(owner) ||
+      !prior ||
+      (after &&
+        (after.text !== prior.text || after.seriesId !== prior.seriesId))
+    )
+      return [];
+    const count =
+      (released.length ? 0 : (after?.count ?? 1)) - (prior.count ?? 1);
+    return count
+      ? [{ id, owner, count, label: prior.text, seriesId: prior.seriesId }]
+      : [];
+  });
+  for (const gain of deltas.filter(({ count }) => count > 0)) {
+    const same = deltas.filter(
+      ({ label, seriesId }) =>
+        label === gain.label && seriesId === gain.seriesId,
+    );
+    const [loss, ...ambiguous] = same.filter(({ count }) => count < 0);
+    if (
+      !loss ||
+      ambiguous.length ||
+      same.length !== 2 ||
+      loss.owner === gain.owner ||
+      -loss.count !== gain.count
+    )
+      continue;
+    items.push({
+      itemId: gain.id,
+      label: gain.label,
+      count: gain.count,
+      holding: { fromId: loss.owner, toId: gain.owner },
+    });
+  }
+  const countAt = (to: string) =>
+    items
+      .filter(({ holding }) => holding?.toId === to)
+      .reduce((n, item) => n + (item.count ?? 1), 0);
+  if (new Set(items.map(({ itemId }) => itemId)).size !== items.length)
+    return [];
+  if (seriesExchange) {
+    const given = (
+      seriesExchange as {
+        given?: { from: string | null; to: string; count?: number };
+      }
+    ).given;
+    if (!given) return [];
+    const { to, from, count } = given;
+    const goods = items.filter(
+      ({ holding }) => holding?.toId === to && holding?.fromId === from,
+    );
+    return goods.reduce((n, item) => n + (item.count ?? 1), 0) === (count ?? 1)
+      ? goods
+      : [];
+  }
+  return trade &&
+    countAt(recipient!) === trade.terms.count &&
+    countAt(sender) === trade.terms.paymentCount
+    ? [
+        ...items.filter(({ holding }) => holding?.toId === recipient),
+        ...items.filter(({ holding }) => holding?.toId === sender),
+      ]
+    : [];
+}
+
 // 渡した品（先頭）と代価を、成立時の記録から取り出す。どちらが代価か決まらない受け渡しは空にする。
 function settledLines(row: Row, id: string): Line[] {
   const { command, actor_id, result, share, settled, offer, message } = row;
@@ -78,7 +258,7 @@ function settledLines(row: Row, id: string): Line[] {
       : [];
   if (share?.trade) return moved(settled);
   if (share?.seriesExchange)
-    return [...moved(share.items), share.seriesExchange.payment];
+    return [...moved(settled ?? share.items), share.seriesExchange.payment];
   if (command === "demand" && result?.state === "accepted")
     return moved(result.items);
   // 受領の結果の次に残る、受領者の行。この申請の成立を示すときだけ使う。

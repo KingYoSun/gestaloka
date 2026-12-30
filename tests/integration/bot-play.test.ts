@@ -2653,6 +2653,7 @@ test.each([
   "decline",
   "expire",
   "fail",
+  "fail-buy",
   "impossible",
   "unknown",
   "missing-price",
@@ -2694,8 +2695,8 @@ test.each([
     const decide = mockCraft({
       demandConflict: mode === "impossible" ? 1 : mode === "unknown" ? 0.5 : 0,
     });
-    if (mode === "fail")
-      vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(18);
+    const failed = mode === "fail" || mode === "fail-buy";
+    if (failed) vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(18);
     if (mode === "conflict")
       decide.mockImplementationOnce(async () => {
         const [coin] = await f.store
@@ -2714,7 +2715,7 @@ test.each([
         itemLabel: "染め布",
         count: 3,
         paymentLabel: "銀貨",
-        buy: mode === "buy" || mode === "conflict",
+        buy: mode === "buy" || mode === "fail-buy" || mode === "conflict",
         ...(mode !== "missing-price" && { paymentCount: 27 }),
       },
     };
@@ -2751,7 +2752,7 @@ test.each([
       const offered = await f.send(0, input);
       expect(offered).toMatchObject({
         spentSp: 1,
-        outcome: { success: mode !== "fail" },
+        outcome: { success: !failed },
       });
       expect(await stock(buyer, "染め布")).toBe(mode === "buy" ? 3 : 0);
       const requestResult = () =>
@@ -2761,7 +2762,7 @@ test.each([
           f.people[0]!.id,
           input.requestId,
         );
-      if (mode === "fail") {
+      if (failed) {
         expect(await f.store.receipt(f.graph, input.requestId)).toBeDefined();
         await expect(f.send(0, input)).resolves.toMatchObject({
           outcome: { success: false },
@@ -42575,30 +42576,83 @@ async function conversationTradeFixture() {
   return { ...f, buyer, seller, offer, accept, give, counts, held };
 }
 
-test("代価の束が別の束に替わっても、足りていれば会話の売買は一度だけ成立する", async () => {
-  const f = await conversationTradeFixture();
-  const applicationId = await f.offer();
-  await f.give(f.buyer, "青石");
-  await f.apply([
-    {
-      type: "create",
-      holder: f.buyer,
+test.each([false, true])(
+  "代価の束が替わった会話売買は確定した束を返す（中断 %s）",
+  async (interrupted) => {
+    const f = await conversationTradeFixture();
+    const applicationId = await f.offer();
+    const [oldWallet] = await f.held(f.buyer, "青石");
+    await f.give(f.buyer, "青石");
+    await f.apply([
+      {
+        type: "create",
+        holder: f.buyer,
+        label: "青石",
+        count: 9,
+        basis: "別の受け取り",
+      },
+    ]);
+    const [wallet] = await f.held(f.buyer, "青石");
+    const requestId = randomUUID();
+    if (interrupted) {
+      const commit = f.store.commit.bind(f.store);
+      const stop = vi
+        .spyOn(f.store, "commit")
+        .mockImplementationOnce(async (...args) => {
+          await commit(...args);
+          throw new Error("確定直後に中断");
+        });
+      try {
+        await expect(f.accept(applicationId, requestId)).rejects.toThrow(
+          "確定直後に中断",
+        );
+      } finally {
+        stop.mockRestore();
+      }
+    }
+    const result = await f.accept(applicationId, requestId);
+    expect(result).toMatchObject({
+      application: { state: "confirmed" },
+    });
+    const committed = (await f.store.receipt(f.graph, applicationId))!;
+    const payment = committed.changes.edges.find(
+      (edge) =>
+        edge.kind === "has" &&
+        edge.source === f.seller &&
+        edge.splitDescription?.source === wallet!.id,
+    )!;
+    expect(payment.target).not.toBe(oldWallet!.id);
+    const confirmedItem = {
+      itemId: payment.target,
       label: "青石",
-      count: 9,
-      basis: "別の受け取り",
-    },
-  ]);
-  expect(await f.accept(applicationId)).toMatchObject({
-    application: { state: "confirmed" },
-  });
-  expect(await f.counts("青石")).toEqual([5, 4, 4]);
-  expect(await f.counts("布")).toEqual([1, 0, 0]);
-  expect(await tradeOf(f, 0, applicationId)).toMatchObject({
-    items: [{ label: "布", count: "記録なし" }],
-    payment: [{ label: "青石", count: 4 }],
-    unitPrice: "記録なし",
-  });
-});
+      count: 4,
+      holding: { fromId: f.buyer, toId: f.seller },
+    };
+    expect(result.items).toContainEqual(confirmedItem);
+    expect(await f.accept(applicationId, requestId)).toEqual(result);
+    expect(await f.counts("青石")).toEqual([5, 4, 4]);
+    expect(await f.counts("布")).toEqual([1, 0, 0]);
+    if (interrupted) {
+      expect(
+        (
+          await isolated.databases.postgres.query(
+            "SELECT result FROM bot_request WHERE id=$1",
+            [requestId],
+          )
+        ).rows[0]?.result,
+      ).toMatchObject({
+        state: "confirmed",
+        items: expect.arrayContaining([confirmedItem]),
+      });
+      expect(await tradeOf(f, 0, applicationId)).toBeUndefined();
+    } else
+      expect(await tradeOf(f, 0, applicationId)).toMatchObject({
+        items: [{ label: "布", count: "記録なし" }],
+        payment: [{ label: "青石", count: 4 }],
+        unitPrice: "記録なし",
+      });
+  },
+);
 
 test.each([
   { gone: "青石", reason: "青石×4" },

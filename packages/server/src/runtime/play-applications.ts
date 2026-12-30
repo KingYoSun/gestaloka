@@ -28,7 +28,7 @@ import {
   tradeAlreadySettled,
   tradeResultRequired,
 } from "./trade-party.js";
-import { canReadTradeResponse } from "./trade-receipt.js";
+import { canReadTradeResponse, recoveredTradeItems } from "./trade-receipt.js";
 import { NpcOrchestrator } from "./npc-orchestrator.js";
 import { japanTime } from "./state-lifetime.js";
 import { changeScope } from "../world/change-scope.js";
@@ -605,6 +605,7 @@ export class PlayApplications {
     from?: string,
     // 成立した売買の当事者。申請の結果の文は明細を含み、後任も読めるので、本人と確かめられない側にも送らない。
     traders?: TradeParty[],
+    recovered = false,
   ): Promise<Result> {
     const outcome = { applicationId: row.id, ...result };
     await db.query("UPDATE play_application SET result=$2 WHERE id=$1", [
@@ -637,8 +638,11 @@ export class PlayApplications {
       row.id,
       {
         outcome: result.state,
-        items: result.items,
-        payment: (row.share?.seriesExchange as { payment?: unknown })?.payment,
+        ...(!recovered && {
+          items: result.items,
+          payment: (row.share?.seriesExchange as { payment?: unknown })
+            ?.payment,
+        }),
       },
       [row.sender, ...row.recipients],
     );
@@ -695,14 +699,7 @@ export class PlayApplications {
     if (!row.share) return;
     const prior =
       receipt === undefined ? await this.store.receipt(w.id, row.id) : receipt;
-    if (prior)
-      return this.#confirmed(
-        db,
-        w,
-        row,
-        prior.commitId,
-        await this.#traders(db, row, undefined, prior),
-      );
+    if (prior) return this.#recoverConfirmed(db, w, row, prior);
     if (row.deadline && row.deadline <= this.now())
       return this.#finish(db, row, {
         state: "expired",
@@ -793,16 +790,20 @@ export class PlayApplications {
     const row = await this.#row(db, world, receipt.commitId);
     if (!row?.share || !isTrade(row.share) || !row.recipients.includes(actor))
       return;
-    return (
-      row.result ??
-      this.#confirmed(
-        db,
-        w,
-        row,
-        receipt.commitId,
-        await this.#traders(db, row, undefined, receipt),
-      )
-    );
+    return row.result ?? this.#recoverConfirmed(db, w, row, receipt);
+  }
+
+  async #recoverConfirmed(db: Db, w: World, row: Row, receipt: WorldReceipt) {
+    const traders = await this.#traders(db, row, undefined, receipt);
+    if (!row.share || !isTrade(row.share))
+      return this.#confirmed(db, w, row, receipt.commitId, traders);
+    const items = await recoveredTradeItems(this.store, w.id, receipt, {
+      sender: row.sender,
+      recipients: row.recipients,
+      trade: row.share.trade,
+      seriesExchange: row.share.seriesExchange,
+    }).catch(() => []);
+    return this.#confirmed(db, w, row, receipt.commitId, traders, items, true);
   }
 
   // 受け渡しは確定時に計画し直すので、物品の行き先はその計画の結果を示す。
@@ -813,6 +814,7 @@ export class PlayApplications {
     commitId: string,
     traders: TradeParty[] | undefined,
     items = row.share?.items,
+    recovered = false,
   ) {
     const context = this.store.context(w.id),
       memo = row.share?.memo;
@@ -822,15 +824,18 @@ export class PlayApplications {
       {
         state: "accepted",
         commitId,
-        ...(items?.length ? { items } : {}),
+        ...(items?.length || recovered ? { items: items ?? [] } : {}),
         message: items?.length
           ? await itemOutcomeMessage(context, items)
-          : memo
-            ? "メモを届けました"
-            : "全員が承認し、申請を確定しました",
+          : recovered
+            ? "この売買はすでに成立しています。現在の所持品などで結果を確認してください"
+            : memo
+              ? "メモを届けました"
+              : "全員が承認し、申請を確定しました",
       },
       memo && ((await context.node(row.sender))?.text ?? "ほかの人物"),
       traders,
+      recovered,
     );
   }
 

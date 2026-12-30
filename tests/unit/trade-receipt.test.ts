@@ -2,10 +2,14 @@ import type pg from "pg";
 import { expect, test, vi } from "vitest";
 import {
   readTradeReceipt,
+  recoveredTradeItems,
   settledTrade,
 } from "../../packages/server/src/runtime/trade-receipt.js";
 import { exchangeMessage } from "../../packages/server/src/runtime/exchange-notice.js";
-import type { WorldStore } from "../../packages/server/src/world/store.js";
+import type {
+  Receipt,
+  WorldStore,
+} from "../../packages/server/src/world/store.js";
 
 const scope = {
   world: "world",
@@ -266,4 +270,153 @@ test("確定記録を持つ売買の要求でも、品も代価も移らなけ�
   });
   expect(await readTradeReceipt(pool, store, scope)).toBeUndefined();
   expect(receipt).not.toHaveBeenCalled();
+});
+
+test("確定後の復旧で返す代価は、申請時の束でなく確定した分割先の束", async () => {
+  const goods = { id: "cloth", kind: "existence" as const, text: "青布" };
+  const coins = {
+    id: "payment",
+    kind: "existence" as const,
+    text: "銀貨",
+    count: 4,
+  };
+  const receipt: Receipt = {
+    commitId: "sale",
+    runId: "run",
+    at: 1,
+    committedAt: at,
+    changes: {
+      nodes: [coins],
+      revisions: [],
+      endEdges: ["goods-origin"],
+      edges: [
+        {
+          id: "goods-hold",
+          kind: "has",
+          source: "buyer",
+          target: "cloth",
+          period: { from: 1 },
+        },
+        {
+          id: "payment-hold",
+          kind: "has",
+          source: "seller",
+          target: "payment",
+          splitDescription: { source: "new-wallet", originEdge: null },
+          period: { from: 1 },
+        },
+      ],
+    },
+    versions: {
+      "source:cloth": { before: 1, after: 2 },
+      "source:new-wallet": { before: 7, after: 8 },
+    },
+  };
+  const stable = new Map<string, object>([
+    ["cloth", goods],
+    [
+      "new-wallet",
+      { id: "new-wallet", kind: "existence", text: "銀貨", count: 5 },
+    ],
+  ]);
+  const db = {
+    edges: async () =>
+      new Map([
+        ["goods-origin", { kind: "has", source: "seller", target: "cloth" }],
+      ]),
+    context: () => ({
+      holdings: async () => new Map([["new-wallet", { source: "buyer" }]]),
+    }),
+    itemsBefore: vi.fn<
+      (
+        graph: string,
+        entries: { version: number | null }[],
+      ) => Promise<Map<string, object>>
+    >(async () => stable),
+  };
+  const plan = {
+    sender: "seller",
+    recipients: ["buyer"],
+    trade: {
+      terms: {
+        buyerId: "buyer",
+        itemLabel: "青布",
+        count: 1,
+        paymentLabel: "銀貨",
+        paymentCount: 4,
+      },
+      sources: ["cloth", "old-wallet"],
+    },
+  };
+  const recovered = () =>
+    recoveredTradeItems(db as unknown as WorldStore, "graph", receipt, plan);
+  expect(await recovered()).toEqual([
+    {
+      itemId: "cloth",
+      label: "青布",
+      holding: { fromId: "seller", toId: "buyer" },
+    },
+    {
+      itemId: "payment",
+      label: "銀貨",
+      count: 4,
+      holding: { fromId: "buyer", toId: "seller" },
+    },
+  ]);
+  stable.delete("new-wallet");
+  expect(await recovered()).toEqual([]);
+
+  const wallet = {
+    id: "new-wallet",
+    kind: "existence" as const,
+    text: "銀貨",
+    count: 5,
+  };
+  const till = {
+    id: "seller-wallet",
+    kind: "existence" as const,
+    text: "銀貨",
+    count: 104,
+  };
+  const merged: Receipt = {
+    ...receipt,
+    changes: {
+      ...receipt.changes,
+      nodes: [],
+      revisions: [wallet, till],
+      edges: [receipt.changes.edges[0]!],
+    },
+    versions: {
+      ...receipt.versions,
+      "node:new-wallet": { before: 2, after: 3 },
+      "node:seller-wallet": { before: 8, after: 9 },
+      "source:seller-wallet": { before: 9, after: 10 },
+    },
+  };
+  stable.set(wallet.id, wallet);
+  stable.set(till.id, till);
+  const earlier = new Map([
+    [wallet.id, { ...wallet, count: 9 }],
+    [till.id, { ...till, count: 100 }],
+  ]);
+  db.itemsBefore.mockImplementation(async (...[, entries]) =>
+    entries.some(({ version }) => version !== null) ? earlier : stable,
+  );
+  db.context = () => ({
+    holdings: async () =>
+      new Map([
+        [wallet.id, { source: "buyer" }],
+        [till.id, { source: "seller" }],
+      ]),
+  });
+  const recoverMerged = () =>
+    recoveredTradeItems(db as unknown as WorldStore, "graph", merged, plan);
+  expect(await recoverMerged()).toContainEqual({
+    itemId: till.id,
+    label: "銀貨",
+    count: 4,
+    holding: { fromId: "buyer", toId: "seller" },
+  });
+  earlier.set(wallet.id, { ...wallet, count: 7 });
+  expect(await recoverMerged()).toEqual([]);
 });

@@ -12,7 +12,12 @@ const graph = { id: "graph", at: 1 };
 const actor = "buyer";
 const committedAt = "2030-01-01T00:00:00.000Z";
 const items = [
-  { label: "青布", count: 2, holding: { fromId: "seller", toId: actor } },
+  {
+    itemId: "cloth",
+    label: "青布",
+    count: 2,
+    holding: { fromId: "seller", toId: actor },
+  },
 ];
 const completed = {
   applicationId: "sale",
@@ -47,7 +52,9 @@ function setup({
     recipients: [actor],
     share: {
       items,
-      ...(paid && { seriesExchange: {} }),
+      ...(paid && {
+        seriesExchange: { given: { from: "seller", to: actor, count: 2 } },
+      }),
       changes: { nodes: [], revisions: [] },
     },
     result: interrupted || pending ? null : completed,
@@ -90,9 +97,36 @@ function setup({
     receipt: vi.fn(async () => {
       if (!confirmed) throw Error("確定の照会に失敗");
       if (pending) return;
-      return { commitId: row.id, committedAt };
+      return {
+        commitId: row.id,
+        committedAt,
+        changes: {
+          nodes: [],
+          revisions: [],
+          endEdges: ["old-hold"],
+          edges: [
+            { id: "new-hold", source: actor, target: "cloth", kind: "has" },
+          ],
+        },
+        versions: { "source:cloth": { before: 1, after: 2 } },
+      };
     }),
-    context: () => ({ node: async (id: string) => ({ text: id }) }),
+    context: () => ({
+      node: async (id: string) => ({ text: id }),
+      holdings: vi.fn(async () => new Map()),
+    }),
+    edges: vi.fn(
+      async () =>
+        new Map([
+          ["old-hold", { source: "seller", target: "cloth", kind: "has" }],
+        ]),
+    ),
+    itemsBefore: vi.fn(
+      async () =>
+        new Map([
+          ["cloth", { id: "cloth", kind: "existence", text: "青布", count: 2 }],
+        ]),
+    ),
     commit: vi.fn(),
   };
   const applications = new PlayApplications(
@@ -162,7 +196,7 @@ test.each([true, false])(
     );
     const notices = app.statements("INSERT INTO exchange_notice");
     expect(notices).toHaveLength(1);
-    expect(notices[0]?.[1].slice(2, 6)).toEqual([
+    expect(notices[0]?.[1]?.slice(2, 6)).toEqual([
       "seller",
       null,
       "sale",
@@ -251,7 +285,7 @@ test.each([true, false])(
           sql.includes(
             "s.id=candidate.id AND s.world_id=$1 AND s.actor_id=$2",
           ) &&
-          args.join(",") === "world,buyer,original,sale",
+          args?.join(",") === "world,buyer,original,sale",
       ),
     ).toBe(true);
   },
