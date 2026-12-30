@@ -241,3 +241,81 @@ it("does not query failed purchases and batches unresolved application IDs", asy
     "payload->'receiptResult'->>'applicationId'=ANY",
   );
 });
+
+it("loads history confirmations once and assigns them by commit ID", async () => {
+  const ids = [trade, gift, purchase];
+  const query = vi.fn(async (sql: string) => {
+    if (sql.includes("SELECT c.id,c.actor_id,c.excluded"))
+      return {
+        rows: ids.map((id) => ({ id, actor_id: "buyer", purchase: true })),
+      };
+    if (sql.includes("SELECT r.command")) return { rows: [] };
+    if (sql.includes('AS "userId"'))
+      return {
+        rows: [{ userId: "account", proven: true }],
+      };
+    if (sql.includes("JOIN app_user")) return { rows: [{}], rowCount: 1 };
+    throw Error("Unexpected query: " + sql);
+  });
+  const committedAt = "2030-01-01T00:00:00Z";
+  const receipts = vi.fn(async () => [
+    { commitId: purchase, committedAt },
+    { commitId: trade, committedAt },
+  ]);
+  const play = new BotPlay({
+    pool: { query },
+    agent: { store: { receipts } },
+  } as unknown as WorldConstruction);
+  vi.spyOn(play, "world").mockResolvedValue({ id: "graph", at: 0 });
+  const message = "青石×1を銅貨×4でお譲りします。";
+  const history = {
+    entries: ids.map((commitId) => ({
+      payload: {
+        entries: [
+          {
+            input: "買いたい\n" + message,
+            result: {
+              state: "accepted",
+              action: { message },
+              commitId,
+              items: ["青石"],
+            },
+          },
+        ],
+      },
+    })),
+  };
+  const withConfirmed = await play.historyForViewer(
+    trade,
+    "buyer",
+    "account",
+    history,
+  );
+  expect(receipts).toHaveBeenCalledExactlyOnceWith("graph", ids);
+  expect(
+    withConfirmed.entries.map((row) => row.payload.entries[0]?.result.items),
+  ).toEqual([["青石"], undefined, ["青石"]]);
+
+  receipts.mockClear();
+  const watched = await play.historyForViewer(
+    trade,
+    "buyer",
+    undefined,
+    history,
+  );
+  expect(receipts).not.toHaveBeenCalled();
+  expect(
+    watched.entries.every(
+      (row) => row.payload.entries[0]?.input === "買いたい",
+    ),
+  ).toBe(true);
+
+  receipts.mockRejectedValueOnce(Error("graph unavailable"));
+  const unavailable = await play.historyForViewer(
+    trade,
+    "buyer",
+    "account",
+    history,
+  );
+  expect(unavailable).toEqual(watched);
+});

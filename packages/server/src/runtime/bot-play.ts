@@ -11360,7 +11360,12 @@ export class BotPlay {
       this.#historyTradeSources(world, allIds),
     ]);
     const unresolved: string[] = [];
-    let graph: string | undefined;
+    const candidates: {
+      id: string;
+      kind: HistoryTrade;
+      direct: boolean;
+      applicant: boolean;
+    }[] = [];
     for (const id of ids) {
       const trade = trades.get(id);
       const stored = sources.get(id);
@@ -11384,27 +11389,13 @@ export class BotPlay {
         hidden.set(id, kind);
         continue;
       }
-      graph ??= (await this.world(world)).id;
-      const receipt = await this.store
-        .receipt(graph, id)
-        .catch(() => undefined);
       const direct =
         source === actor &&
         !stored?.recipient &&
         !(trade && demandTradeReceived(trade.row, id));
-      if (
-        receipt &&
-        (await tradeReceiptParty(
-          this.pool,
-          { world, actor, user, id },
-          receipt.committedAt,
-          direct ? id : undefined,
-          direct && !purchase,
-        ))
-      )
-        visible.set(id, kind);
-      else hidden.set(id, kind);
+      candidates.push({ id, kind, direct, applicant: direct && !purchase });
     }
+
     if (unresolved.length) {
       const { rows } = await this.pool.query<{ id: string }>(
         `SELECT DISTINCT c.payload->'receiptResult'->>'applicationId' AS id
@@ -11416,6 +11407,43 @@ export class BotPlay {
         [world, unresolved],
       );
       for (const { id } of rows) hidden.set(id, "receipt");
+    }
+    if (user && candidates.length) {
+      const receipts = await this.world(world)
+        .then(({ id: graph }) =>
+          this.store.receipts(
+            graph,
+            candidates.map(({ id }) => id),
+          ),
+        )
+        .catch(() => []);
+      const committed = new Map(
+        receipts
+          .filter(({ committedAt }) => Number.isFinite(Date.parse(committedAt)))
+          .map(({ commitId, committedAt }) => [commitId, committedAt]),
+      );
+      // 承認と担当の確認は既存の判定を使い、同時に調べる件数を限る。
+      const batchSize = 8;
+      for (let i = 0; i < candidates.length; i += batchSize)
+        await Promise.all(
+          candidates
+            .slice(i, i + batchSize)
+            .map(async ({ id, kind, direct, applicant }) => {
+              const committedAt = committed.get(id);
+              if (
+                committedAt &&
+                (await tradeReceiptParty(
+                  this.pool,
+                  { world, actor, user, id },
+                  committedAt,
+                  direct ? id : undefined,
+                  applicant,
+                ))
+              )
+                visible.set(id, kind);
+              else hidden.set(id, kind);
+            }),
+        );
     }
     if (visible.size) {
       const access = await this.pool.query(
