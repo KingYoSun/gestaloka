@@ -26,11 +26,9 @@ import { oldTradeNoticeIndexes } from "./old-trade-notice.js";
 import {
   isTrade,
   tradeAlreadySettled,
-  tradeApprovalRequests,
   tradeResultRequired,
-  tradeStandingFor,
 } from "./trade-party.js";
-import { tradeReceiptParty } from "./trade-receipt.js";
+import { canReadTradeResponse } from "./trade-receipt.js";
 import { NpcOrchestrator } from "./npc-orchestrator.js";
 import { japanTime } from "./state-lifetime.js";
 import { changeScope } from "../world/change-scope.js";
@@ -720,45 +718,6 @@ export class PlayApplications {
     });
   }
 
-  async #canReadSettledTrade(
-    db: Db,
-    scope: { world: string; actor: string; user: string; id: string },
-    prior: WorldReceipt,
-    side: "buyer" | "seller",
-  ) {
-    if (
-      await tradeReceiptParty(
-        db,
-        scope,
-        prior.committedAt,
-        side === "seller" ? scope.id : undefined,
-        side === "seller",
-      )
-    )
-      return true;
-    if (side === "seller") return false;
-
-    // 中断で承認結果が残らなくても、一般プレイヤー本人だけが操作できた場合は応答で確認できる。
-    // 無効な旧登録も、本人だけが操作できたかを調べるときは除外しない。
-    // 照会で採らなかった承認記録も調べ、別人や利用者不明の記録があれば補わない。
-    const { rowCount } = await db.query(
-      `SELECT 1 FROM (${tradeStandingFor("$1", "$2", "$3")}) buyer
-       WHERE buyer.proven AND NOT buyer.assigned
-         AND NOT EXISTS (
-           SELECT 1 FROM world_access a
-           WHERE a.construction_id=$1 AND a.actor_id=$2 AND a.role='player'
-             AND a.subject_id<>$3::uuid
-         )
-         AND NOT EXISTS (${tradeApprovalRequests("$4", "$1", "$2")} AND user_id IS DISTINCT FROM $3::uuid)
-         AND NOT EXISTS (
-           SELECT 1 FROM operation_audit
-           WHERE operation='npcs.put' AND outcome='accepted' AND details->>'actorId'=$2::uuid::text
-         )`,
-      [scope.world, scope.actor, scope.user, scope.id],
-    );
-    return !!rowCount;
-  }
-
   async #settledForPlayer(
     db: Db,
     w: World,
@@ -779,11 +738,11 @@ export class PlayApplications {
     if (settled?.state !== "accepted") return settled;
     if (!prior)
       return reject(tradeResultRequired.code, tradeResultRequired.message);
-    const entitled = await this.#canReadSettledTrade(
+    const entitled = await canReadTradeResponse(
       db,
       { world: row.world_id, actor, user, id: row.id },
-      prior,
-      side,
+      prior.committedAt,
+      side === "seller",
     );
     // 確定を読み直した結果は、後から送った承認の根拠にしない。
     // 本人の裏付けがなければ、後処理を保存してから断るための結果を返す。
@@ -813,11 +772,11 @@ export class PlayApplications {
     if (!prior)
       return reject(tradeResultRequired.code, tradeResultRequired.message);
     if (
-      !(await this.#canReadSettledTrade(
+      !(await canReadTradeResponse(
         db,
         { world, actor, user, id },
-        prior,
-        side,
+        prior.committedAt,
+        side === "seller",
       ))
     )
       reject(tradeAlreadySettled.code, tradeAlreadySettled.message);

@@ -205,3 +205,65 @@ test("成立した受領を売買と判定するには、品と代価が両方�
     payment: [{ label: "銀貨" }],
   });
 });
+
+test.each(["approval", "notice", "none"] as const)(
+  "提示を受領した買い手には元の要求ではなく受領の根拠を使う（%s）",
+  async (evidence) => {
+    const items = [
+      { label: "青布", count: 2, holding: { fromId: "seller", toId: "buyer" } },
+      { label: "銀貨", count: 6, holding: { fromId: "buyer", toId: "seller" } },
+    ];
+    const { pool, store, query } = fixture(
+      {
+        rows: [
+          {
+            command: "demand",
+            actor_id: scope.actor,
+            result: { state: "receiving" },
+            received: { applicationId: scope.id, state: "accepted", items },
+          },
+        ],
+      },
+      { rows: evidence === "approval" ? [{ id: "actual-approval" }] : [] },
+      evidence === "approval"
+        ? { rows: [standing] }
+        : { rows: [], rowCount: evidence === "notice" ? 1 : 0 },
+      ...(evidence === "none" ? [] : [{ rows: [{ active: true }] }]),
+    );
+    const response = await readTradeReceipt(pool, store, scope);
+    if (evidence === "none") expect(response).toBeUndefined();
+    else expect(response).toMatchObject({ role: "buyer" });
+    expect(query.mock.calls[1]?.[1]).toEqual([
+      scope.id,
+      scope.world,
+      scope.actor,
+      at,
+    ]);
+    if (evidence === "approval")
+      expect(query.mock.calls[2]?.[1]).toEqual([
+        "actual-approval",
+        scope.world,
+        scope.actor,
+      ]);
+    else {
+      expect(query.mock.calls[2]?.[0]).toContain(
+        "$6::uuid IS NULL AND r.command='receive'",
+      );
+      expect(query.mock.calls[2]?.[1].at(-1)).toBeNull();
+    }
+  },
+);
+
+test("確定記録を持つ売買の要求でも、品も代価も移らなければ成立明細はない", async () => {
+  const { pool, store, receipt } = fixture({
+    rows: [
+      {
+        command: "demand",
+        actor_id: scope.actor,
+        result: { state: "accepted", commitId: scope.id },
+      },
+    ],
+  });
+  expect(await readTradeReceipt(pool, store, scope)).toBeUndefined();
+  expect(receipt).not.toHaveBeenCalled();
+});

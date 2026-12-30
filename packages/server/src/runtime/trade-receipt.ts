@@ -11,7 +11,10 @@ import { exchangeMessage, notifiedTradeParty } from "./exchange-notice.js";
 import type { ReceiptTrade } from "./play-applications.js";
 import {
   tradeApprovals,
+  tradeApprovalRequests,
   tradePartyStanding,
+  tradeStandingFor,
+  tradeStepExists,
   verifiedConversationApplicant,
 } from "./trade-party.js";
 
@@ -174,6 +177,13 @@ export async function settledTrade(
   return { row, buyer, seller, goods, payment };
 }
 
+// 提示を開いた要求と、後から成立させた受領は別の操作。
+export const demandTradeReceived = (row: Row, id: string) =>
+  row.command === "demand" &&
+  row.result?.state === "receiving" &&
+  row.received?.applicationId === id &&
+  row.received.state === "accepted";
+
 // 売買1件を、それを成立させた当事者にだけ返す。物品ID・残高・原文は返さない。
 export async function readTradeReceipt(
   pool: pg.Pool,
@@ -193,7 +203,7 @@ export async function readTradeReceipt(
   if (actor !== buyer && actor !== seller) return;
   const receipt = await store.receipt(graph, id);
   const direct =
-    actor === row.actor_id
+    actor === row.actor_id && !demandTradeReceived(row, id)
       ? id
       : row.offer?.sellerId === actor
         ? row.offer.id
@@ -264,4 +274,41 @@ export async function tradeReceiptParty(
   )
     return true;
   return notifiedTradeParty(pool, scope, direct);
+}
+
+// 受領応答だけは、承認が未保存でも本人しか操作できなかった場合に結果を返せる。
+export async function canReadTradeResponse(
+  db: Pick<pg.Pool, "query">,
+  scope: { world: string; actor: string; user: string; id: string },
+  committedAt: string,
+  applicant: boolean,
+) {
+  if (
+    await tradeReceiptParty(
+      db,
+      scope,
+      committedAt,
+      applicant ? scope.id : undefined,
+      applicant,
+    )
+  )
+    return true;
+  if (applicant) return false;
+  const { rowCount } = await db.query(
+    `SELECT 1 FROM (${tradeStandingFor("$1", "$2", "$3")}) buyer
+     WHERE buyer.proven AND NOT buyer.assigned
+       AND NOT EXISTS (
+         SELECT 1 FROM world_access a
+         WHERE a.construction_id=$1 AND a.actor_id=$2 AND a.role='player'
+           AND a.subject_id<>$3::uuid
+       )
+       AND NOT EXISTS (SELECT 1 FROM (${tradeApprovalRequests("$4", "$1", "$2")}) candidate
+         WHERE candidate.user_id IS DISTINCT FROM $3::uuid OR ${tradeStepExists("candidate.id", "$1", "$2")})
+       AND NOT EXISTS (
+         SELECT 1 FROM operation_audit
+         WHERE operation='npcs.put' AND outcome='accepted' AND details->>'actorId'=$2::uuid::text
+       )`,
+    [scope.world, scope.actor, scope.user, scope.id],
+  );
+  return !!rowCount;
 }

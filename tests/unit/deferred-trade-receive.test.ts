@@ -246,7 +246,11 @@ test.each([true, false])(
     expect(
       evidence.some(
         ([sql, args]) =>
-          sql.includes("NOT EXISTS (SELECT id,user_id FROM bot_request") &&
+          sql.includes("FROM (SELECT id,user_id FROM bot_request") &&
+          sql.includes("candidate.user_id IS DISTINCT FROM $3::uuid") &&
+          sql.includes(
+            "s.id=candidate.id AND s.world_id=$1 AND s.actor_id=$2",
+          ) &&
           args.join(",") === "world,buyer,original,sale",
       ),
     ).toBe(true);
@@ -319,8 +323,8 @@ test.each([
     else {
       expect(fallback).toHaveLength(2);
       for (const [sql, params] of fallback) {
-        expect(sql).toContain(
-          "WHERE a.construction_id=$1 AND a.actor_id=$2 AND a.role='player'\n             AND a.subject_id<>$3::uuid",
+        expect(sql.replace(/\s+/g, " ")).toContain(
+          "WHERE a.construction_id=$1 AND a.actor_id=$2 AND a.role='player' AND a.subject_id<>$3::uuid",
         );
         expect(params).toEqual([world, actor, "original", "sale"]);
       }

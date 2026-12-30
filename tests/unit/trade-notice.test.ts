@@ -177,7 +177,9 @@ test("承認の実行元は同じ世界と人物で候補全体を照合し、�
   );
   const standing = tradeStandingFor("$1", "$2", "$3");
   expect(standing).toContain("NOT COALESCE(n.summoned,false)");
-  expect(standing).toContain("p.decided_by IS NULL OR p.decided_by=$3");
+  expect(standing).toContain(
+    "count(*)=1 AND bool_and(decided_by IS NOT NULL AND decided_by<>$3)",
+  );
   expect(standing).toContain("j.actor_id=$2 AND j.state='ready'");
 });
 

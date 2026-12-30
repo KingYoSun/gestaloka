@@ -82,7 +82,7 @@ export async function notifiedTradeParty(
      WHERE e.id=$1 AND e.world_id=$2 AND e.actor_id=$3 AND e.request_id=$4
        AND r.world_id=e.world_id AND r.actor_id=e.actor_id AND r.user_id=$5
        AND NOT ${tradeStepExists("r.id", "r.world_id", "r.actor_id")}
-       AND ($6::uuid IS NULL OR r.id=$6)`,
+       AND (($6::uuid IS NULL AND r.command='receive') OR r.id=$6)`,
     [tradeNoticeId(id, actor), world, actor, id, user, source ?? null],
   );
   return !!rowCount;

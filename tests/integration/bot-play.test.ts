@@ -2754,11 +2754,26 @@ test.each([
         outcome: { success: mode !== "fail" },
       });
       expect(await stock(buyer, "染め布")).toBe(mode === "buy" ? 3 : 0);
+      const requestResult = () =>
+        access.botPlay.requestResult(
+          f.world,
+          buyer,
+          f.people[0]!.id,
+          input.requestId,
+        );
+      if (mode === "fail") {
+        expect(await f.store.receipt(f.graph, input.requestId)).toBeDefined();
+        await expect(f.send(0, input)).resolves.toMatchObject({
+          outcome: { success: false },
+        });
+      }
       if (mode === "accept" || mode === "decline" || mode === "expire") {
         expect((await f.status(0)).receiving).toMatchObject({
           senderId: seller,
           awaitingYou: true,
         });
+        expect(await requestResult()).toMatchObject({ state: "receiving" });
+        await expect(f.send(0, input)).resolves.toMatchObject({ spentSp: 1 });
         if (mode === "expire") {
           const { sessionId } = await f.status(0);
           await isolated.databases.postgres.query(
@@ -2774,10 +2789,16 @@ test.each([
           await f.apply([
             { type: "update", id: coin, count: 60, basis: "受領前の受け取り" },
           ]);
-          await f.send(0, {
-            command: "receive",
+          const receive = {
+            command: "receive" as const,
+            requestId: randomUUID(),
             applicationId: input.requestId,
             accept: mode === "accept",
+          };
+          const approved = await f.send(0, receive);
+          expect(await f.send(0, receive)).toEqual(approved);
+          expect(await requestResult()).toMatchObject({
+            state: mode === "accept" ? "accepted" : "rejected",
           });
           expect(await stock(buyer, "銀貨")).toBe(mode === "accept" ? 33 : 60);
         }
@@ -42933,12 +42954,24 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
           state: "accepted",
           items: expect.any(Array),
         });
-      else
-        await f
-          .send(i, input)
-          .catch((error: unknown) =>
-            expect(error).toMatchObject({ code: "RECEIVING_TURN_REQUIRED" }),
-          );
+      else if (first === "resend") {
+        const response = await f.send(i, input);
+        expect(response).toMatchObject({
+          application: {
+            applicationId: id,
+            state: "confirmed",
+            outcome: "accepted",
+          },
+          items: expect.arrayContaining([
+            expect.objectContaining({ label: "布" }),
+          ]),
+          action: { message: expect.stringContaining("すでに成立しています") },
+        });
+        expect(response).not.toHaveProperty("decision");
+      } else
+        await expect(f.send(i, input)).rejects.toMatchObject({
+          code: "TRADE_REQUEST_ALREADY_SETTLED",
+        });
     }
     if (i === 2 && first === "resend") {
       expect(
@@ -42953,8 +42986,15 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
     expect((await told(1, id)).map(({ text }) => text)).toEqual([
       tradeMessage(id, undefined),
     ]);
-    if (first === "resend")
+    if (first === "resend" && i === 2)
       expect(await tradeOf(f, 1, id)).toMatchObject({ role: "seller" });
+    if (first === "resend" && i === 0) {
+      expect(await tradeOf(f, 1, id)).toBeUndefined();
+      expect(await tradeOf(f, 0, id)).toBeUndefined();
+      for (const [actor, before] of seen)
+        for (const text of (await history(actor, id)).slice(before.length))
+          expect(text).not.toMatch(/receiptResult|accepted|確定|受領を承認/);
+    }
     settled.push(id);
     // どの承認で成立したかの記録がないので、承認した側には成立も申請IDも知らせない。
     expect(await told(i, id)).toEqual([]);
@@ -43007,6 +43047,40 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
     (await pg.query("SELECT result FROM bot_request WHERE id=$1", [requestId]))
       .rows[0]?.result;
   await pg.query("DELETE FROM world_access WHERE subject_id=$1", [subject]);
+  // 同席では、後任が別の要求を先に送っても共有記録や応答へ成立の明細を写さない。
+  for (const accept of [true, false]) {
+    const { id, input } = await open(0);
+    await stop(true, () => f.send(0, input));
+    const before = await history(buyer, id);
+    const receipt = await f.store.receipt(f.graph, id);
+    await assign(f, 0, f.people[2]!.id);
+    const next = { ...input, requestId: randomUUID(), accept };
+    const write = vi.spyOn(f.store, "commit");
+    try {
+      for (const request of [next, next, input])
+        await expectDenied(send(0, 2, request));
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      write.mockRestore();
+    }
+    expect(await savedResult(next.requestId)).toEqual({
+      state: "confirmed",
+      ...deniedResult,
+    });
+    for (const text of (await history(buyer, id)).slice(before.length))
+      expect(text).not.toMatch(
+        /receiptResult|accepted|確定|受領を承認|受領を拒否/,
+      );
+    expect(
+      (await access.botPlay.current(f.world, seller))?.data.lastReceipt?.result
+        .applicationId,
+    ).not.toBe(id);
+    expect(await f.store.receipt(f.graph, id)).toEqual(receipt);
+    expect(await told(0, id, 2)).toEqual([]);
+    expect(await told(1, id)).toHaveLength(1);
+    await assign(f, 0);
+  }
+
   for (const [interrupted, accept] of [
     [false, true],
     [false, false],

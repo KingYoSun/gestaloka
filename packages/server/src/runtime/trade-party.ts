@@ -45,15 +45,14 @@ const knownTradeAssignmentOrigin = (
   actor: string,
   user: string,
 ) =>
-  `NOT COALESCE(n.summoned,false) AND
-      CASE WHEN EXISTS (SELECT 1 FROM npc_promotion p
-        WHERE p.world_id=${world} AND p.npc_id=${actor} AND p.state='approved')
-      THEN NOT EXISTS (SELECT 1 FROM npc_promotion p
-        WHERE p.world_id=${world} AND p.npc_id=${actor} AND p.state='approved'
-          AND (p.decided_by IS NULL OR p.decided_by=${user}))
-      ELSE EXISTS (SELECT 1 FROM world_join j
-        WHERE j.construction_id=${world} AND j.actor_id=${actor} AND j.state='ready')
-      END`;
+  `NOT COALESCE(n.summoned,false) AND (
+      SELECT CASE WHEN count(*)=0 THEN EXISTS (
+        SELECT 1 FROM world_join j
+        WHERE j.construction_id=${world} AND j.actor_id=${actor} AND j.state='ready'
+      ) ELSE count(*)=1 AND bool_and(decided_by IS NOT NULL AND decided_by<>${user}) END
+      FROM (SELECT decided_by FROM npc_promotion p
+        WHERE p.world_id=${world} AND p.npc_id=${actor} AND p.state='approved' LIMIT 2) promotion
+    )`;
 
 // 会話の申し出が開いた取引の中でだけ、元の要求に実行者との一致を残す。
 export async function markConversationApplicant(
