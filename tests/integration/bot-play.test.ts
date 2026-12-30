@@ -7043,22 +7043,29 @@ test("売買の通知の一覧は、保存した値が1件壊れていても、�
       }
     };
     await check(false);
-    for (const value of ["壊れたID", ""]) {
-      await setResult({ ...kept!.result, offerId: value });
-      await check(true);
+    try {
+      for (const value of ["壊れたID", ""]) {
+        await setResult({ ...kept!.result, offerId: value });
+        await check(true);
+      }
+    } finally {
+      await setResult(kept!.result);
     }
-    await setResult(kept!.result);
-    for (const data of [
-      "{壊れた控え",
-      "null",
-      JSON.stringify({ ...receipt, commitId: sold[0] }),
-      JSON.stringify({ ...receipt, committedAt: "壊れた時刻" }),
-      JSON.stringify({ ...receipt, committedAt: "0000-01-01T00:00:00.000Z" }),
-    ]) {
-      await setData(data);
-      await check(true);
+    try {
+      for (const data of [
+        "{壊れた控え",
+        "null",
+        JSON.stringify({ ...receipt, commitId: sold[0] }),
+        JSON.stringify({ ...receipt, committedAt: "壊れた時刻" }),
+        JSON.stringify({ ...receipt, committedAt: "0000-01-01T00:00:00.000Z" }),
+      ]) {
+        await setData(data);
+        await check(true);
+      }
+    } finally {
+      await setData(JSON.stringify(receipt));
     }
-    await setData(JSON.stringify(receipt));
+    // 元に戻せば、全部の明細が戻る。
     await check(false);
   } finally {
     quiet.mockRestore();
