@@ -69821,6 +69821,8 @@ test("選択式の state で同席の出現個体に状態を残し、次の手�
   expect((await f.status(0)).actorId).toBe(guest);
 });
 
+const multipleTreatmentNote = "対象を増やすほど成功しにくくなります";
+
 test("選択式の手当て・置き換え・終了で、同席の出現個体に付いた状態を終える", async () => {
   const f = await fixture(1);
   const source = randomUUID();
@@ -69894,6 +69896,14 @@ test("選択式の手当て・置き換え・終了で、同席の出現個体�
     [bite, ...texts].toSorted(),
   );
   const wound = options.find(({ label }) => label === bite)!.id;
+  const single = await access.botChoices(f.people[0]!.id, f.world, {
+    requestId: randomUUID(),
+    template: "treat",
+    picks: { target: guest, state: wound },
+    evidence: [],
+  });
+  expect(single.ready).toBe(true);
+  expect(single.notes).not.toContain(multipleTreatmentNote);
 
   // 失敗したら、どの状態も残る。
   vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(20);
@@ -69921,6 +69931,386 @@ test("選択式の手当て・置き換え・終了で、同席の出現個体�
     success,
   );
   expect([...(await current()).values()]).toEqual([splint]);
+});
+
+test.each([
+  { name: "全終了と同時再送", applicable: [1, 1], rolled: 3, replay: true },
+  { name: "一方だけ終了", applicable: [1, 0], rolled: 3 },
+  { name: "失敗", applicable: [1, 1], rolled: 20 },
+  { name: "本人への危険がある失敗", applicable: [1, 1], rolled: 20, risk: 1 },
+  { name: "全件に効かない", applicable: [0, 0], stop: "OPPOSITION_REJECTED" },
+  { name: "適用不明", applicable: [1, 0.5], stop: "TREATMENT_UNCONFIRMED" },
+  {
+    name: "到達不明",
+    applicable: [1, 1],
+    reach: 0.5,
+    stop: "TREATMENT_UNCONFIRMED",
+  },
+  {
+    name: "照会中に根拠だけ改訂",
+    applicable: [1, 1],
+    changed: true,
+    stop: "CHOICE_CHANGED",
+  },
+  {
+    name: "世界ロックの取得直前に根拠だけ改訂",
+    applicable: [1, 1],
+    changedBeforeLock: true,
+    stop: "CHOICE_CHANGED",
+  },
+  {
+    name: "傷の再読取後に同文の傷が期限に達する",
+    applicable: [1, 1, 1],
+    expiry: { during: "validation", offset: 0 },
+    stop: "CHOICE_CHANGED",
+  },
+  {
+    name: "同文の傷の期限の1ミリ秒前なら確定する",
+    applicable: [1, 1, 1],
+    expiry: { during: "validation", offset: -1 },
+    rolled: 3,
+  },
+  {
+    name: "本人のSPロック取得中に同文の傷が期限に達する",
+    applicable: [1, 1, 1],
+    expiry: { during: "actorLock", offset: 0 },
+    stop: "CHOICE_CHANGED",
+  },
+])("複数の手当てで確定した傷を関係IDで返す ($name)", async (scenario) => {
+  const f = await fixture(1);
+  const user = f.people[0]!.id;
+  const source = randomUUID();
+  const names = ["小柄な旅人", "背の高い旅人"];
+  const targets = names.map((_, i) => derivedId(`${source}:manual:${i}`));
+  const judge = mockCraft();
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "二人の旅人が広場に入ってくる。",
+    instantNpcs: names,
+  });
+  await giveTurn(f, 0);
+  const commit = async (changes: Change, at = Date.now()) => {
+    const id = randomUUID();
+    return f.store.commit(
+      await f.store.claim(f.graph, id),
+      f.store.context(f.graph),
+      {
+        commitId: id,
+        at,
+        changes,
+      },
+    );
+  };
+  const setup: Change = { nodes: [], edges: [], revisions: [], endEdges: [] };
+  const wound = "手に切り傷がある。";
+  for (const [i, id] of targets.entries()) {
+    if (!(await f.store.context(f.graph).node(id)))
+      setup.nodes.push({ id, kind: "existence", text: names[i]! });
+    mark(setup, id, wound);
+  }
+  mark(
+    setup,
+    f.place,
+    "この場に備えた霧で、集まった全員の切り傷を同時に洗い流せる。",
+  );
+  const setupAt = Date.now();
+  const until = setupAt + 5_000;
+  if (scenario.expiry) {
+    mark(setup, targets[0]!, wound);
+    setup.edges.at(-1)!.period.until = until;
+    setup.edges[2]!.period.until = until + 1_000;
+  }
+  for (const edge of setup.edges) delete edge.text;
+  const [a, b, prep, duplicate] = setup.edges as [
+    WorldEdge,
+    WorldEdge,
+    WorldEdge,
+    WorldEdge?,
+  ];
+  const selectedWounds = [b, a, ...(duplicate ? [duplicate] : [])];
+  await commit(setup, setupAt);
+  let at = setupAt;
+  if (scenario.expiry)
+    vi.spyOn(access.botPlay, "now").mockImplementation(() => new Date(at));
+  const changeBasis = () =>
+    commit({
+      nodes: [],
+      edges: [],
+      endEdges: [],
+      revisions: [
+        {
+          id: prep.target,
+          kind: "script",
+          text: "霧を出す準備が片付けられた。",
+        },
+      ],
+    });
+  const requestId = randomUUID();
+  const wrap = "手に洗った布が巻かれている。";
+  const selection = {
+    requestId,
+    template: "treat",
+    picks: {
+      target: targets[1]!,
+      state: b.id,
+      target2: targets[0]!,
+      target2State: a.id,
+      design: "compose",
+      property: wrap,
+      method: "二人の手にその場の霧を当てる",
+    },
+    evidence: [prep.id],
+  };
+  const dice = vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
+  if (scenario.rolled) dice.mockReturnValueOnce(scenario.rolled);
+  judge
+    .mockClear()
+    .mockImplementation(async (_id, _role, _state, questions) => {
+      if (!questions.treatmentReach) return { ...craftScores, s0Support: 1 };
+      if (scenario.changed) await changeBasis();
+      return {
+        ...craftScores,
+        treatmentReach: scenario.reach ?? 1,
+        ...Object.fromEntries(
+          scenario.applicable.flatMap((value, i) => [
+            [`treatmentFits${i}`, value],
+            [`treatmentBlocked${i}`, 1 - value],
+          ]),
+        ),
+        risk: scenario.risk ?? 0,
+        riskMinor: scenario.risk ?? 0,
+      };
+    });
+  const sp = (await f.status(0)).dailySp.remaining;
+  const preview = await access.botChoices(user, f.world, {
+    ...selection,
+    requestId: randomUUID(),
+  });
+  expect(preview).toMatchObject({ ready: true, expectedSp: 1 });
+  expect(preview.summary).toContain(names[0]);
+  expect(preview.summary).toContain(names[1]);
+  expect(preview.evidence).toContainEqual(
+    expect.objectContaining({ id: prep.id }),
+  );
+  expect(
+    preview.notes?.filter((note) => note === multipleTreatmentNote),
+  ).toEqual([multipleTreatmentNote]);
+  if (scenario.replay) {
+    const withoutEvidence = await access.botChoices(user, f.world, {
+      ...selection,
+      requestId: randomUUID(),
+      evidence: [],
+    });
+    expect(withoutEvidence.ready).toBe(true);
+    expect(
+      withoutEvidence.notes?.filter((note) => note === multipleTreatmentNote),
+    ).toEqual([multipleTreatmentNote]);
+  }
+  expect(judge).not.toHaveBeenCalled();
+  const command = {
+    ...selection,
+    command: "choose" as const,
+    revision: preview.revision!,
+  };
+  const send = () => access.botCommand(user, f.world, command);
+  const db = isolated.databases.postgres;
+  const sendUnderCheck = async () => {
+    const client = await db.connect();
+    const clientPrototype = Reflect.getPrototypeOf(client) as PoolClient;
+    client.release();
+    const query = db.query.bind(db) as (...args: unknown[]) => Promise<unknown>;
+    let first: Awaited<ReturnType<typeof send>> | undefined;
+    let afterFirstRead = false;
+    let lockStart: number | undefined;
+    let lockEnd: number | undefined;
+    const monitor = vi.spyOn(db, "query").mockImplementation((async (
+      ...args: unknown[]
+    ) => {
+      const result = await query(...args);
+      if (
+        scenario.replay &&
+        !afterFirstRead &&
+        String(args[0]).startsWith(
+          "SELECT r.actor_id,r.world_id,r.user_id,r.hash",
+        )
+      ) {
+        afterFirstRead = true;
+        first = await send();
+      }
+      return result;
+    }) as never);
+    const lock =
+      "SELECT pg_advisory_xact_lock_shared(hashtextextended($1,225))";
+    const actorLock = "SELECT pg_advisory_xact_lock(hashtextextended($1,309))";
+    const validate = WorldContext.prototype.validate;
+    const validation =
+      scenario.expiry?.during === "validation"
+        ? vi
+            .spyOn(WorldContext.prototype, "validate")
+            .mockImplementation(async function (this: WorldContext) {
+              if (lockStart !== undefined && lockEnd === undefined)
+                at = until + scenario.expiry!.offset;
+              return validate.call(this);
+            })
+        : undefined;
+    // トレースが query を包み直しても、Pgへの送出だけを数える。取引が戻っても呼び出しは残る。
+    const dispatched = vi.spyOn(clientPrototype, "query");
+    try {
+      const result = await beforeQuery(
+        [lock, actorLock, "COMMIT", "ROLLBACK"],
+        async (sql) => {
+          if (
+            sql === lock &&
+            lockStart === undefined &&
+            judge.mock.calls.some(
+              ([, , , questions]) => questions.treatmentReach,
+            )
+          ) {
+            if (scenario.changedBeforeLock) await changeBasis();
+            lockStart = monitor.mock.calls.length;
+          } else if (
+            sql === actorLock &&
+            lockStart !== undefined &&
+            lockEnd === undefined &&
+            scenario.expiry?.during === "actorLock"
+          ) {
+            at = until + scenario.expiry.offset;
+          } else if (
+            (sql === "COMMIT" || sql === "ROLLBACK") &&
+            lockStart !== undefined &&
+            lockEnd === undefined
+          ) {
+            lockEnd = monitor.mock.calls.length;
+          }
+        },
+        send,
+      );
+      if (scenario.replay) expect(result).toEqual(first);
+      return result;
+    } finally {
+      const reserved = dispatched.mock.calls.flatMap(([sql, values]) =>
+        typeof sql === "string" &&
+        sql.startsWith(
+          "UPDATE bot_adjudication SET sp_user=$3,sp_reset=$4,sp_amount=$6",
+        ) &&
+        Array.isArray(values) &&
+        values[4] === requestId
+          ? [values[5]]
+          : [],
+      );
+      dispatched.mockRestore();
+      monitor.mockRestore();
+      validation?.mockRestore();
+      if (scenario.expiry) expect(at).toBe(until + scenario.expiry.offset);
+      if (!scenario.stop || scenario.changedBeforeLock || scenario.expiry) {
+        expect(lockStart).toBeDefined();
+        expect(lockEnd).toBe(lockStart);
+      }
+      expect(reserved).toEqual(scenario.stop ? [] : [1]);
+    }
+  };
+  const receipt = () => f.store.receipt(f.graph, requestId);
+  const judgedTreatment = () => {
+    const main = judge.mock.calls.filter(([, , , qs]) => qs.treatmentReach);
+    const bonuses = judge.mock.calls.filter(([, , , qs]) => qs.s0Support);
+    expect(main).toHaveLength(1);
+    expect(bonuses).toHaveLength(1);
+    return main[0]![2];
+  };
+  if (scenario.stop) {
+    await expect(sendUnderCheck()).rejects.toMatchObject({
+      code: scenario.stop,
+    });
+    judgedTreatment();
+    expect(dice).not.toHaveBeenCalled();
+    expect(await receipt()).toBeUndefined();
+    expect((await f.status(0)).dailySp.remaining).toBe(sp);
+    return;
+  }
+  const result = await sendUnderCheck();
+  if (scenario.replay) {
+    await expect(
+      access.botPlay.choose(f.world, f.actors[0]!, randomUUID(), command),
+    ).rejects.toMatchObject({ code: "REQUEST_CONFLICT" });
+    await expect(
+      access.botCommand(user, f.world, { ...command, evidence: [] }),
+    ).rejects.toMatchObject({ code: "REQUEST_CONFLICT" });
+  }
+  expect(judgedTreatment()).toMatchObject({
+    treatmentBasis: [{ id: prep.id, kind: "placeState" }],
+    treatmentWounds: expect.arrayContaining(
+      selectedWounds.map(({ id, source }) => ({
+        targetId: source,
+        id,
+        text: wound,
+      })),
+    ),
+  });
+  const success = scenario.rolled === 3;
+  const applied = selectedWounds.filter(
+    (_, i) => success && scenario.applicable[i],
+  );
+  const confirmed = (await receipt())!.changes;
+  expect(confirmed.endEdges.toSorted()).toEqual(
+    applied.map(({ id }) => id).toSorted(),
+  );
+  expect(
+    confirmed.edges
+      .filter(
+        ({ kind, role, text, source }) =>
+          kind === "status" &&
+          role === "content" &&
+          text === "judged" &&
+          targets.includes(source),
+      )
+      .map(({ source }) => source)
+      .toSorted(),
+  ).toEqual([...new Set(applied.map(({ source }) => source))].toSorted());
+  expect(result).toMatchObject({
+    spentSp: 1,
+    outcome: {
+      success,
+      ...(scenario.risk && { fumble: { roll: 3, success: true } }),
+    },
+  });
+  const expectedTreatments = [b, a].map(({ source }) => {
+    const wounds = selectedWounds.filter((edge) => edge.source === source);
+    return {
+      targetId: source,
+      ended: wounds
+        .filter((edge) => applied.includes(edge))
+        .map(({ id }) => ({ id, text: wound })),
+      remaining: wounds
+        .filter((edge) => !applied.includes(edge))
+        .map(({ id }) => ({ id, text: wound })),
+    };
+  });
+  const sortWounds = (rows: typeof expectedTreatments) =>
+    rows.map(({ targetId, ended, remaining }) => ({
+      targetId,
+      ended: ended.toSorted((a, b) => a.id.localeCompare(b.id)),
+      remaining: remaining.toSorted((a, b) => a.id.localeCompare(b.id)),
+    }));
+  expect(sortWounds(result.treatments as typeof expectedTreatments)).toEqual(
+    sortWounds(expectedTreatments),
+  );
+  const { rows } = await isolated.databases.postgres.query<{ basis: string }>(
+    "SELECT setting->>'thresholdBasis' AS basis FROM bot_dice WHERE id=$1",
+    [requestId],
+  );
+  expect(rows[0]?.basis).toContain("広場の状況");
+  expect(await send()).toEqual(result);
+  expect(dice).toHaveBeenCalledTimes(scenario.risk ? 2 : 1);
+  judgedTreatment();
+  expect((await f.status(0)).dailySp.remaining).toBe(sp - 1);
+  for (const responder of [targets[1], targets[0]]) {
+    expect((await f.status(0)).actorId).toBe(responder);
+    f.calls.mockImplementationOnce(async (id) =>
+      answer(id, { command: "end-turn" }),
+    );
+    await access.botPlay.tickNpcs(f.world);
+  }
 });
 
 test("選択式の state で同席者を続けて選ぶと、1回の判定と1 SPで本人と承認した人に同じ状態が付く", async () => {
@@ -70395,7 +70785,17 @@ test("本人が自分に付けた状態だけを短縮し、元の本文と期�
     expect(await ctx().node(own.target)).toEqual(original);
   }
   const at = Date.now();
-  const saved = await send();
+  let checkedBeforeWrite = false;
+  const saved = await beforeQuery(
+    "SELECT pg_advisory_xact_lock(hashtextextended($1,225))",
+    async () => {
+      expect(decide).toHaveBeenCalledTimes(3);
+      expect(await ctx().node(own.target)).toEqual(original);
+      checkedBeforeWrite = true;
+    },
+    send,
+  );
+  expect(checkedBeforeWrite).toBe(true);
   expect(saved).toMatchObject({ id: own.id, summarizableText: edit.summary });
   expect(await ctx().node(own.target, at - 1)).toEqual(original);
   const current = await ctx().node(own.target);

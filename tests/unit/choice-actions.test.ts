@@ -496,6 +496,75 @@ test("手当ては同じ文の状態だけをまとめて終え、置き換え�
   ).toMatchObject({ action: { effects: [{ states: [{ text: property }] }] } });
 });
 
+test("複数の手当ては同席の出現個体を5体まで選び、同文の傷も個体ごとの関係IDで組む", () => {
+  const people = Array.from({ length: 6 }, (_, i) => ({
+    ...option(`旅人${i + 1}`),
+    instant: true,
+  }));
+  const wounds = people.map(() => option("指に切り傷がある。"));
+  const duplicate = option(wounds[0]!.label);
+  const primary = {
+    target: people[0]!.id,
+    state: wounds[0]!.id,
+    state2: duplicate.id,
+  };
+  const extra = Object.fromEntries(
+    people.slice(1, 5).flatMap(({ id }, i) => {
+      const slot = `target${i + 2}`;
+      return [
+        [slot, id],
+        [slot + "State", wounds[i + 1]!.id],
+      ];
+    }),
+  );
+  const form = {
+    ...facts,
+    template: "treat",
+    people: [...people, npc],
+    treatmentPeople: people,
+    targetStates: [wounds[0]!, duplicate],
+    sameStates: [wounds[0]!.id, duplicate.id],
+    additionalTreatments: new Map(
+      wounds
+        .slice(1, 5)
+        .map((wound, i) => [
+          `target${i + 2}`,
+          { options: [wound], sameStates: [wound.id] },
+        ]),
+    ),
+  };
+  const choose = (picks: Record<string, string>) =>
+    choices(
+      { requestId: facts.requestId, template: "treat", picks, evidence: [] },
+      form,
+      [],
+    );
+  const { preview, command } = choose({ ...primary, ...extra });
+  expect(preview.fields.some(({ slot }) => slot === "target6")).toBe(false);
+  expect(command).toMatchObject({
+    expectedSp: 1,
+    action: {
+      type: "oppose",
+      targetId: people.slice(0, 5).map(({ id }) => id),
+      effects: people.slice(0, 5).map(({ id }, i) => ({
+        targetId: id,
+        endStateIds: [wounds[i]!.id, ...(i ? [] : [duplicate.id])],
+      })),
+    },
+  });
+  expect(() =>
+    choose({ ...primary, ...extra, target6: people[5]!.id }),
+  ).toThrow(expect.objectContaining({ code: "CHOICE_CONFLICT" }));
+  for (const patch of [
+    { target2: people[0]!.id },
+    { target2: npc.id },
+    { target2State: wounds[0]!.id },
+  ])
+    expect(() => choose({ ...primary, ...extra, ...patch })).toThrow(
+      expect.objectContaining({ code: "CHOICE_CHANGED" }),
+    );
+});
+
 test("状態・手当て・置き換えでは続く時間を選べ、選ばなければ期限を付けない", () => {
   const day = { duration: "days", durationCount: "1" };
   for (const [template, picks, proposal] of [

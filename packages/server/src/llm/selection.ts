@@ -5,6 +5,8 @@ import type { EvidenceSource } from "../runtime/evidence.js";
 import type { EndingState } from "../runtime/status-changes.js";
 import type { CraftGoal } from "../runtime/blueprints.js";
 import type { Proposal } from "../runtime/choice-actions.js";
+import type { TreatmentSnapshot } from "../runtime/treatment.js";
+import type { Dependency } from "../world/store.js";
 
 // 申請が使った判断照会。reused は回答を借りた保存済みの呼出し。
 export type DecisionCall = {
@@ -30,7 +32,8 @@ export const selection = new AsyncLocalStorage<{
   template?: string;
   placeId?: string | undefined;
   at?: number;
-  checkSource?: (...ids: string[]) => Promise<void>;
+  checkSource?: (...ids: string[]) => Promise<void | Dependency[]>;
+  treatment?: TreatmentSnapshot | undefined;
   sources?: ReadonlyMap<string, EvidenceSource>;
   itemRecords?: ReadonlySet<string>;
   goal?: CraftGoal | undefined;
@@ -100,6 +103,8 @@ export function evidenceBytes(value: unknown) {
       "basis",
       "basisDictionary",
       "evidence",
+      "treatmentBasis",
+      "treatmentWounds",
       "item",
       "requirement",
       "proof",

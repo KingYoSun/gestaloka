@@ -55,6 +55,7 @@ export const skillReplacement = (names: string[]) =>
     ? `${names.map((name) => "「" + name + "」").join("、")}を失い、新しい技能に置き換える。`
     : "今の技能は残す。";
 export type ChoiceOption = { id: string; label: string; detail?: string };
+export const extraTreatmentSlots = ["target2", "target3", "target4", "target5"];
 export type Proposal = {
   title: string;
   property: string;
@@ -101,6 +102,11 @@ export type ChoiceFacts = {
   targetStates?: ChoiceOption[];
   // 手当てで選んだ状態と、それぞれと同じ文の状態。候補では1件にまとめた分も含む全件のID。
   sameStates?: string[];
+  treatmentPeople?: ChoiceOption[];
+  additionalTreatments?: ReadonlyMap<
+    string,
+    { options: ChoiceOption[]; sameStates: string[] }
+  >;
   places: (ChoiceOption & {
     states?: ChoiceOption[];
     registerable?: boolean;
@@ -1179,6 +1185,35 @@ export function choiceAction(
       ? many("state", "一緒に手当てする状態", current, state)
       : [state];
     const endStateIds = (treat && f.sameStates) || [state.id];
+    const additional: {
+      target: ChoiceOption;
+      states: ChoiceOption[];
+      ids: string[];
+    }[] = [];
+    const candidates = (f.treatmentPeople ?? []).filter(
+      (p) => p.id !== targetId,
+    );
+    if (treat && f.treatmentPeople?.some((p) => p.id === targetId))
+      for (const slot of extraTreatmentSlots) {
+        if (!candidates.length) break;
+        const next = pick(slot, "追加で手当てする出現個体", candidates, true);
+        if (!next) break;
+        candidates.splice(candidates.indexOf(next), 1);
+        const options = f.additionalTreatments?.get(slot)?.options ?? [];
+        const key = slot + "State";
+        const wound = pick(key, `「${next.label}」の状態`, options);
+        if (!wound) return;
+        additional.push({
+          target: next,
+          states: many(
+            key,
+            `「${next.label}」の一緒に手当てする状態`,
+            options,
+            wound,
+          ),
+          ids: f.additionalTreatments?.get(slot)?.sameStates ?? [wound.id],
+        });
+      }
     const same = endStateIds.length - selected.length;
     // 手当てでは、残る状態を書いたときだけ付ける。書かなければ、終えるだけにする。
     const left =
@@ -1209,6 +1244,30 @@ export function choiceAction(
         endStateIds,
       },
     ];
+    if (additional.length) {
+      const treatments = [
+        { target: target!, states: selected, ids: endStateIds },
+        ...additional,
+      ];
+      return apply({
+        type: "oppose",
+        ...change,
+        targetId: treatments.map(({ target }) => target.id),
+        text: `${tried(proposal?.method)}${used.text}一度の手当てで、${treatments
+          .map(
+            ({ target, states }) =>
+              `「${target.label}」の${states.map(({ label }) => `「${label}」`).join("、")}`,
+          )
+          .join(
+            "と",
+          )}を治そうとする。${left ? "手当ての後に残る状態。" + duration.text + left : ""}`,
+        effects: treatments.map(({ target, ids }) => ({
+          ...effects[0]!,
+          targetId: target.id,
+          endStateIds: ids,
+        })),
+      });
+    }
     return apply(
       instant
         ? { type: "oppose", ...change, effects }

@@ -80,6 +80,50 @@ test("本人の状態と相手の抵抗は分割しても全件を照合し、�
 const decision = decisionSettings({ LLM_DECISION_MODEL: "fixture" });
 const confirm = q("条件を満たすか。", "成立", "不成立");
 
+test("複数の手当ての主照会は全員分を一度に送り、根拠の補正は別に照会する", async () => {
+  const questions = {
+    treatmentReach: confirm,
+    ...Object.fromEntries(
+      Array.from({ length: 5 }, (_, i) => [
+        [`treatmentFits${i}`, confirm],
+        [`treatmentBlocked${i}`, confirm],
+      ]).flat(),
+    ),
+  };
+  const decide = vi.fn().mockResolvedValue({});
+  const evidence = { kind: "skill" as const, id: "skill", label: "手当て" };
+  const state = {
+    action: "範囲内の傷を一度に洗う",
+    treatmentBasis: [evidence],
+    treatmentWounds: Array.from({ length: 5 }, (_, i) => ({
+      targetId: `target-${i}`,
+      id: `wound-${i}`,
+    })),
+  };
+  const ask = (input: typeof state) =>
+    selection.run(
+      { actor: "a", picks: {}, evidence: [evidence], template: "treat" },
+      () =>
+        askFixed({ decision, decide }, "request", input, questions, [
+          {
+            state: { attempt: state.action, evidence },
+            questions: { s0Skill: confirm },
+          },
+        ]),
+    );
+  await ask(state);
+  expect(decide).toHaveBeenCalledTimes(2);
+  expect(decide.mock.calls[0]!.slice(2, 4)).toEqual([state, questions]);
+  expect(decide.mock.calls[1]![3]).toEqual({ s0Skill: confirm });
+  decide.mockClear();
+  await expect(
+    ask({ ...state, action: "傷".repeat(packetLimit) }),
+  ).rejects.toMatchObject({
+    code: "JUDGMENT_MATERIAL_LIMIT",
+  });
+  expect(decide).not.toHaveBeenCalled();
+});
+
 test("名前だけを借りる品の由来を別枠に回し、同じ品を材料にも使う場合は詳細を残す", () => {
   const attempt = "籠を編む。".repeat(210);
   const items = ["vine", "basket", "bark"].map((id) => ({
