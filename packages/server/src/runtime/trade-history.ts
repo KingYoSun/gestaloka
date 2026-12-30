@@ -236,9 +236,14 @@ export async function historyExchangeHolders(
     for (const id of frontier) read.add(id);
     const active =
       context && at !== undefined && at > 0
-        ? await context
-            .outgoingRelations(frontier, "has", at - 1, at, false, "in")
-            .catch(() => new Map())
+        ? await context.outgoingRelations(
+            frontier,
+            "has",
+            at - 1,
+            at,
+            false,
+            "in",
+          )
         : new Map<string, WorldEdge[]>();
     const parents = new Set<string>();
     for (const id of frontier) {
@@ -324,6 +329,42 @@ export function historyExchangePairs(
       ? [{ parties: [from, to], items: [...items, ...reverse.items] }]
       : [];
   });
+}
+
+// 読取が失敗した時に、どの人物側か不明な端だけを候補として扱う。
+export function possibleHistoryExchangeItems(
+  items: unknown[],
+  people: string[],
+) {
+  const parties = new Set(people);
+  const omitted = new Set<string>();
+  if (parties.size < 2) return omitted;
+  const moves = items.flatMap((item) => {
+    const move = historyMoveEndpoints(item);
+    return move && move.from !== move.to
+      ? [
+          {
+            from: parties.has(move.from) ? move.from : undefined,
+            to: parties.has(move.to) ? move.to : undefined,
+            key: historyTransferKey(item),
+          },
+        ]
+      : [];
+  });
+  for (const [i, left] of moves.entries())
+    for (const right of moves.slice(i + 1)) {
+      if (
+        (left.from && right.to && left.from !== right.to) ||
+        (left.to && right.from && left.to !== right.from)
+      )
+        continue;
+      const first = left.from ?? right.to;
+      const second = left.to ?? right.from;
+      if (first && second && first === second) continue;
+      omitted.add(left.key);
+      omitted.add(right.key);
+    }
+  return omitted;
 }
 
 export function historyTradeIds(value: unknown) {

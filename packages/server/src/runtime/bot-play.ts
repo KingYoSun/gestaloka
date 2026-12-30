@@ -438,6 +438,7 @@ import {
   historyPurchasesWithoutRequest,
   historyRoomItems,
   historyTransferKey,
+  possibleHistoryExchangeItems,
   historyTradeIds,
   recordedInstantTradeRecipient,
   recordedTradeReceipt,
@@ -11577,9 +11578,7 @@ export class BotPlay {
     );
     const historicalEdges =
       graph && endIds.size
-        ? await this.store
-            .edges(graph, [...endIds])
-            .catch(() => new Map<string, WorldEdge>())
+        ? await this.store.edges(graph, [...endIds]).catch(() => undefined)
         : new Map<string, WorldEdge>();
     const exchangeView = new Map<
       string,
@@ -11587,18 +11586,32 @@ export class BotPlay {
     >();
     for (const [id, { sender, recipients, opened, items }] of manual) {
       const receipt = byId.get(id);
-      const ended = (receipt?.changes?.endEdges ?? []).flatMap((id) => {
-        const edge = historicalEdges.get(id);
-        return edge ? [edge] : [];
-      });
-      const holders = await historyExchangeHolders(
-        context,
-        receipt?.at,
-        items,
-        sender ? [sender, ...recipients] : recipients,
-        ended,
-        receipt?.changes?.edges,
-      );
+      const people = sender ? [sender, ...recipients] : recipients;
+      const endEdges = receipt?.changes?.endEdges ?? [];
+      const needsHoldings = bagIds.includes(id);
+      const lookupFailed =
+        needsHoldings &&
+        (!receipt ||
+          !context ||
+          endEdges.some((edge) => !historicalEdges?.has(edge)));
+      const holders = lookupFailed
+        ? undefined
+        : await historyExchangeHolders(
+            context,
+            receipt?.at,
+            items,
+            people,
+            endEdges.flatMap((id) => {
+              const edge = historicalEdges?.get(id);
+              return edge ? [edge] : [];
+            }),
+            receipt?.changes?.edges,
+          ).catch(() => undefined);
+      if (!holders) {
+        const all = possibleHistoryExchangeItems(items, people);
+        if (all.size) exchangeView.set(id, { items, all, allowed: new Set() });
+        continue;
+      }
       const pairs = historyExchangePairs(items, holders);
       if (!pairs.length) continue;
       const all = new Set(pairs.flatMap((pair) => pair.items));

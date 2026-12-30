@@ -870,3 +870,126 @@ it("shows the separate handoff and checks an earlier approval against the origin
     expect(receipts).not.toHaveBeenCalled();
   }
 });
+
+it("withholds potentially reciprocal items when the historical bag read fails", async () => {
+  const seller = "00000000-0000-4000-8000-000000000020";
+  const buyer = "00000000-0000-4000-8000-000000000021";
+  const third = "00000000-0000-4000-8000-000000000022";
+  const bag = "00000000-0000-4000-8000-000000000023";
+  const good = {
+    itemId: trade,
+    label: "青布",
+    holding: { fromId: bag, toId: buyer },
+  };
+  const price = {
+    itemId: gift,
+    label: "銀貨",
+    holding: { fromId: buyer, toId: seller },
+  };
+  const handoff = {
+    itemId: purchase,
+    label: "押し花",
+    holding: { fromId: seller, toId: third },
+  };
+  const receipt = {
+    commitId: trade,
+    committedAt: "2030-01-01T03:00:00Z",
+    at: 10,
+    changes: { edges: [], endEdges: [] },
+  };
+  const receipts = vi.fn(async () => [receipt]);
+  const wallet = {
+    kind: "has",
+    source: seller,
+    target: bag,
+    period: { from: 3 },
+  };
+  const holdings = vi.fn(async () => new Map([[bag, [wallet]]]));
+  let items = [good, price, handoff];
+  const approval = () => ({
+    actorId: buyer,
+    input: "承認する",
+    result: { applicationId: trade, state: "accepted", items },
+  });
+  const query = vi.fn(async (sql: string) => {
+    if (sql.includes("SELECT c.id,c.actor_id,c.excluded"))
+      return {
+        rows: [
+          { id: trade, actor_id: seller, transferRecipients: [buyer, third] },
+        ],
+      };
+    if (sql.includes("AND c.payload->'receiptResult'->>'applicationId'=ANY"))
+      return { rows: [{ id: trade, entries: [approval()] }] };
+    return { rows: [] };
+  });
+  const play = new BotPlay({
+    pool: { query },
+    agent: {
+      store: {
+        receipts,
+        context: () => ({
+          outgoingRelations: holdings,
+          node: async () => ({ text: "同席者" }),
+        }),
+      },
+    },
+  } as unknown as WorldConstruction);
+  const world = vi
+    .spyOn(play, "world")
+    .mockResolvedValue({ id: "graph", at: 10 });
+  const history = () => {
+    const entries = [
+      {
+        payload: {
+          receiptResult: {
+            applicationId: trade,
+            outcome: "accepted",
+            message: "青布、銀貨、押し花を渡しました",
+          },
+          entries: [approval(), { input: "挨拶する" }],
+        },
+      },
+    ];
+    return { entries, result: { entries } };
+  };
+  for (const failure of [
+    () => world.mockRejectedValueOnce(Error("world")),
+    () => receipts.mockRejectedValueOnce(Error("receipts")),
+    () => receipts.mockResolvedValueOnce([]),
+    () => holdings.mockRejectedValueOnce(Error("holdings")),
+  ]) {
+    failure();
+    const view = await play.historyForViewer(
+      "world",
+      third,
+      undefined,
+      history(),
+    );
+    for (const copy of [view, view.result]) {
+      expect(copy.entries[0]?.payload.entries[0]).toMatchObject({
+        result: { items: [handoff] },
+      });
+      expect(copy.entries[0]?.payload.entries[1]).toEqual({
+        input: "挨拶する",
+      });
+      expect(copy.entries[0]?.payload.receiptResult.message).toContain(
+        "押し花",
+      );
+      expect(copy.entries[0]?.payload.receiptResult.message).not.toMatch(
+        /青布|銀貨/,
+      );
+    }
+  }
+
+  holdings.mockResolvedValueOnce(new Map([[bag, []]]));
+  const unproven = history();
+  expect(await play.historyForViewer("world", third, undefined, unproven)).toBe(
+    unproven,
+  );
+  items = [good, handoff];
+  world.mockRejectedValueOnce(Error("world"));
+  const gifts = history();
+  expect(await play.historyForViewer("world", third, undefined, gifts)).toBe(
+    gifts,
+  );
+});
