@@ -13,6 +13,7 @@ import {
   lockTradeParty,
   tradePartyStanding,
   tradeStanding,
+  tradeStepExists,
   verifiedConversationApplicant,
 } from "./trade-party.js";
 
@@ -61,6 +62,7 @@ export const ownExchangeNotices = (user: string) =>
   `FROM exchange_notice e JOIN bot_request r ON r.id=COALESCE(e.source_id,e.offer_id)
    WHERE e.world_id=$1 AND e.actor_id=$2 AND r.world_id=e.world_id
      AND r.actor_id=e.actor_id AND r.user_id=${user}
+     AND NOT ${tradeStepExists("r.id", "r.world_id", "r.actor_id")}
      AND (e.source_id IS NOT NULL OR EXISTS (SELECT 1 FROM (${tradeStanding("e.offer_id", "e.world_id", "e.actor_id")}) party
        WHERE party.proven))`;
 
@@ -79,6 +81,7 @@ export async function notifiedTradeParty(
     `SELECT 1 FROM exchange_notice e JOIN bot_request r ON r.id=e.source_id
      WHERE e.id=$1 AND e.world_id=$2 AND e.actor_id=$3 AND e.request_id=$4
        AND r.world_id=e.world_id AND r.actor_id=e.actor_id AND r.user_id=$5
+       AND NOT ${tradeStepExists("r.id", "r.world_id", "r.actor_id")}
        AND ($6::uuid IS NULL OR r.id=$6)`,
     [tradeNoticeId(id, actor), world, actor, id, user, source ?? null],
   );

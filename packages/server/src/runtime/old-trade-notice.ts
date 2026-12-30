@@ -3,6 +3,7 @@ import {
   tradeApprovalIndex,
   tradeApprovals,
   tradeStandingFor,
+  tradeStepExists,
 } from "./trade-party.js";
 
 const paidApplication = `result->>'state'='accepted' AND
@@ -39,23 +40,25 @@ export const oldTradeNoticeVisible = (
   user: string,
 ) => `(COALESCE(p.kind,'system')<>'system' OR NOT EXISTS (
   SELECT 1 FROM (
-    SELECT user_id,true AS purchase FROM bot_request
+    SELECT user_id,true AS purchase,id AS source FROM bot_request
      WHERE world_id=p.world_id AND actor_id=p.actor_id
        AND command='exchange' AND result->>'state'='accepted' AND result ? 'offerId'
        AND application_notice_id(id,'exchange',actor_id)=p.id
     UNION ALL
     SELECT (SELECT r.user_id FROM bot_request r
-      WHERE r.id=a.id AND r.world_id=a.world_id AND r.actor_id=a.sender),false
+      WHERE r.id=a.id AND r.world_id=a.world_id AND r.actor_id=a.sender),false,a.id
      FROM play_application a
      WHERE a.world_id=p.world_id AND a.sender=p.actor_id AND ${paidApplication}
        AND application_notice_id(a.id,'result',a.sender)=p.id
     UNION ALL
     SELECT (SELECT approval.user_id
-      FROM (${tradeApprovals("a.id", "p.world_id", "p.actor_id", "p.created_at")}) approval),false
+      FROM (${tradeApprovals("a.id", "p.world_id", "p.actor_id", "p.created_at")}) approval),false,NULL::uuid
      FROM play_application a
      WHERE a.world_id=p.world_id AND a.recipients[1]=p.actor_id AND cardinality(a.recipients)=1
        AND ${paidApplication} AND application_notice_id(a.id,'result',a.recipients[1])=p.id
   ) trade
-  WHERE (trade.user_id=${user} AND (EXISTS (SELECT 1 FROM proven_trade_viewer)
+  WHERE (trade.user_id=${user}
+    AND NOT ${tradeStepExists("trade.source", "p.world_id", "p.actor_id")}
+    AND (EXISTS (SELECT 1 FROM proven_trade_viewer)
     OR (trade.purchase AND EXISTS (SELECT 1 FROM first_trade_assignment)))) IS NOT TRUE
 ))`;

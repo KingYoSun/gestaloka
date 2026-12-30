@@ -21,6 +21,40 @@ export const isTrade = (receipt: {
   seriesExchange?: unknown;
 }) => !!(receipt.trade?.terms.paymentLabel ?? receipt.seriesExchange);
 
+// 自動手番と照合できれば、要求の受付に使ったアカウントを実行者とみなさない。
+export const tradeStepExists = (source: string, world: string, actor: string) =>
+  `EXISTS (SELECT 1 FROM npc_task_step s
+            WHERE s.id=${source} AND s.world_id=${world} AND s.actor_id=${actor})`;
+
+export async function automaticTradeStep(
+  db: Db,
+  world: string,
+  actor: string,
+  request: string,
+) {
+  const { rowCount } = await db.query(
+    `SELECT 1 WHERE ${tradeStepExists("$1", "$2", "$3")}`,
+    [request, world, actor],
+  );
+  return !!rowCount;
+}
+
+// 召喚・本人が承認した昇格・来歴不明のNPCでは、現在の唯一の割当を実行者の根拠にしない。
+const knownTradeAssignmentOrigin = (
+  world: string,
+  actor: string,
+  user: string,
+) =>
+  `NOT COALESCE(n.summoned,false) AND
+      CASE WHEN EXISTS (SELECT 1 FROM npc_promotion p
+        WHERE p.world_id=${world} AND p.npc_id=${actor} AND p.state='approved')
+      THEN NOT EXISTS (SELECT 1 FROM npc_promotion p
+        WHERE p.world_id=${world} AND p.npc_id=${actor} AND p.state='approved'
+          AND (p.decided_by IS NULL OR p.decided_by=${user}))
+      ELSE EXISTS (SELECT 1 FROM world_join j
+        WHERE j.construction_id=${world} AND j.actor_id=${actor} AND j.state='ready')
+      END`;
+
 // 会話の申し出が開いた取引の中でだけ、元の要求に実行者との一致を残す。
 export async function markConversationApplicant(
   db: Db,
@@ -94,7 +128,8 @@ export const tradeStandingFor = (world: string, actor: string, user: string) =>
          WHERE a.construction_id=${world} AND a.actor_id=${actor} AND a.role='player'
        ),false) AS "exclusiveGrant",
        (n.actor_id IS NULL OR (
-         EXISTS (SELECT 1 FROM operation_audit a WHERE a.operation='npcs.put' AND a.outcome='accepted'
+         ${knownTradeAssignmentOrigin(world, actor, user)}
+         AND EXISTS (SELECT 1 FROM operation_audit a WHERE a.operation='npcs.put' AND a.outcome='accepted'
            AND a.request_id=n.assignment_id AND a.details->>'actorId'=n.actor_id::text)
          AND NOT EXISTS (SELECT 1 FROM operation_audit a WHERE a.operation='npcs.put' AND a.outcome='accepted'
            AND a.request_id<>n.assignment_id AND a.details->>'actorId'=n.actor_id::text)
@@ -107,7 +142,8 @@ export const tradeStanding = (source: string, world: string, actor: string) =>
   `SELECT r.user_id AS "userId",party.*
    FROM bot_request r
    CROSS JOIN LATERAL (${tradeStandingFor("r.world_id", "r.actor_id", "r.user_id")}) party
-   WHERE r.id=${source} AND r.world_id=${world} AND r.actor_id=${actor} AND r.user_id IS NOT NULL`;
+   WHERE r.id=${source} AND r.world_id=${world} AND r.actor_id=${actor} AND r.user_id IS NOT NULL
+     AND NOT ${tradeStepExists("r.id", "r.world_id", "r.actor_id")}`;
 
 export async function tradePartyStanding(
   db: Db,
@@ -206,5 +242,7 @@ export const tradeApprovals = (
   return `SELECT first_approval.id,first_approval.user_id
    FROM (${matching} ORDER BY user_id NULLS FIRST LIMIT 1) first_approval
    CROSS JOIN (${matching} ORDER BY user_id DESC NULLS LAST LIMIT 1) last_approval
-   WHERE first_approval.user_id=last_approval.user_id`;
+   WHERE first_approval.user_id=last_approval.user_id
+     AND NOT EXISTS (SELECT 1 FROM (${matching}) candidate
+       WHERE ${tradeStepExists("candidate.id", world, actor)})`;
 };

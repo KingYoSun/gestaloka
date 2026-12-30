@@ -12,7 +12,11 @@ import {
   tradeMessage,
   tradeNoticeId,
 } from "../../packages/server/src/runtime/exchange-notice.js";
-import { tradeAssignmentSubject } from "../../packages/server/src/runtime/trade-party.js";
+import {
+  tradeApprovals,
+  tradeAssignmentSubject,
+  tradeStandingFor,
+} from "../../packages/server/src/runtime/trade-party.js";
 
 const id = (n: number) =>
   `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -61,6 +65,7 @@ function fakeDb(
   access: Access = {},
   previous?: PreviousSale,
   verified?: string,
+  automatic?: string,
 ) {
   const inserted: unknown[][] = [];
   const query = async (sql: string, values: unknown[] = []) => {
@@ -94,7 +99,7 @@ function fakeDb(
       const exclusiveGrant =
         grants.length > 0 &&
         grants.every((a) => a.user === owner && (!!npc || a.joined));
-      if (owner)
+      if (owner && (first !== automatic || !sql.includes("FROM npc_task_step")))
         rows = [
           {
             userId: owner,
@@ -131,6 +136,49 @@ test("売買の明細は品目・数量・金額・成立時刻だけを載せ�
   expect(tradeMessage(request, undefined)).toBe(
     `売買が成立しました。明細は、この通知では確かめられません（申請ID: ${request}）`,
   );
+});
+
+test("自動手番の申請は、その受付者が今の担当でも本人宛ての成立通知の根拠にしない", async () => {
+  const users = { [`${request}:${seller}`]: "s", [`${reply}:${buyer}`]: "b" };
+  const npcs = { [seller]: bot("s"), [buyer]: bot("b") };
+  const r = {
+    id: request,
+    sender: seller,
+    trade: { terms: { paymentLabel: "青石" } },
+  };
+  const approval = { actorId: buyer, source: reply, user: "b" };
+  expect(
+    await receiptParties(
+      fakeDb(users, npcs, {}, undefined, undefined, request).db,
+      world,
+      r,
+      approval,
+      undefined,
+    ),
+  ).toEqual([approval]);
+  expect(
+    await receiptParties(
+      fakeDb(users, npcs, {}, undefined, undefined, reply).db,
+      world,
+      r,
+      approval,
+      undefined,
+    ),
+  ).toEqual([{ actorId: seller, source: request }]);
+});
+
+test("承認の実行元は同じ世界と人物で候補全体を照合し、割当の根拠は従前の来歴も見る", () => {
+  const approval = tradeApprovals("$1", "$2", "$3", "$4");
+  expect(approval).toMatch(
+    /NOT EXISTS \(SELECT 1 FROM \(SELECT id,user_id FROM bot_request[\s\S]+\) candidate/,
+  );
+  expect(approval).toContain(
+    "s.id=candidate.id AND s.world_id=$2 AND s.actor_id=$3",
+  );
+  const standing = tradeStandingFor("$1", "$2", "$3");
+  expect(standing).toContain("NOT COALESCE(n.summoned,false)");
+  expect(standing).toContain("p.decided_by IS NULL OR p.decided_by=$3");
+  expect(standing).toContain("j.actor_id=$2 AND j.state='ready'");
 });
 
 const bot = (user: string, replaced = false) => ({
@@ -450,7 +498,12 @@ test("通知の一覧は読むたびに明細を照会し、照会できない�
   for (const [sql] of reads) {
     expect(sql).toContain("WITH first_trade_assignment AS MATERIALIZED");
     expect(sql).toContain("proven_trade_viewer AS MATERIALIZED");
-    expect(sql).toContain("SELECT user_id,true AS purchase FROM bot_request");
+    expect(sql).toContain(
+      "SELECT user_id,true AS purchase,id AS source FROM bot_request",
+    );
+    expect(sql).toContain(
+      "s.id=trade.source AND s.world_id=p.world_id AND s.actor_id=p.actor_id",
+    );
     expect(sql).toContain("trade.purchase AND EXISTS");
   }
 });

@@ -424,6 +424,7 @@ import {
 } from "./storage-transfers.js";
 import { readTradeReceipt, settledTrade } from "./trade-receipt.js";
 import {
+  automaticTradeStep,
   isTrade,
   lockTradeParty,
   markConversationApplicant,
@@ -26398,6 +26399,28 @@ export class BotPlay {
     input: Input | z.infer<typeof PlayerPlayCommand>,
     result: Record<string, unknown>,
   ) {
+    const application =
+      input.command === "receive" ? input.applicationId : input.requestId;
+    const paid =
+      application &&
+      (await this.#savedAutomaticTrade(
+        world,
+        actor,
+        input.requestId,
+        application,
+        result,
+        tradeRequest(input),
+      ));
+    if (
+      paid &&
+      (
+        await this.pool.query(
+          "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM bot_npc WHERE world_id=$1 AND actor_id=$2 AND controller='server')",
+          [world, actor],
+        )
+      ).rowCount
+    )
+      reject(tradeAlreadySettled.code, tradeAlreadySettled.message);
     if (
       input.command === "receive" ||
       (input.command === "withdraw" &&
@@ -28945,19 +28968,50 @@ export class BotPlay {
     user: string,
     request: string,
   ) {
-    const pending = await this.pool.query(
-      `SELECT 1 FROM bot_request
+    const pending = await this.pool.query<{ result: Record<string, unknown> }>(
+      `SELECT result FROM bot_request
        WHERE id=$1 AND world_id=$2 AND actor_id=$3 AND user_id=$4
          AND result->>'state'='receiving' AND result->>'applicationId'=id::text`,
       [request, world, actor, user],
     );
     if (!pending.rowCount)
       return this.#creationRequestResult(world, actor, user, request);
+    if (
+      await this.#savedAutomaticTrade(
+        world,
+        actor,
+        request,
+        request,
+        pending.rows[0]!.result,
+      )
+    )
+      return;
     const receiptResult = (
       await this.#receiptDecisions(this.pool, world, actor, [request])
     ).get(request);
     const state = receiptResult?.outcome ?? ("receiving" as const);
     return { requestId: request, state, receiptResult };
+  }
+
+  async #savedAutomaticTrade(
+    world: string,
+    actor: string,
+    request: string,
+    application: string,
+    result: Record<string, unknown>,
+    tradeCommand = false,
+  ) {
+    if (
+      !tradeCommand &&
+      result.applicationId !== application &&
+      (result.application as { applicationId?: string } | undefined)
+        ?.applicationId !== application
+    )
+      return false;
+    if (!(await automaticTradeStep(this.pool, world, actor, request)))
+      return false;
+    if (tradeCommand) return true;
+    return !!(await settledTrade(this.pool, world, application));
   }
 
   // 売買の明細は、旧名や申請文を含みうるほかの結果と合わせずに返す。
