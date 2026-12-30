@@ -12,11 +12,12 @@ import {
   lawEffects,
   playQuote,
 } from "@gestaloka/contracts";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import {
   choiceAction,
   itemEffectText,
   lastingEffect,
+  supplyGuide,
   type ChoiceFacts,
   type PickChoice,
 } from "../../packages/server/src/runtime/choice-actions.js";
@@ -207,6 +208,52 @@ test("品に記録された効果だけを候補に示し、未定の品と欲�
   expect(text({ satisfies: [other], restore: { [other]: 5 } })).toBe(
     "記録済みの効果は、今の欲求を満たさない",
   );
+});
+
+test("置かれた品を選んだとき、現在地が候補にある場合だけ場所の説明を読み、供給の案内は出さない", async () => {
+  const local = {
+    ...option("置かれた水"),
+    count: 2,
+    detail: "残り2個から1個を使う",
+    use: { satisfies: [need.id], restore: { [need.id]: 5 } },
+  };
+  const readDescription = vi.fn(async () => "本人が読める井戸の説明");
+  const picks = { item: local.id };
+  const guide = async (needs: ChoiceFacts["needs"]) => {
+    const consume = {
+      ...facts,
+      template: "consume",
+      localItems: [local],
+      places: [{ ...place, detail: "短い候補の説明" }, next],
+      needs,
+    };
+    const { preview } = choices(
+      { template: "consume", requestId: facts.requestId, picks, evidence: [] },
+      consume,
+      [],
+    );
+    expect(
+      await supplyGuide(consume, preview, picks.item, readDescription),
+    ).toEqual([]);
+    return preview.fields[0]!.options;
+  };
+
+  const withoutPlace = await guide([]);
+  expect(readDescription).not.toHaveBeenCalled();
+  expect(withoutPlace).toContainEqual({
+    id: local.id,
+    label: local.label,
+    detail: "残り2個から1個を使う。記録済みの効果は、今の欲求を満たさない",
+  });
+
+  const withPlace = await guide([need]);
+  expect(readDescription).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining(place),
+  );
+  expect(withPlace).toContainEqual({
+    ...place,
+    detail: "本人が読める井戸の説明",
+  });
 });
 
 test("NPCが書いた消費の値は候補と照合し、プレイヤーの選択と同じ申請だけを作る", () => {

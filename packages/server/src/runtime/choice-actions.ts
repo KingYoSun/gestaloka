@@ -6,6 +6,7 @@ import {
   type ItemUse,
   type PlayerPlayCommand,
   type ReservationStage,
+  type SelectionPreview,
   type WorldApplication,
   pairOf,
 } from "@gestaloka/contracts";
@@ -231,7 +232,7 @@ export const itemEffectText = (
     : "記録済みの効果は、今の欲求を満たさない";
 };
 // 現在地の供給は、申請した後にだけ判定する（ADR-125）。候補を開いた時点で、確かめていないことを伝える。
-export const supplyNotes = (place: string, described: boolean) => [
+const supplyNotes = (place: string, described: boolean) => [
   `「${place}」で水や食事などを使えるかは、まだ確かめていません。「飲み水を飲む」「食事をとる」はどの場所でも出る候補で、ここにあるという意味ではありません。`,
   (described
     ? "現在地の候補に出しているのは、今の時点の場所の説明です。申請した時に、その時の説明と世界の設定をもとに判定します。"
@@ -239,6 +240,29 @@ export const supplyNotes = (place: string, described: boolean) => [
     "たとえば、使える供給が見当たらない、選んだ量に足りない、代金や対価が要る、使うと減る、人が所持している、利用者が限られるなどと分かれば断ります。はっきりしないときは、使えることがあります。",
   "候補と見積もりを見るだけでは、SP・手番・在庫は減りません。その場の供給を使う申請は0 SPで、断られたときも、SP・手番・在庫は減りません。",
 ];
+
+// 候補に表示するのは、申請の前に本人が読める事実だけ。
+export async function supplyGuide(
+  facts: Pick<ChoiceFacts, "localItems" | "needs" | "places">,
+  preview: Pick<SelectionPreview, "fields">,
+  pickedItem: string | undefined,
+  readDescription: (place: ChoiceOption) => Promise<string | undefined>,
+) {
+  const options =
+    preview.fields.find((field) => field.slot === "item")?.options ?? [];
+  for (const { id, use } of facts.localItems ?? []) {
+    const option = options.find((o) => o.id === id);
+    if (option) option.detail += `。${itemEffectText(use, facts.needs)}`;
+  }
+  const place = options.find((o) => o.id === facts.places[0]?.id);
+  if (!place) return [];
+  const description = await readDescription(place);
+  delete place.detail;
+  if (description) place.detail = description;
+  return !pickedItem || pickedItem === place.id
+    ? supplyNotes(place.label, !!description)
+    : [];
+}
 
 // 申請に書く文、対象、数量と変更は同じ選択から作る。根拠の選別と審査は通常の申請と共通。
 export function choiceAction(

@@ -67,6 +67,19 @@ export const craftScores = {
   personEffect: 0,
 };
 
+export const mealScores = {
+  tiny: 1,
+  sip: 1,
+  serving: 1,
+  large: 0,
+  max: 0,
+  extra: 0,
+  lasts: 0,
+  absent: 0,
+  limited: 0,
+  short: 0,
+};
+
 // 3d6の出目は試験では9に固定されるので、上限0は発生せず、上限18は必ず発生する。
 export const hunger = (id: string, overrides: object = {}) => ({
   id,
