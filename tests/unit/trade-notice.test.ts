@@ -10,6 +10,7 @@ import {
   tradeMessage,
   tradeNoticeId,
 } from "../../packages/server/src/runtime/exchange-notice.js";
+import { tradeAssignmentSubject } from "../../packages/server/src/runtime/trade-party.js";
 
 const id = (n: number) =>
   `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -352,13 +353,15 @@ test("通知の一覧は読むたびに明細を照会し、照会できない�
     { ...row(25, { request: id(30) }), id: late },
   ];
   const updates: [string, unknown][] = [];
+  const reads: [string, unknown[]][] = [];
   const looked: unknown[][] = [];
   const page = await BotPlay.prototype.notices.call(
     {
       pool: {
         query: async (sql: string, values: unknown[]) => {
-          const table = /^UPDATE (\w+)/.exec(sql)?.[1];
+          const table = /^\s*UPDATE (\w+)/m.exec(sql)?.[1];
           if (table) updates.push([table, values]);
+          if (!table || table === "player_notice") reads.push([sql, values]);
           return { rows: table ? [] : rows };
         },
       },
@@ -383,11 +386,18 @@ test("通知の一覧は読むたびに明細を照会し、照会できない�
     tradeMessage(id(30), undefined),
   ]);
   expect(looked).toEqual([30, 31, 32].map((n) => [world, buyer, "b", id(n)]));
+  const subject = tradeAssignmentSubject(world, buyer, "b");
   expect(updates).toEqual([
-    ["player_notice", [world, buyer, "b", [id(20)]]],
+    ["player_notice", [world, buyer, "b", [id(20)], subject]],
     [
       "exchange_notice",
       [world, buyer, "b", [...[20, 21, 22, 23].map(id), late]],
     ],
   ]);
+  expect(reads[0]?.[1]).toEqual([world, buyer, "b", subject]);
+  expect(reads).toHaveLength(2);
+  for (const [sql] of reads) {
+    expect(sql).toContain("WITH first_trade_assignment AS MATERIALIZED");
+    expect(sql).toContain("trade.purchase AND EXISTS");
+  }
 });

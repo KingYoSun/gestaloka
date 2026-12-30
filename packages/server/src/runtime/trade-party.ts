@@ -56,46 +56,56 @@ export async function tradePartyStanding(
   return rows[0];
 }
 
-// 成立前に担当の行を押さえた状態でだけ使う。受付者にとって初めての権限が現在の割当なら、
-// その受付と成立の間に、別の担当を経て同じ割当に戻ることはできない。
-export async function firstTradeAssignment(
-  db: Db,
+export const tradeAssignmentSubject = (
   world: string,
   actor: string,
   user: string,
-) {
-  const subject = derivedId(`npc:${world}:${actor}:${user}`);
-  const { rowCount } = await db.query(
-    `SELECT 1 FROM bot_npc n
+) => derivedId(`npc:${world}:${actor}:${user}`);
+
+// 受付者の最初の権限が現在の割当なら、受付後に別の担当を経て同じ割当に戻ることはできない。
+export const firstTradeAssignmentQuery = (user: string, subject: string) =>
+  `SELECT 1 FROM bot_npc n
      JOIN operation_audit a ON a.request_id=n.assignment_id
      LEFT JOIN LATERAL (
-       SELECT count(*) AS count, bool_and(p.decided_by IS NOT NULL AND p.decided_by<>$3) AS other_decider
+       SELECT count(*) AS count, bool_and(p.decided_by IS NOT NULL AND p.decided_by<>${user}) AS other_decider
        FROM (SELECT decided_by FROM npc_promotion
          WHERE world_id=$1 AND npc_id=$2 AND state='approved' LIMIT 2) p
      ) promotion ON true
-     WHERE n.world_id=$1 AND n.actor_id=$2 AND n.controller='bot' AND n.user_id=$3
+     WHERE n.world_id=$1 AND n.actor_id=$2 AND n.controller='bot' AND n.user_id=${user}
        AND NOT COALESCE(n.summoned,false)
        AND a.operation='npcs.put' AND a.outcome='accepted'
-       AND a.details->>'actorId'=$2::uuid::text AND a.details->>'userId'=$3::uuid::text
+       AND a.details->>'actorId'=$2::uuid::text AND a.details->>'userId'=${user}::uuid::text
        AND a.details->>'controller'='bot'
        AND (promotion.count=1 AND promotion.other_decider
          OR promotion.count=0 AND EXISTS (SELECT 1 FROM world_join j
            WHERE j.construction_id=$1 AND j.actor_id=$2 AND j.state='ready'))
        AND EXISTS (SELECT 1 FROM world_access p JOIN world_subject s ON s.id=p.subject_id
          WHERE p.construction_id=$1 AND p.actor_id=$2 AND p.role='player'
-           AND s.id=$4 AND s.user_id=$3 AND s.active)
+           AND s.id=${subject} AND s.user_id=${user} AND s.active)
        AND NOT EXISTS (SELECT 1 FROM world_access p JOIN world_subject s ON s.id=p.subject_id
          WHERE p.construction_id=$1 AND p.actor_id=$2 AND p.role='player'
-           AND s.user_id=$3 AND s.id<>$4)
+           AND s.user_id=${user} AND s.id<>${subject})
        AND NOT EXISTS (SELECT 1 FROM operation_audit other
          WHERE other.operation='npcs.put' AND other.outcome='accepted' AND other.details->>'actorId'=$2::uuid::text
-           AND other.details->>'userId'=$3::uuid::text AND other.request_id<>n.assignment_id)
+           AND other.details->>'userId'=${user}::uuid::text AND other.request_id<>n.assignment_id)
        AND NOT EXISTS (SELECT 1 FROM operation_audit incomplete
          WHERE incomplete.operation='npcs.put' AND incomplete.outcome='accepted' AND incomplete.details->>'actorId'=$2::uuid::text
            AND incomplete.details->>'controller'='bot' AND incomplete.details->>'userId' IS NULL)
-     LIMIT 1`,
-    [world, actor, user, subject],
-  );
+     LIMIT 1`;
+
+// 成立前に担当の行を押さえて確認する。
+export async function firstTradeAssignment(
+  db: Db,
+  world: string,
+  actor: string,
+  user: string,
+) {
+  const { rowCount } = await db.query(firstTradeAssignmentQuery("$3", "$4"), [
+    world,
+    actor,
+    user,
+    tradeAssignmentSubject(world, actor, user),
+  ]);
   return !!rowCount;
 }
 

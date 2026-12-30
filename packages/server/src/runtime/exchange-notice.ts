@@ -3,7 +3,10 @@ import type pg from "pg";
 import type { z } from "zod";
 import { derivedId } from "../world/model.js";
 import { japanTime } from "./state-lifetime.js";
-import { oldTradeNoticeVisible } from "./old-trade-notice.js";
+import {
+  oldTradeAssignment,
+  oldTradeNoticeVisible,
+} from "./old-trade-notice.js";
 import {
   firstTradeAssignment,
   isTrade,
@@ -81,8 +84,9 @@ export async function notifiedTradeParty(
   return !!rowCount;
 }
 
-/** 本人の未読の通知を、人物あての通知と合わせて選ぶ。$1は世界、$2は人物、$3は利用者。 */
-export const unreadNotices = `SELECT id,created_at FROM player_notice p
+/** 本人の未読の通知を、人物あての通知と合わせて選ぶ。引数は世界、人物、利用者、担当の登録ID。 */
+export const unreadNotices = `${oldTradeAssignment("$3", "$4")}
+  SELECT id,created_at FROM player_notice p
   WHERE world_id=$1 AND actor_id=$2 AND NOT read AND ${oldTradeNoticeVisible("$3")}
   UNION ALL SELECT e.id,e.created_at ${ownExchangeNotices("$3")} AND NOT e.read`;
 

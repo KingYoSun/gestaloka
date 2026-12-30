@@ -422,8 +422,15 @@ import {
   planRelocation,
 } from "./storage-transfers.js";
 import { readTradeReceipt, settledTrade } from "./trade-receipt.js";
-import { isTrade, lockTradeParty } from "./trade-party.js";
-import { oldTradeNoticeVisible } from "./old-trade-notice.js";
+import {
+  isTrade,
+  lockTradeParty,
+  tradeAssignmentSubject,
+} from "./trade-party.js";
+import {
+  oldTradeAssignment,
+  oldTradeNoticeVisible,
+} from "./old-trade-notice.js";
 import { PlayTeams, type TeamCommand } from "./play-teams.js";
 import { PlayCompanions, type CompanionCommand } from "./play-companions.js";
 import {
@@ -3481,7 +3488,7 @@ export class BotPlay {
         ? ((
             await db.query<{ id: string }>(
               `SELECT id FROM (${unreadNotices}) n ORDER BY created_at DESC,id LIMIT 1`,
-              [world, actor, user],
+              [world, actor, user, tradeAssignmentSubject(world, actor, user)],
             )
           ).rows[0]?.id ?? null)
         : null,
@@ -12300,7 +12307,7 @@ export class BotPlay {
       (
         await this.pool.query<{ count: string }>(
           `SELECT count(*) FROM (${unreadNotices}) n`,
-          [world, actor, user],
+          [world, actor, user, tradeAssignmentSubject(world, actor, user)],
         )
       ).rows[0]!.count,
     );
@@ -12338,6 +12345,7 @@ export class BotPlay {
       ...(old?.values ?? []),
     ];
     const viewer = `$${values.push(user)}`;
+    const subject = `$${values.push(tradeAssignmentSubject(world, actor, user))}`;
     const part = (where: string) =>
       `(SELECT id,created_at,text,read,NULL::jsonb AS offer,NULL::uuid AS request FROM player_notice p
         WHERE world_id=$1 AND actor_id=$2 AND ${oldTradeNoticeVisible(viewer)}
@@ -12357,7 +12365,8 @@ export class BotPlay {
       offer: Parameters<typeof exchangeMessage>[0] | null;
       request: string | null;
     }>(
-      `SELECT id,created_at AS at,text,NOT read AS unread,offer,request FROM (${source}) page
+      `${oldTradeAssignment(viewer, subject)}
+      SELECT id,created_at AS at,text,NOT read AS unread,offer,request FROM (${source}) page
       ORDER BY read,created_at DESC,id LIMIT 20`,
       values,
     );
@@ -12399,9 +12408,16 @@ export class BotPlay {
         );
       else
         await this.pool.query(
-          `UPDATE player_notice p SET read=true WHERE world_id=$1 AND actor_id=$2
+          `${oldTradeAssignment("$3", "$5")}
+           UPDATE player_notice p SET read=true WHERE world_id=$1 AND actor_id=$2
              AND id=ANY($4::uuid[]) AND ${oldTradeNoticeVisible("$3")}`,
-          [world, actor, user, selected],
+          [
+            world,
+            actor,
+            user,
+            selected,
+            tradeAssignmentSubject(world, actor, user),
+          ],
         );
     }
     return page;
