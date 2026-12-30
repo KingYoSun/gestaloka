@@ -30589,12 +30589,21 @@ export class BotPlay {
       const finish = async (result: Record<string, unknown>) => {
         worldLockPhase("assemble-response");
         if (hidePurchaseRecovery) {
+          const exchange =
+            input.command === "exchange" &&
+            result.state === "accepted" &&
+            result.offerId === input.offerId &&
+            result.commitId === input.requestId;
           await this.#saveResult(
             db,
             input.requestId,
             {
-              state: "confirmed",
+              state: exchange ? "accepted" : "confirmed",
               ...tradeAlreadySettled,
+              ...(exchange && {
+                offerId: result.offerId,
+                commitId: result.commitId,
+              }),
             },
             { ...payment, end: reservationEnd(result, false) },
           );

@@ -5,6 +5,7 @@ import {
   recoveredTradeItems,
   settledTrade,
 } from "../../packages/server/src/runtime/trade-receipt.js";
+import { tradeAlreadySettled } from "../../packages/server/src/runtime/trade-party.js";
 import { exchangeMessage } from "../../packages/server/src/runtime/exchange-notice.js";
 import { derivedId } from "../../packages/server/src/world/model.js";
 import type {
@@ -58,7 +59,11 @@ function fixture(...results: { rows: object[]; rowCount?: number }[]) {
     return result;
   });
   const pool = { query } as unknown as pg.Pool;
-  const receipt = vi.fn(async () => ({ committedAt: at, at: Date.parse(at) }));
+  const receipt = vi.fn(async () => ({
+    commitId: scope.id,
+    committedAt: at,
+    at: Date.parse(at),
+  }));
   const node = vi.fn(async () => ({ text: "相手の名前" }));
   const store = { receipt, context: () => ({ node }) } as unknown as WorldStore;
   return { query, pool, receipt, store };
@@ -85,6 +90,62 @@ test.each(["buyer", "seller"] as const)(
     ).toEqual([actor === "buyer" ? scope.id : offer.id, scope.world, actor]);
   },
 );
+
+test("自動購入の復旧は確定と売り出しを照合した売り手に明細を返す", async () => {
+  const recovered = {
+    ...settled,
+    result: {
+      state: "accepted",
+      ...tradeAlreadySettled,
+      commitId: scope.id,
+      offerId: offer.id,
+    },
+  };
+  const { pool, query, store } = fixture(
+    { rows: [recovered] },
+    { rows: [standing] },
+    { rows: [{ active: true }] },
+  );
+  expect(
+    await readTradeReceipt(pool, store, { ...scope, actor: "seller" }),
+  ).toMatchObject({
+    role: "seller",
+    items: [{ label: "青布", count: 2 }],
+    payment: [{ label: "銀貨", count: 6 }],
+  });
+  expect(query.mock.calls[1]?.[1]).toEqual([offer.id, scope.world, "seller"]);
+
+  const noStanding = fixture({ rows: [recovered] }, { rows: [] }, { rows: [] });
+  expect(
+    await readTradeReceipt(noStanding.pool, noStanding.store, scope),
+  ).toBeUndefined();
+  const noConfirmation = fixture({ rows: [recovered] });
+  expect(
+    await settledTrade(noConfirmation.pool, scope.world, scope.id),
+  ).toBeUndefined();
+  const wrongCommit = fixture({ rows: [recovered] });
+  wrongCommit.receipt.mockResolvedValueOnce({
+    commitId: "other",
+    committedAt: at,
+    at: Date.parse(at),
+  });
+  expect(
+    await readTradeReceipt(wrongCommit.pool, wrongCommit.store, {
+      ...scope,
+      actor: "seller",
+    }),
+  ).toBeUndefined();
+  const wrongOffer = fixture({
+    rows: [{ ...recovered, result: { ...recovered.result, offerId: "other" } }],
+  });
+  expect(
+    await readTradeReceipt(wrongOffer.pool, wrongOffer.store, {
+      ...scope,
+      actor: "seller",
+    }),
+  ).toBeUndefined();
+  expect(wrongOffer.receipt).not.toHaveBeenCalled();
+});
 
 test.each([true, false])(
   "担当履歴がある売り手は、成立時の記録で出品を確認できた場合だけ読める（記録: %s）",

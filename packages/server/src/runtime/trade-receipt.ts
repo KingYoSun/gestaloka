@@ -11,6 +11,7 @@ import type { Receipt, WorldStore } from "../world/store.js";
 import { exchangeMessage, notifiedTradeParty } from "./exchange-notice.js";
 import type { ReceiptTrade } from "./play-applications.js";
 import {
+  tradeAlreadySettled,
   tradeApprovals,
   tradeApprovalRequests,
   tradePartyStanding,
@@ -31,7 +32,14 @@ type Line = {
 type Row = {
   command: string | null;
   actor_id: string;
-  result: { state?: string; message?: string; items?: ItemOutcome[] } | null;
+  result: {
+    state?: string;
+    message?: string;
+    items?: ItemOutcome[];
+    code?: string;
+    offerId?: string;
+    commitId?: string;
+  } | null;
   share: {
     trade?: ReceiptTrade;
     seriesExchange?: SeriesTrade;
@@ -276,10 +284,14 @@ export async function recoveredTradeItems(
 }
 
 // 渡した品（先頭）と代価を、成立時の記録から取り出す。どちらが代価か決まらない受け渡しは空にする。
-function settledLines(row: Row, id: string): Line[] {
+function settledLines(
+  row: Row,
+  id: string,
+  recoveredExchange: boolean,
+): Line[] {
   const { command, actor_id, result, share, settled, offer, message } = row;
   if (offer)
-    return result?.message === exchangeMessage(offer)
+    return recoveredExchange || result?.message === exchangeMessage(offer)
       ? [
           {
             label: offer.itemLabel,
@@ -375,6 +387,7 @@ export async function settledTrade(
   pool: Pick<pg.Pool, "query">,
   world: string,
   id: string,
+  confirmRecovery?: () => Promise<Receipt | undefined>,
 ) {
   const row = (
     await pool.query<Row>(
@@ -398,7 +411,16 @@ export async function settledTrade(
     )
   ).rows[0];
   if (!row) return;
-  const lines = settledLines(row, id);
+  const recovery =
+    row.command === "exchange" &&
+    row.offer !== null &&
+    row.result?.offerId === row.offer.id &&
+    row.result.state === "accepted" &&
+    row.result.code === tradeAlreadySettled.code &&
+    row.result.commitId === id;
+  const recoveredExchange =
+    recovery && (await confirmRecovery?.())?.commitId === id;
+  const lines = settledLines(row, id, recoveredExchange);
   const buyer = lines[0]?.to;
   const goods = lines.filter((line) => line.to === buyer);
   const payment = lines.filter((line) => line.to !== buyer);
@@ -433,11 +455,15 @@ export async function readTradeReceipt(
   },
 ): Promise<z.infer<typeof TradeReceipt> | undefined> {
   const { world, graph, actor, id } = scope;
-  const found = await settledTrade(pool, world, id);
+  let confirmed: Receipt | undefined;
+  const found = await settledTrade(pool, world, id, async () => {
+    confirmed = await store.receipt(graph, id);
+    return confirmed;
+  });
   if (!found) return;
   const { row, buyer, seller, goods, payment } = found;
   if (actor !== buyer && actor !== seller) return;
-  const receipt = await store.receipt(graph, id);
+  const receipt = confirmed ?? (await store.receipt(graph, id));
   const direct =
     actor === row.actor_id && !demandTradeReceived(row, id)
       ? id
