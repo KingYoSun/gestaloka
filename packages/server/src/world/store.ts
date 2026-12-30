@@ -3767,17 +3767,35 @@ export class WorldStore {
     return (await this.receipts(worldId, [commitId]))[0];
   }
 
+  /**
+   * failed を渡すと、読めない控えと、本文の commitId が取得元のキーと違う控えを、1件ずつ渡して結果から除く。
+   * 渡さなければ、読めない控えが1件でもあれば失敗する。問い合わせの失敗は、どちらでも投げる。
+   */
   async receipts(
     worldId: string,
     commitIds: string[],
     config: QueryConfig = {},
+    failed?: (commitId: string, error: unknown) => void,
   ): Promise<Receipt[]> {
-    const result = await this.driver.executeQuery(
-      "UNWIND $commitIds AS commitId MATCH (r:WorldReceipt {worldId: $worldId, commitId: commitId}) RETURN r.data AS data",
+    const { records } = await this.driver.executeQuery(
+      "UNWIND $commitIds AS commitId MATCH (r:WorldReceipt {worldId: $worldId, commitId: commitId}) RETURN commitId, r.data AS data",
       { worldId, commitIds },
       config,
     );
-    return result.records.map((r) => JSON.parse(r.get("data")) as Receipt);
+    if (!failed)
+      return records.map((r) => JSON.parse(r.get("data")) as Receipt);
+    return records.flatMap((r) => {
+      const commitId = r.get("commitId") as string;
+      try {
+        const receipt = JSON.parse(r.get("data")) as Receipt | null;
+        if (receipt?.commitId !== commitId)
+          throw new Error("確定の控えの本文が、取得元のキーと一致しません");
+        return [receipt];
+      } catch (error) {
+        failed(commitId, error);
+        return [];
+      }
+    });
   }
 
   /** 取り置きのIDごとの個数。 */

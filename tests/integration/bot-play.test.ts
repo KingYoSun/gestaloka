@@ -6992,6 +6992,79 @@ test("売買の通知の一覧は、1・5・15・20件で問い合わせの回�
   }
 }, 240000);
 
+test("売買の通知の一覧は、保存した値が1件壊れていても、その行だけを伏せ、ほかの明細・順序・既読を変えない", async () => {
+  const s = await sellerNoticeShops();
+  const offerId = await s.offer(0);
+  const sold: string[] = [];
+  while (sold.length < 4) sold.unshift(await s.buy(offerId));
+  const target = sold[1]!;
+  const {
+    rows: [kept],
+  } = await s.db.query<{ result: { offerId: string }; offer: object }>(
+    "SELECT r.result,o.offer FROM bot_request r JOIN play_application o ON o.id=$2 WHERE r.id=$1",
+    [target, offerId],
+  );
+  expect(kept!.result.offerId).toBe(offerId);
+  const setResult = (result: object) =>
+    s.db.query("UPDATE bot_request SET result=$2 WHERE id=$1", [
+      target,
+      result,
+    ]);
+  const receipt = (await s.store.receipt(s.graph, target))!;
+  const setData = async (data: string) => {
+    const { records } = await s.store.driver.executeQuery(
+      "MATCH (r:WorldReceipt {worldId:$world,commitId:$id}) SET r.data=$data RETURN r.data AS data",
+      { world: s.graph, id: target, data },
+    );
+    expect(records.map((r) => r.get("data"))).toEqual([data]);
+  };
+  const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const check = async (broken: boolean) => {
+      await s.db.query(
+        "UPDATE exchange_notice SET read=false WHERE world_id=$1",
+        [s.world],
+      );
+      for (const [i, role] of [
+        [0, "seller"],
+        [1, "buyer"],
+      ] as const) {
+        const expected = [];
+        for (const id of sold)
+          expected.push(
+            broken && id === target
+              ? tradeMessage(id, undefined)
+              : await s.detail(0, id, role),
+          );
+        expect(await s.read(i)).toEqual(
+          expected.map((text) => ({ text, unread: true })),
+        );
+        expect((await s.saved(i)).every(({ read }) => read)).toBe(true);
+      }
+    };
+    await check(false);
+    for (const value of ["壊れたID", ""]) {
+      await setResult({ ...kept!.result, offerId: value });
+      await check(true);
+    }
+    await setResult(kept!.result);
+    for (const data of [
+      "{壊れた控え",
+      "null",
+      JSON.stringify({ ...receipt, commitId: sold[0] }),
+      JSON.stringify({ ...receipt, committedAt: "壊れた時刻" }),
+      JSON.stringify({ ...receipt, committedAt: "0000-01-01T00:00:00.000Z" }),
+    ]) {
+      await setData(data);
+      await check(true);
+    }
+    await setData(JSON.stringify(receipt));
+    await check(false);
+  } finally {
+    quiet.mockRestore();
+  }
+}, 240000);
+
 test("成立の通知がある公開交換は、担当の交代を経ても出品した本人だけが単件照会で読め、既読は変わらない", async () => {
   const s = await sellerNoticeShops();
   const other = await fixture();

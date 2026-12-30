@@ -1,10 +1,10 @@
 import type pg from "pg";
 import type { z } from "zod";
-import type {
-  ExchangeOffer,
-  ItemOutcome,
-  SeriesPayment,
+import {
   TradeReceipt,
+  type ExchangeOffer,
+  type ItemOutcome,
+  type SeriesPayment,
 } from "@gestaloka/contracts";
 import type { WorldStore } from "../world/store.js";
 import {
@@ -35,6 +35,10 @@ type Row = {
   } | null;
   settled: ItemOutcome[] | null;
   offer: z.infer<typeof ExchangeOffer> | null;
+  // 購入の結果に残る出品のIDが、IDの形をしていない。
+  misdirected: boolean | null;
+  // 出品の記録そのもののID。
+  offer_id: string | null;
   message: string | null;
   received: {
     applicationId?: string;
@@ -142,6 +146,20 @@ type Found = {
 };
 // 成立させた当事者が読める明細。相手の名前は、名前を出す画面だけで求める。
 type Settled = TradeDetail & { other: string; worldAt: number };
+const Detail = TradeReceipt.pick({
+  at: true,
+  role: true,
+  items: true,
+  payment: true,
+});
+// 本人確認の時刻の範囲にも使う。書式が合っていても、PostgreSQLは西暦0年を読めない。
+const CommittedAt = TradeReceipt.shape.at.refine((at) => Date.parse(at) > 0);
+
+// 出品のIDは、本人確認の文にまとめて渡す。1件の不正で全体を失敗させないように、先に確かめる。
+function checkOffer({ misdirected, offer, offer_id }: Row) {
+  if (misdirected || (offer && offer.id.toLowerCase() !== offer_id))
+    throw new Error("購入の記録と出品の記録が一致しません");
+}
 
 function party(row: Row, actor: string): Found | undefined {
   const lines = settledLines(row, row.id);
@@ -175,7 +193,8 @@ const sold = ({ actor_id, command, share }: Row, actor: string) =>
  * 売買の明細を、それを成立させた当事者にだけ返す。単件照会と通知の一覧が同じ条件を使う。
  * restored は、後から決着した売買の申請ID。同じ条件で成立と本人を確かめ、明細の代わりに立場だけを返す。
  * 問い合わせの回数は、売買の件数によらない。読めない売買は結果に含めない。
- * 1件の記録が壊れていれば、failed に渡してその売買だけを除く。問い合わせの失敗は、全体の失敗として投げる。
+ * 1件の記録が壊れていれば、failed に渡してその売買だけを除く。まとめて渡す値は、文の中で変換に失敗しないものだけにする。
+ * 問い合わせの失敗は、全体の失敗として投げる。
  */
 export async function readSettledTrades(
   pool: Pick<pg.Pool, "query">,
@@ -189,10 +208,12 @@ export async function readSettledTrades(
   const sought = [...ids, ...restored];
   if (!sought.length) return trades;
   const { rows } = await pool.query<Row>(
-    `SELECT r.id,r.command,r.actor_id,r.result,a.share,a.result->'items' AS settled,o.offer,c.message,c.received
-     FROM bot_request r
+    `SELECT q.id,r.command,r.actor_id,r.result,a.share,a.result->'items' AS settled,o.offer,o.id AS offer_id,
+       r.command='exchange' AND NOT pg_input_is_valid(r.result->>'offerId','uuid') AS misdirected,c.message,c.received
+     FROM unnest($1::text[]) q(id) JOIN bot_request r ON r.id=q.id::uuid
      LEFT JOIN play_application a ON a.id=r.id AND a.result->>'state'='accepted'
-     LEFT JOIN play_application o ON r.command='exchange' AND o.id=(r.result->>'offerId')::uuid
+     LEFT JOIN play_application o ON o.id=CASE
+       WHEN r.command='exchange' AND pg_input_is_valid(r.result->>'offerId','uuid') THEN (r.result->>'offerId')::uuid END
      LEFT JOIN LATERAL (
        SELECT c.payload->'receiptResult'->>'message' AS message,
          (SELECT n.payload#>'{entries,0,result}' FROM bot_chat n
@@ -202,12 +223,13 @@ export async function readSettledTrades(
          AND c.payload->'receiptResult'->>'outcome'='accepted'
        ORDER BY c.id DESC LIMIT 1
      ) c ON true
-     WHERE r.id=ANY($1::uuid[]) AND r.world_id=$2`,
+     WHERE r.world_id=$2`,
     [sought, scope.world],
   );
   const parties: { row: Row; found: Found | RestoredTrade }[] = [];
   for (const row of rows)
     try {
+      checkOffer(row);
       const found = restored.includes(row.id)
         ? sold(row, scope.actor)
           ? "sold"
@@ -223,33 +245,42 @@ export async function readSettledTrades(
       await store.receipts(
         scope.graph,
         parties.map(({ row }) => row.id),
+        undefined,
+        failed,
       )
     ).map((receipt) => [receipt.commitId, receipt]),
   );
-  const settled = parties.flatMap((trade) => {
-    const receipt = receipts.get(trade.row.id);
-    return receipt ? [{ ...trade, receipt }] : [];
-  });
-  const mine = await settledBy(
-    pool,
-    scope,
-    settled.map(({ row, receipt }) => ({ row, at: receipt.committedAt })),
-  );
-  for (const { row, receipt, found } of settled)
-    if (mine.has(row.id))
-      trades.set(
-        row.id,
-        typeof found === "string"
-          ? found
-          : {
-              at: receipt.committedAt,
-              role: found.role,
-              items: total(found.goods),
-              payment: total(found.payment),
-              other: found.other,
-              worldAt: receipt.at,
-            },
-      );
+  const settled: { row: Row; at: string; trade: Settled | RestoredTrade }[] =
+    [];
+  for (const { row, found } of parties) {
+    const receipt = receipts.get(row.id);
+    if (!receipt) continue;
+    try {
+      const at = CommittedAt.parse(receipt.committedAt);
+      settled.push({
+        row,
+        at,
+        trade:
+          typeof found === "string"
+            ? found
+            : {
+                ...Detail.parse({
+                  at,
+                  role: found.role,
+                  items: total(found.goods),
+                  payment: total(found.payment),
+                }),
+                other: found.other,
+                worldAt: receipt.at,
+              },
+      });
+    } catch (error) {
+      failed(row.id, error);
+    }
+  }
+  const mine = await settledBy(pool, scope, settled);
+  for (const { row, trade } of settled)
+    if (mine.has(row.id)) trades.set(row.id, trade);
   return trades;
 }
 
@@ -328,8 +359,8 @@ async function settledBy(
                WHERE a.operation='npcs.put' AND a.outcome='accepted' AND a.details->>'actorId'=n.actor_id::text
              )) IS NOT TRUE)
            OR EXISTS (SELECT 1 FROM exchange_notice e
-             WHERE e.request_id=q.id AND e.offer_id=r.id AND e.world_id=r.world_id AND e.actor_id=r.actor_id)) AS mine
-         FROM unnest($4::uuid[],$5::uuid[],$6::boolean[]) q(id,own,settling)
+             WHERE e.request_id=q.id::uuid AND e.offer_id=r.id AND e.world_id=r.world_id AND e.actor_id=r.actor_id)) AS mine
+         FROM unnest($4::text[],$5::uuid[],$6::boolean[]) q(id,own,settling)
          JOIN bot_request r ON r.id=q.own AND r.world_id=$1 AND r.actor_id=$2`,
         [
           world,
