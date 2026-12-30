@@ -71,15 +71,22 @@ function fakeDb(
   return { db: { query } as never, inserted };
 }
 
-test("売買の明細は品目・数量・金額・成立時刻だけを載せ、照会できなければ申請IDだけにする", () => {
+test("売買の明細は品目・数量・金額・成立時刻だけを載せ、確かめられなければ成立も申請IDも書かない", () => {
   expect(tradeMessage(request, trade)).toBe(
     `買った品の売買が成立しました。品目と数量：布×3、糸（個数は記録なし）。金額：青石×9。成立時刻：2026/12/31 12:04:05（日本時間）（申請ID: ${request}）`,
   );
   expect(tradeMessage(request, { ...trade, role: "seller" })).toMatch(
     /^売った品の/,
   );
-  expect(tradeMessage(request, undefined)).toBe(
+  // 後から決着した売買。申し出直さない案内は、売り手だと分かるときだけにする。
+  expect(tradeMessage(request, "sold")).toBe(
+    `この売買は成立済みです。記録に『受領判断中です』と残っていても、申し出直さず、所持品を確かめてください（申請ID: ${request}）`,
+  );
+  expect(tradeMessage(request, "settled")).toBe(
     `売買が成立しました。明細は、この通知では確かめられません（申請ID: ${request}）`,
+  );
+  expect(tradeMessage(request, undefined)).toBe(
+    "売買についての知らせですが、今は内容を確かめられません",
   );
 });
 
@@ -265,7 +272,7 @@ test("公開交換は、裏付けのない売り手には今までの通知だ�
   expect(new Set(rows.map(({ key }) => key)).size).toBe(2);
 });
 
-test("通知の一覧は読むたびに明細を照会し、照会できない行も伏せて返し、後続と別の表を混ぜずに既読にする", async () => {
+test("通知の一覧は読むたびに明細をまとめて照会し、照会できない行も伏せて返し、後続と別の表を混ぜずに既読にする", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const terms = {
     itemLabel: "菓子",
@@ -282,8 +289,10 @@ test("通知の一覧は読むたびに明細を照会し、照会できない�
     request: null,
     ...more,
   });
-  const late = tradeNoticeId(id(30), buyer, true);
-  expect(late).not.toBe(tradeNoticeId(id(30), buyer));
+  const [late, unproven] = [34, 35].map((n) =>
+    tradeNoticeId(id(n), buyer, true),
+  );
+  expect(late).not.toBe(tradeNoticeId(id(34), buyer));
   const rows = [
     row(20, { request: id(30) }),
     row(21, { request: id(31) }),
@@ -292,31 +301,42 @@ test("通知の一覧は読むたびに明細を照会し、照会できない�
     // 別の表に同じIDがある。
     row(20, { text: "人物あての知らせ" }),
     row(24, { text: "既読の知らせ", unread: false }),
-    // 確定の後に止まり、後から決着した売買。単件照会で読めても、申請時の品は載せない。
-    { ...row(25, { request: id(30) }), id: late },
+    // 確定の後に止まり、後から決着した売買。
+    { ...row(25, { request: id(34) }), id: late },
+    { ...row(26, { request: id(35) }), id: unproven },
   ];
   const updates: [string, unknown][] = [];
   const looked: unknown[][] = [];
-  const page = await BotPlay.prototype.notices.call(
-    {
-      pool: {
-        query: async (sql: string, values: unknown[]) => {
-          const table = /^UPDATE (\w+)/.exec(sql)?.[1];
-          if (table) updates.push([table, values[0]]);
-          return { rows: table ? [] : rows };
+  const read = (found: Map<string, unknown> | Error) =>
+    BotPlay.prototype.notices.call(
+      {
+        pool: {
+          query: async (sql: string, values: unknown[]) => {
+            const table = /^UPDATE (\w+)/.exec(sql)?.[1];
+            if (table) updates.push([table, values[0]]);
+            return { rows: table ? [] : rows };
+          },
         },
-      },
-      tradeReceipt: async (...scope: string[]) => {
-        looked.push(scope);
-        if (scope[3] === id(31)) throw new Error("照会の失敗");
-        return scope[3] === id(30) ? { trade } : undefined;
-      },
-    } as unknown as BotPlay,
-    world,
-    buyer,
-    "b",
-  );
-  expect(page.notices.map(({ text }) => text)).toEqual([
+        settledTrades: async (...scope: unknown[]) => {
+          looked.push(scope);
+          if (found instanceof Error) throw found;
+          return found;
+        },
+      } as unknown as BotPlay,
+      world,
+      buyer,
+      "b",
+    );
+  const texts = async (found: Parameters<typeof read>[0]) =>
+    (await read(found)).notices.map(({ text }) => text);
+  expect(
+    await texts(
+      new Map<string, unknown>([
+        [id(30), trade],
+        [id(34), "sold"],
+      ]),
+    ),
+  ).toEqual([
     tradeMessage(id(30), trade),
     tradeMessage(id(31), undefined),
     tradeMessage(id(32), undefined),
@@ -324,11 +344,221 @@ test("通知の一覧は読むたびに明細を照会し、照会できない�
     `菓子×1と木の実×2の交換が成立しました（申請ID: ${id(33)}）`,
     "人物あての知らせ",
     "既読の知らせ",
-    tradeMessage(id(30), undefined),
+    tradeMessage(id(34), "sold"),
+    tradeMessage(id(35), undefined),
   ]);
-  expect(looked).toEqual([30, 31, 32].map((n) => [world, buyer, "b", id(n)]));
-  expect(updates).toEqual([
+  const lookup = [world, buyer, "b", [30, 31, 32].map(id), [34, 35].map(id)];
+  const marked = [
     ["player_notice", [id(20)]],
-    ["exchange_notice", [...[20, 21, 22, 23].map(id), late]],
+    ["exchange_notice", [...[20, 21, 22, 23].map(id), late, unproven]],
+  ];
+  expect(looked).toEqual([lookup]);
+  expect(updates).toEqual(marked);
+
+  // 照会の全体が失敗しても、順序・既読・ほかの通知は変わらず、どの売買にも成立と申請IDを書かない。
+  updates.length = 0;
+  const failed = await texts(new Error("照会の失敗"));
+  expect(failed).toEqual([
+    ...[30, 31, 32].map((n) => tradeMessage(id(n), undefined)),
+    `菓子×1と木の実×2の交換が成立しました（申請ID: ${id(33)}）`,
+    "人物あての知らせ",
+    "既読の知らせ",
+    ...[34, 35].map((n) => tradeMessage(id(n), undefined)),
   ]);
+  expect(updates).toEqual(marked);
+  // 通常の売買に立場だけ、後から決着した売買に明細が返っても、取り違えて載せない。
+  expect(
+    await texts(
+      new Map<string, unknown>([
+        [id(30), "sold"],
+        [id(34), trade],
+      ]),
+    ),
+  ).toEqual(failed);
+});
+
+// 売り手が読む1ページ分の、取引の行・確定の控え・本人確認を返す架空のDB。結果は頼まれた順と逆に返す。
+// own は本人の申し出、approved は相手の申請を本人が承認した売買、late は後から決着した本人の申し出、
+// bought は後から決着した、本人が品を受け取る側の申請。
+type Kind = "own" | "approved" | "late" | "bought";
+function noticePage(
+  kinds: Kind[],
+  {
+    lost = [],
+    others = [],
+    broken = [],
+    down,
+  }: {
+    lost?: number[];
+    others?: number[];
+    broken?: number[];
+    down?: "rows" | "receipts" | "parties";
+  } = {},
+) {
+  const calls = { postgres: 0, neo4j: 0 };
+  const at = (n: number) => new Date(Date.parse(started) + n * 1000);
+  const move = (label: string, count: number, from: string, to: string) => ({
+    itemId: `${label}の束`,
+    label,
+    count,
+    holding: { fromId: from, toId: to },
+  });
+  const entries = kinds.map((kind, n) => ({
+    kind,
+    n,
+    id: id(100 + n),
+    goods: move(`品${n}`, n + 1, seller, buyer),
+  }));
+  const pick = (ids: unknown) =>
+    entries.filter((e) => (ids as string[]).includes(e.id)).reverse();
+  const pool = {
+    query: async (sql: string, values: unknown[]) => {
+      calls.postgres++;
+      let rows: unknown[];
+      if (sql.startsWith("UPDATE")) rows = [];
+      else if (sql.includes(") page"))
+        rows = entries.map((e) => ({
+          id: tradeNoticeId(e.id, seller, ["late", "bought"].includes(e.kind)),
+          at: at(e.n),
+          text: null,
+          unread: true,
+          offer: null,
+          request: e.id,
+        }));
+      else if (sql.includes("LEFT JOIN play_application")) {
+        if (down === "rows") throw new Error("取引の行の照会の失敗");
+        rows = pick(values[0]).map(({ kind, n, id, goods }) => {
+          const trade = ["own", "late"].includes(kind);
+          return {
+            id,
+            command: trade ? "offer-exchange" : "update",
+            actor_id: kind === "approved" ? buyer : seller,
+            result: null,
+            share: trade
+              ? { trade: {} }
+              : {
+                  seriesExchange: {
+                    payment: {
+                      label: "青石",
+                      count: n + 2,
+                      from: kind === "bought" ? seller : buyer,
+                      to: kind === "bought" ? buyer : seller,
+                    },
+                  },
+                  items: [goods],
+                },
+            settled: broken.includes(n)
+              ? [null]
+              : [goods, move("青石", n + 2, buyer, seller)],
+            offer: null,
+            message: null,
+            received: null,
+          };
+        });
+      } else {
+        if (down === "parties") throw new Error("本人の照会の失敗");
+        rows = pick(values[3]).map(({ id, n }) => ({
+          id,
+          mine: !others.includes(n),
+        }));
+      }
+      return { rows };
+    },
+  };
+  const receipts = async (_: string, ids: string[]) => {
+    calls.neo4j++;
+    if (down === "receipts") throw new Error("確定の控えの照会の失敗");
+    return pick(ids)
+      .filter(({ n }) => !lost.includes(n))
+      .map(({ id, n }) => ({
+        commitId: id,
+        at: n,
+        committedAt: at(n).toISOString(),
+      }));
+  };
+  const read = async () =>
+    (
+      await BotPlay.prototype.notices.call(
+        {
+          pool,
+          // 相手の名前を引けば、receipts 以外の呼び出しになって失敗する。
+          store: { receipts },
+          world: async () => {
+            calls.postgres++;
+            return { id: "graph" };
+          },
+          settledTrades: BotPlay.prototype.settledTrades,
+        } as unknown as BotPlay,
+        world,
+        seller,
+        "s",
+      )
+    ).notices.map(({ text }) => text);
+  const text = (n: number) =>
+    tradeMessage(
+      id(100 + n),
+      kinds[n] === "late"
+        ? "sold"
+        : kinds[n] === "bought"
+          ? "settled"
+          : {
+              at: at(n).toISOString(),
+              role: "seller",
+              items: [{ label: `品${n}`, count: n + 1 }],
+              payment: [{ label: "青石", count: n + 2 }],
+            },
+    );
+  const hidden = (n: number) => tradeMessage(id(100 + n), undefined);
+  return { calls, read, text, hidden };
+}
+
+test("通知の一覧の問い合わせは、PostgreSQLもNeo4jも売買の件数で増えない", async () => {
+  for (const [mix, parties] of [
+    [["own"], 1],
+    [["approved"], 1],
+    [["late"], 1],
+    [["own", "approved", "late", "bought"], 2],
+  ] as [Kind[], number][])
+    for (const size of [1, 5, 15, 20]) {
+      const kinds = Array.from(
+        { length: size },
+        (_, n) => mix[n % mix.length]!,
+      );
+      const page = noticePage(kinds);
+      // どの行にも、その行の申請の結果だけが元の順で載る。
+      expect(await page.read()).toEqual(kinds.map((_, n) => page.text(n)));
+      // 一覧・世界・取引の行・既読が各1回と、本人確認が申請した側と承認した側で各1回まで。
+      expect(page.calls).toEqual({
+        postgres: 4 + (size === 1 ? 1 : parties),
+        neo4j: 1,
+      });
+    }
+});
+
+test("通知の一覧は、確かめられない売買だけを伏せ、照会の失敗では成立も申請IDも書かない", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const kinds: Kind[] = [
+    ...(["own", "approved", "late", "bought"] as const),
+    ...(["own", "approved", "late", "bought"] as const),
+    ...(["own", "late"] as const),
+  ];
+  const rows = kinds.map((_, n) => n);
+  // 確定の控えがない行、本人だと確かめられない行、記録が壊れた行。
+  const page = noticePage(kinds, {
+    lost: [1, 2],
+    others: [3, 4, 5, 6],
+    broken: [8],
+  });
+  expect(await page.read()).toEqual(
+    rows.map((n) => ([0, 7, 9].includes(n) ? page.text(n) : page.hidden(n))),
+  );
+  for (const down of ["rows", "receipts", "parties"] as const) {
+    const failed = noticePage(kinds, { down });
+    const texts = await failed.read();
+    expect(texts).toEqual(rows.map(failed.hidden));
+    expect(texts.join()).not.toMatch(/成立|申請ID|金額|\d|青石/);
+    // 失敗した後に、1件ずつ照会し直さない。
+    expect(failed.calls.neo4j).toBeLessThanOrEqual(1);
+    expect(failed.calls.postgres).toBeLessThanOrEqual(6);
+  }
 });

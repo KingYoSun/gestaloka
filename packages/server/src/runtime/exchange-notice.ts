@@ -72,11 +72,27 @@ export const tradeNoticeId = (
     `exchange-notice:${request}:${actor}${restored ? ":restored" : ""}`,
   );
 
-// 明細は、読む時点の単件照会で得たものだけを載せる。照会できないか、確定した品だと裏付けられなければ、成立したことと申請IDだけを知らせる。
+export type TradeDetail = Pick<
+  z.infer<typeof TradeReceipt>,
+  "at" | "role" | "items" | "payment"
+>;
+/** 後から決着した売買のうち、読む時点の記録で成立と本人を確かめられたもの。sold は、本人が売り手だと分かる場合。 */
+export type RestoredTrade = "sold" | "settled";
+
+/**
+ * 明細は、読む時点の単件照会で得たものだけを載せる。後から決着した売買は、確定した品だと裏付けられないので明細を載せない。
+ * 売り手の会話の記録には受領判断中の行が残るので、申し出直さないように案内する。
+ * trade がなければ、照会に失敗したか、成立か本人を確かめられなかった。どれかを区別せず、成立も申請IDも書かない。
+ */
 export function tradeMessage(
   request: string,
-  trade: z.infer<typeof TradeReceipt> | undefined,
+  trade: TradeDetail | RestoredTrade | undefined,
 ) {
+  if (!trade) return "売買についての知らせですが、今は内容を確かめられません";
+  if (trade === "sold")
+    return `この売買は成立済みです。記録に『受領判断中です』と残っていても、申し出直さず、所持品を確かめてください（申請ID: ${request}）`;
+  if (trade === "settled")
+    return `売買が成立しました。明細は、この通知では確かめられません（申請ID: ${request}）`;
   const lines = (part: z.infer<typeof TradeReceipt>["items"]) =>
     part
       .map(({ label, count }) =>
@@ -85,9 +101,7 @@ export function tradeMessage(
           : `${label}（個数は${count}）`,
       )
       .join("、");
-  return trade
-    ? `${trade.role === "buyer" ? "買った" : "売った"}品の売買が成立しました。品目と数量：${lines(trade.items)}。金額：${lines(trade.payment)}。成立時刻：${japanTime(trade.at)}（申請ID: ${request}）`
-    : `売買が成立しました。明細は、この通知では確かめられません（申請ID: ${request}）`;
+  return `${trade.role === "buyer" ? "買った" : "売った"}品の売買が成立しました。品目と数量：${lines(trade.items)}。金額：${lines(trade.payment)}。成立時刻：${japanTime(trade.at)}（申請ID: ${request}）`;
 }
 
 /**

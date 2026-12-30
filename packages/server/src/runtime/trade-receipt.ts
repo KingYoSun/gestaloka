@@ -7,7 +7,11 @@ import type {
   TradeReceipt,
 } from "@gestaloka/contracts";
 import type { WorldStore } from "../world/store.js";
-import { exchangeMessage } from "./exchange-notice.js";
+import {
+  exchangeMessage,
+  type RestoredTrade,
+  type TradeDetail,
+} from "./exchange-notice.js";
 import type { ReceiptTrade } from "./play-applications.js";
 
 const unrecorded = "記録なし" as const;
@@ -20,6 +24,7 @@ type Line = {
   to: string;
 };
 type Row = {
+  id: string;
   command: string | null;
   actor_id: string;
   result: { state?: string; message?: string; items?: ItemOutcome[] } | null;
@@ -127,40 +132,19 @@ function unitPrice(
     : `${paid.label}×${paid.count / item.count}`;
 }
 
-// 売買1件を、それを成立させた当事者にだけ返す。物品ID・残高・原文は返さない。
-export async function readTradeReceipt(
-  pool: pg.Pool,
-  store: WorldStore,
-  scope: {
-    world: string;
-    graph: string;
-    actor: string;
-    user: string;
-    id: string;
-  },
-): Promise<z.infer<typeof TradeReceipt> | undefined> {
-  const { world, graph, actor, id } = scope;
-  const row = (
-    await pool.query<Row>(
-      `SELECT r.command,r.actor_id,r.result,a.share,a.result->'items' AS settled,o.offer,c.message,c.received
-       FROM bot_request r
-       LEFT JOIN play_application a ON a.id=r.id AND a.result->>'state'='accepted'
-       LEFT JOIN play_application o ON r.command='exchange' AND o.id=(r.result->>'offerId')::uuid
-       LEFT JOIN LATERAL (
-         SELECT c.payload->'receiptResult'->>'message' AS message,
-           (SELECT n.payload#>'{entries,0,result}' FROM bot_chat n
-            WHERE n.session_id=c.session_id AND n.id>c.id ORDER BY n.id LIMIT 1) AS received
-         FROM bot_chat c JOIN bot_session s ON s.id=c.session_id AND s.world_id=r.world_id
-         WHERE c.payload ? 'receiptResult' AND c.payload->'receiptResult'->>'applicationId'=r.id::text
-           AND c.payload->'receiptResult'->>'outcome'='accepted'
-         ORDER BY c.id DESC LIMIT 1
-       ) c ON true
-       WHERE r.id=$1 AND r.world_id=$2`,
-      [id, world],
-    )
-  ).rows[0];
-  if (!row) return;
-  const lines = settledLines(row, id);
+type Scope = { world: string; graph: string; actor: string; user: string };
+type Found = {
+  goods: Line[];
+  payment: Line[];
+  // 相手の人物。
+  other: string;
+  role: z.infer<typeof TradeReceipt>["role"];
+};
+// 成立させた当事者が読める明細。相手の名前は、名前を出す画面だけで求める。
+type Settled = TradeDetail & { other: string; worldAt: number };
+
+function party(row: Row, actor: string): Found | undefined {
+  const lines = settledLines(row, row.id);
   const buyer = lines[0]?.to;
   const goods = lines.filter((line) => line.to === buyer);
   const payment = lines.filter((line) => line.to !== buyer);
@@ -173,11 +157,116 @@ export async function readTradeReceipt(
     payment.some(({ from, to }) => from !== buyer || to !== seller)
   )
     return;
-  const receipt = await store.receipt(graph, id);
-  if (!receipt || !(await settledBy(pool, scope, row, receipt.committedAt)))
-    return;
-  const other = actor === buyer ? seller : buyer;
-  const name = (await store.context(graph).node(other, receipt.at))?.text;
+  return {
+    goods,
+    payment,
+    other: actor === buyer ? seller : buyer,
+    role: actor === buyer ? "buyer" : "seller",
+  };
+}
+
+// 会話の売買は、売り手だけが申し出る。系列の交換は、申請に残る代価の渡し先で決まる。
+// 後から決着したときに保存した受領の結果は、立場の裏付けに使わない。
+const sold = ({ actor_id, command, share }: Row, actor: string) =>
+  actor_id === actor &&
+  (command === "offer-exchange" || share?.seriesExchange?.payment.to === actor);
+
+/**
+ * 売買の明細を、それを成立させた当事者にだけ返す。単件照会と通知の一覧が同じ条件を使う。
+ * restored は、後から決着した売買の申請ID。同じ条件で成立と本人を確かめ、明細の代わりに立場だけを返す。
+ * 問い合わせの回数は、売買の件数によらない。読めない売買は結果に含めない。
+ * 1件の記録が壊れていれば、failed に渡してその売買だけを除く。問い合わせの失敗は、全体の失敗として投げる。
+ */
+export async function readSettledTrades(
+  pool: Pick<pg.Pool, "query">,
+  store: Pick<WorldStore, "receipts">,
+  scope: Scope,
+  ids: string[],
+  failed: (id: string, error: unknown) => void,
+  restored: string[] = [],
+): Promise<Map<string, Settled | RestoredTrade>> {
+  const trades = new Map<string, Settled | RestoredTrade>();
+  const sought = [...ids, ...restored];
+  if (!sought.length) return trades;
+  const { rows } = await pool.query<Row>(
+    `SELECT r.id,r.command,r.actor_id,r.result,a.share,a.result->'items' AS settled,o.offer,c.message,c.received
+     FROM bot_request r
+     LEFT JOIN play_application a ON a.id=r.id AND a.result->>'state'='accepted'
+     LEFT JOIN play_application o ON r.command='exchange' AND o.id=(r.result->>'offerId')::uuid
+     LEFT JOIN LATERAL (
+       SELECT c.payload->'receiptResult'->>'message' AS message,
+         (SELECT n.payload#>'{entries,0,result}' FROM bot_chat n
+          WHERE n.session_id=c.session_id AND n.id>c.id ORDER BY n.id LIMIT 1) AS received
+       FROM bot_chat c JOIN bot_session s ON s.id=c.session_id AND s.world_id=r.world_id
+       WHERE c.payload ? 'receiptResult' AND c.payload->'receiptResult'->>'applicationId'=r.id::text
+         AND c.payload->'receiptResult'->>'outcome'='accepted'
+       ORDER BY c.id DESC LIMIT 1
+     ) c ON true
+     WHERE r.id=ANY($1::uuid[]) AND r.world_id=$2`,
+    [sought, scope.world],
+  );
+  const parties: { row: Row; found: Found | RestoredTrade }[] = [];
+  for (const row of rows)
+    try {
+      const found = restored.includes(row.id)
+        ? sold(row, scope.actor)
+          ? "sold"
+          : "settled"
+        : party(row, scope.actor);
+      if (found) parties.push({ row, found });
+    } catch (error) {
+      failed(row.id, error);
+    }
+  if (!parties.length) return trades;
+  const receipts = new Map(
+    (
+      await store.receipts(
+        scope.graph,
+        parties.map(({ row }) => row.id),
+      )
+    ).map((receipt) => [receipt.commitId, receipt]),
+  );
+  const settled = parties.flatMap((trade) => {
+    const receipt = receipts.get(trade.row.id);
+    return receipt ? [{ ...trade, receipt }] : [];
+  });
+  const mine = await settledBy(
+    pool,
+    scope,
+    settled.map(({ row, receipt }) => ({ row, at: receipt.committedAt })),
+  );
+  for (const { row, receipt, found } of settled)
+    if (mine.has(row.id))
+      trades.set(
+        row.id,
+        typeof found === "string"
+          ? found
+          : {
+              at: receipt.committedAt,
+              role: found.role,
+              items: total(found.goods),
+              payment: total(found.payment),
+              other: found.other,
+              worldAt: receipt.at,
+            },
+      );
+  return trades;
+}
+
+// 売買1件の照会。物品ID・残高・原文は返さない。
+export async function readTradeReceipt(
+  pool: pg.Pool,
+  store: WorldStore,
+  { id, ...scope }: Scope & { id: string },
+): Promise<z.infer<typeof TradeReceipt> | undefined> {
+  const trade = (
+    await readSettledTrades(pool, store, scope, [id], (_, error) => {
+      throw error;
+    })
+  ).get(id);
+  if (!trade || typeof trade === "string") return;
+  const { other, worldAt, ...found } = trade;
+  const name = (await store.context(scope.graph).node(other, worldAt))?.text;
   // 退会を受け付けてから名前が置き換わるまで、旧名が残る。担当用の登録を除いた本人の登録が
   // 有効だと確かめられた相手だけ、名前を出す。
   const registered = await pool.query<{ active: boolean | null }>(
@@ -185,62 +274,93 @@ export async function readTradeReceipt(
      FROM world_access a JOIN world_subject s ON s.id=a.subject_id LEFT JOIN app_user u ON u.id=s.user_id
      WHERE a.construction_id=$1 AND a.actor_id=$2 AND a.role='player'
        AND (s.id=s.user_id OR s.token_hash IS NOT NULL)`,
-    [world, other],
+    [scope.world, other],
   );
-  const items = total(goods),
-    paid = total(payment);
   return {
-    at: receipt.committedAt,
-    role: actor === buyer ? "buyer" : "seller",
+    ...found,
     counterpart: (registered.rows[0]?.active && name) || unrecorded,
-    items,
-    payment: paid,
-    unitPrice: unitPrice(items, paid),
+    unitPrice: unitPrice(found.items, found.payment),
   };
 }
 
-// この取引を成立させた要求が、本人のものか。要求の記録がない側は確かめられない。
+// 取引を成立させた要求が、本人のものだと確かめられた申請のID。要求の記録がない側は確かめられない。
 async function settledBy(
-  pool: pg.Pool,
-  {
-    world,
-    actor,
-    user,
-    id,
-  }: { world: string; actor: string; user: string; id: string },
-  { actor_id, offer, result, command }: Row,
-  committedAt: string,
+  pool: Pick<pg.Pool, "query">,
+  { world, actor, user }: Scope,
+  trades: { row: Row; at: string }[],
 ) {
   // 申請と出品は成立より前の要求なので、その後に担当が替わっていないことも確かめる。
   // 担当の要求の時刻は、実際に替わった時刻を示さない。担当を設定した記録が今の担当の1件だけなら、
   // 申請できたことが、その時点から今まで同じ担当だった証拠になる。
   // 公開交換の売り手への通知は、成立時の操作者が出品した利用者だと確かめた取引にだけある（ADR-067）。
   // 通知があれば、その後に担当が替わっていても本人の取引だと分かる。
-  const settling =
-    !!offer || (command === "demand" && result?.state === "accepted");
-  const own =
-    actor === actor_id ? id : offer?.sellerId === actor ? offer.id : undefined;
-  const { rows } = own
-    ? await pool.query<{ mine: boolean | null }>(
-        `SELECT r.user_id=$4 AND ($5 OR NOT EXISTS (
-           SELECT 1 FROM bot_npc n WHERE n.world_id=$2 AND n.actor_id=$3
-             AND (n.user_id=$4 AND (
+  const requested: { id: string; own: string; settling: boolean }[] = [];
+  const approved: { id: string; at: string }[] = [];
+  for (const { row, at } of trades) {
+    const { id, actor_id, offer, command, result } = row;
+    const own =
+      actor === actor_id
+        ? id
+        : offer?.sellerId === actor
+          ? offer.id
+          : undefined;
+    if (own)
+      requested.push({
+        id,
+        own,
+        settling:
+          own === id &&
+          (!!offer || (command === "demand" && result?.state === "accepted")),
+      });
+    else approved.push({ id, at });
+  }
+  const mine = new Set<string>();
+  const add = ({ rows }: { rows: { id: string; mine: boolean | null }[] }) => {
+    for (const row of rows) if (row.mine === true) mine.add(row.id);
+  };
+  if (requested.length)
+    add(
+      await pool.query<{ id: string; mine: boolean | null }>(
+        `SELECT q.id,r.user_id=$3 AND (q.settling OR NOT EXISTS (
+           SELECT 1 FROM bot_npc n WHERE n.world_id=$1 AND n.actor_id=$2
+             AND (n.user_id=$3 AND (
                SELECT count(*)=1 AND bool_and(a.request_id=n.assignment_id) FROM operation_audit a
                WHERE a.operation='npcs.put' AND a.outcome='accepted' AND a.details->>'actorId'=n.actor_id::text
              )) IS NOT TRUE)
            OR EXISTS (SELECT 1 FROM exchange_notice e
-             WHERE e.request_id=$6 AND e.offer_id=r.id AND e.world_id=r.world_id AND e.actor_id=r.actor_id)) AS mine
-         FROM bot_request r WHERE r.id=$1 AND r.world_id=$2 AND r.actor_id=$3`,
-        [own, world, actor, user, settling && own === id, id],
-      )
-    : // 承認は成立の直前に受け付ける。時刻は探す範囲を限るためで、申請IDと成立の結果で結び付ける。
-      await pool.query<{ mine: boolean | null }>(
-        `SELECT bool_and(user_id=$4) AS mine FROM bot_request
-         WHERE world_id=$2 AND actor_id=$3 AND command='receive'
-           AND received_at BETWEEN $5::timestamptz-interval '1 hour' AND $5
-           AND ((result->>'applicationId'=$1 AND result->>'state'='accepted')
-             OR (result->'application'->>'applicationId'=$1 AND result->'application'->>'state'='confirmed'))`,
-        [id, world, actor, user, committedAt],
-      );
-  return rows[0]?.mine === true;
+             WHERE e.request_id=q.id AND e.offer_id=r.id AND e.world_id=r.world_id AND e.actor_id=r.actor_id)) AS mine
+         FROM unnest($4::uuid[],$5::uuid[],$6::boolean[]) q(id,own,settling)
+         JOIN bot_request r ON r.id=q.own AND r.world_id=$1 AND r.actor_id=$2`,
+        [
+          world,
+          actor,
+          user,
+          requested.map(({ id }) => id),
+          requested.map(({ own }) => own),
+          requested.map(({ settling }) => settling),
+        ],
+      ),
+    );
+  // 承認は成立の直前に受け付ける。時刻は探す範囲を限るためで、申請IDと成立の結果で結び付ける。
+  if (approved.length)
+    add(
+      await pool.query<{ id: string; mine: boolean | null }>(
+        `SELECT q.id,r.mine FROM unnest($4::text[],$5::timestamptz[]) q(id,at)
+         CROSS JOIN LATERAL (
+           SELECT bool_and(user_id=$3) AS mine FROM bot_request
+           WHERE world_id=$1 AND actor_id=$2 AND command='receive'
+             AND received_at BETWEEN q.at-interval '1 hour' AND q.at
+             AND ((result->>'applicationId'=q.id AND result->>'state'='accepted')
+               OR (result->'application'->>'applicationId'=q.id AND result->'application'->>'state'='confirmed'))
+         ) r`,
+        [
+          world,
+          actor,
+          user,
+          approved.map(({ id }) => id),
+          approved.map(({ at }) => at),
+        ],
+      ),
+    );
+  return mine;
 }

@@ -6819,10 +6819,8 @@ async function sellerNoticeShops() {
     tradeMessage(id, {
       at: (await f.store.receipt(f.graph, id))!.committedAt,
       role,
-      counterpart: "",
       items: [{ label: `店${i}の菓子`, count: 1 }],
       payment: [{ label: "「木の実」に合う品", count: 1 }],
-      unitPrice: "",
     });
   return {
     ...f,
@@ -6936,7 +6934,7 @@ test("公開交換の成立は成立時の売り手本人だけに申請IDを添
   )) as { notices: { read: boolean }[] };
   expect(notices.map(({ read }) => read)).toEqual([true, true, true, true]);
 
-  // 買い手の要求が消えても残り、明細は伏せる。出品の要求が消えれば一緒に消える。
+  // 買い手の要求が消えても残り、成立・明細・申請IDは伏せる。出品の要求が消えれば一緒に消える。
   await s.db.query("DELETE FROM bot_request WHERE id=$1", [sold]);
   expect(await s.saved(0)).toHaveLength(3);
   expect(await s.read(0)).toContainEqual({
@@ -6947,6 +6945,52 @@ test("公開交換の成立は成立時の売り手本人だけに申請IDを添
   await s.db.query("DELETE FROM bot_request WHERE id=$1", [first]);
   expect(await s.saved(0)).toEqual([{ id: next, read: true }]);
 }, 120000);
+
+test("売買の通知の一覧は、1・5・15・20件で問い合わせの回数が変わらず、単件照会と同じ明細を載せる", async () => {
+  const s = await sellerNoticeShops();
+  const offerId = await s.offer(0);
+  const sold: string[] = [];
+  const counts: number[][] = [];
+  for (const size of [1, 5, 15, 20]) {
+    while (sold.length < size) sold.unshift(await s.buy(offerId));
+    // 同じ条件で比べるため、どの回も全件を未読から読む。
+    await s.db.query(
+      "UPDATE exchange_notice SET read=false WHERE world_id=$1",
+      [s.world],
+    );
+    for (const [i, role] of [
+      [0, "seller"],
+      [1, "buyer"],
+    ] as const) {
+      const expected = [];
+      for (const id of sold)
+        expected.push({ text: await s.detail(0, id, role), unread: true });
+      const postgres = vi.spyOn(s.db, "query"),
+        neo4j = vi.spyOn(s.store.driver, "executeQuery"),
+        session = vi.spyOn(s.store.driver, "session");
+      try {
+        expect(await s.read(i)).toEqual(expected);
+        (counts[i] ??= []).push(
+          postgres.mock.calls.length,
+          neo4j.mock.calls.length + session.mock.calls.length,
+        );
+      } finally {
+        for (const spy of [postgres, neo4j, session]) spy.mockRestore();
+      }
+    }
+  }
+  for (const found of counts) {
+    const [postgres, neo4j] = found as [number, number];
+    expect(neo4j).toBeGreaterThan(0);
+    expect(found).toEqual([1, 5, 15, 20].flatMap(() => [postgres, neo4j]));
+  }
+  for (const id of sold) {
+    const { at, role, items, payment } = (await s.trade(0, id))!;
+    expect(await s.detail(0, id, "seller")).toBe(
+      tradeMessage(id, { at, role, items, payment }),
+    );
+  }
+}, 240000);
 
 test("成立の通知がある公開交換は、担当の交代を経ても出品した本人だけが単件照会で読め、既読は変わらない", async () => {
   const s = await sellerNoticeShops();
@@ -42636,10 +42680,8 @@ test("会話の売買の成立は、同席でも時間差でも確かめられ�
     tradeMessage(id, {
       at: (await f.store.receipt(f.graph, id))!.committedAt,
       role,
-      counterpart: "",
       items: [{ label: "布", count: 2 }],
       payment: [{ label: "青石", count: 6 }],
-      unitPrice: "",
     });
   const receive = (applicationId: string, accept = true) => ({
     command: "receive",
@@ -42852,9 +42894,9 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
         else expect(settledParts(rows, id)).toEqual([]);
       }
     }
-    // 確定した品だと裏付けられないので、単件照会で読める売買でも、本人への通知は成立と申請IDだけにする。
+    // 確定した品だと裏付けられないので、単件照会で読める売買でも明細は載せず、申し出直さないように案内する。
     expect((await told(1, id)).map(({ text }) => text)).toEqual([
-      tradeMessage(id, undefined),
+      tradeMessage(id, "sold"),
     ]);
     if (first === "resend")
       expect(await tradeOf(f, 1, id)).toMatchObject({ role: "seller" });

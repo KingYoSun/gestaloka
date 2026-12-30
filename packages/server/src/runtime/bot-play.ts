@@ -421,7 +421,7 @@ import {
   storageCommand,
   planRelocation,
 } from "./storage-transfers.js";
-import { readTradeReceipt } from "./trade-receipt.js";
+import { readSettledTrades, readTradeReceipt } from "./trade-receipt.js";
 import { PlayTeams, type TeamCommand } from "./play-teams.js";
 import { PlayCompanions, type CompanionCommand } from "./play-companions.js";
 import {
@@ -12342,11 +12342,36 @@ export class BotPlay {
       ORDER BY read,created_at DESC,id LIMIT 20`,
       values,
     );
-    // 売買の明細は保存せず、今の本人が読める単件照会から組み立てる。明細を付ける前の通知だけは、出品の条件の文で出す。
-    // 照会に失敗しても一覧は止めない。既読にした後も、読み直せばその時の照会の結果が出る。
-    const notices = [];
-    for (const { id, at, text, unread, offer, request } of rows)
-      notices.push({
+    // 売買の明細は保存せず、今の本人が読める単件照会と同じ条件で、1ページ分をまとめて求める。
+    // 明細を付ける前の通知だけは、出品の条件の文で出す。確定の後に止まって後から決着した売買は、成立と立場だけを確かめる。
+    // 照会に失敗しても一覧は止めず、成立も明細も申請IDも書かない。既読にした後も、読み直せばその時の照会の結果が出る。
+    const restored = ({ id, request }: (typeof rows)[number]) =>
+      !!request && id === tradeNoticeId(request, actor, true);
+    const requests = (late: boolean) =>
+      rows.flatMap((row) =>
+        row.request && !row.offer && restored(row) === late
+          ? [row.request]
+          : [],
+      );
+    const direct = requests(false),
+      late = requests(true);
+    const trades =
+      direct.length || late.length
+        ? await this.settledTrades(world, actor, user, direct, late).catch(
+            (error: unknown) => {
+              console.error(
+                "売買の明細の照会に失敗",
+                [...direct, ...late],
+                error,
+              );
+              return undefined;
+            },
+          )
+        : undefined;
+    const notices = rows.map((row) => {
+      const { id, at, text, unread, offer, request } = row;
+      const trade = request ? trades?.get(request) : undefined;
+      return {
         id,
         at: at.toISOString(),
         text: !request
@@ -12355,18 +12380,13 @@ export class BotPlay {
             ? `${exchangeMessage(offer)}（申請ID: ${request}）`
             : tradeMessage(
                 request,
-                id === tradeNoticeId(request, actor, true)
-                  ? undefined
-                  : await this.tradeReceipt(world, actor, user, request).then(
-                      (found) => found?.trade,
-                      (error: unknown) => {
-                        console.error("売買の明細の照会に失敗", request, error);
-                        return undefined;
-                      },
-                    ),
+                (typeof trade === "string") === restored(row)
+                  ? trade
+                  : undefined,
               ),
         unread,
-      });
+      };
+    });
     const page = PlayerNotices.parse({ notices });
     for (const [table, sold] of [
       ["player_notice", false],
@@ -28872,6 +28892,23 @@ export class BotPlay {
       id,
     });
     return trade && { requestId: id, state: "accepted" as const, trade };
+  }
+  // 通知の一覧に載せる明細。1件の記録が壊れていても、ほかの売買は返す。
+  async settledTrades(
+    world: string,
+    actor: string,
+    user: string,
+    ids: string[],
+    restored: string[],
+  ) {
+    return readSettledTrades(
+      this.pool,
+      this.store,
+      { world, graph: (await this.world(world)).id, actor, user },
+      ids,
+      (id, error) => console.error("売買の明細の照会に失敗", id, error),
+      restored,
+    );
   }
 
   async #creationRequestResult(
