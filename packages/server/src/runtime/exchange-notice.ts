@@ -13,6 +13,7 @@ import {
   lockTradeParty,
   tradePartyStanding,
   tradeStanding,
+  verifiedConversationApplicant,
 } from "./trade-party.js";
 
 type Db = Pick<pg.Pool, "query">;
@@ -144,6 +145,7 @@ async function standing(
   world: string,
   { actorId, source, user }: TradeParty,
   newSettlement: boolean,
+  conversationApplicant = false,
 ) {
   await lockTradeParty(db, world, actorId);
   const party = await tradePartyStanding(db, world, actorId, source);
@@ -152,6 +154,15 @@ async function standing(
     user !== undefined
       ? user === party.userId
       : party.proven ||
+        (conversationApplicant &&
+          party.current &&
+          (await verifiedConversationApplicant(
+            db,
+            world,
+            actorId,
+            source,
+            party.userId,
+          ))) ||
         (newSettlement &&
           party.current &&
           party.assigned &&
@@ -165,10 +176,17 @@ export async function ownParties(
   world: string,
   parties: TradeParty[],
   newSettlement = false,
+  applicant?: TradeParty,
 ) {
   const own: TradeParty[] = [];
   for (const party of parties) {
-    const found = await standing(db, world, party, newSettlement);
+    const found = await standing(
+      db,
+      world,
+      party,
+      newSettlement,
+      party === applicant,
+    );
     if (found?.current && found.proven) own.push(party);
   }
   return own;
@@ -220,14 +238,17 @@ export async function receiptParties(
   settled: Settled,
 ) {
   if (!isTrade(r) || (await settledBeforeNotices(db, settled))) return;
+  const applicant: TradeParty = {
+    actorId: r.sender,
+    source: r.id,
+    ...(settled && { restored: true }),
+  };
   return ownParties(
     db,
     world,
-    [
-      { actorId: r.sender, source: r.id, ...(settled && { restored: true }) },
-      ...(approval && !settled ? [approval] : []),
-    ],
+    [applicant, ...(approval && !settled ? [approval] : [])],
     !settled,
+    applicant,
   );
 }
 

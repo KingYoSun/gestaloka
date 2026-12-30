@@ -21,6 +21,55 @@ export const isTrade = (receipt: {
   seriesExchange?: unknown;
 }) => !!(receipt.trade?.terms.paymentLabel ?? receipt.seriesExchange);
 
+// 会話の申し出が開いた取引の中でだけ、元の要求に実行者との一致を残す。
+export async function markConversationApplicant(
+  db: Db,
+  world: string,
+  actor: string,
+  request: string,
+  user: string,
+) {
+  await db.query(
+    `UPDATE bot_request r SET conversation_applicant_verified=true
+     WHERE r.id=$1 AND r.world_id=$2 AND r.actor_id=$3 AND r.user_id=$4 AND r.result IS NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM bot_npc n WHERE n.world_id=r.world_id AND n.actor_id=r.actor_id
+           AND (n.controller='bot' AND n.user_id=r.user_id) IS NOT TRUE
+       )`,
+    [request, world, actor, user],
+  );
+}
+
+export async function verifiedConversationApplicant(
+  db: Db,
+  world: string,
+  actor: string,
+  request: string,
+  user: string,
+) {
+  const { rowCount } = await db.query(
+    `SELECT 1 FROM bot_request r
+     WHERE r.id=$1 AND r.world_id=$2 AND r.actor_id=$3 AND r.user_id=$4
+       AND r.conversation_applicant_verified IS TRUE
+       AND NOT EXISTS (
+         SELECT 1 FROM bot_npc n WHERE n.world_id=r.world_id AND n.actor_id=r.actor_id
+           AND (n.controller='bot' AND n.user_id=r.user_id) IS NOT TRUE
+       )
+       AND EXISTS (
+         SELECT 1 FROM world_access a JOIN world_subject s ON s.id=a.subject_id
+         WHERE a.construction_id=r.world_id AND a.actor_id=r.actor_id AND a.role='player'
+           AND s.active AND s.user_id=r.user_id
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM world_access a JOIN world_subject s ON s.id=a.subject_id
+         WHERE a.construction_id=r.world_id AND a.actor_id=r.actor_id AND a.role='player'
+           AND s.active AND s.user_id IS DISTINCT FROM r.user_id
+       )`,
+    [request, world, actor, user],
+  );
+  return !!rowCount;
+}
+
 // 成立前に調べるときは、初回の担当設定と、既存の担当の変更を確定まで待たせる。
 export async function lockTradeParty(db: Db, world: string, actor: string) {
   await lockBoardPlayer(db, world, actor, "use");

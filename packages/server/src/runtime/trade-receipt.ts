@@ -9,7 +9,11 @@ import type {
 import type { WorldStore } from "../world/store.js";
 import { exchangeMessage, notifiedTradeParty } from "./exchange-notice.js";
 import type { ReceiptTrade } from "./play-applications.js";
-import { tradeApprovals, tradePartyStanding } from "./trade-party.js";
+import {
+  tradeApprovals,
+  tradePartyStanding,
+  verifiedConversationApplicant,
+} from "./trade-party.js";
 
 const unrecorded = "記録なし" as const;
 type Line = {
@@ -196,7 +200,14 @@ export async function readTradeReceipt(
         : undefined;
   if (
     !receipt ||
-    !(await tradeReceiptParty(pool, scope, receipt.committedAt, direct))
+    !(await tradeReceiptParty(
+      pool,
+      scope,
+      receipt.committedAt,
+      direct,
+      direct === id &&
+        (row.command === "offer-exchange" || row.command === "say"),
+    ))
   )
     return;
   const other = actor === buyer ? seller : buyer;
@@ -228,6 +239,7 @@ export async function tradeReceiptParty(
   scope: { world: string; actor: string; user: string; id: string },
   committedAt: string,
   direct?: string,
+  conversationApplicant = false,
 ) {
   const { world, actor, user, id } = scope;
   let source = direct;
@@ -239,8 +251,17 @@ export async function tradeReceiptParty(
     );
     source = rows[0]?.id;
   }
-  const party =
-    source && (await tradePartyStanding(pool, world, actor, source));
+  const party = source
+    ? await tradePartyStanding(pool, world, actor, source)
+    : undefined;
   if (party && party.userId === user && party.proven) return true;
+  if (
+    conversationApplicant &&
+    direct === id &&
+    party?.userId === user &&
+    party.current &&
+    (await verifiedConversationApplicant(pool, world, actor, id, user))
+  )
+    return true;
   return notifiedTradeParty(pool, scope, direct);
 }

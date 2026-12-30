@@ -42679,6 +42679,14 @@ test("会話の売買の成立は、同席でも時間差でも確かめられ�
   // 0番は同席して、2番は離れた場所から後で承認する。同じ承認を再送しても増えない。
   for (const i of [0, 2]) {
     const id = await offer(f.actors[i]!);
+    expect(
+      (
+        await db.query(
+          "SELECT conversation_applicant_verified FROM bot_request WHERE id=$1",
+          [id],
+        )
+      ).rows,
+    ).toEqual([{ conversation_applicant_verified: true }]);
     const input = receive(id);
     for (let n = 0; n < 2; n++) await f.send(i, input);
     for (const [who, role] of [
@@ -42723,6 +42731,7 @@ test("会話の売買の成立は、同席でも時間差でも確かめられ�
   ).toBeUndefined();
   await assign(f, 1);
   expect(await read(1, moved)).toEqual([]);
+  expect(await tradeOf(f, 1, moved)).toMatchObject({ role: "seller" });
 }, 120000);
 
 test("確定直後に止まった会話の売買は、どの経路でも成立で決着し、裏付けのある売り手だけに一度知らせる", async () => {

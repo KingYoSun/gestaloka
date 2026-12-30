@@ -731,6 +731,7 @@ export class PlayApplications {
         scope,
         prior.committedAt,
         side === "seller" ? scope.id : undefined,
+        side === "seller",
       )
     )
       return true;

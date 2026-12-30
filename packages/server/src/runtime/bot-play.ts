@@ -425,6 +425,7 @@ import { readTradeReceipt, settledTrade } from "./trade-receipt.js";
 import {
   isTrade,
   lockTradeParty,
+  markConversationApplicant,
   tradeAlreadySettled,
   tradeAssignmentSubject,
   tradeResultRequired,
@@ -3197,6 +3198,7 @@ export class BotPlay {
       CREATE TABLE IF NOT EXISTS bot_request (
       id uuid PRIMARY KEY,actor_id uuid NOT NULL,world_id uuid NOT NULL,hash text NOT NULL,result jsonb,outcome jsonb);
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS prepared_turn text;
+      ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS conversation_applicant_verified boolean;
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS status_dependencies jsonb, ADD COLUMN IF NOT EXISTS creation_pending jsonb;
       CREATE INDEX IF NOT EXISTS bot_request_pending_creation_turn ON bot_request(world_id,actor_id,prepared_turn) WHERE creation_pending IS NOT NULL;
       CREATE TABLE IF NOT EXISTS player_npc_base_list (
@@ -30046,7 +30048,10 @@ export class BotPlay {
           : undefined;
       // Membership changes share a short lock, never held across a model call.
       await lock(world);
-      if (await this.#tradeCommitId(db, world, actor, input)) {
+      if (
+        (await this.#tradeCommitId(db, world, actor, input)) ||
+        (choice?.offer && !choice.orchestration)
+      ) {
         await lockTradeParty(db, world, actor);
         const { rowCount } = await db.query(
           "SELECT 1 FROM bot_npc WHERE world_id=$1 AND actor_id=$2 AND user_id IS DISTINCT FROM $3",
@@ -31142,6 +31147,27 @@ export class BotPlay {
                 !choice,
                 choice?.buying,
               );
+              if (
+                !choice?.orchestration &&
+                !stored &&
+                !confirmed &&
+                d.turn === actor &&
+                isTrade({ trade: { terms: conversationOffer } }) &&
+                (result.state === "pending" || result.state === "receiving") &&
+                !d.members.some(
+                  (m) =>
+                    m.instant &&
+                    (m.actorId === actor ||
+                      m.actorId === conversationOffer.buyerId),
+                )
+              )
+                await markConversationApplicant(
+                  db,
+                  world,
+                  actor,
+                  input.requestId,
+                  user,
+                );
             } else if (
               input.command === "search" ||
               input.command === "observe"
