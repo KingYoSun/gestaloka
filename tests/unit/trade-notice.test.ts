@@ -42,10 +42,18 @@ type Npc = {
   firstAssignment?: boolean;
 };
 type Access = Record<string, { user: string; joined: boolean }[]>;
+type PreviousSale = {
+  source?: string;
+  offer: string;
+  world: string;
+  actor: string;
+  request: string;
+};
 function fakeDb(
   users: Record<string, string>,
   npcs: Record<string, Npc> = {},
   access: Access = {},
+  previous?: PreviousSale,
 ) {
   const inserted: unknown[][] = [];
   const query = async (sql: string, values: unknown[] = []) => {
@@ -75,6 +83,16 @@ function fakeDb(
             proven: current && exclusiveGrant && !npc?.replaced,
           },
         ];
+    } else if (sql.includes("FROM exchange_notice")) {
+      if (
+        previous &&
+        previous.source === first &&
+        previous.offer === first &&
+        previous.world === values[1] &&
+        previous.actor === third &&
+        previous.request !== values[3]
+      )
+        rows = [{}];
     } else if (sql.includes("INSERT INTO exchange_notice"))
       inserted.push(values);
     return { rows, rowCount: rows.length };
@@ -181,15 +199,17 @@ test("公開交換は、成立時の本人を確認できた側に知らせる",
       user,
       settled,
       access,
+      previous,
     }: {
       user?: string;
       settled?: typeof after;
       access?: Access;
+      previous?: PreviousSale;
     },
   ) =>
     (
       await exchangeParties(
-        fakeDb(users, npcs, access).db,
+        fakeDb(users, npcs, access, previous).db,
         world,
         from,
         { ...to, user },
@@ -205,6 +225,34 @@ test("公開交換は、成立時の本人を確認できた側に知らせる",
     [seller]: [{ user: "s", joined: false }],
     [buyer]: [{ user: "b", joined: false }],
   };
+  const previous = {
+    source: offer,
+    offer,
+    world,
+    actor: seller,
+    request: reply,
+  };
+  const returned = { [seller]: bot("s", true) };
+  expect(await find(returned, { user: "b", previous })).toEqual([
+    [seller, false],
+    [buyer, false],
+  ]);
+  for (const sale of [
+    { offer, world, actor: seller, request: reply },
+    { ...previous, offer: reply },
+    { ...previous, world: id(10) },
+    { ...previous, actor: buyer },
+    { ...previous, request },
+  ])
+    expect(await find(returned, { user: "b", previous: sale })).toEqual([
+      [buyer, false],
+    ]);
+  expect(
+    await find({ [seller]: bot("後任") }, { user: "b", previous }),
+  ).toEqual([[buyer, false]]);
+  expect(await find(returned, { settled: after, previous })).toEqual([
+    [buyer, false],
+  ]);
   for (const [npcs, how, expected] of [
     [
       {},

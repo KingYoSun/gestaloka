@@ -13751,7 +13751,7 @@ export class BotPlay {
     actor: string,
     user: string | undefined,
     input: Extract<Input, { command: "exchange" }>,
-    recovering = false,
+    confirmed?: WorldReceipt,
     fit?: MaterialFit,
   ) {
     const trade = (
@@ -13774,6 +13774,7 @@ export class BotPlay {
       input.paymentItemId,
       trade,
       fit,
+      confirmed,
     );
     await db.query(
       `INSERT INTO npc_last_exchange(world_id,seller_id,buyer_id,terms)
@@ -13781,7 +13782,7 @@ export class BotPlay {
        ON CONFLICT(world_id,seller_id,buyer_id) DO UPDATE SET terms=EXCLUDED.terms`,
       [world, sellerId, actor, result.message],
     );
-    if (session && !recovering)
+    if (session && !confirmed)
       session.data.entries.push({
         actorId: actor,
         requestId: input.requestId,
@@ -29089,16 +29090,18 @@ export class BotPlay {
             .creationResolution(w.id, commitId, false)
             .catch(() => "unknown" as const);
           if (resolution && resolution !== "unknown") {
-            if (request.reassigned)
-              await this.#recoverTradeResend(
+            if (
+              request.reassigned &&
+              (await this.#recoverTradeResend(
                 db,
                 world,
                 w,
                 actor,
                 input,
                 resolution,
-              );
-            return true;
+              ))
+            )
+              return true;
           }
           if (request.reassigned && resolution === undefined)
             reject(
@@ -29131,20 +29134,28 @@ export class BotPlay {
     receipt: WorldReceipt,
   ) {
     if (input.command === "exchange") {
-      const { result } = await this.applications.exchange(
-        db,
-        world,
-        w,
-        actor,
-        undefined,
-        input.requestId,
-        input.offerId,
-        input.paymentItemId,
-        undefined,
-        undefined,
-        receipt,
-      );
-      await this.#saveResult(db, input.requestId, result);
+      try {
+        const result = await this.#exchange(
+          db,
+          world,
+          w,
+          await this.current(world, actor, db),
+          actor,
+          undefined,
+          input,
+          receipt,
+        );
+        await this.#saveResult(db, input.requestId, result);
+        return true;
+      } catch (error) {
+        if (!(
+          error instanceof AccessError &&
+          error.code === "EXCHANGE_NOT_AVAILABLE"
+        ))
+          throw error;
+        // 出現個体が退出し、成立時の品書きを読み直せない。
+        return false;
+      }
     } else if (input.command === "receive") {
       const session = await this.#session(world, actor, db);
       const receiving = session?.data.receiving;
@@ -29165,7 +29176,7 @@ export class BotPlay {
           receipt,
         ))
       ) {
-        return;
+        return false;
       }
       // 復旧は申請の確定を記録する。どの利用者が承認したかの根拠にはしない。
       await this.#saveResult(db, input.requestId, {
@@ -29173,7 +29184,9 @@ export class BotPlay {
         state: "confirmed",
         commitId: receipt.commitId,
       });
+      return true;
     }
+    return false;
   }
 
   async #submit(
@@ -30500,6 +30513,10 @@ export class BotPlay {
         return await finish(result);
       }
       let sold: Omit<Menu, "id"> | undefined;
+      const confirmedExchange =
+        input.command === "exchange"
+          ? await this.store.receipt(w.id, input.requestId)
+          : undefined;
       const application =
         input.command === "applications"
           ? await this.#listApplications(
@@ -30545,8 +30562,7 @@ export class BotPlay {
                   },
                   { source: input.requestId, user },
                 )
-              : input.command === "exchange" &&
-                  (await this.store.receipt(w.id, input.requestId))
+              : input.command === "exchange" && confirmedExchange
                 ? await this.#exchange(
                     db,
                     world,
@@ -30555,7 +30571,7 @@ export class BotPlay {
                     actor,
                     user,
                     input,
-                    true,
+                    confirmedExchange,
                   )
                 : undefined;
       if (application) {
@@ -31191,7 +31207,7 @@ export class BotPlay {
                 actor,
                 user,
                 input,
-                false,
+                undefined,
                 materialFit,
               );
             } else if (input.command === "promote-npc") {

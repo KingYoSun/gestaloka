@@ -6912,12 +6912,16 @@ test("公開交換の成立は成立時の売り手本人だけに申請IDを添
     { text: await s.detail(0, sold, "seller"), unread: true },
   ]);
   expect(await s.unread(0)).toBeUndefined();
-  // 出品の受付者に担当が戻っても、出品を実行した利用者を確かめられるわけではない。
+  // 同じ出品で成立時に照合した通知が残っていれば、復帰した売り手本人に届く。
   await s.assign(0, 0);
   const back = await s.buy(first);
   expect(await s.trade(1, back)).toMatchObject({ role: "buyer" });
   expect(await s.unread(0, 2)).toBeUndefined();
-  expect(await s.unread(0)).toBeUndefined();
+  expect(await s.unread(0)).toBe(1);
+  expect(await s.read(0)).toContainEqual({
+    text: await s.detail(0, back, "seller"),
+    unread: true,
+  });
 
   // 管理の照会は、件数と既読だけを数える。
   const at = Date.now();
@@ -6935,11 +6939,11 @@ test("公開交換の成立は成立時の売り手本人だけに申請IDを添
     } as Parameters<typeof auth.operations.execute>[2],
     { players: access.players, access } as never,
   )) as { notices: { read: boolean }[] };
-  expect(notices.map(({ read }) => read)).toEqual([true, true, true]);
+  expect(notices.map(({ read }) => read)).toEqual([true, true, true, true]);
 
   // 買い手の要求が消えても残り、明細は伏せる。出品の要求が消えれば一緒に消える。
   await s.db.query("DELETE FROM bot_request WHERE id=$1", [sold]);
-  expect(await s.saved(0)).toHaveLength(2);
+  expect(await s.saved(0)).toHaveLength(3);
   expect(await s.read(0)).toContainEqual({
     text: tradeMessage(sold, undefined),
     unread: false,
@@ -7019,7 +7023,7 @@ test("成立の通知がある公開交換は、担当の交代を経ても出�
     const ownOffer = await s.offer(0);
     const inherited = await s.buy(ownOffer);
     await readable(sold, 0);
-    await hidden(returned, 0);
+    await readable(returned, 0);
     const inheritedRead = await look(inherited, 0);
     await hidden(between, 0);
     // 担当を外れた人は、自分が売った取引も読めない。戻れば読める。

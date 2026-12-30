@@ -156,7 +156,18 @@ export async function settledTrade(
   ).rows[0];
   if (!row) return;
   const lines = settledLines(row, id);
-  return lines.length ? { row, lines } : undefined;
+  const buyer = lines[0]?.to;
+  const goods = lines.filter((line) => line.to === buyer);
+  const payment = lines.filter((line) => line.to !== buyer);
+  const seller = payment[0]?.to;
+  if (
+    !buyer ||
+    !seller ||
+    goods.some(({ from }) => from !== null && from !== seller) ||
+    payment.some(({ from, to }) => from !== buyer || to !== seller)
+  )
+    return;
+  return { row, buyer, seller, goods, payment };
 }
 
 // 売買1件を、それを成立させた当事者にだけ返す。物品ID・残高・原文は返さない。
@@ -174,19 +185,8 @@ export async function readTradeReceipt(
   const { world, graph, actor, id } = scope;
   const found = await settledTrade(pool, world, id);
   if (!found) return;
-  const { row, lines } = found;
-  const buyer = lines[0]?.to;
-  const goods = lines.filter((line) => line.to === buyer);
-  const payment = lines.filter((line) => line.to !== buyer);
-  const seller = payment[0]?.to;
-  if (
-    !buyer ||
-    !seller ||
-    (actor !== buyer && actor !== seller) ||
-    goods.some(({ from }) => from !== null && from !== seller) ||
-    payment.some(({ from, to }) => from !== buyer || to !== seller)
-  )
-    return;
+  const { row, buyer, seller, goods, payment } = found;
+  if (actor !== buyer && actor !== seller) return;
   const receipt = await store.receipt(graph, id);
   if (!receipt || !(await settledBy(pool, scope, row, receipt.committedAt)))
     return;

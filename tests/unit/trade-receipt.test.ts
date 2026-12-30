@@ -1,6 +1,9 @@
 import type pg from "pg";
 import { expect, test, vi } from "vitest";
-import { readTradeReceipt } from "../../packages/server/src/runtime/trade-receipt.js";
+import {
+  readTradeReceipt,
+  settledTrade,
+} from "../../packages/server/src/runtime/trade-receipt.js";
 import { exchangeMessage } from "../../packages/server/src/runtime/exchange-notice.js";
 import type { WorldStore } from "../../packages/server/src/world/store.js";
 
@@ -170,4 +173,35 @@ test("時間差の売買では成立した申請の承認から買い手を確�
     scope.actor,
     at,
   ]);
+});
+
+test("成立した受領を売買と判定するには、品と代価が両方向に移っている必要がある", async () => {
+  const goods = {
+    label: "青布",
+    count: 2,
+    holding: { fromId: "seller", toId: "buyer" },
+  };
+  const payment = {
+    label: "銀貨",
+    count: 6,
+    holding: { fromId: "buyer", toId: "seller" },
+  };
+  const check = (...items: (typeof goods)[]) => {
+    const { pool } = fixture({
+      rows: [
+        {
+          command: "send",
+          received: { applicationId: scope.id, state: "accepted", items },
+        },
+      ],
+    });
+    return settledTrade(pool, scope.world, scope.id);
+  };
+  expect(await check(goods)).toBeUndefined();
+  expect(await check(goods, payment)).toMatchObject({
+    buyer: "buyer",
+    seller: "seller",
+    goods: [{ label: "青布" }],
+    payment: [{ label: "銀貨" }],
+  });
 });

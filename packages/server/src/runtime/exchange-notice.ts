@@ -181,9 +181,26 @@ export async function exchangeParties(
   settled: Settled,
   earlier: boolean,
 ) {
-  if (!earlier) return ownParties(db, world, [seller, buyer], !settled);
-  const found = await standing(db, world, seller, false);
-  return found?.proven && !found.assigned ? [{ ...seller, plain: true }] : [];
+  const found = await standing(db, world, seller, !earlier && !settled);
+  if (earlier)
+    return found?.proven && !found.assigned ? [{ ...seller, plain: true }] : [];
+
+  const parties: TradeParty[] = [];
+  if (found?.current) {
+    if (found.proven) parties.push(seller);
+    else if (!settled && found.assigned) {
+      // 同じ出品で成立時に確認済みの売り手。source_id のない旧通知は根拠にならない。
+      const { rowCount } = await db.query(
+        `SELECT 1 FROM exchange_notice
+         WHERE source_id=$1 AND offer_id=$1 AND world_id=$2 AND actor_id=$3 AND request_id<>$4
+         LIMIT 1`,
+        [seller.source, world, seller.actorId, buyer.source],
+      );
+      if (rowCount) parties.push(seller);
+    }
+  }
+  parties.push(...(await ownParties(db, world, [buyer], !settled)));
+  return parties;
 }
 
 /**
