@@ -7,8 +7,13 @@ import type {
   TradeReceipt,
 } from "@gestaloka/contracts";
 import type { WorldStore } from "../world/store.js";
-import { exchangeMessage } from "./exchange-notice.js";
+import {
+  exchangeMessage,
+  notifiedTradeParty,
+  soldBy,
+} from "./exchange-notice.js";
 import type { ReceiptTrade } from "./play-applications.js";
+import { tradeApprovals, tradePartyStanding } from "./trade-party.js";
 
 const unrecorded = "記録なし" as const;
 type Line = {
@@ -144,8 +149,9 @@ export async function readTradeReceipt(
     await pool.query<Row>(
       `SELECT r.command,r.actor_id,r.result,a.share,a.result->'items' AS settled,o.offer,c.message,c.received
        FROM bot_request r
-       LEFT JOIN play_application a ON a.id=r.id AND a.result->>'state'='accepted'
-       LEFT JOIN play_application o ON r.command='exchange' AND o.id=(r.result->>'offerId')::uuid
+       LEFT JOIN play_application a ON a.id=r.id AND a.world_id=r.world_id
+         AND a.sender=r.actor_id AND a.result->>'state'='accepted'
+       LEFT JOIN play_application o ON r.command='exchange' AND o.id=(r.result->>'offerId')::uuid AND o.world_id=r.world_id
        LEFT JOIN LATERAL (
          SELECT c.payload->'receiptResult'->>'message' AS message,
            (SELECT n.payload#>'{entries,0,result}' FROM bot_chat n
@@ -202,45 +208,32 @@ export async function readTradeReceipt(
 // この取引を成立させた要求が、本人のものか。要求の記録がない側は確かめられない。
 async function settledBy(
   pool: pg.Pool,
-  {
-    world,
-    actor,
-    user,
-    id,
-  }: { world: string; actor: string; user: string; id: string },
-  { actor_id, offer, result, command }: Row,
+  scope: { world: string; actor: string; user: string; id: string },
+  { actor_id, offer }: Row,
   committedAt: string,
 ) {
-  // 申請と出品は成立より前の要求なので、その後に担当が替わっていないことも確かめる。
-  // 担当の要求の時刻は、実際に替わった時刻を示さない。担当を設定した記録が今の担当の1件だけなら、
-  // 申請できたことが、その時点から今まで同じ担当だった証拠になる。
-  // 公開交換の売り手への通知は、成立時の操作者が出品した利用者だと確かめた取引にだけある（ADR-067）。
-  // 通知があれば、その後に担当が替わっていても本人の取引だと分かる。
-  const settling =
-    !!offer || (command === "demand" && result?.state === "accepted");
-  const own =
-    actor === actor_id ? id : offer?.sellerId === actor ? offer.id : undefined;
-  const { rows } = own
-    ? await pool.query<{ mine: boolean | null }>(
-        `SELECT r.user_id=$4 AND ($5 OR NOT EXISTS (
-           SELECT 1 FROM bot_npc n WHERE n.world_id=$2 AND n.actor_id=$3
-             AND (n.user_id=$4 AND (
-               SELECT count(*)=1 AND bool_and(a.request_id=n.assignment_id) FROM operation_audit a
-               WHERE a.operation='npcs.put' AND a.outcome='accepted' AND a.details->>'actorId'=n.actor_id::text
-             )) IS NOT TRUE)
-           OR EXISTS (SELECT 1 FROM exchange_notice e
-             WHERE e.request_id=$6 AND e.offer_id=r.id AND e.world_id=r.world_id AND e.actor_id=r.actor_id)) AS mine
-         FROM bot_request r WHERE r.id=$1 AND r.world_id=$2 AND r.actor_id=$3`,
-        [own, world, actor, user, settling && own === id, id],
-      )
-    : // 承認は成立の直前に受け付ける。時刻は探す範囲を限るためで、申請IDと成立の結果で結び付ける。
-      await pool.query<{ mine: boolean | null }>(
-        `SELECT bool_and(user_id=$4) AS mine FROM bot_request
-         WHERE world_id=$2 AND actor_id=$3 AND command='receive'
-           AND received_at BETWEEN $5::timestamptz-interval '1 hour' AND $5
-           AND ((result->>'applicationId'=$1 AND result->>'state'='accepted')
-             OR (result->'application'->>'applicationId'=$1 AND result->'application'->>'state'='confirmed'))`,
-        [id, world, actor, user, committedAt],
-      );
-  return rows[0]?.mine === true;
+  const { world, actor, user, id } = scope;
+  const offerId = offer?.sellerId === actor ? offer.id : undefined;
+  // 成立時に検証した売り手の記録は、今の担当に依存しない。出品の要求・成立・世界・人物を照合する。
+  let source = actor === actor_id ? id : offerId;
+  if (!source) {
+    // 承認は時刻で探す範囲を限り、申請IDと成立の結果で結び付ける。
+    const { rows } = await pool.query<{ id: string }>(
+      tradeApprovals("$1", "$2", "$3", "$4"),
+      [id, world, actor, committedAt],
+    );
+    if (rows.length !== 1) return notifiedTradeParty(pool, scope);
+    source = rows[0]!.id;
+  }
+  const party = await tradePartyStanding(pool, world, actor, source);
+  if (party?.userId === user) {
+    if (party.proven) return true;
+    if (
+      offerId &&
+      (party.assigned || party.exclusiveGrant) &&
+      (await soldBy(pool, scope, offerId))
+    )
+      return true;
+  }
+  return notifiedTradeParty(pool, scope);
 }

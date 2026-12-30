@@ -42692,6 +42692,9 @@ test("売買の単件照会は成立時の当事者にだけ同じ明細を返�
       );
       expect(await read(2, id, actor)).toEqual(unknown);
     }
+    // 権限の追加時刻は記録されないので、複数利用者の権限だけでは成立時の本人を確定できない。
+    expect(await read(0)).toEqual(unknown);
+    await db.query("DELETE FROM world_access WHERE subject_id=$1", [successor]);
     expect(await read(0)).toEqual(bought);
     // 退会の受付（infra/production/withdrawal.mjs の hide）と同じ更新。名前の置き換えは後になる。
     const withdraw = async (i: number, accepted = true) => {

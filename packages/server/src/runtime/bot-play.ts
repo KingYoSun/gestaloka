@@ -415,6 +415,8 @@ import {
   planRelocation,
 } from "./storage-transfers.js";
 import { readTradeReceipt } from "./trade-receipt.js";
+import { isTrade, lockTradeParty } from "./trade-party.js";
+import { oldTradeNoticeVisible } from "./old-trade-notice.js";
 import { PlayTeams, type TeamCommand } from "./play-teams.js";
 import { PlayCompanions, type CompanionCommand } from "./play-companions.js";
 import {
@@ -660,6 +662,16 @@ type Input = (
   placeItem?: PlaceItemInput;
   seriesExchange?: SeriesExchange;
 };
+type TradeRequest = Input | z.infer<typeof PlayerPlayCommand>;
+const tradeRequest = (input: TradeRequest) =>
+  input.command === "offer" ||
+  input.command === "offer-exchange" ||
+  input.command === "exchange" ||
+  (input.command === "demand" && input.terms.kind === "trade") ||
+  (input.command === "apply" &&
+    input.action.type === "direct" &&
+    !!input.action.payment) ||
+  ("seriesExchange" in input && !!input.seriesExchange);
 type VehicleControl = Extract<Input, { command: "vehicle-request-control" }>;
 type VehicleApplication = {
   vehicleId: string;
@@ -12259,22 +12271,24 @@ export class BotPlay {
     const old =
       category && (await noticeEvidence(this.pool, world, actor, category));
     // 保存した種類を優先し、種類のない通知だけを記録で補う。両者は重ならない。
-    const part = (where: string) =>
-      `(SELECT id,created_at,text,read,NULL::jsonb AS offer,NULL::uuid AS request FROM player_notice
-        WHERE world_id=$1 AND actor_id=$2 ${where} ORDER BY read,created_at DESC,id LIMIT 20)`;
     const values = [
       world,
       actor,
       ...(category ? [category] : []),
       ...(old?.values ?? []),
     ];
+    const viewer = `$${values.push(user)}`;
+    const part = (where: string) =>
+      `(SELECT id,created_at,text,read,NULL::jsonb AS offer,NULL::uuid AS request FROM player_notice p
+        WHERE world_id=$1 AND actor_id=$2 AND ${oldTradeNoticeVisible(viewer)}
+        ${where} ORDER BY read,created_at DESC,id LIMIT 20)`;
     let source = category
       ? part("AND kind=$3") +
         (old ? ` UNION ALL ${part(`AND kind IS NULL AND ${old.sql}`)}` : "")
       : part("");
     if (!category || category === "system")
       source += ` UNION ALL (SELECT e.id,e.created_at,NULL,e.read,(SELECT offer FROM play_application WHERE id=e.offer_id),e.request_id
-        ${ownExchangeNotices(`$${values.push(user)}`)} ORDER BY e.read,e.created_at DESC,e.id LIMIT 20)`;
+        ${ownExchangeNotices(viewer)} ORDER BY e.read,e.created_at DESC,e.id LIMIT 20)`;
     const { rows } = await this.pool.query<{
       id: string;
       at: Date;
@@ -12294,15 +12308,21 @@ export class BotPlay {
         text: offer ? `${exchangeMessage(offer)}（申請ID: ${request}）` : text,
       })),
     });
-    for (const [table, sold] of [
-      ["player_notice", false],
-      ["exchange_notice", true],
-    ] as const) {
+    for (const sold of [false, true]) {
       const ids = rows.filter((n) => n.unread && !!n.offer === sold);
-      if (ids.length)
+      if (!ids.length) continue;
+      const selected = ids.map((n) => n.id);
+      if (sold)
         await this.pool.query(
-          `UPDATE ${table} SET read=true WHERE id=ANY($1::uuid[])`,
-          [ids.map((n) => n.id)],
+          `UPDATE exchange_notice SET read=true WHERE id IN (
+             SELECT e.id ${ownExchangeNotices("$3")} AND e.id=ANY($4::uuid[]))`,
+          [world, actor, user, selected],
+        );
+      else
+        await this.pool.query(
+          `UPDATE player_notice p SET read=true WHERE world_id=$1 AND actor_id=$2
+             AND id=ANY($4::uuid[]) AND ${oldTradeNoticeVisible("$3")}`,
+          [world, actor, user, selected],
         );
     }
     return page;
@@ -28923,6 +28943,81 @@ export class BotPlay {
       ? stage("judgment.total", submit)
       : submit();
   }
+  async #tradeCommitId(
+    db: Db,
+    world: string,
+    actor: string,
+    input: TradeRequest,
+  ) {
+    if (input.command === "receive") {
+      const receiving = (await this.#session(world, actor, db))?.data.receiving;
+      if (receiving?.id === input.applicationId)
+        return isTrade(receiving) ? receiving.id : undefined;
+      const { rowCount } = await db.query(
+        `SELECT 1 FROM bot_request r LEFT JOIN play_application a ON a.id=r.id AND a.world_id=r.world_id
+         WHERE r.id=$1 AND r.world_id=$2 AND
+           (r.command IN ('offer-exchange','demand') OR a.share ? 'seriesExchange'
+             OR a.share#>>'{trade,terms,paymentLabel}' IS NOT NULL)`,
+        [input.applicationId, world],
+      );
+      return rowCount ? input.applicationId : undefined;
+    }
+    if (tradeRequest(input)) return input.requestId;
+  }
+
+  // 別人には保存結果を再送せず、元の実行が確定する余地を消してから新規申請を案内する。
+  async #checkTradeResend(
+    world: string,
+    actor: string,
+    input: TradeRequest,
+    user: string,
+  ) {
+    if (input.command !== "receive" && !tradeRequest(input)) return;
+    await this.#withWorldReadLock(
+      world,
+      async (db) => {
+        const commitId = await this.#tradeCommitId(db, world, actor, input);
+        if (!commitId) return;
+        await lockTradeParty(db, world, actor);
+        const {
+          rows: [request],
+        } = await db.query<{
+          finished: boolean;
+          reassigned: boolean;
+        }>(
+          `SELECT r.result IS NOT NULL AS finished,
+           n.controller='bot' AND n.user_id=$4 AS reassigned
+         FROM bot_request r LEFT JOIN bot_npc n ON n.world_id=r.world_id AND n.actor_id=r.actor_id
+         WHERE r.id=$1 AND r.world_id=$2 AND r.actor_id=$3`,
+          [input.requestId, world, actor, user],
+        );
+        const processed = () =>
+          reject(
+            "TRADE_REQUEST_ALREADY_SETTLED",
+            "この要求は処理済みです。再申請せず、現在の所持品などで取引の結果を確認してください",
+          );
+        if (request?.finished) processed();
+        if (request && !(await this.#activeAdjudication(db, world, actor))) {
+          const graph = (await this.world(world, db)).id;
+          const resolution = await this.store
+            .creationResolution(graph, commitId, false)
+            .catch(() => "unknown" as const);
+          if (resolution && resolution !== "unknown") processed();
+          if (request.reassigned && resolution === undefined)
+            reject(
+              "TRADE_REQUEST_OWNER_REQUIRED",
+              "元の利用者だけがこの売買を続けられます。担当を引き継いだ場合は、新しい要求IDで申請してください",
+            );
+        }
+        reject(
+          "TRADE_REQUEST_RESULT_REQUIRED",
+          "同じ要求では売買を続けられません。取引の結果は、現在の所持品や元の利用者への確認で確かめてください",
+        );
+      },
+      "trade-resend",
+    );
+  }
+
   async #submit(
     world: string,
     actor: string,
@@ -28955,6 +29050,14 @@ export class BotPlay {
             )
           ).rows[0]
         : undefined;
+    if (
+      replay &&
+      replay.actor_id === actor &&
+      replay.world_id === world &&
+      replay.hash === hash &&
+      replay.user_id !== user
+    )
+      await this.#checkTradeResend(world, actor, submitted, user);
     // 判定中の同じ申請の再送は、その確定を待って保存済みの結果を返す。
     // 受付の照合を、先の実行が確定させた版でやり直さない。
     while (
@@ -29067,10 +29170,14 @@ export class BotPlay {
     if (
       saved.actor_id !== actor ||
       saved.world_id !== world ||
-      (choiceHash && saved.user_id !== user) ||
       saved.hash !== hash
     )
       reject("REQUEST_CONFLICT", "同じ要求IDに異なる内容は使用できません");
+    if (saved.user_id !== user) {
+      await this.#checkTradeResend(world, actor, input, user);
+      if (choiceHash)
+        reject("REQUEST_CONFLICT", "同じ要求IDに異なる内容は使用できません");
+    }
     if (saved.result) return this.#replay(world, actor, input, saved.result);
     if (
       (
@@ -29727,6 +29834,15 @@ export class BotPlay {
           : undefined;
       // Membership changes share a short lock, never held across a model call.
       await lock(world);
+      if (await this.#tradeCommitId(db, world, actor, input)) {
+        await lockTradeParty(db, world, actor);
+        const { rowCount } = await db.query(
+          "SELECT 1 FROM bot_npc WHERE world_id=$1 AND actor_id=$2 AND user_id IS DISTINCT FROM $3",
+          [world, actor, user],
+        );
+        if (rowCount)
+          reject("NPC_CONTROLLER_CHANGED", "NPCの操作担当が変わりました");
+      }
       npcJudgmentTiming.getStore()?.("confirmCommand");
       const saved = (
         await db.query<{

@@ -17,6 +17,7 @@ import {
   offeredBySeller,
 } from "./exchange-notice.js";
 import { memoKind, type NoticeKind } from "./notice-category.js";
+import { oldTradeNoticeIndexes } from "./old-trade-notice.js";
 import { NpcOrchestrator } from "./npc-orchestrator.js";
 import { japanTime } from "./state-lifetime.js";
 import { changeScope } from "../world/change-scope.js";
@@ -411,7 +412,8 @@ export class PlayApplications {
     CREATE INDEX IF NOT EXISTS play_application_recipients ON play_application USING gin(recipients) WHERE result IS NULL;
     CREATE INDEX IF NOT EXISTS play_application_place ON play_application(world_id,place) WHERE result IS NULL;
     CREATE INDEX IF NOT EXISTS play_application_deadline ON play_application(deadline) WHERE result IS NULL;
-    ${exchangeNoticeTable}`,
+    ${exchangeNoticeTable}
+    ${oldTradeNoticeIndexes}`,
     );
   }
 
