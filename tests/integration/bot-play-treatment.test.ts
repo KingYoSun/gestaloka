@@ -250,7 +250,10 @@ test("手当てに使う品は成功したときだけ減り、状態の照合�
 
 const multipleTreatmentNote = "対象を増やすほど成功しにくくなります";
 
-test("選択式の手当て・置き換え・終了で、同席の出現個体に付いた状態を終える", async () => {
+test.each([
+  { name: "材料なし", materials: false },
+  { name: "材料あり", materials: true },
+])("出現個体1体の手当て・置き換え・終了 ($name)", async ({ materials }) => {
   const f = await fixture(1);
   const actor = f.actors[0]!;
   const ctx = () => f.store.context(f.graph);
@@ -264,17 +267,17 @@ test("選択式の手当て・置き換え・終了で、同席の出現個体�
     instantNpcs: ["獣"],
   });
   const create = { type: "create" as const, holder: actor, basis: "試験用" };
-  const { changes } = await f.apply([
-    { ...create, label: "洗い薬", count: 3, use: { leaves: "空の小瓶" } },
-    { ...create, label: "空の小瓶", count: 2 },
-    { ...create, label: "湿布", count: 1 },
-    { ...create, label: "塗り薬", use: { leaves: "空の容器" } },
-  ]);
-  const stock = (label: string) =>
-    changes.nodes.find((n) => n.text === label)!.id;
-  const wash = stock("洗い薬");
-  const patch = stock("湿布");
-  const ointment = stock("塗り薬");
+  const stocked = materials
+    ? (
+        await f.apply([
+          { ...create, label: "洗い薬", count: 3, use: { leaves: "空の小瓶" } },
+          { ...create, label: "空の小瓶", count: 2 },
+          { ...create, label: "湿布", count: 1 },
+          { ...create, label: "塗り薬", use: { leaves: "空の容器" } },
+        ])
+      ).changes.nodes
+    : [];
+  const stock = (label: string) => stocked.find((n) => n.text === label)!.id;
   const inventory = async () => {
     const counts: Record<string, number> = {};
     for (const { label, count } of (await readBelongings(ctx(), actor)).items)
@@ -354,23 +357,32 @@ test("選択式の手当て・置き換え・終了で、同席の出現個体�
   expect(single.ready).toBe(true);
   expect(single.notes).not.toContain(multipleTreatmentNote);
 
-  const initial = await inventory();
-  expect(initial).toEqual({ 洗い薬: 3, 空の小瓶: 2, 湿布: 1, 塗り薬: 1 });
-  const treatment = { state: wound, material: wash, quantity: "2" };
+  const initial = materials ? await inventory() : undefined;
+  if (initial)
+    expect(initial).toEqual({ 洗い薬: 3, 空の小瓶: 2, 湿布: 1, 塗り薬: 1 });
+  const treatment = {
+    state: wound,
+    ...(materials && { material: stock("洗い薬"), quantity: "2" }),
+  };
   // 失敗したら、どの状態も残り、品も変わらない。
   vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(20);
   await expect(attempt("treat", treatment)).resolves.toMatchObject({
     outcome: { success: false },
   });
   expect((await current()).size).toBe(4);
-  expect(await inventory()).toEqual(initial);
+  if (initial) expect(await inventory()).toEqual(initial);
 
   // 重なった同じ文の傷は、1回の手当てで一緒に終わる。
   await expect(attempt("treat", treatment)).resolves.toMatchObject({
     ...success,
-    action: { message: expect.stringContaining("「空の小瓶」が残りました。") },
+    ...(materials && {
+      action: {
+        message: expect.stringContaining("「空の小瓶」が残りました。"),
+      },
+    }),
   });
-  expect(await inventory()).toEqual({ ...initial, 洗い薬: 1, 空の小瓶: 4 });
+  if (initial)
+    expect(await inventory()).toEqual({ ...initial, 洗い薬: 1, 空の小瓶: 4 });
   const treated = await current();
   expect([...treated.keys()].toSorted()).toEqual([limp, bristle].toSorted());
 
@@ -378,13 +390,24 @@ test("選択式の手当て・置き換え・終了で、同席の出現個体�
   await expect(
     attempt(
       "replace",
-      { state: limp, material: wash, material2: patch, material3: ointment },
+      {
+        state: limp,
+        ...(materials && {
+          material: stock("洗い薬"),
+          material2: stock("湿布"),
+          material3: stock("塗り薬"),
+        }),
+      },
       splint,
     ),
   ).resolves.toMatchObject(success);
-  expect(await inventory()).toEqual({ 空の小瓶: 5, 空の容器: 1 });
-  expect(await ctx().node(stock("空の小瓶"))).toMatchObject({ count: 5 });
-  expect(await ctx().node(ointment)).toMatchObject({ text: "空の容器" });
+  if (materials) {
+    expect(await inventory()).toEqual({ 空の小瓶: 5, 空の容器: 1 });
+    expect(await ctx().node(stock("空の小瓶"))).toMatchObject({ count: 5 });
+    expect(await ctx().node(stock("塗り薬"))).toMatchObject({
+      text: "空の容器",
+    });
+  }
   const replaced = await current();
   expect(replaced.has(limp)).toBe(false);
   expect([...replaced.values()]).toContain(splint);
@@ -397,6 +420,13 @@ test("選択式の手当て・置き換え・終了で、同席の出現個体�
 
 test.each([
   { name: "全終了と同時再送", applicable: [1, 1], rolled: 3, replay: true },
+  {
+    name: "材料ありで全終了と同時再送",
+    applicable: [1, 1],
+    rolled: 3,
+    replay: true,
+    materials: true,
+  },
   { name: "一方だけ終了", applicable: [1, 0], rolled: 3 },
   { name: "失敗", applicable: [1, 1], rolled: 20 },
   { name: "本人への危険がある失敗", applicable: [1, 1], rolled: 20, risk: 1 },
@@ -492,7 +522,7 @@ test.each([
   ];
   const selectedWounds = [b, a, ...(duplicate ? [duplicate] : [])];
   await commit(setup, setupAt);
-  const wash = scenario.replay
+  const wash = scenario.materials
     ? (
         await f.apply([
           {
