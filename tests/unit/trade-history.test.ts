@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import type { WorldEdge } from "@gestaloka/contracts";
 import { BotPlay } from "../../packages/server/src/runtime/bot-play.js";
 import type { WorldConstruction } from "../../packages/server/src/runtime/construction.js";
 import {
+  historyExchangeHolders,
+  historyExchangePairs,
   historyPurchasesWithoutRequest,
   historyTradeIds,
   recordedInstantTradeRecipient,
@@ -549,7 +552,7 @@ it("shows reciprocal direct moves only to the recorded applicant and approving r
               {
                 id: trade,
                 actor_id: "giver",
-                transferRecipient: "receiver",
+                transferRecipients: ["receiver"],
               },
             ]
           : [],
@@ -576,7 +579,7 @@ it("shows reciprocal direct moves only to the recorded applicant and approving r
   ]);
   const play = new BotPlay({
     pool: { query },
-    agent: { store: { receipts } },
+    agent: { store: { receipts, context: () => ({}) } },
   } as unknown as WorldConstruction);
   vi.spyOn(play, "world").mockResolvedValue({ id: "graph", at: 0 });
   expect(await play.historyForViewer(gift, "giver", "account", history)).toBe(
@@ -620,4 +623,250 @@ it("shows reciprocal direct moves only to the recorded applicant and approving r
   expect(
     await play.historyForViewer(gift, "witness", "successor", giftHistory),
   ).toBe(giftHistory);
+});
+
+it("uses both sides of historical bag holdings without treating storage as a return transfer", async () => {
+  const held = (source: string, target: string, from: number, until?: number) =>
+    ({
+      source,
+      target,
+      kind: "has",
+      period: { from, ...(until === undefined ? {} : { until }) },
+    }) as WorldEdge;
+  const moves = (fromId: string, toId: string, itemId: string) => ({
+    itemId,
+    holding: { fromId, toId },
+  });
+  const outgoingRelations = vi.fn(
+    async (ids: string[]) =>
+      new Map(
+        ids.map((id) => [
+          id,
+          id === "sack-a"
+            ? [held("s", id, 3, 20)]
+            : id === "sack-b"
+              ? [held("r", id, 2)]
+              : id === "changed"
+                ? [held("s", id, 2, 10), held("third", id, 10)]
+                : [],
+        ]),
+      ),
+  );
+  const people = ["s", "r", "third"];
+  for (const [first, second, paired] of [
+    [moves("sack-a", "r", trade), moves("r", "s", gift), true],
+    [moves("s", "r", trade), moves("r", "sack-a", gift), true],
+    [moves("sack-a", "sack-b", trade), moves("r", "s", gift), true],
+    [moves("s", "r", trade), moves("r", "sack-b", gift), false],
+    [moves("s", "r", trade), moves("sack-a", "s", gift), false],
+    [moves("s", "r", trade), moves("r", "third", gift), false],
+    [moves("r", "s", trade), moves("s", "sack-a", gift), false],
+    [moves("changed", "r", trade), moves("r", "s", gift), false],
+  ] as const) {
+    const items = [first, second];
+    const holders = await historyExchangeHolders(
+      { outgoingRelations },
+      10,
+      items,
+      people,
+    );
+    expect(historyExchangePairs(items, holders).length).toBe(paired ? 1 : 0);
+  }
+  expect(outgoingRelations.mock.calls.some(([ids]) => ids.length === 2)).toBe(
+    true,
+  );
+  const items = [moves("sack-a", "r", trade), moves("r", "s", gift)];
+  const known = await historyExchangeHolders(
+    { outgoingRelations },
+    0,
+    items,
+    people,
+    [held("s", "sack-a", 0, 0)],
+    [held("third", "sack-a", 0)],
+  );
+  expect(historyExchangePairs(items, known)).toHaveLength(1);
+  const unknown = await historyExchangeHolders(
+    { outgoingRelations },
+    0,
+    items,
+    people,
+  );
+  expect(historyExchangePairs(items, unknown)).toEqual([]);
+});
+
+it("shows the separate handoff and checks an earlier approval against the original application window", async () => {
+  const giver = "00000000-0000-4000-8000-000000000006";
+  const buyer = "00000000-0000-4000-8000-000000000007";
+  const visitor = "00000000-0000-4000-8000-000000000008";
+  const move = (
+    itemId: string,
+    label: string,
+    count: number,
+    fromId: string,
+    toId: string,
+  ) => ({ itemId, label, count, holding: { fromId, toId } });
+  const items = [
+    move(trade, "青布", 2, giver, buyer),
+    move(gift, "銀貨", 4, buyer, giver),
+    move(purchase, "押し花", 1, giver, visitor),
+  ];
+  const makeEntry = (actorId: string, state: string, items?: unknown[]) => ({
+    actorId,
+    input: "受領を承認する",
+    result: { applicationId: trade, state, items },
+  });
+  const opened = new Date("2030-01-01T00:00:00Z");
+  const committedAt = "2030-01-01T03:00:00Z";
+  let last = visitor;
+  let outcome = "accepted";
+  let recorded = true;
+  let grant = true;
+  const sql = vi.fn<
+    (
+      sql: string,
+      args: unknown[],
+    ) => Promise<{ rows: object[]; rowCount?: number }>
+  >(async (text, args) => {
+    if (text.includes("SELECT c.id,c.actor_id,c.excluded"))
+      return {
+        rows: recorded
+          ? [
+              {
+                id: trade,
+                actor_id: giver,
+                transferRecipients: [buyer, visitor],
+                receivedAt: opened,
+              },
+            ]
+          : [],
+      };
+    if (text.includes("AND c.payload->'receiptResult'->>'applicationId'=ANY"))
+      return {
+        rows:
+          outcome === "accepted"
+            ? [
+                {
+                  id: trade,
+                  entries: [
+                    {
+                      ...makeEntry(giver, "accepted", items),
+                      applicationId: trade,
+                    },
+                    makeEntry(last === visitor ? buyer : visitor, "receiving"),
+                    makeEntry(last, "accepted", items),
+                  ],
+                },
+              ]
+            : [],
+      };
+    if (text.includes("SELECT first_approval.id"))
+      return {
+        rows:
+          text.includes("result#>>'{decision,choice}'='approve'") &&
+          args[0] === trade &&
+          args[2] === buyer &&
+          args[3] === committedAt &&
+          args[4] === opened
+            ? [{ id: "approved-before-last" }]
+            : [],
+      };
+    if (text.includes('AS "userId"'))
+      return {
+        rows:
+          args[0] === trade && args[2] === giver
+            ? [{ userId: "maker", proven: true }]
+            : args[0] === "approved-before-last" && args[2] === buyer
+              ? [{ userId: "reader", proven: true }]
+              : [],
+      };
+    if (text.includes("JOIN app_user"))
+      return { rows: [{}], rowCount: grant ? 1 : 0 };
+    return { rows: [] };
+  });
+  const receipts = vi.fn(async () => [
+    {
+      commitId: trade,
+      committedAt,
+      at: 10,
+      changes: { edges: [], endEdges: [] },
+    },
+  ]);
+  const play = new BotPlay({
+    pool: { query: sql },
+    agent: {
+      store: {
+        receipts,
+        context: () => ({ node: async () => ({ text: "同席者" }) }),
+      },
+    },
+  } as unknown as WorldConstruction);
+  vi.spyOn(play, "world").mockResolvedValue({ id: "graph", at: 0 });
+  const original = () => ({
+    entries: [
+      {
+        payload: {
+          receiptResult: {
+            applicationId: trade,
+            outcome,
+            message: "青布、銀貨、押し花を渡しました",
+          },
+          entries: [makeEntry(last, outcome, items)],
+        },
+      },
+    ],
+  });
+  for (last of [visitor, buyer]) {
+    const history = original();
+    expect(await play.historyForViewer("world", giver, "maker", history)).toBe(
+      history,
+    );
+    expect(await play.historyForViewer("world", buyer, "reader", history)).toBe(
+      history,
+    );
+    for (const [actor, user] of [
+      [visitor, "third-account"],
+      [buyer, "successor"],
+      [giver, undefined],
+    ] as const) {
+      const view = await play.historyForViewer("world", actor, user, history);
+      expect(view.entries[0]?.payload.entries[0]?.result.items).toEqual([
+        items[2],
+      ]);
+      expect(view.entries[0]?.payload.receiptResult.message).toContain(
+        "押し花",
+      );
+      expect(view.entries[0]?.payload.receiptResult.message).not.toMatch(
+        /青布|銀貨/,
+      );
+    }
+  }
+  recorded = false;
+  const erased = await play.historyForViewer(
+    "world",
+    giver,
+    "maker",
+    original(),
+  );
+  expect(erased.entries[0]?.payload.entries[0]?.result.items).toEqual([
+    items[2],
+  ]);
+  recorded = true;
+  grant = false;
+  const inactive = await play.historyForViewer(
+    "world",
+    buyer,
+    "reader",
+    original(),
+  );
+  expect(inactive.entries[0]?.payload.entries[0]?.result.items).toEqual([
+    items[2],
+  ]);
+  for (outcome of ["rejected", "expired"]) {
+    receipts.mockClear();
+    const unsettled = original();
+    expect(
+      await play.historyForViewer("world", buyer, "reader", unsettled),
+    ).toBe(unsettled);
+    expect(receipts).not.toHaveBeenCalled();
+  }
 });

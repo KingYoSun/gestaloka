@@ -545,14 +545,27 @@ export async function tradeReceiptParty(
   committedAt: string,
   direct?: string,
   conversationApplicant = false,
+  historyOpenedAt?: Date,
 ) {
   const { world, actor, user, id } = scope;
   let source = direct;
   if (!direct) {
     // 承認は時刻で探す範囲を限り、申請IDと成立の結果で結び付ける。
     const { rows } = await pool.query<{ id: string }>(
-      tradeApprovals("$1", "$2", "$3", "$4"),
-      [id, world, actor, committedAt],
+      tradeApprovals(
+        "$1",
+        "$2",
+        "$3",
+        "$4",
+        historyOpenedAt ? "$5" : undefined,
+      ),
+      [
+        id,
+        world,
+        actor,
+        committedAt,
+        ...(historyOpenedAt ? [historyOpenedAt] : []),
+      ],
     );
     source = rows[0]?.id;
   }

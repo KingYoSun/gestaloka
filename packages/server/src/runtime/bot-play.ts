@@ -187,7 +187,7 @@ import {
   type PromotionProposal,
   type Commission,
   type InstantProfile,
-  type ItemOutcome,
+  ItemOutcome,
   CompanionDetails,
   PlaySearch,
   type NoticeCategory,
@@ -432,7 +432,12 @@ import {
   tradeReceiptParty,
 } from "./trade-receipt.js";
 import {
+  historyExchangeHolders,
+  historyExchangePairs,
+  historyMoveEndpoints,
   historyPurchasesWithoutRequest,
+  historyRoomItems,
+  historyTransferKey,
   historyTradeIds,
   recordedInstantTradeRecipient,
   recordedTradeReceipt,
@@ -11363,6 +11368,15 @@ export class BotPlay {
       this.#historyTradeSources(world, allIds),
     ]);
     const unresolved: string[] = [];
+    const manual = new Map<
+      string,
+      {
+        sender?: string;
+        recipients: string[];
+        opened: Date | null;
+        items: unknown[];
+      }
+    >();
     const candidates: {
       id: string;
       kind: HistoryTrade;
@@ -11379,7 +11393,7 @@ export class BotPlay {
           trade.row.result?.state === "accepted");
       const source =
         trade?.row.actor_id ??
-        (stored?.transferRecipient ? undefined : stored?.actor_id);
+        (stored?.transferRecipients?.length ? undefined : stored?.actor_id);
       if (!source) {
         if (orphanPurchases.has(id)) hidden.set(id, "purchase");
         else unresolved.push(id);
@@ -11405,7 +11419,11 @@ export class BotPlay {
       const { rows } = await this.pool.query<{
         id: string;
         message: string | null;
-        entries: { actorId?: string; result?: unknown }[];
+        entries: {
+          actorId?: string;
+          applicationId?: string;
+          result?: unknown;
+        }[];
       }>(
         `SELECT c.payload->'receiptResult'->>'applicationId' AS id,
            c.payload->'receiptResult'->>'message' AS message,
@@ -11432,22 +11450,50 @@ export class BotPlay {
       for (const { id, message, entries } of rows) {
         const stored = sources.get(id);
         const sender = stored?.actor_id;
-        const recipient = stored?.transferRecipient;
-        if (
-          sender &&
-          recipient &&
-          entries.some(
-            ({ actorId, result }) =>
-              actorId === recipient &&
-              recordedTradeReceipt(id, null, result, [sender, recipient]),
-          )
-        ) {
-          parties.set(id, { sender, recipient });
-          continue;
+        const recipients = stored?.transferRecipients;
+        if (sender && recipients?.length) {
+          for (const { actorId, result } of entries) {
+            if (!actorId || !recipients.includes(actorId)) continue;
+            const items = historyRoomItems(id, result);
+            if (items.length > (manual.get(id)?.items.length ?? 0)) {
+              manual.set(id, {
+                sender,
+                recipients,
+                opened: stored.receivedAt,
+                items,
+              });
+            }
+          }
+          // 別人の承認行だけが残れば、明細を本人向けに復元できない。
+          if (manual.has(id)) continue;
         }
         const instantRecipient = recordedInstantTradeRecipient(id, entries);
-        if (instantRecipient) parties.set(id, { recipient: instantRecipient });
-        else if (
+        if (instantRecipient) {
+          parties.set(id, { recipient: instantRecipient });
+          continue;
+        }
+        // 元の要求が消えても、会話に残る同じ申請の人物と成立済みの移転は照合できる。
+        if (!stored && entries.some((entry) => entry.applicationId === id)) {
+          const recipients = [
+            ...new Set(
+              entries.flatMap((entry) =>
+                entry.actorId ? [entry.actorId] : [],
+              ),
+            ),
+          ];
+          const items = entries
+            .map((entry) => historyRoomItems(id, entry.result))
+            .reduce(
+              (largest, next) =>
+                next.length > largest.length ? next : largest,
+              [],
+            );
+          if (recipients.length > 1 && items.length > 1) {
+            manual.set(id, { recipients, opened: null, items });
+            continue;
+          }
+        }
+        if (
           recordedTradeReceipt(id, message, undefined) ||
           entries.some(({ result }) => recordedTradeReceipt(id, null, result))
         )
@@ -11468,15 +11514,36 @@ export class BotPlay {
         else hidden.set(id, "receipt");
       }
     }
+    const bagIds = [...manual].flatMap(
+      ([id, { items, sender, recipients }]) => {
+        const parties = sender ? [sender, ...recipients] : recipients;
+        return items.some((item) => {
+          const move = historyMoveEndpoints(item);
+          return (
+            move && (!parties.includes(move.from) || !parties.includes(move.to))
+          );
+        })
+          ? [id]
+          : [];
+      },
+    );
+    const receiptIds = new Set(bagIds);
+    if (user) {
+      for (const { id } of candidates) receiptIds.add(id);
+      for (const id of manual.keys()) receiptIds.add(id);
+    }
+    const graph = receiptIds.size
+      ? (await this.world(world).catch(() => undefined))?.id
+      : undefined;
+    const context =
+      graph && manual.size ? this.store.context(graph) : undefined;
+    const receipts = graph
+      ? await this.store.receipts(graph, [...receiptIds]).catch(() => [])
+      : [];
+    const byId = new Map(
+      receipts.map((receipt) => [receipt.commitId, receipt]),
+    );
     if (user && candidates.length) {
-      const receipts = await this.world(world)
-        .then(({ id: graph }) =>
-          this.store.receipts(
-            graph,
-            candidates.map(({ id }) => id),
-          ),
-        )
-        .catch(() => []);
       const committed = new Map(
         receipts
           .filter(({ committedAt }) => Number.isFinite(Date.parse(committedAt)))
@@ -11505,7 +11572,63 @@ export class BotPlay {
             }),
         );
     }
-    if (visible.size) {
+    const endIds = new Set(
+      bagIds.flatMap((id) => byId.get(id)?.changes?.endEdges ?? []),
+    );
+    const historicalEdges =
+      graph && endIds.size
+        ? await this.store
+            .edges(graph, [...endIds])
+            .catch(() => new Map<string, WorldEdge>())
+        : new Map<string, WorldEdge>();
+    const exchangeView = new Map<
+      string,
+      { items: unknown[]; all: Set<string>; allowed: Set<string> }
+    >();
+    for (const [id, { sender, recipients, opened, items }] of manual) {
+      const receipt = byId.get(id);
+      const ended = (receipt?.changes?.endEdges ?? []).flatMap((id) => {
+        const edge = historicalEdges.get(id);
+        return edge ? [edge] : [];
+      });
+      const holders = await historyExchangeHolders(
+        context,
+        receipt?.at,
+        items,
+        sender ? [sender, ...recipients] : recipients,
+        ended,
+        receipt?.changes?.edges,
+      );
+      const pairs = historyExchangePairs(items, holders);
+      if (!pairs.length) continue;
+      const all = new Set(pairs.flatMap((pair) => pair.items));
+      const allowed = new Set<string>();
+      if (
+        user &&
+        sender &&
+        receipt &&
+        Number.isFinite(Date.parse(receipt.committedAt)) &&
+        pairs.some((pair) => pair.parties.includes(actor)) &&
+        (await tradeReceiptParty(
+          this.pool,
+          { world, actor, user, id },
+          receipt.committedAt,
+          actor === sender ? id : undefined,
+          false,
+          opened ?? undefined,
+        ))
+      ) {
+        for (const pair of pairs)
+          if (pair.parties.includes(actor))
+            for (const key of pair.items) allowed.add(key);
+      }
+      exchangeView.set(id, { items, all, allowed });
+    }
+    let grant = false;
+    if (
+      visible.size ||
+      [...exchangeView.values()].some((view) => view.allowed.size)
+    ) {
       const access = await this.pool.query(
         `SELECT 1 FROM world_access a JOIN world_subject s ON s.id=a.subject_id
          JOIN app_user u ON u.id=s.user_id
@@ -11515,8 +11638,32 @@ export class BotPlay {
              AND (n.controller='bot' AND n.user_id=$3) IS NOT TRUE)`,
         [world, actor, user],
       );
-      if (!access.rowCount)
-        for (const [id, kind] of visible) hidden.set(id, kind);
+      grant = !!access.rowCount;
+      if (!grant) for (const [id, kind] of visible) hidden.set(id, kind);
+    }
+    for (const [id, { items, all, allowed }] of exchangeView) {
+      const omit = new Set(
+        [...all].filter((key) => !grant || !allowed.has(key)),
+      );
+      if (!omit.size) continue;
+      const remaining =
+        z
+          .array(ItemOutcome)
+          .safeParse(
+            items.filter((item) => !omit.has(historyTransferKey(item))),
+          ).data ?? [];
+      const fallback = remaining
+        .filter((item) => item.holding)
+        .map((item) => `「${item.label}」を受け渡しました。`)
+        .join("");
+      const message =
+        context && remaining.length
+          ? await itemOutcomeMessage(context, remaining).catch(() => fallback)
+          : fallback;
+      hidden.set(id, {
+        items: omit,
+        message: "売買が成立しました。" + message,
+      });
     }
     return tradeHistoryView(archive, hidden);
   }
@@ -11528,21 +11675,23 @@ export class BotPlay {
       excluded: boolean;
       purchase: boolean | null;
       recipient: boolean | null;
-      transferRecipient: string | null;
+      transferRecipients: string[] | null;
+      receivedAt: Date | null;
     }>(
       `SELECT c.id,c.actor_id,c.excluded,c.purchase,c.recipient,
-           CASE WHEN c.applicant IS NOT TRUE THEN c.transfer_recipient END AS "transferRecipient"
+           CASE WHEN c.applicant IS NOT TRUE THEN c.transfer_recipients END AS "transferRecipients",
+           c.received_at AS "receivedAt"
          FROM (
-         SELECT r.id, r.actor_id,
+         SELECT r.id, r.actor_id, r.received_at,
            (r.command='exchange' OR a.id IS NOT NULL) AS excluded,
            ${storedTradeApplicantPredicate} AS applicant,
            CASE WHEN r.command='update' AND r.result->>'state'='receiving'
              AND r.result->>'applicationId'=r.id::text
              AND r.result#>>'{receiving,applicationId}'=r.id::text
              AND r.result#>>'{receiving,senderId}'=r.actor_id::text
-             AND r.result#>>'{receiving,recipients,1}' IS NULL
-             THEN r.result#>>'{receiving,recipients,0}'
-           END AS transfer_recipient,
+             AND jsonb_typeof(r.result#>'{receiving,recipients}')='array'
+             THEN r.result#>'{receiving,recipients}'
+           END AS transfer_recipients,
            (r.command='demand' AND r.result->>'state'='receiving') AS recipient,
            -- 出現個体は代価を持たない。品が届き、代価が消費された要求を確かめる。
            (r.command='demand' AND r.result->>'state'='accepted' AND r.result#>>'{outcome,success}'='true'
@@ -11558,7 +11707,7 @@ export class BotPlay {
          FROM bot_request r
          LEFT JOIN play_application a ON a.id=r.id AND a.world_id=r.world_id AND a.sender=r.actor_id
          WHERE r.world_id=$1 AND r.id=ANY($2::uuid[])
-       ) c WHERE c.excluded OR c.applicant OR c.purchase OR c.transfer_recipient IS NOT NULL`,
+       ) c WHERE c.excluded OR c.applicant OR c.purchase OR c.transfer_recipients IS NOT NULL`,
       [world, ids],
     );
     return new Map(rows.map((row) => [row.id, row]));

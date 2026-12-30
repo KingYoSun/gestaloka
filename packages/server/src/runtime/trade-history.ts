@@ -1,7 +1,10 @@
 import { z } from "zod";
+import type { WorldEdge } from "@gestaloka/contracts";
+import type { WorldContext } from "../world/store.js";
 
 type Fields = Record<string, unknown>;
-export type HistoryTrade = "receipt" | "purchase";
+export type HistoryTrade =
+  "receipt" | "purchase" | { items: ReadonlySet<string>; message: string };
 
 const object = (value: unknown): Fields | undefined =>
   value && typeof value === "object" && !Array.isArray(value)
@@ -160,10 +163,8 @@ export function recordedTradeReceipt(
   id: string,
   message: string | null,
   approval: unknown,
-  parties?: readonly [sender: string, recipient: string],
 ) {
   if (
-    !parties &&
     message?.startsWith("交換が成立しました。「") &&
     message.endsWith("が同時に移りました。")
   )
@@ -177,21 +178,6 @@ export function recordedTradeReceipt(
       ? [{ from: holding.fromId, to: holding.toId }]
       : [];
   });
-  if (parties) {
-    const [sender, recipient] = parties;
-    const outbound = moves.filter(
-      ({ from, to }) => from === sender && to === recipient,
-    );
-    const inbound = moves.filter(
-      ({ from, to }) => from === recipient && to === sender,
-    );
-    return (
-      sender !== recipient &&
-      outbound.length > 0 &&
-      inbound.length > 0 &&
-      outbound.length + inbound.length === moves.length
-    );
-  }
   const buyer = moves[0]?.to;
   const seller = moves.find(
     ({ from, to }) => from === buyer && to !== buyer,
@@ -205,6 +191,139 @@ export function recordedTradeReceipt(
         (to === seller && from === buyer),
     )
   );
+}
+
+export function historyTransferKey(value: unknown) {
+  const item = object(value);
+  const holding = object(item?.holding);
+  return JSON.stringify([item?.itemId, holding?.fromId, holding?.toId]);
+}
+
+export function historyRoomItems(id: string, approval: unknown) {
+  const result = object(approval);
+  return result?.applicationId === id && result.state === "accepted"
+    ? list(result.items)
+    : [];
+}
+
+export function historyMoveEndpoints(item: unknown) {
+  const holding = object(object(item)?.holding);
+  if (typeof holding?.fromId === "string" && typeof holding.toId === "string")
+    return { from: holding.fromId, to: holding.toId };
+}
+
+// 取引開始時と決着時の両方を確認し、袋を移した同じ確定の関係だけを例外にする。
+export async function historyExchangeHolders(
+  context: Pick<WorldContext, "outgoingRelations"> | undefined,
+  at: number | undefined,
+  items: unknown[],
+  parties: string[],
+  ended: readonly WorldEdge[] = [],
+  started: readonly WorldEdge[] = [],
+) {
+  const people = new Set(parties);
+  const endpoints = new Set(
+    items.flatMap((item) => {
+      const move = historyMoveEndpoints(item);
+      return move ? [move.from, move.to] : [];
+    }),
+  );
+  const previous = new Map<string, string>();
+  const next = new Map<string, string>();
+  const read = new Set(people);
+  let frontier = [...endpoints].filter((id) => !read.has(id));
+  while (frontier.length) {
+    for (const id of frontier) read.add(id);
+    const active =
+      context && at !== undefined && at > 0
+        ? await context
+            .outgoingRelations(frontier, "has", at - 1, at, false, "in")
+            .catch(() => new Map())
+        : new Map<string, WorldEdge[]>();
+    const parents = new Set<string>();
+    for (const id of frontier) {
+      const held = (active.get(id) ?? []).filter(
+        (edge: WorldEdge) => !edge.role,
+      );
+      const [stable] = held;
+      if (
+        held.length === 1 &&
+        stable &&
+        at !== undefined &&
+        stable.period.from < at &&
+        (stable.period.until === undefined || stable.period.until > at)
+      ) {
+        previous.set(id, stable.source);
+        next.set(id, stable.source);
+        parents.add(stable.source);
+        continue;
+      }
+      const before = ended.filter(
+        (edge) =>
+          edge.kind === "has" &&
+          !edge.role &&
+          edge.target === id &&
+          edge.period.until === at,
+      );
+      const after = started.filter(
+        (edge) =>
+          edge.kind === "has" &&
+          !edge.role &&
+          edge.target === id &&
+          edge.period.from === at,
+      );
+      if (before.length === 1) {
+        previous.set(id, before[0]!.source);
+        parents.add(before[0]!.source);
+      }
+      if (before.length === 1 && after.length === 1) {
+        next.set(id, after[0]!.source);
+        parents.add(after[0]!.source);
+      }
+    }
+    frontier = [...parents].filter((id) => !read.has(id));
+  }
+  const resolved = (id: string, parents: ReadonlyMap<string, string>) => {
+    const seen = new Set<string>();
+    let holder: string | undefined = id;
+    while (holder && !seen.has(holder)) {
+      if (people.has(holder)) return holder;
+      seen.add(holder);
+      holder = parents.get(holder);
+    }
+  };
+  return {
+    from: (id: string) => resolved(id, previous),
+    to: (id: string) => resolved(id, next),
+  };
+}
+
+export function historyExchangePairs(
+  items: unknown[],
+  holders: Awaited<ReturnType<typeof historyExchangeHolders>>,
+) {
+  const directions = new Map<
+    string,
+    { from: string; to: string; items: string[] }
+  >();
+  for (const item of items) {
+    const move = historyMoveEndpoints(item);
+    if (!move) continue;
+    const from = holders.from(move.from),
+      to = holders.to(move.to);
+    if (!from || !to || from === to) continue;
+    const key = JSON.stringify([from, to]);
+    const existing = directions.get(key);
+    if (existing) existing.items.push(historyTransferKey(item));
+    else directions.set(key, { from, to, items: [historyTransferKey(item)] });
+  }
+  return [...directions.values()].flatMap(({ from, to, items }) => {
+    if (from > to) return [];
+    const reverse = directions.get(JSON.stringify([to, from]));
+    return reverse
+      ? [{ parties: [from, to], items: [...items, ...reverse.items] }]
+      : [];
+  });
 }
 
 export function historyTradeIds(value: unknown) {
@@ -235,14 +354,18 @@ export function tradeHistoryView<T>(
       if (!row || !payload) return value;
       const out = { ...payload };
       const id = receiptId(payload);
-      if (id && hidden.has(id)) {
+      const receiptRestriction = id && hidden.get(id);
+      if (receiptRestriction) {
         const receipt = object(payload.receiptResult)!;
         out.receiptResult = {
           applicationId: id,
           outcome: receipt.outcome,
           turn: receipt.turn,
           at: receipt.at,
-          message: "売買が成立しました",
+          message:
+            typeof receiptRestriction === "object"
+              ? receiptRestriction.message
+              : "売買が成立しました",
         };
       }
       if (Array.isArray(payload.entries))
@@ -252,6 +375,12 @@ export function tradeHistoryView<T>(
           const trade = id && hidden.get(id);
           if (!entry || !trade) return value;
           const result = object(entry.result);
+          const remaining =
+            typeof trade === "object" && Array.isArray(result?.items)
+              ? result.items.filter(
+                  (item) => !trade.items.has(historyTransferKey(item)),
+                )
+              : undefined;
           const action = object(result?.action);
           const message = action?.message;
           const input =
@@ -266,7 +395,7 @@ export function tradeHistoryView<T>(
             ...entry,
             input,
             result: {
-              ...(trade === "receipt" && result
+              ...((trade === "receipt" || typeof trade === "object") && result
                 ? Object.fromEntries(
                     [
                       "dice",
@@ -278,6 +407,7 @@ export function tradeHistoryView<T>(
                       .map((key) => [key, result[key]]),
                   )
                 : {}),
+              ...(remaining?.length ? { items: remaining } : {}),
               ...(result?.state === undefined ? {} : { state: result.state }),
               ...(result?.applicationId === undefined
                 ? {}

@@ -234,9 +234,20 @@ export const tradeApprovals = (
   world: string,
   actor: string,
   at: string,
+  opened?: string,
 ) => {
-  const matching = `${tradeApprovalRequests(id, world, actor)}
-     AND received_at BETWEEN ${at}::timestamptz-interval '1 hour' AND ${at}`;
+  const matching = opened
+    ? `SELECT id,user_id FROM bot_request
+       WHERE world_id=${world} AND actor_id=${actor} AND command='receive'
+         AND received_at BETWEEN ${opened}::timestamptz AND ${at}::timestamptz
+         AND (${approvalApplication}=${id}::text OR (
+           result#>>'{application,state}'='waiting'
+           AND result#>>'{application,applicationId}'=${id}::text
+           AND result#>>'{decision,choice}'='approve'
+           AND result#>>'{decision,applicationId}'=${id}::text
+         ))`
+    : `${tradeApprovalRequests(id, world, actor)}
+       AND received_at BETWEEN ${at}::timestamptz-interval '1 hour' AND ${at}`;
   // 索引の両端が同じ利用者なら、途中の承認もその利用者。利用者不明の行も両端の比較に含める。
   return `SELECT first_approval.id,first_approval.user_id
    FROM (${matching} ORDER BY user_id NULLS FIRST LIMIT 1) first_approval
