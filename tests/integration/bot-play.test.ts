@@ -69948,6 +69948,24 @@ test.each([
     changedBeforeLock: true,
     stop: "CHOICE_CHANGED",
   },
+  {
+    name: "傷の再読取後に同文の傷が期限に達する",
+    applicable: [1, 1, 1],
+    expiry: { during: "validation", offset: 0 },
+    stop: "CHOICE_CHANGED",
+  },
+  {
+    name: "同文の傷の期限の1ミリ秒前なら確定する",
+    applicable: [1, 1, 1],
+    expiry: { during: "validation", offset: -1 },
+    rolled: 3,
+  },
+  {
+    name: "本人のSPロック取得中に同文の傷が期限に達する",
+    applicable: [1, 1, 1],
+    expiry: { during: "actorLock", offset: 0 },
+    stop: "CHOICE_CHANGED",
+  },
 ])("複数の手当てで確定した傷を関係IDで返す ($name)", async (scenario) => {
   const f = await fixture(1);
   const user = f.people[0]!.id;
@@ -69962,14 +69980,14 @@ test.each([
     instantNpcs: names,
   });
   await giveTurn(f, 0);
-  const commit = async (changes: Change) => {
+  const commit = async (changes: Change, at = Date.now()) => {
     const id = randomUUID();
     return f.store.commit(
       await f.store.claim(f.graph, id),
       f.store.context(f.graph),
       {
         commitId: id,
-        at: Date.now(),
+        at,
         changes,
       },
     );
@@ -69986,9 +70004,25 @@ test.each([
     f.place,
     "この場に備えた霧で、集まった全員の切り傷を同時に洗い流せる。",
   );
+  const setupAt = Date.now();
+  const until = setupAt + 5_000;
+  if (scenario.expiry) {
+    mark(setup, targets[0]!, wound);
+    setup.edges.at(-1)!.period.until = until;
+    setup.edges[2]!.period.until = until + 1_000;
+  }
   for (const edge of setup.edges) delete edge.text;
-  const [a, b, prep] = setup.edges as [WorldEdge, WorldEdge, WorldEdge];
-  await commit(setup);
+  const [a, b, prep, duplicate] = setup.edges as [
+    WorldEdge,
+    WorldEdge,
+    WorldEdge,
+    WorldEdge?,
+  ];
+  const selectedWounds = [b, a, ...(duplicate ? [duplicate] : [])];
+  await commit(setup, setupAt);
+  let at = setupAt;
+  if (scenario.expiry)
+    vi.spyOn(access.botPlay, "now").mockImplementation(() => new Date(at));
   const changeBasis = () =>
     commit({
       nodes: [],
@@ -70028,10 +70062,12 @@ test.each([
       return {
         ...craftScores,
         treatmentReach: scenario.reach ?? 1,
-        treatmentFits0: scenario.applicable[0]!,
-        treatmentBlocked0: 1 - scenario.applicable[0]!,
-        treatmentFits1: scenario.applicable[1]!,
-        treatmentBlocked1: 1 - scenario.applicable[1]!,
+        ...Object.fromEntries(
+          scenario.applicable.flatMap((value, i) => [
+            [`treatmentFits${i}`, value],
+            [`treatmentBlocked${i}`, 1 - value],
+          ]),
+        ),
         risk: scenario.risk ?? 0,
         riskMinor: scenario.risk ?? 0,
       };
@@ -70080,10 +70116,22 @@ test.each([
     }) as never);
     const lock =
       "SELECT pg_advisory_xact_lock_shared(hashtextextended($1,225))";
+    const actorLock = "SELECT pg_advisory_xact_lock(hashtextextended($1,309))";
     const reserve = "UPDATE bot_adjudication SET sp_user";
+    const validate = WorldContext.prototype.validate;
+    const validation =
+      scenario.expiry?.during === "validation"
+        ? vi
+            .spyOn(WorldContext.prototype, "validate")
+            .mockImplementation(async function (this: WorldContext) {
+              if (lockStart !== undefined && lockEnd === undefined)
+                at = until + scenario.expiry!.offset;
+              return validate.call(this);
+            })
+        : undefined;
     try {
       const result = await beforeQuery(
-        [lock, reserve, "COMMIT", "ROLLBACK"],
+        [lock, actorLock, reserve, "COMMIT", "ROLLBACK"],
         async (sql) => {
           if (
             sql === lock &&
@@ -70094,6 +70142,13 @@ test.each([
           ) {
             if (scenario.changedBeforeLock) await changeBasis();
             lockStart = monitor.mock.calls.length;
+          } else if (
+            sql === actorLock &&
+            lockStart !== undefined &&
+            lockEnd === undefined &&
+            scenario.expiry?.during === "actorLock"
+          ) {
+            at = until + scenario.expiry.offset;
           } else if (sql === reserve) {
             reservations++;
           } else if (
@@ -70110,7 +70165,9 @@ test.each([
       return result;
     } finally {
       monitor.mockRestore();
-      if (!scenario.stop || scenario.changedBeforeLock) {
+      validation?.mockRestore();
+      if (scenario.expiry) expect(at).toBe(until + scenario.expiry.offset);
+      if (!scenario.stop || scenario.changedBeforeLock || scenario.expiry) {
         expect(lockStart).toBeDefined();
         expect(lockEnd).toBe(lockStart);
       }
@@ -70146,13 +70203,18 @@ test.each([
   }
   expect(judgedTreatment()).toMatchObject({
     treatmentBasis: [{ id: prep.id, kind: "placeState" }],
-    treatmentWounds: [
-      { targetId: targets[1], id: b.id, text: wound },
-      { targetId: targets[0], id: a.id, text: wound },
-    ],
+    treatmentWounds: expect.arrayContaining(
+      selectedWounds.map(({ id, source }) => ({
+        targetId: source,
+        id,
+        text: wound,
+      })),
+    ),
   });
   const success = scenario.rolled === 3;
-  const applied = [b, a].filter((_, i) => success && scenario.applicable[i]);
+  const applied = selectedWounds.filter(
+    (_, i) => success && scenario.applicable[i],
+  );
   const confirmed = (await receipt())!.changes;
   expect(confirmed.endEdges.toSorted()).toEqual(
     applied.map(({ id }) => id).toSorted(),
@@ -70168,23 +70230,35 @@ test.each([
       )
       .map(({ source }) => source)
       .toSorted(),
-  ).toEqual(applied.map(({ source }) => source).toSorted());
+  ).toEqual([...new Set(applied.map(({ source }) => source))].toSorted());
   expect(result).toMatchObject({
     spentSp: 1,
     outcome: {
       success,
       ...(scenario.risk && { fumble: { roll: 3, success: true } }),
     },
-    treatments: [b, a].map(({ id, source }) => ({
-      targetId: source,
-      ended: applied.some((edge) => edge.id === id)
-        ? [{ id, text: wound }]
-        : [],
-      remaining: applied.some((edge) => edge.id === id)
-        ? []
-        : [{ id, text: wound }],
-    })),
   });
+  const expectedTreatments = [b, a].map(({ source }) => {
+    const wounds = selectedWounds.filter((edge) => edge.source === source);
+    return {
+      targetId: source,
+      ended: wounds
+        .filter((edge) => applied.includes(edge))
+        .map(({ id }) => ({ id, text: wound })),
+      remaining: wounds
+        .filter((edge) => !applied.includes(edge))
+        .map(({ id }) => ({ id, text: wound })),
+    };
+  });
+  const sortWounds = (rows: typeof expectedTreatments) =>
+    rows.map(({ targetId, ended, remaining }) => ({
+      targetId,
+      ended: ended.toSorted((a, b) => a.id.localeCompare(b.id)),
+      remaining: remaining.toSorted((a, b) => a.id.localeCompare(b.id)),
+    }));
+  expect(sortWounds(result.treatments as typeof expectedTreatments)).toEqual(
+    sortWounds(expectedTreatments),
+  );
   const { rows } = await isolated.databases.postgres.query<{ basis: string }>(
     "SELECT setting->>'thresholdBasis' AS basis FROM bot_dice WHERE id=$1",
     [requestId],

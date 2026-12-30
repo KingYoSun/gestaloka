@@ -9,6 +9,7 @@ export type TreatmentTarget = {
 export type TreatmentSnapshot = {
   revision: string;
   targets: TreatmentTarget[];
+  until: number;
 };
 
 export function treatmentUnconfirmed(): never {

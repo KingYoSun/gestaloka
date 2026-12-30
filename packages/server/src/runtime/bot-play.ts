@@ -7779,13 +7779,14 @@ export class BotPlay {
                   );
                   if (now.revision !== treatment.revision) treatmentChanged();
                   await context.validate();
-                  const at = this.now().getTime();
-                  if (
-                    [...(choice?.sources?.values() ?? [])].some(
-                      ({ until }) => until !== undefined && until <= at,
-                    )
-                  )
-                    treatmentChanged();
+                  const until = Math.min(
+                    now.until,
+                    ...[...(choice?.sources?.values() ?? [])].map(
+                      (source) => source.until ?? Infinity,
+                    ),
+                  );
+                  if (until <= this.now().getTime()) treatmentChanged();
+                  return until;
                 } catch (error) {
                   if (error instanceof WorldConflict) treatmentChanged();
                   throw error;
@@ -15121,6 +15122,7 @@ export class BotPlay {
     amount = 1,
     opposition = false,
     locked?: Db,
+    until?: number,
   ) {
     if (measuring()) return;
     const reserve = async (db: Db) => {
@@ -15137,7 +15139,11 @@ export class BotPlay {
           [request],
         )
       ).rows[0];
-      if (previous && (!opposition || previous.sp_opposed)) return;
+      if (previous && (!opposition || previous.sp_opposed)) {
+        if (until !== undefined && until <= this.now().getTime())
+          treatmentChanged();
+        return;
+      }
       const { id } = await this.world(world, db);
       const prohibition = await this.#spUseProhibition(
         this.store.context(id),
@@ -15145,6 +15151,8 @@ export class BotPlay {
       );
       if (prohibition) reject(prohibition.code, prohibition.message);
       const sp = await this.dailySp(world, actor, db, request);
+      if (until !== undefined && until <= this.now().getTime())
+        treatmentChanged();
       if (sp.remaining < amount)
         reject(
           "DAILY_SP_EXHAUSTED",
@@ -25132,7 +25140,7 @@ export class BotPlay {
       )
     );
   }
-  async #reserveOpposition(id: string, locked?: Db) {
+  async #reserveOpposition(id: string, locked?: Db, until?: number) {
     const { rows } = await (locked ?? this.pool).query<{
       world_id: string;
       actor_id: string;
@@ -25148,6 +25156,7 @@ export class BotPlay {
       1,
       true,
       locked,
+      until,
     );
   }
   async #oppositionRoll(
@@ -25199,7 +25208,10 @@ export class BotPlay {
       respawns?: Awaited<ReturnType<typeof latestRespawns>>;
       // 1回の行動で働きかける相手の並び。同じIDを並べた数が、その相手への回数になる（ADR-171）。
       strikes?: string[];
-      confirmTreatment?: (db: Db, dependencies: Dependency[]) => Promise<void>;
+      confirmTreatment?: (
+        db: Db,
+        dependencies: Dependency[],
+      ) => Promise<number>;
     } = {},
   ) {
     const { pool, fumble } = await readDicePolicy(this.pool, world);
@@ -25647,8 +25659,8 @@ export class BotPlay {
           impact: "helped",
         });
     }
-    const roll = async (db?: Db) => {
-      if (spRequest) await this.#reserveOpposition(spRequest, db);
+    const roll = async (db?: Db, until?: number) => {
+      if (spRequest) await this.#reserveOpposition(spRequest, db, until);
       return this.#roll(requestId, setting, spRequest, protect, factors, db);
     };
     // 根拠を読み直す処理はPostgresの接続を借りる。世界ロックの外で取得し、内側では依存版を照合する。
@@ -25664,8 +25676,8 @@ export class BotPlay {
       ? await this.#withWorldReadLock(
           world,
           async (db) => {
-            await confirmTreatment(db, dependencies ?? []);
-            return roll(db);
+            const until = await confirmTreatment(db, dependencies ?? []);
+            return roll(db, until);
           },
           "multi-target-treat",
         )
@@ -28017,12 +28029,21 @@ export class BotPlay {
             instant,
             wounds.map(({ relation, text }) => [relation, text]),
           ],
+          until: Math.min(
+            ...wounds.map(({ relation }) => relation.period.until ?? Infinity),
+          ),
         };
       }),
     );
     return {
-      revision: digest([session.id, session.data.number, places, rows]),
+      revision: digest([
+        session.id,
+        session.data.number,
+        places,
+        rows.map(({ target, records }) => ({ target, records })),
+      ]),
       targets: rows.map(({ target }) => target),
+      until: Math.min(...rows.map(({ until }) => until)),
     };
   }
 
@@ -28579,8 +28600,7 @@ export class BotPlay {
       calls = [],
     } = prepared;
     const oversized =
-      preview.usedBytes > packetLimit ||
-      preview.materialBytes > materialBudget;
+      preview.usedBytes > packetLimit || preview.materialBytes > materialBudget;
     if (
       oversized ||
       !command ||
