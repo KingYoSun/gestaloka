@@ -636,6 +636,59 @@ test.each(["say", "demand", "update"])(
   },
 );
 
+test.each([
+  {
+    mode: "時間差",
+    waiting: { sender: seller, requestState: "pending" },
+    approved: { approved: true },
+  },
+  {
+    mode: "同席",
+    waiting: { receiving: true, requestState: "receiving" },
+    approved: { decision: "受領を承認する" },
+  },
+])(
+  "$modeで確定後に決着を保存できなければ、成立を残して承認は不明とする",
+  async ({ waiting, approved }) => {
+    const input = {
+      ...conversation,
+      command: "say",
+      tradeTerms: saleTerms,
+      buying: false,
+      outcome: null,
+      decision: null,
+      received: null,
+      ...waiting,
+    };
+    const read = (row: TradeRow, committed?: Receipt) =>
+      judgeTrade(store(), world, request, row, committed, within, false);
+    expect((await read(input)).trade).toMatchObject({
+      approval: "pending",
+      settlement: "pending",
+    });
+    const committed = moved(seller);
+    const interrupted = await read(input, committed);
+    expect(interrupted.trade).toMatchObject({
+      approval: "unknown",
+      settlement: "committed",
+    });
+    expect(interrupted.trade.basis).toEqual(["world-receipt"]);
+    expect(interrupted.missing).toContainEqual({
+      item: "trade.approval",
+      reason: "not-recorded",
+    });
+    const documented = await read({ ...input, ...approved }, committed);
+    expect(documented.trade).toMatchObject({
+      approval: "approved",
+      settlement: "committed",
+    });
+    expect(documented.missing).not.toContainEqual({
+      item: "trade.approval",
+      reason: "not-recorded",
+    });
+  },
+);
+
 test("系列交換の新しい代価の束には分割元のIDがなくても両側の数量差を照合する", async () => {
   const seriesId = uid(22);
   const input = {

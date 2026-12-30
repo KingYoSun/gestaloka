@@ -561,6 +561,7 @@ export async function judgeTrade(
     (id) => id == null || id === request,
   );
   const applied = receipt?.commitId === request && sameResult;
+  // 確定後に決着の保存が止まっても、残った承認待ちの行から承認の有無は確かめられない。
   if (
     publicExchange ||
     (row.command === "demand" && row.requestState === "accepted" && !outcome)
@@ -578,7 +579,7 @@ export async function judgeTrade(
             (outcome === "accepted" && applied) ||
             row.approved
           ? "approved"
-          : !outcome
+          : !outcome && !applied
             ? "pending"
             : "unknown";
     if (trade.approval !== "unknown") trade.basis.push("application-decision");
@@ -591,7 +592,7 @@ export async function judgeTrade(
     trade.approval =
       row.decision === "受領を拒否する" ? "declined" : "approved";
     trade.basis.push("receipt-decision");
-  } else if (row.receiving && !outcome) {
+  } else if (row.receiving && !outcome && !applied) {
     trade.approval = "pending";
     trade.basis.push("receipt-decision");
   }
