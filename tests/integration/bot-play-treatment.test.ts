@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { beforeAll, expect, test, vi } from "vitest";
-import type { Change, WorldEdge } from "@gestaloka/contracts";
+import type { Change, ItemUse, WorldEdge } from "@gestaloka/contracts";
 import { readBelongings } from "@gestaloka/server/belongings";
 import { derivedId, WorldContext } from "@gestaloka/server/world";
 import type { PoolClient } from "pg";
@@ -249,6 +249,7 @@ test("手当てに使う品は成功したときだけ減り、状態の照合�
 });
 
 const multipleTreatmentNote = "対象を増やすほど成功しにくくなります";
+const washUse = { satisfies: [], leaves: "空の小瓶" } satisfies ItemUse;
 
 test.each([
   { name: "材料なし", materials: false },
@@ -270,10 +271,14 @@ test.each([
   const stocked = materials
     ? (
         await f.apply([
-          { ...create, label: "洗い薬", count: 3, use: { leaves: "空の小瓶" } },
+          { ...create, label: "洗い薬", count: 3, use: washUse },
           { ...create, label: "空の小瓶", count: 2 },
           { ...create, label: "湿布", count: 1 },
-          { ...create, label: "塗り薬", use: { leaves: "空の容器" } },
+          {
+            ...create,
+            label: "塗り薬",
+            use: { satisfies: [], leaves: "空の容器" } satisfies ItemUse,
+          },
         ])
       ).changes.nodes
     : [];
@@ -394,8 +399,11 @@ test.each([
         state: limp,
         ...(materials && {
           material: stock("洗い薬"),
+          quantity: "1",
           material2: stock("湿布"),
+          quantity2: "1",
           material3: stock("塗り薬"),
+          quantity3: "1",
         }),
       },
       splint,
@@ -531,7 +539,7 @@ test.each([
             count: 3,
             holder: f.actors[0]!,
             basis: "試験用",
-            use: { leaves: "空の小瓶" },
+            use: washUse,
           },
         ])
       ).changes.nodes.find(({ text }) => text === "洗い薬")!.id
@@ -720,9 +728,14 @@ test.each([
   const receipt = () => f.store.receipt(f.graph, requestId);
   const judgedTreatment = () => {
     const main = judge.mock.calls.filter(([, , , qs]) => qs.treatmentReach);
-    const bonuses = judge.mock.calls.filter(([, , , qs]) => qs.s0Support);
+    const bonuses = judge.mock.calls.flatMap(([, , state, qs]) =>
+      qs.s0Support ? [(state as { evidence: { id: string } }).evidence.id] : [],
+    );
     expect(main).toHaveLength(1);
-    expect(bonuses).toHaveLength(1);
+    // 場の状況に加え、使う品を選んだ場合はその品も別に加点を照合する。
+    expect(bonuses.toSorted()).toEqual(
+      (wash ? [prep.id, wash] : [prep.id]).sort(),
+    );
     return main[0]![2];
   };
   if (scenario.stop) {
@@ -745,7 +758,10 @@ test.each([
     ).rejects.toMatchObject({ code: "REQUEST_CONFLICT" });
   }
   expect(judgedTreatment()).toMatchObject({
-    treatmentBasis: [{ id: prep.id, kind: "placeState" }],
+    treatmentBasis: [
+      ...(wash ? [{ id: wash, kind: "item" }] : []),
+      { id: prep.id, kind: "placeState" },
+    ],
     treatmentWounds: expect.arrayContaining(
       selectedWounds.map(({ id, source }) => ({
         targetId: source,
@@ -807,16 +823,20 @@ test.each([
     [requestId],
   );
   expect(rows[0]?.basis).toContain("広場の状況");
+  if (wash) expect(rows[0]?.basis).toContain("洗い薬");
   expect(await send()).toEqual(result);
   if (wash) {
     const { items } = await readBelongings(
       f.store.context(f.graph),
       f.actors[0]!,
     );
-    expect(items).toMatchObject([
-      { id: wash, count: 1 },
-      { label: "空の小瓶", count: 2 },
-    ]);
+    expect(items).toHaveLength(2);
+    expect(items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: wash, label: "洗い薬", count: 1 }),
+        expect.objectContaining({ label: "空の小瓶", count: 2 }),
+      ]),
+    );
   }
   expect(dice).toHaveBeenCalledTimes(scenario.risk ? 2 : 1);
   judgedTreatment();
