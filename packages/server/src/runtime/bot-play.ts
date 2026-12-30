@@ -32,13 +32,12 @@ import {
   recentExperienceCandidates,
 } from "./recent-experience.js";
 import {
-  itemEffectText,
   lastingEffect,
   recoveryPortions,
   selfStateTextLimit,
   alreadyLearned,
   stageMaterials,
-  supplyNotes,
+  supplyGuide,
   type ChoiceFacts,
   type ChoiceOption,
   type NativeCommand,
@@ -61,7 +60,6 @@ import { Unproven } from "../llm/eligibility.js";
 import { checkSummary, retained } from "../llm/summary.js";
 import type {
   PlaySelection,
-  SelectionPreview,
   ChooseCommand,
   EvidenceEdit,
   BookQuery,
@@ -27970,11 +27968,26 @@ export class BotPlay {
       stagesMaterials,
       facts,
     } = await this.#choiceFacts(world, actor, session, input, scope);
-    const supply =
-      input.template === "consume"
-        ? await this.#supplyGuide(world, actor, facts, preview, input.picks)
-        : [];
-    if (supply.length) preview.notes = supply;
+    if (input.template === "consume") {
+      const supply = await supplyGuide(
+        facts,
+        preview,
+        input.picks.item,
+        async (place) => {
+          // 候補の現在地には、申請時の判定と同じ説明を読む（ADR-125）。
+          const context = this.store.context((await this.world(world)).id);
+          const { description } = await this.#itemMaterial(
+            context,
+            actor,
+            { id: place.id, text: place.label },
+            undefined,
+            true,
+          );
+          return description;
+        },
+      );
+      if (supply.length) preview.notes = supply;
+    }
     if (!command) return { preview, selected, sources, placeId };
     const quote =
       command.command === "provide"
@@ -28274,37 +28287,6 @@ export class BotPlay {
       verdicts,
       calls,
     };
-  }
-
-  // 飲食の候補に、申請の前に読める事実だけを添える。供給の有無は照会せず、判定と同じ説明を見せる（ADR-125）。
-  async #supplyGuide(
-    world: string,
-    actor: string,
-    facts: ChoiceFacts,
-    preview: SelectionPreview,
-    picks: Record<string, string>,
-  ) {
-    const options =
-      preview.fields.find((f) => f.slot === "item")?.options ?? [];
-    for (const { id, use } of facts.localItems ?? []) {
-      const option = options.find((o) => o.id === id);
-      if (option) option.detail += `。${itemEffectText(use, facts.needs)}`;
-    }
-    const place = options.find((o) => o.id === facts.places[0]?.id);
-    if (!place) return [];
-    const context = this.store.context((await this.world(world)).id);
-    const { description } = await this.#itemMaterial(
-      context,
-      actor,
-      { id: place.id, text: place.label },
-      undefined,
-      true,
-    );
-    delete place.detail;
-    if (description) place.detail = description;
-    return !picks.item || picks.item === place.id
-      ? supplyNotes(place.label, !!description)
-      : [];
   }
 
   // 見積もりで照合するのは予約の要件との一致だけ。ほかの照合の時点と、送信すると規則で止まる理由を添える。
