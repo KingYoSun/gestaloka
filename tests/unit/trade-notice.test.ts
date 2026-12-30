@@ -181,7 +181,6 @@ test("公開交換は、成立時の本人を確認できた側に知らせる",
         world,
         from,
         { ...to, user },
-        settled,
         settled === before,
       )
     ).map(({ actorId, plain }) => [actorId, !!plain]);
@@ -204,14 +203,7 @@ test("公開交換は、成立時の本人を確認できた側に知らせる",
     ],
     [{}, { user: "b", access: shared }, [[buyer, false]]],
     [{}, { user: "別人", access: shared }, []],
-    [
-      { [seller]: bot("s", true) },
-      { user: "b" },
-      [
-        [seller, true],
-        [buyer, false],
-      ],
-    ],
+    [{ [seller]: bot("s", true) }, { user: "b" }, [[buyer, false]]],
     [{ [seller]: bot("後任") }, { user: "b" }, [[buyer, false]]],
     // 確定した後の再送。
     [

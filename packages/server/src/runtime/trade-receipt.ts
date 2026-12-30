@@ -7,11 +7,7 @@ import type {
   TradeReceipt,
 } from "@gestaloka/contracts";
 import type { WorldStore } from "../world/store.js";
-import {
-  exchangeMessage,
-  notifiedTradeParty,
-  soldBy,
-} from "./exchange-notice.js";
+import { exchangeMessage, notifiedTradeParty } from "./exchange-notice.js";
 import type { ReceiptTrade } from "./play-applications.js";
 import { tradeApprovals, tradePartyStanding } from "./trade-party.js";
 
@@ -214,7 +210,6 @@ async function settledBy(
 ) {
   const { world, actor, user, id } = scope;
   const offerId = offer?.sellerId === actor ? offer.id : undefined;
-  // 成立時に検証した売り手の記録は、今の担当に依存しない。出品の要求・成立・世界・人物を照合する。
   let source = actor === actor_id ? id : offerId;
   if (!source) {
     // 承認は時刻で探す範囲を限り、申請IDと成立の結果で結び付ける。
@@ -226,14 +221,6 @@ async function settledBy(
     source = rows[0]!.id;
   }
   const party = await tradePartyStanding(pool, world, actor, source);
-  if (party?.userId === user) {
-    if (party.proven) return true;
-    if (
-      offerId &&
-      (party.assigned || party.exclusiveGrant) &&
-      (await soldBy(pool, scope, offerId))
-    )
-      return true;
-  }
-  return notifiedTradeParty(pool, scope);
+  if (party?.userId === user && party.proven) return true;
+  return notifiedTradeParty(pool, scope, source);
 }

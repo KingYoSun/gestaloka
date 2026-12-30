@@ -16,8 +16,8 @@ type Db = Pick<pg.Pool, "query">;
 /**
  * 売買の成立を、成立時の当事者本人だけに知らせる通知（ADR-067）。人物あての通知は後任の担当も読むので、表を分ける。
  * 本文と本人は写さず、本人が売買に加わった要求（source_id）と、読む時点の単件照会から求める。その要求が消えれば一緒に消える。
- * offer_id は公開交換の売り手の行だけに入れる。単件照会が本人の根拠にするのも、旧版のサーバーが読むのも、この行だけになる。
- * source_id のない行は、明細を付ける前の通知として、今までの文のまま出す。
+ * offer_id は公開交換の売り手の行だけに入れる。旧版のサーバーが読むのは、この行だけになる。
+ * source_id のない行は、出品の記録から本人を確認できた場合だけ、今までの文のまま出す。
  */
 export const exchangeNoticeTable = `CREATE TABLE IF NOT EXISTS exchange_notice(
     id uuid PRIMARY KEY,world_id uuid NOT NULL,actor_id uuid NOT NULL,
@@ -57,24 +57,7 @@ export const ownExchangeNotices = (user: string) =>
    WHERE e.world_id=$1 AND e.actor_id=$2 AND r.world_id=e.world_id
      AND r.actor_id=e.actor_id AND r.user_id=${user}
      AND (e.source_id IS NOT NULL OR EXISTS (SELECT 1 FROM (${tradeStanding("e.offer_id", "e.world_id", "e.actor_id")}) party
-       WHERE party.assigned OR party."exclusiveGrant"))`;
-
-export async function soldBy(
-  db: Db,
-  {
-    world,
-    actor,
-    user,
-    id,
-  }: { world: string; actor: string; user: string; id: string },
-  offer: string,
-) {
-  const { rowCount } = await db.query(
-    `SELECT 1 ${ownExchangeNotices("$3")} AND e.request_id=$4 AND e.offer_id=$5 LIMIT 1`,
-    [world, actor, user, id, offer],
-  );
-  return !!rowCount;
-}
+       WHERE party.proven))`;
 
 // 新しい本人宛て通知には、成立時に照合した要求への参照がある。
 export async function notifiedTradeParty(
@@ -85,12 +68,14 @@ export async function notifiedTradeParty(
     user,
     id,
   }: { world: string; actor: string; user: string; id: string },
+  source?: string,
 ) {
   const { rowCount } = await db.query(
     `SELECT 1 FROM exchange_notice e JOIN bot_request r ON r.id=e.source_id
      WHERE e.id=$1 AND e.world_id=$2 AND e.actor_id=$3 AND e.request_id=$4
-       AND r.world_id=e.world_id AND r.actor_id=e.actor_id AND r.user_id=$5`,
-    [tradeNoticeId(id, actor), world, actor, id, user],
+       AND r.world_id=e.world_id AND r.actor_id=e.actor_id AND r.user_id=$5
+       AND ($6::uuid IS NULL OR r.id=$6)`,
+    [tradeNoticeId(id, actor), world, actor, id, user, source ?? null],
   );
   return !!rowCount;
 }
@@ -175,25 +160,18 @@ export async function ownParties(db: Db, world: string, parties: TradeParty[]) {
 }
 
 /**
- * 公開交換の当事者。出品した人が実行もしたという裏付けがなければ、売り手には今までの条件で、今までの文の通知だけを残す。
- * 明細の通知を始める前に確定していた交換（earlier）も同じ。
+ * 公開交換の当事者。明細通知の導入前に確定していた交換（earlier）は、担当の登録がなく本人が確認できる売り手に従来の文を知らせる。
  */
 export async function exchangeParties(
   db: Db,
   world: string,
   seller: TradeParty,
   buyer: TradeParty,
-  settled: Settled,
   earlier: boolean,
 ) {
+  if (!earlier) return ownParties(db, world, [seller, buyer]);
   const found = await standing(db, world, seller);
-  const plain = earlier || !found?.proven;
-  const own =
-    found?.current &&
-    (found.assigned ? !(plain && settled) : found.exclusiveGrant)
-      ? [{ ...seller, plain }]
-      : [];
-  return earlier ? own : [...own, ...(await ownParties(db, world, [buyer]))];
+  return found?.proven && !found.assigned ? [{ ...seller, plain: true }] : [];
 }
 
 /**

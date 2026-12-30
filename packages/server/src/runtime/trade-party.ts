@@ -19,7 +19,8 @@ export async function lockTradeParty(db: Db, world: string, actor: string) {
 
 // 要求の利用者は受付者。実行者の記録がない場合は、本人だけが操作できたことを別に確かめる。
 export const tradeStanding = (source: string, world: string, actor: string) =>
-  `SELECT standing.*,standing."current" AND standing."exclusiveGrant" AND standing."assignmentUnchanged" AS proven
+  `SELECT standing."userId",standing."current",standing.assigned,
+     standing."current" AND standing."exclusiveGrant" AND standing."assignmentUnchanged" AS proven
    FROM (SELECT r.user_id AS "userId",n.actor_id IS NOT NULL AS assigned,
        COALESCE(n.actor_id IS NULL OR (n.controller='bot' AND n.user_id=r.user_id),false) AS "current",
        COALESCE((
@@ -47,9 +48,8 @@ export async function tradePartyStanding(
 ) {
   const { rows } = await db.query<{
     userId: string;
-    assigned: boolean;
     current: boolean;
-    exclusiveGrant: boolean;
+    assigned: boolean;
     proven: boolean;
   }>(tradeStanding("$1", "$2", "$3"), [source, world, actor]);
   return rows[0];

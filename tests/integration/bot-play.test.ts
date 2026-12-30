@@ -70,7 +70,10 @@ import {
   stalledMessage,
   stalledReadme,
 } from "../../packages/server/src/runtime/scene-stall.js";
-import { tradeMessage } from "../../packages/server/src/runtime/exchange-notice.js";
+import {
+  tradeMessage,
+  tradeNoticeId,
+} from "../../packages/server/src/runtime/exchange-notice.js";
 import { NpcOrchestrator } from "../../packages/server/src/runtime/npc-orchestrator.js";
 import { orderStatus } from "../../packages/server/src/runtime/npc-work.js";
 import { unrolledReasons } from "../../packages/server/src/runtime/play-dice-messages.js";
@@ -6889,34 +6892,27 @@ test("公開交換の成立は成立時の売り手本人だけに申請IDを添
   await s.buy(first);
   expect(await s.saved(0)).toEqual([{ id: sold, read: false }]);
 
-  // 後任が自分で出品した分は後任にだけ届き、元の本人には届かない。参加した人がほかにいるので、今までの文にする。
+  // 出品の実行者を確認できない間は、出品の受付者に本人宛て通知を出さない。
   const next = await s.buy(await s.offer(0, 2));
-  expect(await s.unread(0, 2)).toBe(1);
-  expect(await s.waiting(0, 2)).not.toBeNull();
+  expect(await s.trade(1, next)).toMatchObject({ role: "buyer" });
+  expect(await s.unread(0, 2)).toBeUndefined();
+  expect(await s.waiting(0, 2)).toBeNull();
   expect(await s.read(0, 2, "message")).toEqual([]);
   expect(await s.read(0, 2, "system")).toEqual([
-    { text: s.text(0, next), unread: true },
     { text: "人物あての知らせ", unread: false },
   ]);
-  expect(await s.waiting(0, 2)).toBeNull();
-  expect(await s.saved(0)).toEqual([
-    { id: sold, read: false },
-    { id: next, read: true },
-  ]);
+  expect(await s.saved(0)).toEqual([{ id: sold, read: false }]);
   expect(await s.unread(0)).toBe(1);
   expect((await s.read(0)).filter((n) => n.text.includes("申請ID"))).toEqual([
     { text: await s.detail(0, sold, "seller"), unread: true },
   ]);
   expect(await s.unread(0)).toBeUndefined();
-  // 出品の後に担当が替わっても、本人に戻ってから成立すれば知らせる。出品した人が実行もした裏付けはないので、今までの文にする。
+  // 出品の受付者に担当が戻っても、出品を実行した利用者を確かめられるわけではない。
   await s.assign(0, 0);
   const back = await s.buy(first);
+  expect(await s.trade(1, back)).toMatchObject({ role: "buyer" });
   expect(await s.unread(0, 2)).toBeUndefined();
-  expect(await s.unread(0)).toBe(1);
-  expect(await s.read(0)).toContainEqual({
-    text: s.text(0, back),
-    unread: true,
-  });
+  expect(await s.unread(0)).toBeUndefined();
 
   // 管理の照会は、件数と既読だけを数える。
   const at = Date.now();
@@ -6934,18 +6930,18 @@ test("公開交換の成立は成立時の売り手本人だけに申請IDを添
     } as Parameters<typeof auth.operations.execute>[2],
     { players: access.players, access } as never,
   )) as { notices: { read: boolean }[] };
-  expect(notices.map(({ read }) => read)).toEqual([true, true, true, true]);
+  expect(notices.map(({ read }) => read)).toEqual([true, true]);
 
   // 買い手の要求が消えても残り、明細は伏せる。出品の要求が消えれば一緒に消える。
   await s.db.query("DELETE FROM bot_request WHERE id=$1", [sold]);
-  expect(await s.saved(0)).toHaveLength(3);
+  expect(await s.saved(0)).toHaveLength(1);
   expect(await s.read(0)).toContainEqual({
     text: tradeMessage(sold, undefined),
     unread: false,
   });
   await s.db.query("DELETE FROM play_application WHERE id=$1", [first]);
   await s.db.query("DELETE FROM bot_request WHERE id=$1", [first]);
-  expect(await s.saved(0)).toEqual([{ id: next, read: true }]);
+  expect(await s.saved(0)).toEqual([]);
 }, 120000);
 
 test("成立の通知がある公開交換は、担当の交代を経ても出品した本人だけが単件照会で読め、既読は変わらない", async () => {
@@ -7009,27 +7005,28 @@ test("成立の通知がある公開交換は、担当の交代を経ても出�
     const between = await s.buy(offerId);
     for (const by of [0, 2]) await hidden(between, by);
     const successors = await s.buy(await s.offer(0, 2));
-    await readable(successors, 2);
+    await hidden(successors, 2);
     await hidden(successors, 0);
 
-    // 戻った本人は、交代の前、戻った後の成立、引き継いだ後の出品のどれも読める。同じ出品の別の取引は読めない。
+    // 成立時の本人を記録した取引は読める。現在の担当だけから成立時の本人は推定しない。
     await s.assign(0, 0);
     const returned = await s.buy(offerId);
     const ownOffer = await s.offer(0);
     const inherited = await s.buy(ownOffer);
-    for (const id of [sold, returned, inherited]) await readable(id, 0);
+    await readable(sold, 0);
+    for (const id of [returned, inherited]) await hidden(id, 0);
     await hidden(between, 0);
     // 担当を外れた人は、自分が売った取引も読めない。戻れば読める。
     for (const id of [sold, successors]) await hidden(id, 2);
     await s.read(0);
-    for (const id of [sold, returned, inherited]) await readable(id, 0);
+    await readable(sold, 0);
     await s.assign(0, 2);
-    await readable(successors, 2);
+    await hidden(successors, 2);
     for (const id of [sold, between, returned, inherited]) await hidden(id, 2);
     await s.assign(0, 0);
     expect(await bought(sold)).toEqual(purchase);
 
-    // 通知が残っていない取引と、申請・出品・世界・人物の1つだけが違う通知では読めない。
+    // 申請・出品・世界・人物の一致だけでは本人を証明できない。
     await s.db.query("DELETE FROM exchange_notice WHERE request_id=$1", [
       returned,
     ]);
@@ -7050,7 +7047,23 @@ test("成立の通知がある公開交換は、担当の交代を経ても出�
       await hidden(returned, 0);
     }
     await notice(proof);
+    await hidden(returned, 0);
+    expect(await s.unread(0)).toBeUndefined();
+    expect((await s.read(0)).some(({ text }) => text.includes(returned))).toBe(
+      false,
+    );
+    expect(await s.saved(0)).toContainEqual({ id: returned, read: false });
+    // 取引時に照合した要求への参照があれば、担当履歴があっても読める。
+    await s.db.query(
+      "INSERT INTO exchange_notice(id,request_id,offer_id,source_id,world_id,actor_id,created_at) VALUES($5,$1,$2,$2,$3,$4,now())",
+      [...proof, tradeNoticeId(returned, s.actors[0]!)],
+    );
     await readable(returned, 0);
+    expect(await s.unread(0)).toBe(1);
+    expect(await s.read(0)).toContainEqual({
+      text: await s.detail(0, returned, "seller"),
+      unread: true,
+    });
 
     // 別の世界の人物としても使える本人が、その世界から照会しても読めない。
     await s.db.query(
@@ -7150,10 +7163,10 @@ test("公開交換の確定中に来た担当の割り当ては、初めてで�
   const s = await sellerNoticeShops();
   for (const [seller, by] of [
     [0, 0],
-    [3, 2],
+    [3, 3],
   ] as const) {
     // 0番は担当の行がなく、3番には前からの担当がいる。
-    if (by !== seller) await s.assign(seller, by);
+    if (seller === 3) await s.assign(seller, by);
     const offerId = await s.offer(seller, by);
     let assigned: Promise<unknown> | undefined;
     const claim = s.store.claim.bind(s.store);
@@ -7166,7 +7179,7 @@ test("公開交換の確定中に来た担当の割り当ては、初めてで�
             (
               await s.db.query(
                 "SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query ~ $1",
-                [by === seller ? "pg_advisory_xact_lock" : "bot_npc"],
+                [seller === 0 ? "pg_advisory_xact_lock" : "bot_npc"],
               )
             ).rowCount,
           ).toBe(1),

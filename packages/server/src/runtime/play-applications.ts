@@ -1065,7 +1065,6 @@ export class PlayApplications {
           world,
           { actorId: offer.sellerId, source: offer.id },
           { actorId: buyer, source: request, user: prior ? undefined : user },
-          prior,
           earlier,
         )
       : [];

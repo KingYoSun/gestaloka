@@ -78,26 +78,32 @@ test.each(["buyer", "seller"] as const)(
   },
 );
 
-test("成立時の売り手の記録は、出品と交換の両方を照合する", async () => {
-  const { query, pool, store } = fixture(
-    { rows: [settled] },
-    { rows: [{ ...standing, assigned: true, current: false, proven: false }] },
-    { rows: [{}], rowCount: 1 },
-    { rows: [{ active: true }] },
-  );
-  expect(
-    await readTradeReceipt(pool, store, { ...scope, actor: "seller" }),
-  ).toMatchObject({
-    role: "seller",
-  });
-  expect(query.mock.calls[2]?.[1]).toEqual([
-    scope.world,
-    "seller",
-    scope.user,
-    scope.id,
-    offer.id,
-  ]);
-});
+test.each([true, false])(
+  "担当履歴がある売り手は、成立時の記録で出品を確認できた場合だけ読める（記録: %s）",
+  async (recorded) => {
+    const { query, pool, store } = fixture(
+      { rows: [settled] },
+      { rows: [{ ...standing, current: true, proven: false }] },
+      { rows: [], rowCount: recorded ? 1 : 0 },
+      ...(recorded ? [{ rows: [{ active: true }] }] : []),
+    );
+    const receipt = await readTradeReceipt(pool, store, {
+      ...scope,
+      actor: "seller",
+    });
+    if (recorded) expect(receipt).toMatchObject({ role: "seller" });
+    else expect(receipt).toBeUndefined();
+    const [sql, params] = query.mock.calls[2]!;
+    expect(sql).toContain("r.id=e.source_id");
+    expect(params.slice(1)).toEqual([
+      scope.world,
+      "seller",
+      scope.id,
+      scope.user,
+      offer.id,
+    ]);
+  },
+);
 
 test("要求した利用者が違う照会に明細は出ない", async () => {
   const { pool, store } = fixture(
