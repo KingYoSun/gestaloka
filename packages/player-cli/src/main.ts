@@ -741,6 +741,9 @@ async function selectPlay(
       "\n" +
       (research?.after && listed ? pageGuide + "\n" : "") +
       (selection.template === "craft" ? craftGuide + "\n" : "") +
+      (selection.template === "learn"
+        ? "発展・統合で失う元技能の指定は任意です。指定を省くと元の技能は残ります。失う技能は --pick consumeSkill=<技能ID>、2件目は --pick consumeSkill2=<技能ID> のように欄を順に追加してください。技能を加点の候補にするには、練習の題材（subject）か根拠（--evidence）にも選びます。今回の習得に役立つかを内容で照合します。\n"
+        : "") +
       (preview.fields.some((f) => f.input === "text")
         ? proposalGuide + "\n"
         : "") +
