@@ -128,19 +128,12 @@ function unitPrice(
     : `${paid.label}×${paid.count / item.count}`;
 }
 
-// 売買1件を、それを成立させた当事者にだけ返す。物品ID・残高・原文は返さない。
-export async function readTradeReceipt(
-  pool: pg.Pool,
-  store: WorldStore,
-  scope: {
-    world: string;
-    graph: string;
-    actor: string;
-    user: string;
-    id: string;
-  },
-): Promise<z.infer<typeof TradeReceipt> | undefined> {
-  const { world, graph, actor, id } = scope;
+// 成立時の品と代価は、照会と受領要求の再送で同じ記録から判別する。
+export async function settledTrade(
+  pool: Pick<pg.Pool, "query">,
+  world: string,
+  id: string,
+) {
   const row = (
     await pool.query<Row>(
       `SELECT r.command,r.actor_id,r.result,a.share,a.result->'items' AS settled,o.offer,c.message,c.received
@@ -163,6 +156,25 @@ export async function readTradeReceipt(
   ).rows[0];
   if (!row) return;
   const lines = settledLines(row, id);
+  return lines.length ? { row, lines } : undefined;
+}
+
+// 売買1件を、それを成立させた当事者にだけ返す。物品ID・残高・原文は返さない。
+export async function readTradeReceipt(
+  pool: pg.Pool,
+  store: WorldStore,
+  scope: {
+    world: string;
+    graph: string;
+    actor: string;
+    user: string;
+    id: string;
+  },
+): Promise<z.infer<typeof TradeReceipt> | undefined> {
+  const { world, graph, actor, id } = scope;
+  const found = await settledTrade(pool, world, id);
+  if (!found) return;
+  const { row, lines } = found;
   const buyer = lines[0]?.to;
   const goods = lines.filter((line) => line.to === buyer);
   const payment = lines.filter((line) => line.to !== buyer);
@@ -170,7 +182,7 @@ export async function readTradeReceipt(
   if (
     !buyer ||
     !seller ||
-    ![buyer, seller].includes(actor) ||
+    (actor !== buyer && actor !== seller) ||
     goods.some(({ from }) => from !== null && from !== seller) ||
     payment.some(({ from, to }) => from !== buyer || to !== seller)
   )
@@ -210,17 +222,18 @@ async function settledBy(
 ) {
   const { world, actor, user, id } = scope;
   const offerId = offer?.sellerId === actor ? offer.id : undefined;
-  let source = actor === actor_id ? id : offerId;
-  if (!source) {
+  const direct = actor === actor_id ? id : offerId;
+  let source = direct;
+  if (!direct) {
     // 承認は時刻で探す範囲を限り、申請IDと成立の結果で結び付ける。
     const { rows } = await pool.query<{ id: string }>(
       tradeApprovals("$1", "$2", "$3", "$4"),
       [id, world, actor, committedAt],
     );
-    if (rows.length !== 1) return notifiedTradeParty(pool, scope);
-    source = rows[0]!.id;
+    source = rows[0]?.id;
   }
-  const party = await tradePartyStanding(pool, world, actor, source);
-  if (party?.userId === user && party.proven) return true;
-  return notifiedTradeParty(pool, scope, source);
+  const party =
+    source && (await tradePartyStanding(pool, world, actor, source));
+  if (party && party.userId === user && party.proven) return true;
+  return notifiedTradeParty(pool, scope, direct);
 }

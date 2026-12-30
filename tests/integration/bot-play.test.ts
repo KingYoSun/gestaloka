@@ -6892,16 +6892,21 @@ test("公開交換の成立は成立時の売り手本人だけに申請IDを添
   await s.buy(first);
   expect(await s.saved(0)).toEqual([{ id: sold, read: false }]);
 
-  // 出品の実行者を確認できない間は、出品の受付者に本人宛て通知を出さない。
+  // 初めて割り当てられた後任が自分で出品した分は、後任に明細が届く。
   const next = await s.buy(await s.offer(0, 2));
   expect(await s.trade(1, next)).toMatchObject({ role: "buyer" });
-  expect(await s.unread(0, 2)).toBeUndefined();
-  expect(await s.waiting(0, 2)).toBeNull();
+  expect(await s.unread(0, 2)).toBe(1);
+  expect(await s.waiting(0, 2)).not.toBeNull();
   expect(await s.read(0, 2, "message")).toEqual([]);
   expect(await s.read(0, 2, "system")).toEqual([
+    { text: await s.detail(0, next, "seller"), unread: true },
     { text: "人物あての知らせ", unread: false },
   ]);
-  expect(await s.saved(0)).toEqual([{ id: sold, read: false }]);
+  expect(await s.waiting(0, 2)).toBeNull();
+  expect(await s.saved(0)).toEqual([
+    { id: sold, read: false },
+    { id: next, read: true },
+  ]);
   expect(await s.unread(0)).toBe(1);
   expect((await s.read(0)).filter((n) => n.text.includes("申請ID"))).toEqual([
     { text: await s.detail(0, sold, "seller"), unread: true },
@@ -6930,18 +6935,18 @@ test("公開交換の成立は成立時の売り手本人だけに申請IDを添
     } as Parameters<typeof auth.operations.execute>[2],
     { players: access.players, access } as never,
   )) as { notices: { read: boolean }[] };
-  expect(notices.map(({ read }) => read)).toEqual([true, true]);
+  expect(notices.map(({ read }) => read)).toEqual([true, true, true]);
 
   // 買い手の要求が消えても残り、明細は伏せる。出品の要求が消えれば一緒に消える。
   await s.db.query("DELETE FROM bot_request WHERE id=$1", [sold]);
-  expect(await s.saved(0)).toHaveLength(1);
+  expect(await s.saved(0)).toHaveLength(2);
   expect(await s.read(0)).toContainEqual({
     text: tradeMessage(sold, undefined),
     unread: false,
   });
   await s.db.query("DELETE FROM play_application WHERE id=$1", [first]);
   await s.db.query("DELETE FROM bot_request WHERE id=$1", [first]);
-  expect(await s.saved(0)).toEqual([]);
+  expect(await s.saved(0)).toEqual([{ id: next, read: true }]);
 }, 120000);
 
 test("成立の通知がある公開交換は、担当の交代を経ても出品した本人だけが単件照会で読め、既読は変わらない", async () => {
@@ -7005,7 +7010,7 @@ test("成立の通知がある公開交換は、担当の交代を経ても出�
     const between = await s.buy(offerId);
     for (const by of [0, 2]) await hidden(between, by);
     const successors = await s.buy(await s.offer(0, 2));
-    await hidden(successors, 2);
+    await readable(successors, 2);
     await hidden(successors, 0);
 
     // 成立時の本人を記録した取引は読める。現在の担当だけから成立時の本人は推定しない。
@@ -7014,14 +7019,15 @@ test("成立の通知がある公開交換は、担当の交代を経ても出�
     const ownOffer = await s.offer(0);
     const inherited = await s.buy(ownOffer);
     await readable(sold, 0);
-    for (const id of [returned, inherited]) await hidden(id, 0);
+    await hidden(returned, 0);
+    const inheritedRead = await look(inherited, 0);
     await hidden(between, 0);
     // 担当を外れた人は、自分が売った取引も読めない。戻れば読める。
     for (const id of [sold, successors]) await hidden(id, 2);
     await s.read(0);
     await readable(sold, 0);
     await s.assign(0, 2);
-    await hidden(successors, 2);
+    await readable(successors, 2);
     for (const id of [sold, between, returned, inherited]) await hidden(id, 2);
     await s.assign(0, 0);
     expect(await bought(sold)).toEqual(purchase);
@@ -7083,6 +7089,11 @@ test("成立の通知がある公開交換は、担当の交代を経ても出�
     const refused = await look(sold, 0);
     expect(refused.status).not.toBe(200);
     expect(refused).toEqual(await look(randomUUID(), 0));
+    // 復帰後に本人が新規出品した取引も、成立時の本人を裏付けて読めることが受入条件。
+    expect(inheritedRead).toMatchObject({
+      status: 200,
+      body: { trade: { role: "seller" } },
+    });
   } finally {
     await app.close();
   }

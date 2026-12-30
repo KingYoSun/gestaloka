@@ -5,6 +5,7 @@ import { derivedId } from "../world/model.js";
 import { japanTime } from "./state-lifetime.js";
 import { oldTradeNoticeVisible } from "./old-trade-notice.js";
 import {
+  firstTradeAssignment,
   isTrade,
   lockTradeParty,
   tradePartyStanding,
@@ -138,22 +139,32 @@ async function standing(
   db: Db,
   world: string,
   { actorId, source, user }: TradeParty,
+  newSettlement: boolean,
 ) {
   await lockTradeParty(db, world, actorId);
   const party = await tradePartyStanding(db, world, actorId, source);
-  return (
-    party && {
-      ...party,
-      proven: user === undefined ? party.proven : user === party.userId,
-    }
-  );
+  if (!party) return;
+  const proven =
+    user !== undefined
+      ? user === party.userId
+      : party.proven ||
+        (newSettlement &&
+          party.current &&
+          party.assigned &&
+          (await firstTradeAssignment(db, world, actorId, party.userId)));
+  return { ...party, proven };
 }
 
 /** 成立を知らせてよい当事者。本人の裏付けがない側は含めない。 */
-export async function ownParties(db: Db, world: string, parties: TradeParty[]) {
+export async function ownParties(
+  db: Db,
+  world: string,
+  parties: TradeParty[],
+  newSettlement = false,
+) {
   const own: TradeParty[] = [];
   for (const party of parties) {
-    const found = await standing(db, world, party);
+    const found = await standing(db, world, party, newSettlement);
     if (found?.current && found.proven) own.push(party);
   }
   return own;
@@ -167,10 +178,11 @@ export async function exchangeParties(
   world: string,
   seller: TradeParty,
   buyer: TradeParty,
+  settled: Settled,
   earlier: boolean,
 ) {
-  if (!earlier) return ownParties(db, world, [seller, buyer]);
-  const found = await standing(db, world, seller);
+  if (!earlier) return ownParties(db, world, [seller, buyer], !settled);
+  const found = await standing(db, world, seller, false);
   return found?.proven && !found.assigned ? [{ ...seller, plain: true }] : [];
 }
 
@@ -187,10 +199,15 @@ export async function receiptParties(
   settled: Settled,
 ) {
   if (!isTrade(r) || (await settledBeforeNotices(db, settled))) return;
-  return ownParties(db, world, [
-    { actorId: r.sender, source: r.id, ...(settled && { restored: true }) },
-    ...(approval && !settled ? [approval] : []),
-  ]);
+  return ownParties(
+    db,
+    world,
+    [
+      { actorId: r.sender, source: r.id, ...(settled && { restored: true }) },
+      ...(approval && !settled ? [approval] : []),
+    ],
+    !settled,
+  );
 }
 
 /** offer は公開交換の出品で、その売り手の行にだけ残す。 */

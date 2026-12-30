@@ -43,11 +43,7 @@ export const oldTradeNoticeVisible = (
      WHERE world_id=p.world_id AND recipients[1]=p.actor_id AND cardinality(recipients)=1
        AND ${paidApplication} AND application_notice_id(id,'result',recipients[1])=p.id
   ) trade
-  LEFT JOIN LATERAL (
-    SELECT CASE WHEN count(*)=1 THEN (array_agg(id))[1] END AS source
-    FROM (${tradeApprovals("trade.application", "p.world_id", "p.actor_id", "p.created_at")}) approvals
-    WHERE trade.application IS NOT NULL
-  ) approval ON true
-  LEFT JOIN LATERAL (${tradeStanding("COALESCE(trade.source,approval.source)", "p.world_id", "p.actor_id")}) party ON true
+  LEFT JOIN LATERAL (${tradeApprovals("trade.application", "p.world_id", "p.actor_id", "p.created_at")}) approval ON true
+  LEFT JOIN LATERAL (${tradeStanding("COALESCE(trade.source,approval.id)", "p.world_id", "p.actor_id")}) party ON true
   WHERE (party."userId"=${user} AND party.proven) IS NOT TRUE
 ))`;

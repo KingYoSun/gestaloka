@@ -252,6 +252,7 @@ import {
   type Dependency,
   type ItemReservations,
   type CommitWrite,
+  type Receipt as WorldReceipt,
 } from "../world/store.js";
 import {
   atTime,
@@ -420,7 +421,7 @@ import {
   storageCommand,
   planRelocation,
 } from "./storage-transfers.js";
-import { readTradeReceipt } from "./trade-receipt.js";
+import { readTradeReceipt, settledTrade } from "./trade-receipt.js";
 import { isTrade, lockTradeParty } from "./trade-party.js";
 import { oldTradeNoticeVisible } from "./old-trade-notice.js";
 import { PlayTeams, type TeamCommand } from "./play-teams.js";
@@ -10413,6 +10414,11 @@ export class BotPlay {
       ? await this.store.receipt((await this.world(world, db)).id, r.id)
       : undefined;
     if (!receipt) return this.#settle(db, session, outcome);
+    await this.#recoverReceipt(db, session, receipt);
+  }
+  async #recoverReceipt(db: Db, session: Session, receipt: WorldReceipt) {
+    const r = session.data.receiving!;
+    const world = session.world_id;
     const traders = instantTrade(session, r)
       ? undefined
       : await receiptParties(db, world, r, undefined, receipt);
@@ -12660,13 +12666,21 @@ export class BotPlay {
     work: (db: Db) => Promise<T>,
     operation = "world-read",
   ) {
+    return this.#withWorldLock(world, work, operation, "read");
+  }
+  async #withWorldLock<T>(
+    world: string,
+    work: (db: Db) => Promise<T>,
+    operation: string,
+    mode: "read" | "write",
+  ) {
     const { db, lock, settle, release } = await worldLockConnection(
       this.pool,
       operation,
     );
     try {
       await db.query("BEGIN");
-      await lock(world, "read");
+      await lock(world, mode);
       const result = await work(db);
       await settle("COMMIT");
       return result;
@@ -29035,7 +29049,9 @@ export class BotPlay {
              OR a.share#>>'{trade,terms,paymentLabel}' IS NOT NULL)`,
         [input.applicationId, world],
       );
-      return rowCount ? input.applicationId : undefined;
+      if (rowCount || (await settledTrade(db, world, input.applicationId)))
+        return input.applicationId;
+      return;
     }
     if (tradeRequest(input)) return input.requestId;
   }
@@ -29048,7 +29064,7 @@ export class BotPlay {
     user: string,
   ) {
     if (input.command !== "receive" && !tradeRequest(input)) return;
-    await this.#withWorldReadLock(
+    const processed = await this.#withWorldLock(
       world,
       async (db) => {
         const commitId = await this.#tradeCommitId(db, world, actor, input);
@@ -29066,18 +29082,24 @@ export class BotPlay {
          WHERE r.id=$1 AND r.world_id=$2 AND r.actor_id=$3`,
           [input.requestId, world, actor, user],
         );
-        const processed = () =>
-          reject(
-            "TRADE_REQUEST_ALREADY_SETTLED",
-            "この要求は処理済みです。再申請せず、現在の所持品などで取引の結果を確認してください",
-          );
-        if (request?.finished) processed();
+        if (request?.finished) return true;
         if (request && !(await this.#activeAdjudication(db, world, actor))) {
-          const graph = (await this.world(world, db)).id;
+          const w = await this.world(world, db);
           const resolution = await this.store
-            .creationResolution(graph, commitId, false)
+            .creationResolution(w.id, commitId, false)
             .catch(() => "unknown" as const);
-          if (resolution && resolution !== "unknown") processed();
+          if (resolution && resolution !== "unknown") {
+            if (request.reassigned)
+              await this.#recoverTradeResend(
+                db,
+                world,
+                w,
+                actor,
+                input,
+                resolution,
+              );
+            return true;
+          }
           if (request.reassigned && resolution === undefined)
             reject(
               "TRADE_REQUEST_OWNER_REQUIRED",
@@ -29090,7 +29112,67 @@ export class BotPlay {
         );
       },
       "trade-resend",
+      "write",
     );
+    if (processed)
+      reject(
+        "TRADE_REQUEST_ALREADY_SETTLED",
+        "この要求は処理済みです。再申請せず、現在の所持品などで取引の結果を確認してください",
+      );
+  }
+
+  // グラフが確定した操作の後処理だけを保存する。再送者による承認や手番の実行はしない。
+  async #recoverTradeResend(
+    db: Db,
+    world: string,
+    w: { id: string; at: number },
+    actor: string,
+    input: TradeRequest,
+    receipt: WorldReceipt,
+  ) {
+    if (input.command === "exchange") {
+      const { result } = await this.applications.exchange(
+        db,
+        world,
+        w,
+        actor,
+        undefined,
+        input.requestId,
+        input.offerId,
+        input.paymentItemId,
+        undefined,
+        undefined,
+        receipt,
+      );
+      await this.#saveResult(db, input.requestId, result);
+    } else if (input.command === "receive") {
+      const session = await this.#session(world, actor, db);
+      const receiving = session?.data.receiving;
+      if (
+        session &&
+        receiving?.id === input.applicationId &&
+        receiving.recipients.includes(actor)
+      ) {
+        const before = turnState(session);
+        await this.#recoverReceipt(db, session, receipt);
+        await this.#save(db, session, before);
+      } else if (
+        !(await this.applications.recoverTradeReceipt(
+          db,
+          world,
+          w,
+          actor,
+          receipt,
+        ))
+      ) {
+        return;
+      }
+      await this.#saveResult(db, input.requestId, {
+        applicationId: input.applicationId,
+        state: "accepted",
+        commitId: receipt.commitId,
+      });
+    }
   }
 
   async #submit(

@@ -1,4 +1,5 @@
 import type pg from "pg";
+import { derivedId } from "../world/model.js";
 import { lockBoardPlayer } from "./place-board.js";
 
 type Db = Pick<pg.Pool, "query">;
@@ -55,22 +56,70 @@ export async function tradePartyStanding(
   return rows[0];
 }
 
+// 成立前に担当の行を押さえた状態でだけ使う。受付者にとって初めての権限が現在の割当なら、
+// その受付と成立の間に、別の担当を経て同じ割当に戻ることはできない。
+export async function firstTradeAssignment(
+  db: Db,
+  world: string,
+  actor: string,
+  user: string,
+) {
+  const subject = derivedId(`npc:${world}:${actor}:${user}`);
+  const { rowCount } = await db.query(
+    `SELECT 1 FROM bot_npc n
+     JOIN operation_audit a ON a.request_id=n.assignment_id
+     LEFT JOIN LATERAL (
+       SELECT count(*) AS count, bool_and(p.decided_by IS NOT NULL AND p.decided_by<>$3) AS other_decider
+       FROM (SELECT decided_by FROM npc_promotion
+         WHERE world_id=$1 AND npc_id=$2 AND state='approved' LIMIT 2) p
+     ) promotion ON true
+     WHERE n.world_id=$1 AND n.actor_id=$2 AND n.controller='bot' AND n.user_id=$3
+       AND NOT COALESCE(n.summoned,false)
+       AND a.operation='npcs.put' AND a.outcome='accepted'
+       AND a.details->>'actorId'=$2::uuid::text AND a.details->>'userId'=$3::uuid::text
+       AND a.details->>'controller'='bot'
+       AND (promotion.count=1 AND promotion.other_decider
+         OR promotion.count=0 AND EXISTS (SELECT 1 FROM world_join j
+           WHERE j.construction_id=$1 AND j.actor_id=$2 AND j.state='ready'))
+       AND EXISTS (SELECT 1 FROM world_access p JOIN world_subject s ON s.id=p.subject_id
+         WHERE p.construction_id=$1 AND p.actor_id=$2 AND p.role='player'
+           AND s.id=$4 AND s.user_id=$3 AND s.active)
+       AND NOT EXISTS (SELECT 1 FROM world_access p JOIN world_subject s ON s.id=p.subject_id
+         WHERE p.construction_id=$1 AND p.actor_id=$2 AND p.role='player'
+           AND s.user_id=$3 AND s.id<>$4)
+       AND NOT EXISTS (SELECT 1 FROM operation_audit other
+         WHERE other.operation='npcs.put' AND other.outcome='accepted' AND other.details->>'actorId'=$2::uuid::text
+           AND other.details->>'userId'=$3::uuid::text AND other.request_id<>n.assignment_id)
+       AND NOT EXISTS (SELECT 1 FROM operation_audit incomplete
+         WHERE incomplete.operation='npcs.put' AND incomplete.outcome='accepted' AND incomplete.details->>'actorId'=$2::uuid::text
+           AND incomplete.details->>'controller'='bot' AND incomplete.details->>'userId' IS NULL)
+     LIMIT 1`,
+    [world, actor, user, subject],
+  );
+  return !!rowCount;
+}
+
 // 承認の受付時刻だけで成立を推定しない。申請IDと成立の結果を照合する。
 const approvalApplication = `COALESCE(
   CASE WHEN result->>'state'='accepted' THEN result->>'applicationId' END,
   CASE WHEN result#>>'{application,state}'='confirmed' THEN result#>>'{application,applicationId}' END
 )`;
-export const tradeApprovalIndex = `CREATE INDEX IF NOT EXISTS bot_request_trade_approval
-  ON bot_request(world_id,actor_id,(${approvalApplication}),received_at) WHERE command='receive';`;
+export const tradeApprovalIndex = `CREATE INDEX IF NOT EXISTS bot_request_trade_approval_owner
+  ON bot_request(world_id,actor_id,(${approvalApplication}),user_id NULLS FIRST,received_at) WHERE command='receive';`;
 
 export const tradeApprovals = (
   id: string,
   world: string,
   actor: string,
   at: string,
-) =>
-  `SELECT id FROM bot_request
+) => {
+  const matching = `SELECT id,user_id FROM bot_request
    WHERE world_id=${world} AND actor_id=${actor} AND command='receive'
      AND received_at BETWEEN ${at}::timestamptz-interval '1 hour' AND ${at}
-     AND ${approvalApplication}=${id}::text
-   LIMIT 2`;
+     AND ${approvalApplication}=${id}::text`;
+  // 索引の両端が同じ利用者なら、途中の承認もその利用者。利用者不明の行も両端の比較に含める。
+  return `SELECT first_approval.id
+   FROM (${matching} ORDER BY user_id NULLS FIRST LIMIT 1) first_approval
+   CROSS JOIN (${matching} ORDER BY user_id DESC NULLS LAST LIMIT 1) last_approval
+   WHERE first_approval.user_id=last_approval.user_id`;
+};

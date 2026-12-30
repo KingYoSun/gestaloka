@@ -35,7 +35,12 @@ afterEach(() => vi.restoreAllMocks());
 
 // 要求の利用者、今の担当、人物に参加した利用者だけを持つ架空のDB。送られた行はそのまま残す。
 // replaced は、担当の割り当てが2回以上ある人物。access は人物への権限で、joined が偽なら参加の記録がない。
-type Npc = { controller: string; user: string; replaced?: boolean };
+type Npc = {
+  controller: string;
+  user: string;
+  replaced?: boolean;
+  firstAssignment?: boolean;
+};
 type Access = Record<string, { user: string; joined: boolean }[]>;
 function fakeDb(
   users: Record<string, string>,
@@ -48,6 +53,10 @@ function fakeDb(
     let rows: unknown[] = [];
     if (sql.includes("trade_notice_start"))
       rows = Date.parse(started) > Date.parse(first!) ? [{}] : [];
+    else if (
+      sql.includes("JOIN operation_audit a ON a.request_id=n.assignment_id")
+    )
+      rows = npcs[String(values[1])]?.firstAssignment ? [{}] : [];
     else if (sql.includes("FROM bot_request")) {
       const owner = users[`${first}:${third}`];
       const npc = npcs[third!];
@@ -122,6 +131,9 @@ test("承認で成立する売買は、成立時の本人だと確かめられ�
     { controller: "server", user: "s" },
   ])
     expect(await find({ [seller]: npc })).toEqual([to]);
+  const firstAssignment = { ...bot("s", true), firstAssignment: true };
+  expect(await find({ [seller]: firstAssignment })).toEqual([from, to]);
+  expect(await find({ [seller]: firstAssignment }, after)).toEqual([]);
   // 承認を実行した人が、要求を最初に送った人と違う。
   expect(await find({}, undefined, r, { ...to, user: "別人" })).toEqual([from]);
   // 同じ人物を使える人がほかにいれば、申請した人は分からず、今承認した人だけが分かる。
@@ -181,6 +193,7 @@ test("公開交換は、成立時の本人を確認できた側に知らせる",
         world,
         from,
         { ...to, user },
+        settled,
         settled === before,
       )
     ).map(({ actorId, plain }) => [actorId, !!plain]);
@@ -205,6 +218,14 @@ test("公開交換は、成立時の本人を確認できた側に知らせる",
     [{}, { user: "別人", access: shared }, []],
     [{ [seller]: bot("s", true) }, { user: "b" }, [[buyer, false]]],
     [{ [seller]: bot("後任") }, { user: "b" }, [[buyer, false]]],
+    [
+      { [seller]: { ...bot("s", true), firstAssignment: true } },
+      { user: "b" },
+      [
+        [seller, false],
+        [buyer, false],
+      ],
+    ],
     // 確定した後の再送。
     [
       {},

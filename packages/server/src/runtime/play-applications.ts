@@ -22,6 +22,7 @@ import {
 } from "./exchange-notice.js";
 import { memoKind, type NoticeKind } from "./notice-category.js";
 import { oldTradeNoticeIndexes } from "./old-trade-notice.js";
+import { isTrade } from "./trade-party.js";
 import { NpcOrchestrator } from "./npc-orchestrator.js";
 import { japanTime } from "./state-lifetime.js";
 import { changeScope } from "../world/change-scope.js";
@@ -51,6 +52,7 @@ import {
   FixedPlaceMovement,
   ReservedStock,
   type Dependency,
+  type Receipt as WorldReceipt,
   type WorldContext,
   type WorldStore,
 } from "../world/store.js";
@@ -701,6 +703,28 @@ export class PlayApplications {
       });
   }
 
+  async recoverTradeReceipt(
+    db: Db,
+    world: string,
+    w: World,
+    actor: string,
+    receipt: WorldReceipt,
+  ) {
+    const row = await this.#row(db, world, receipt.commitId);
+    if (!row?.share || !isTrade(row.share) || !row.recipients.includes(actor))
+      return;
+    return (
+      row.result ??
+      this.#confirmed(
+        db,
+        w,
+        row,
+        receipt.commitId,
+        await this.#traders(db, row, undefined, receipt),
+      )
+    );
+  }
+
   // 受け渡しは確定時に計画し直すので、物品の行き先はその計画の結果を示す。
   async #confirmed(
     db: Db,
@@ -1047,6 +1071,7 @@ export class PlayApplications {
     paymentItemId: string,
     trade?: z.infer<typeof ExchangeOffer>,
     fit?: MaterialFit,
+    confirmed?: WorldReceipt,
   ) {
     const row = trade ? undefined : await this.#row(db, world, id),
       offer = trade ?? row?.offer;
@@ -1056,7 +1081,7 @@ export class PlayApplications {
         "ここで受領できる交換を指定してください",
       );
     const context = this.store.context(w.id),
-      prior = await this.store.receipt(w.id, request);
+      prior = confirmed ?? (await this.store.receipt(w.id, request));
     // 出現個体との交換は単件照会の対象外なので、明細の通知にしない。
     const earlier = await settledBeforeNotices(db, prior);
     const own = row
@@ -1065,6 +1090,7 @@ export class PlayApplications {
           world,
           { actorId: offer.sellerId, source: offer.id },
           { actorId: buyer, source: request, user: prior ? undefined : user },
+          prior,
           earlier,
         )
       : [];
