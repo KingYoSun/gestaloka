@@ -18,19 +18,19 @@ export async function lockTradeParty(db: Db, world: string, actor: string) {
   );
 }
 
-// 要求の利用者は受付者。実行者の記録がない場合は、本人だけが操作できたことを別に確かめる。
-export const tradeStanding = (source: string, world: string, actor: string) =>
-  `SELECT standing."userId",standing."current",standing.assigned,
+// 実行者の記録がない場合は、本人だけが操作できたことを別に確かめる。
+export const tradeStandingFor = (world: string, actor: string, user: string) =>
+  `SELECT standing."current",standing.assigned,
      standing."current" AND standing."exclusiveGrant" AND standing."assignmentUnchanged" AS proven
-   FROM (SELECT r.user_id AS "userId",n.actor_id IS NOT NULL AS assigned,
-       COALESCE(n.actor_id IS NULL OR (n.controller='bot' AND n.user_id=r.user_id),false) AS "current",
+   FROM (SELECT n.actor_id IS NOT NULL AS assigned,
+       COALESCE(n.actor_id IS NULL OR (n.controller='bot' AND n.user_id=${user}),false) AS "current",
        COALESCE((
-         SELECT bool_and(COALESCE(s.user_id=r.user_id AND
+         SELECT bool_and(COALESCE(s.user_id=${user} AND
            (n.actor_id IS NOT NULL OR s.id=s.user_id OR j.id IS NOT NULL),false))
          FROM world_access a JOIN world_subject s ON s.id=a.subject_id
          LEFT JOIN world_join j ON j.id=a.id AND j.subject_id=a.subject_id
            AND j.construction_id=a.construction_id AND j.actor_id=a.actor_id
-         WHERE a.construction_id=r.world_id AND a.actor_id=r.actor_id AND a.role='player'
+         WHERE a.construction_id=${world} AND a.actor_id=${actor} AND a.role='player'
        ),false) AS "exclusiveGrant",
        (n.actor_id IS NULL OR (
          EXISTS (SELECT 1 FROM operation_audit a WHERE a.operation='npcs.put' AND a.outcome='accepted'
@@ -38,8 +38,15 @@ export const tradeStanding = (source: string, world: string, actor: string) =>
          AND NOT EXISTS (SELECT 1 FROM operation_audit a WHERE a.operation='npcs.put' AND a.outcome='accepted'
            AND a.request_id<>n.assignment_id AND a.details->>'actorId'=n.actor_id::text)
        )) AS "assignmentUnchanged"
-     FROM bot_request r LEFT JOIN bot_npc n ON n.world_id=r.world_id AND n.actor_id=r.actor_id
-     WHERE r.id=${source} AND r.world_id=${world} AND r.actor_id=${actor} AND r.user_id IS NOT NULL) standing`;
+     FROM (VALUES (1)) scope
+     LEFT JOIN bot_npc n ON n.world_id=${world} AND n.actor_id=${actor}) standing`;
+
+// 要求の利用者は受付者。
+export const tradeStanding = (source: string, world: string, actor: string) =>
+  `SELECT r.user_id AS "userId",party.*
+   FROM bot_request r
+   CROSS JOIN LATERAL (${tradeStandingFor("r.world_id", "r.actor_id", "r.user_id")}) party
+   WHERE r.id=${source} AND r.world_id=${world} AND r.actor_id=${actor} AND r.user_id IS NOT NULL`;
 
 export async function tradePartyStanding(
   db: Db,
@@ -128,7 +135,7 @@ export const tradeApprovals = (
      AND received_at BETWEEN ${at}::timestamptz-interval '1 hour' AND ${at}
      AND ${approvalApplication}=${id}::text`;
   // 索引の両端が同じ利用者なら、途中の承認もその利用者。利用者不明の行も両端の比較に含める。
-  return `SELECT first_approval.id
+  return `SELECT first_approval.id,first_approval.user_id
    FROM (${matching} ORDER BY user_id NULLS FIRST LIMIT 1) first_approval
    CROSS JOIN (${matching} ORDER BY user_id DESC NULLS LAST LIMIT 1) last_approval
    WHERE first_approval.user_id=last_approval.user_id`;

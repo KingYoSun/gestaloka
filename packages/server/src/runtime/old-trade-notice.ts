@@ -2,7 +2,7 @@ import {
   firstTradeAssignmentQuery,
   tradeApprovalIndex,
   tradeApprovals,
-  tradeStanding,
+  tradeStandingFor,
 } from "./trade-party.js";
 
 const paidApplication = `result->>'state'='accepted' AND
@@ -26,30 +26,36 @@ export const oldTradeNoticeIndexes = `
     WHERE cardinality(recipients)=1 AND ${paidApplication};
   ${tradeApprovalIndex}`;
 
-// 一覧の範囲（世界・人物・閲覧者）につき一度だけ調べる。
+// 一覧の範囲（世界・人物・閲覧者）につき、権限と割当を一度ずつ調べる。
 export const oldTradeAssignment = (user: string, subject: string) =>
-  `WITH first_trade_assignment AS MATERIALIZED (${firstTradeAssignmentQuery(user, subject)})`;
+  `WITH first_trade_assignment AS MATERIALIZED (${firstTradeAssignmentQuery(user, subject)}),
+    proven_trade_viewer AS MATERIALIZED (
+      SELECT 1 FROM (${tradeStandingFor("$1", "$2", user)}) viewer WHERE viewer.proven
+    )`;
 
 // p が通知。売買と結び付くときだけ、単件照会と同じ要求・担当の裏付けを求める。
+// 購入通知の照合で受付者まで取得する。申請や承認の裏付けがなくても、該当した売買の行は残す。
 export const oldTradeNoticeVisible = (
   user: string,
 ) => `(COALESCE(p.kind,'system')<>'system' OR NOT EXISTS (
   SELECT 1 FROM (
-    SELECT id AS source,NULL::uuid AS application,true AS purchase FROM bot_request
+    SELECT user_id,true AS purchase FROM bot_request
      WHERE world_id=p.world_id AND actor_id=p.actor_id
        AND command='exchange' AND result->>'state'='accepted' AND result ? 'offerId'
        AND application_notice_id(id,'exchange',actor_id)=p.id
     UNION ALL
-    SELECT id,NULL::uuid,false FROM play_application
-     WHERE world_id=p.world_id AND sender=p.actor_id AND ${paidApplication}
-       AND application_notice_id(id,'result',sender)=p.id
+    SELECT (SELECT r.user_id FROM bot_request r
+      WHERE r.id=a.id AND r.world_id=a.world_id AND r.actor_id=a.sender),false
+     FROM play_application a
+     WHERE a.world_id=p.world_id AND a.sender=p.actor_id AND ${paidApplication}
+       AND application_notice_id(a.id,'result',a.sender)=p.id
     UNION ALL
-    SELECT NULL::uuid,id,false FROM play_application
-     WHERE world_id=p.world_id AND recipients[1]=p.actor_id AND cardinality(recipients)=1
-       AND ${paidApplication} AND application_notice_id(id,'result',recipients[1])=p.id
+    SELECT (SELECT approval.user_id
+      FROM (${tradeApprovals("a.id", "p.world_id", "p.actor_id", "p.created_at")}) approval),false
+     FROM play_application a
+     WHERE a.world_id=p.world_id AND a.recipients[1]=p.actor_id AND cardinality(a.recipients)=1
+       AND ${paidApplication} AND application_notice_id(a.id,'result',a.recipients[1])=p.id
   ) trade
-  LEFT JOIN LATERAL (${tradeApprovals("trade.application", "p.world_id", "p.actor_id", "p.created_at")}) approval ON true
-  LEFT JOIN LATERAL (${tradeStanding("COALESCE(trade.source,approval.id)", "p.world_id", "p.actor_id")}) party ON true
-  WHERE (party."userId"=${user} AND (party.proven
+  WHERE (trade.user_id=${user} AND (EXISTS (SELECT 1 FROM proven_trade_viewer)
     OR (trade.purchase AND EXISTS (SELECT 1 FROM first_trade_assignment)))) IS NOT TRUE
 ))`;

@@ -398,6 +398,8 @@ test("通知の一覧は読むたびに明細を照会し、照会できない�
   expect(reads).toHaveLength(2);
   for (const [sql] of reads) {
     expect(sql).toContain("WITH first_trade_assignment AS MATERIALIZED");
+    expect(sql).toContain("proven_trade_viewer AS MATERIALIZED");
+    expect(sql).toContain("SELECT user_id,true AS purchase FROM bot_request");
     expect(sql).toContain("trade.purchase AND EXISTS");
   }
 });
