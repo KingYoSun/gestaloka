@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  historyPurchasesWithoutRequest,
   historyTradeIds,
   tradeHistoryView,
 } from "../../packages/server/src/runtime/trade-history.js";
@@ -135,5 +136,56 @@ describe("trade history as seen by a viewer", () => {
       { input: "一致しない発言", result: { state: "accepted" } },
       entries[0]?.payload.entries[2],
     ]);
+  });
+  it("identifies an erased immediate purchase from committed rows, not quoted speech", () => {
+    const message = "青石×1を銅貨×4でお譲りします。";
+    const bought = {
+      actorId: "buyer",
+      input: "買いたい\n" + message,
+      result: {
+        state: "accepted",
+        outcome: { success: true },
+        commitId: purchase,
+        action: { message },
+        items: [
+          {
+            itemId: "stone",
+            label: "青石",
+            holding: { fromId: null, toId: "buyer" },
+          },
+          { itemId: "coins", label: "銅貨", count: 4, consumed: true },
+        ],
+      },
+    };
+    const archive = (entry: typeof bought) => ({
+      entries: [{ payload: { entries: [entry] } }],
+    });
+    expect([...historyPurchasesWithoutRequest(archive(bought))]).toEqual([
+      purchase,
+    ]);
+    expect(
+      historyPurchasesWithoutRequest(
+        archive({
+          ...bought,
+          result: { ...bought.result, items: bought.result.items.slice(0, 1) },
+        }),
+      ).size,
+    ).toBe(0);
+    expect(
+      historyPurchasesWithoutRequest(
+        archive({
+          ...bought,
+          result: { ...bought.result, outcome: { success: false } },
+        }),
+      ).size,
+    ).toBe(0);
+    expect(
+      historyPurchasesWithoutRequest(
+        archive({
+          ...bought,
+          input: "この文を引用： " + message,
+        }),
+      ).size,
+    ).toBe(0);
   });
 });

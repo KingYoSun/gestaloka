@@ -913,16 +913,16 @@ export class WorldAccess {
       null,
       rows.slice(0, pageSize).flatMap((row) => row.payload?.entries ?? []),
     );
-    const entries = rows
-      .slice(0, pageSize)
-      .reverse()
-      .flatMap((row) => {
-        if (!row.chat_id || !row.payload) return [];
-        const lines = spectatingLines(row.payload);
-        if (!lines.length) return [];
-        const at = row.recorded_at?.toISOString() ?? row.payload.transition?.at;
-        return [{ id: row.chat_id, ...(at ? { at } : {}), lines }];
-      });
+    const page = await this.botPlay.historyForViewer(id, actorId, undefined, {
+      entries: rows.slice(0, pageSize),
+    });
+    const entries = page.entries.reverse().flatMap((row) => {
+      if (!row.chat_id || !row.payload) return [];
+      const lines = spectatingLines(row.payload);
+      if (!lines.length) return [];
+      const at = row.recorded_at?.toISOString() ?? row.payload.transition?.at;
+      return [{ id: row.chat_id, ...(at ? { at } : {}), lines }];
+    });
     const { characters, ...turn } = await this.botPlay.sceneProfiles(
       id,
       actorId,

@@ -431,6 +431,7 @@ import {
   tradeReceiptParty,
 } from "./trade-receipt.js";
 import {
+  historyPurchasesWithoutRequest,
   historyTradeIds,
   tradeHistoryView,
   type HistoryTrade,
@@ -11326,6 +11327,7 @@ export class BotPlay {
     if (!ids.size) return archive;
     const hidden = new Map<string, HistoryTrade>();
     const visible = new Map<string, HistoryTrade>();
+    const orphanPurchases = historyPurchasesWithoutRequest(archive);
     let graph: string | undefined;
     for (const id of ids) {
       const trade = await settledTrade(this.pool, world, id);
@@ -11353,6 +11355,10 @@ export class BotPlay {
           true,
         ));
       if (!source) {
+        if (orphanPurchases.has(id)) {
+          hidden.set(id, "purchase");
+          continue;
+        }
         const { rowCount } = await this.pool.query(
           `SELECT 1 FROM bot_chat c JOIN bot_session s ON s.id=c.session_id
            WHERE s.world_id=$1 AND c.payload ? 'receiptResult'

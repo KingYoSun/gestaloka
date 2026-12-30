@@ -44,14 +44,68 @@ function records(archive: Fields) {
   });
 }
 
-export function historyTradeIds(value: unknown) {
+function historyPayloads(value: unknown) {
   const archive = object(value);
+  return archive
+    ? [...records(archive), ...records(object(archive.result) ?? {})]
+    : [];
+}
+
+// 退会などで要求が消えても、成立時に書かれた品・代価と追記がすべて合う購入は伏せる。
+export function historyPurchasesWithoutRequest(value: unknown) {
   const ids = new Set<string>();
-  if (!archive) return ids;
-  for (const payload of [
-    ...records(archive),
-    ...records(object(archive.result) ?? {}),
-  ]) {
+  for (const payload of historyPayloads(value))
+    for (const raw of list(payload.entries)) {
+      const entry = object(raw);
+      const result = object(entry?.result);
+      const id = validId(result?.commitId);
+      const actor = entry?.actorId;
+      const message = object(result?.action)?.message;
+      if (
+        !id ||
+        typeof actor !== "string" ||
+        result?.state !== "accepted" ||
+        object(result.outcome)?.success !== true ||
+        typeof message !== "string" ||
+        typeof entry?.input !== "string" ||
+        !entry.input.endsWith("\n" + message)
+      )
+        continue;
+      const goods = new Map<string, number>();
+      const price = new Map<string, number>();
+      for (const rawItem of list(result.items)) {
+        const item = object(rawItem);
+        const holding = object(item?.holding);
+        const label = item?.label;
+        const count = item?.count ?? 1;
+        if (
+          typeof label !== "string" ||
+          typeof count !== "number" ||
+          !Number.isSafeInteger(count) ||
+          count < 1
+        )
+          continue;
+        const amounts =
+          holding?.toId === actor
+            ? goods
+            : item?.consumed === true ||
+                (holding?.fromId === actor && typeof holding.toId === "string")
+              ? price
+              : undefined;
+        if (amounts) amounts.set(label, (amounts.get(label) ?? 0) + count);
+      }
+      if (goods.size !== 1 || price.size !== 1) continue;
+      const [[item, count]] = [...goods] as [[string, number]];
+      const [[payment, cost]] = [...price] as [[string, number]];
+      if (message === `${item}×${count}を${payment}×${cost}でお譲りします。`)
+        ids.add(id);
+    }
+  return ids;
+}
+
+export function historyTradeIds(value: unknown) {
+  const ids = new Set<string>();
+  for (const payload of historyPayloads(value)) {
     const receipt = receiptId(payload);
     if (receipt) ids.add(receipt);
     for (const value of list(payload.entries)) {
