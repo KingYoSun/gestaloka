@@ -438,6 +438,7 @@ import {
   historyExchangePairs,
   historyMoveEndpoints,
   historyPurchasesWithoutRequest,
+  historyRoomApproved,
   historyRoomItems,
   historyTransferKey,
   possibleHistoryExchangeItems,
@@ -11427,6 +11428,7 @@ export class BotPlay {
         entries: {
           actorId?: string;
           applicationId?: string;
+          input?: string;
           result?: unknown;
         }[];
       }>(
@@ -11495,20 +11497,19 @@ export class BotPlay {
               ),
             ),
           ];
-          const approvals = entries.flatMap((entry) => {
-            const items = historyRoomItems(id, entry.result);
-            return items.length && entry.actorId
-              ? [{ actor: entry.actorId, items }]
-              : [];
-          });
-          const items = approvals.reduce<unknown[]>(
-            (largest, entry) =>
-              entry.items.length > largest.length ? entry.items : largest,
-            [],
+          const approvals = entries.filter((entry) =>
+            historyRoomApproved(id, entry),
           );
-          const createdRecipients = approvals
-            .filter((entry) => entry.actor !== recordedSender)
-            .map((entry) => entry.actor);
+          const items = approvals
+            .map((entry) => historyRoomItems(id, entry.result))
+            .reduce(
+              (largest, next) =>
+                next.length > largest.length ? next : largest,
+              [],
+            );
+          const createdRecipients = approvals.flatMap((entry) =>
+            entry.actorId ? [entry.actorId] : [],
+          );
           if (
             items.length > 1 &&
             ((applicants.size && recipients.length > 1) ||
@@ -11549,13 +11550,16 @@ export class BotPlay {
     const receiptIds = new Set<string>();
     for (const [id, { items, sender, recipients }] of manual) {
       const parties = new Set(sender ? [sender, ...recipients] : recipients);
-      const moves = items.flatMap((item) => historyMoveEndpoints(item) ?? []);
-      const hasCreated = items.some(historyCreatedRecipient);
-      if (
-        parties.size < 2 ||
-        (moves.length < 2 && !(moves.length && hasCreated))
-      )
-        continue;
+      if (parties.size < 2) continue;
+      const moves = items.flatMap((item) => {
+        const move = historyMoveEndpoints(item);
+        return move && move.from !== move.to ? [move] : [];
+      });
+      const reciprocal =
+        new Set(moves.map(({ from }) => from)).size > 1 &&
+        new Set(moves.map(({ to }) => to)).size > 1;
+      const created = new Set(items.map(historyCreatedRecipient));
+      if (!reciprocal && !moves.some(({ from }) => created.has(from))) continue;
       if (
         moves.some((move) => !parties.has(move.from) || !parties.has(move.to))
       ) {

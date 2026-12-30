@@ -912,23 +912,25 @@ it("withholds only potentially reciprocal items when historical bag ownership is
     created?: boolean;
   }[] = [good, price, handoff];
   let originalRequest = true;
-  let applicantEntry = false;
-  const approval = () => ({
-    actorId: buyer,
-    input: "承認する",
-    result: { applicationId: trade, state: "accepted", items },
+  let applicant: string | undefined;
+  let lastApprover = buyer;
+  let additional = new Map<string, typeof items>();
+  const approval = (id = trade, transfers = items) => ({
+    actorId: id === trade ? lastApprover : buyer,
+    input: "受領を承認する",
+    result: { applicationId: id, state: "accepted", items: transfers },
   });
-  const query = vi.fn(async (sql: string) => {
+  const query = vi.fn(async (sql: string, [, ids]: [string, string[]]) => {
     if (sql.includes("SELECT c.id,c.actor_id,c.excluded"))
       return {
         rows: originalRequest
-          ? [
-              {
-                id: trade,
+          ? [trade, ...additional.keys()]
+              .filter((id) => ids.includes(id))
+              .map((id) => ({
+                id,
                 actor_id: seller,
                 transferRecipients: [buyer, third],
-              },
-            ]
+              }))
           : [],
       };
     if (sql.includes("AND c.payload->'receiptResult'->>'applicationId'=ANY"))
@@ -938,18 +940,23 @@ it("withholds only potentially reciprocal items when historical bag ownership is
             id: trade,
             entries: [
               approval(),
-              ...(applicantEntry
+              ...(applicant
                 ? [
-                    { actorId: seller, applicationId: trade },
+                    { actorId: applicant, applicationId: trade },
                     {
-                      actorId: third,
+                      actorId: lastApprover === buyer ? third : buyer,
+                      input: "受領を承認する",
                       result: { state: "receiving", applicationId: trade },
                     },
                   ]
                 : []),
             ],
           },
-        ],
+          ...[...additional].map(([id, transfers]) => ({
+            id,
+            entries: [approval(id, transfers)],
+          })),
+        ].filter(({ id }) => ids.includes(id)),
       };
     return { rows: [] };
   });
@@ -968,20 +975,21 @@ it("withholds only potentially reciprocal items when historical bag ownership is
   const world = vi
     .spyOn(play, "world")
     .mockResolvedValue({ id: "graph", at: 10 });
-  const history = () => {
-    const entries = [
-      {
-        payload: {
-          receiptResult: {
-            applicationId: trade,
-            outcome: "accepted",
-            message:
-              items.map(({ label }) => label).join("、") + "を渡しました",
-          },
-          entries: [approval(), { input: "挨拶する" }],
+  const history = (includeTrade = true) => {
+    const pages = includeTrade
+      ? [[trade, items] as const, ...additional]
+      : [...additional];
+    const entries = pages.map(([id, transfers]) => ({
+      payload: {
+        receiptResult: {
+          applicationId: id,
+          outcome: "accepted",
+          message:
+            transfers.map(({ label }) => label).join("、") + "を渡しました",
         },
+        entries: [approval(id, transfers), { input: "挨拶する" }],
       },
-    ];
+    }));
     return { entries, result: { entries } };
   };
   for (const failure of [
@@ -1029,32 +1037,63 @@ it("withholds only potentially reciprocal items when historical bag ownership is
     }
   }
 
-  items = [
-    { ...good, holding: { fromId: seller, toId: bag } },
-    { ...price, holding: { fromId: buyer, toId: bag } },
-  ];
-  world.mockRejectedValueOnce(Error("world"));
-  const deposits = history();
-  expect(await play.historyForViewer("world", third, undefined, deposits)).toBe(
-    deposits,
-  );
-
-  holdings.mockClear();
-  world.mockClear();
-  items = [good];
-  const giftHistory = history();
-  expect(
-    await play.historyForViewer("world", third, undefined, giftHistory),
-  ).toBe(giftHistory);
-  expect(holdings).not.toHaveBeenCalled();
-  expect(world).not.toHaveBeenCalled();
-
-  originalRequest = false;
   const created = {
     ...good,
     created: true,
     holding: { fromId: null, toId: buyer },
   };
+  const otherBag = "00000000-0000-4000-8000-000000000024";
+  const oneWay = [
+    [good],
+    [good, { ...price, holding: good.holding }],
+    [good, { ...price, holding: { fromId: bag, toId: third } }],
+    [good, { ...price, holding: { fromId: otherBag, toId: buyer } }],
+    [
+      { ...good, holding: { fromId: seller, toId: bag } },
+      { ...price, holding: { fromId: buyer, toId: bag } },
+    ],
+  ];
+  const pageId = (index: number) =>
+    "00000000-0000-4000-8000-" + String(index + 100).padStart(12, "0");
+  holdings.mockClear();
+  receipts.mockClear();
+  world.mockClear();
+  for (const gifts of oneWay) {
+    additional = new Map(
+      Array.from({ length: 50 }, (_, index) => [pageId(index), gifts]),
+    );
+    const page = history(false);
+    expect(await play.historyForViewer("world", third, undefined, page)).toBe(
+      page,
+    );
+  }
+  expect(holdings).not.toHaveBeenCalled();
+  expect(receipts).not.toHaveBeenCalled();
+  expect(world).not.toHaveBeenCalled();
+
+  const createdId = pageId(50);
+  additional.set(createdId, [created, price, handoff]);
+  const mixed = history();
+  const mixedView = await play.historyForViewer(
+    "world",
+    third,
+    undefined,
+    mixed,
+  );
+  expect(receipts).toHaveBeenCalledExactlyOnceWith("graph", [trade]);
+  expect(holdings).toHaveBeenCalledTimes(1);
+  for (const copy of [mixedView, mixedView.result]) {
+    expect(copy.entries[0]?.payload.entries[0]).toMatchObject({
+      result: { items: [handoff] },
+    });
+    expect(copy.entries.slice(1, -1)).toEqual(mixed.entries.slice(1, -1));
+    expect(copy.entries.at(-1)?.payload.entries[0]).toMatchObject({
+      result: { items: [handoff] },
+    });
+  }
+  additional.clear();
+
+  originalRequest = false;
   for (items of [
     [created, price],
     [price, created, handoff],
@@ -1076,7 +1115,38 @@ it("withholds only potentially reciprocal items when historical bag ownership is
     }
   }
 
-  applicantEntry = true;
+  applicant = buyer;
+  items = [created, price];
+  const demanded = await play.historyForViewer(
+    "world",
+    third,
+    undefined,
+    history(),
+  );
+  expect(demanded.entries[0]?.payload.entries[0]).not.toHaveProperty(
+    "result.items",
+  );
+  expect(demanded.result.entries[0]?.payload.receiptResult.message).not.toMatch(
+    /青布|銀貨/,
+  );
+
+  applicant = seller;
+  lastApprover = third;
+  items = [price, handoff, created];
+  const last = await play.historyForViewer(
+    "world",
+    third,
+    undefined,
+    history(),
+  );
+  expect(last.entries[0]?.payload.entries[0]).toMatchObject({
+    result: { items: [handoff] },
+  });
+  expect(last.result.entries[0]?.payload.receiptResult.message).toContain(
+    "押し花",
+  );
+
+  lastApprover = buyer;
   items = [created, { ...price, holding: { fromId: buyer, toId: third } }];
   const twoGifts = history();
   expect(await play.historyForViewer("world", third, undefined, twoGifts)).toBe(

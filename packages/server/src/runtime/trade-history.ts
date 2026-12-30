@@ -199,6 +199,16 @@ export function historyTransferKey(value: unknown) {
   return JSON.stringify([item?.itemId, holding?.fromId, holding?.toId]);
 }
 
+export function historyRoomApproved(id: string, value: unknown) {
+  const entry = object(value);
+  const result = object(entry?.result);
+  return (
+    result?.applicationId === id &&
+    (result.state === "accepted" ||
+      (result.state === "receiving" && entry?.input === "受領を承認する"))
+  );
+}
+
 export function historyRoomItems(id: string, approval: unknown) {
   const result = object(approval);
   return result?.applicationId === id && result.state === "accepted"
@@ -323,13 +333,13 @@ export function historyCreatedRecipient(value: unknown) {
 
 export function historyCreatedExchange(
   items: unknown[],
-  seller: string | undefined,
+  applicant: string | undefined,
   buyers: string[],
   holders: Awaited<ReturnType<typeof historyExchangeHolders>>,
 ) {
   const uncertain = new Set<string>();
   const pairs = [...new Set(buyers)].flatMap((buyer) => {
-    if (buyer === seller) return [];
+    const seller = applicant !== buyer ? applicant : undefined;
     const goods = items
       .filter((item) => historyCreatedRecipient(item) === buyer)
       .map(historyTransferKey);
