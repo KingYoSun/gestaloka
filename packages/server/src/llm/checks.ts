@@ -357,6 +357,8 @@ export function serverReviews(
   state: object,
   questions: Questions,
 ): Review[] {
+  // 複数の手当てでは到達・適用の資料を分割しない。上限は送信前に検査する。
+  if (questions.treatmentReach) return [{ state, questions }];
   const parts = separateReviews(model, state, questions);
   return selection.getStore()
     ? parts.flatMap((part) => bounded(model, part))

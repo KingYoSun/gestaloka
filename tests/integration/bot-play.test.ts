@@ -69923,6 +69923,203 @@ test("選択式の手当て・置き換え・終了で、同席の出現個体�
   expect([...(await current()).values()]).toEqual([splint]);
 });
 
+test.each([
+  { name: "全終了", applicable: [1, 1], rolled: 3 },
+  { name: "一方だけ終了", applicable: [1, 0], rolled: 3 },
+  { name: "失敗", applicable: [1, 1], rolled: 20 },
+  { name: "本人への危険がある失敗", applicable: [1, 1], rolled: 20, risk: 1 },
+  { name: "全件に効かない", applicable: [0, 0], stop: "OPPOSITION_REJECTED" },
+  { name: "適用不明", applicable: [1, 0.5], stop: "TREATMENT_UNCONFIRMED" },
+  {
+    name: "到達不明",
+    applicable: [1, 1],
+    reach: 0.5,
+    stop: "TREATMENT_UNCONFIRMED",
+  },
+  {
+    name: "照会中に根拠だけ改訂",
+    applicable: [1, 1],
+    changed: true,
+    stop: "CHOICE_CHANGED",
+  },
+])("複数の手当てで確定した傷を関係IDで返す ($name)", async (scenario) => {
+  const f = await fixture(1);
+  const user = f.people[0]!.id;
+  const source = randomUUID();
+  const names = ["小柄な旅人", "背の高い旅人"];
+  const targets = names.map((_, i) => derivedId(`${source}:manual:${i}`));
+  const judge = mockCraft();
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "二人の旅人が広場に入ってくる。",
+    instantNpcs: names,
+  });
+  await giveTurn(f, 0);
+  const commit = async (changes: Change) => {
+    const id = randomUUID();
+    return f.store.commit(
+      await f.store.claim(f.graph, id),
+      f.store.context(f.graph),
+      {
+        commitId: id,
+        at: Date.now(),
+        changes,
+      },
+    );
+  };
+  const setup: Change = { nodes: [], edges: [], revisions: [], endEdges: [] };
+  const wound = "手に切り傷がある。";
+  for (const [i, id] of targets.entries()) {
+    if (!(await f.store.context(f.graph).node(id)))
+      setup.nodes.push({ id, kind: "existence", text: names[i]! });
+    mark(setup, id, wound);
+  }
+  mark(
+    setup,
+    f.place,
+    "この場に備えた霧で、集まった全員の切り傷を同時に洗い流せる。",
+  );
+  for (const edge of setup.edges) delete edge.text;
+  const [a, b, prep] = setup.edges as [WorldEdge, WorldEdge, WorldEdge];
+  await commit(setup);
+  const requestId = randomUUID();
+  const wrap = "手に洗った布が巻かれている。";
+  const selection = {
+    requestId,
+    template: "treat",
+    picks: {
+      target: targets[1]!,
+      state: b.id,
+      target2: targets[0]!,
+      target2State: a.id,
+      design: "compose",
+      property: wrap,
+      method: "二人の手にその場の霧を当てる",
+    },
+    evidence: [prep.id],
+  };
+  const dice = vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
+  if (scenario.rolled) dice.mockReturnValueOnce(scenario.rolled);
+  judge
+    .mockClear()
+    .mockImplementation(async (_id, _role, _state, questions) => {
+      if (!questions.treatmentReach) return { ...craftScores, s0Support: 1 };
+      if (scenario.changed)
+        await commit({
+          nodes: [],
+          edges: [],
+          endEdges: [],
+          revisions: [
+            {
+              id: prep.target,
+              kind: "script",
+              text: "霧を出す準備が片付けられた。",
+            },
+          ],
+        });
+      return {
+        ...craftScores,
+        treatmentReach: scenario.reach ?? 1,
+        treatmentFits0: scenario.applicable[0]!,
+        treatmentBlocked0: 1 - scenario.applicable[0]!,
+        treatmentFits1: scenario.applicable[1]!,
+        treatmentBlocked1: 1 - scenario.applicable[1]!,
+        risk: scenario.risk ?? 0,
+        riskMinor: scenario.risk ?? 0,
+      };
+    });
+  const sp = (await f.status(0)).dailySp.remaining;
+  const preview = await access.botChoices(user, f.world, selection);
+  expect(preview).toMatchObject({ ready: true, expectedSp: 1 });
+  expect(preview.summary).toContain(names[0]);
+  expect(preview.summary).toContain(names[1]);
+  expect(preview.evidence).toContainEqual(
+    expect.objectContaining({ id: prep.id }),
+  );
+  expect(judge).not.toHaveBeenCalled();
+  const send = () =>
+    access.botCommand(user, f.world, {
+      ...selection,
+      command: "choose",
+      revision: preview.revision!,
+    });
+  const receipt = () => f.store.receipt(f.graph, requestId);
+  const judgedTreatment = () => {
+    const main = judge.mock.calls.filter(([, , , qs]) => qs.treatmentReach);
+    const bonuses = judge.mock.calls.filter(([, , , qs]) => qs.s0Support);
+    expect(main).toHaveLength(1);
+    expect(bonuses).toHaveLength(1);
+    return main[0]![2];
+  };
+  if (scenario.stop) {
+    await expect(send()).rejects.toMatchObject({ code: scenario.stop });
+    judgedTreatment();
+    expect(dice).not.toHaveBeenCalled();
+    expect(await receipt()).toBeUndefined();
+    expect((await f.status(0)).dailySp.remaining).toBe(sp);
+    return;
+  }
+  const result = await send();
+  expect(judgedTreatment()).toMatchObject({
+    treatmentBasis: [{ id: prep.id, kind: "placeState" }],
+    treatmentWounds: [
+      { targetId: targets[1], id: b.id, text: wound },
+      { targetId: targets[0], id: a.id, text: wound },
+    ],
+  });
+  const success = scenario.rolled === 3;
+  const applied = [b, a].filter((_, i) => success && scenario.applicable[i]);
+  const confirmed = (await receipt())!.changes;
+  expect(confirmed.endEdges.toSorted()).toEqual(
+    applied.map(({ id }) => id).toSorted(),
+  );
+  expect(
+    confirmed.edges
+      .filter(
+        ({ kind, role, text, source }) =>
+          kind === "status" &&
+          role === "content" &&
+          text === "judged" &&
+          targets.includes(source),
+      )
+      .map(({ source }) => source)
+      .toSorted(),
+  ).toEqual(applied.map(({ source }) => source).toSorted());
+  expect(result).toMatchObject({
+    spentSp: 1,
+    outcome: {
+      success,
+      ...(scenario.risk && { fumble: { roll: 3, success: true } }),
+    },
+    treatments: [b, a].map(({ id, source }) => ({
+      targetId: source,
+      ended: applied.some((edge) => edge.id === id)
+        ? [{ id, text: wound }]
+        : [],
+      remaining: applied.some((edge) => edge.id === id)
+        ? []
+        : [{ id, text: wound }],
+    })),
+  });
+  const { rows } = await isolated.databases.postgres.query<{ basis: string }>(
+    "SELECT setting->>'thresholdBasis' AS basis FROM bot_dice WHERE id=$1",
+    [requestId],
+  );
+  expect(rows[0]?.basis).toContain("広場の状況");
+  expect(await send()).toEqual(result);
+  expect(dice).toHaveBeenCalledTimes(scenario.risk ? 2 : 1);
+  judgedTreatment();
+  expect((await f.status(0)).dailySp.remaining).toBe(sp - 1);
+  for (const responder of [targets[1], targets[0]]) {
+    expect((await f.status(0)).actorId).toBe(responder);
+    f.calls.mockImplementationOnce(async (id) =>
+      answer(id, { command: "end-turn" }),
+    );
+    await access.botPlay.tickNpcs(f.world);
+  }
+});
+
 test("選択式の state で同席者を続けて選ぶと、1回の判定と1 SPで本人と承認した人に同じ状態が付く", async () => {
   const f = await fixture(3);
   const [actor, ...peers] = f.actors as [string, ...string[]];
