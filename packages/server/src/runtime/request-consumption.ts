@@ -1,6 +1,6 @@
 import type { Change, PlayRequestReport } from "@gestaloka/contracts";
 import type pg from "pg";
-import type { z } from "zod";
+import { z } from "zod";
 import type { Receipt, WorldStore } from "../world/store.js";
 import type { ConsumptionOp } from "./gm-ops.js";
 import type { ReadWithin } from "./observation.js";
@@ -15,14 +15,14 @@ type Judged = NonNullable<Report["consumption"]> & {
 export type TreatmentRow = {
   /** 選択式で選んだ申請の種類。null は記録なし。 */
   template: string | null;
-  /** 使い切る品を選んだ欄の数。null は選択の記録なし。 */
-  chosen: number | null;
+  /** 使い切る品に選んだ品のID。null は選択の記録なし。応答には載せない。 */
+  chosen: string[] | null;
   /** 判定ごとの成否と消費の操作。null は判定の記録なし。 */
   parts: { success: boolean | null; ops: ConsumptionOp[] | null }[] | null;
 };
 /**
  * 確定で減った品と個数。null は、減ったか手元を離れたが、個数を確かめられないもの。
- * ended は所持が終わった品。個数は確定記録の版で裏付けられないので、予定との不一致の根拠にしない。
+ * ended は所持が終わった品。
  */
 export type Losses = Map<string, { count: number | null; ended?: true }>;
 type Unread = "read-failed" | "not-recorded";
@@ -41,9 +41,9 @@ export async function readTreatment(
   id: string,
 ): Promise<TreatmentRow> {
   const { rows } = await db.query<
-    Omit<TreatmentRow, "chosen"> & { picked: string[] | null }
+    Omit<TreatmentRow, "chosen"> & { picks: Record<string, unknown> | null }
   >(
-    `SELECT t.template,CASE WHEN jsonb_typeof(r.judgment->'picks')='object' THEN array(SELECT jsonb_object_keys(r.judgment->'picks')) END AS picked,
+    `SELECT t.template,CASE WHEN jsonb_typeof(r.judgment->'picks')='object' THEN (SELECT jsonb_object_agg(key,value) FROM jsonb_each(r.judgment->'picks') WHERE key ~ '^(state|material[0-9]*)$') END AS picks,
         CASE WHEN t.template IN ('treat','replace') THEN (SELECT jsonb_agg(jsonb_build_object(
           'success',CASE WHEN jsonb_typeof(p->'success')='boolean' THEN p->'success' END,
           'ops',CASE WHEN jsonb_typeof(o)='array' THEN o END))
@@ -55,13 +55,14 @@ export async function readTreatment(
       WHERE r.world_id=$1 AND r.id=$2`,
     [worldId, id],
   );
-  const { picked, ...row } = rows[0]!;
+  const { picks, ...row } = rows[0]!;
+  // 必ず選ぶ状態か、選んだ品のIDが正しくない記録は、選択が欠けているので、品を選ばなかった裏付けにしない。
+  const { state, ...materials } = picks ?? {};
+  const chosen = z.array(z.uuid()).safeParse(Object.values(materials));
   return {
     ...row,
-    // 必ず選ぶ状態がない記録は、選択が欠けているので、品を選ばなかった裏付けにしない。
-    chosen: picked?.includes("state")
-      ? picked.filter((slot) => /^material\d*$/.test(slot)).length
-      : null,
+    chosen:
+      z.uuid().safeParse(state).success && chosen.success ? chosen.data : null,
   };
 }
 
@@ -69,7 +70,7 @@ export async function readTreatment(
 export async function readLosses(
   store: Pick<WorldStore, "edges" | "itemsBefore">,
   graph: string,
-  { at, changes, versions }: Pick<Receipt, "at" | "changes" | "versions">,
+  { changes, versions }: Pick<Receipt, "changes" | "versions">,
   within: ReadWithin,
 ): Promise<Losses | Unread> {
   const revisions = changes.revisions.filter((n) => n.kind === "existence");
@@ -88,12 +89,17 @@ export async function readLosses(
     ...revisions.map(({ id }) => ({
       id,
       version: versions?.[`node:${id}`]?.before ?? null,
-      unchangedSince: null,
+      source: null,
     })),
-    // 所持の終了だけでは品の版が進まず、確定記録にも残らない。確定と同じ時刻か、その後に改訂された品は読まない。
+    // 所持の終了だけでは品の改訂前の記録が残らない。関係の変更でも進む版が確定の直後のままなら、今の個数は確定した時と同じ。
+    // 適用する時刻を遡らせた改訂でも版は進むので、時刻では比べない。
     ...[...released]
       .filter((id) => !revised.has(id))
-      .map((id) => ({ id, version: null, unchangedSince: at })),
+      .map((id) => ({
+        id,
+        version: null,
+        source: versions?.[`source:${id}`]?.after ?? null,
+      })),
   ];
   const before = entries.length
     ? await within((config) => store.itemsBefore(graph, entries, config))
@@ -193,13 +199,13 @@ export function judgeConsumption(
   const ops = (parts ?? []).flatMap(({ success, ops }) =>
     (ops ?? []).flatMap((op) =>
       op.id && op.label !== undefined && (op.op === "end" || op.op === "revise")
-        ? [{ success, id: op.id, used: op.used ?? null }]
+        ? [{ success, id: op.id, used: op.used ?? null, ends: op.op === "end" }]
         : [],
     ),
   );
   // 判定に消費の操作がないだけでは、予定なしとしない。品を選ばなかった記録と合わせて決める。
   const planned =
-    ops.length > 0 || (chosen === 0 && !!parts?.length) ? ops : null;
+    ops.length > 0 || (chosen?.length === 0 && !!parts?.length) ? ops : null;
   const plan = !planned
     ? "消費予定の記録なし"
     : planned.length
@@ -241,17 +247,22 @@ export function judgeConsumption(
   // 減った個数と、成功なら予定した個数、失敗なら0が合うときだけ、消費数とする。
   const times = new Map<string, number>();
   for (const { id } of ops) times.set(id, (times.get(id) ?? 0) + 1);
-  const compared = ops.map(({ id, success, used }) => {
-    const { count: lost, ended } = losses.get(id) ?? { count: 0 };
+  const compared = ops.map(({ id, success, used, ends }) => {
+    const { count: lost, ended = false } = losses.get(id) ?? { count: 0 };
     const expected = success ? used : 0;
     // 同じ品が2回出る予定は、減った個数を分けられない。
-    const clear = lost !== null && expected !== null && times.get(id) === 1;
+    const clear =
+      lost !== null &&
+      expected !== null &&
+      times.get(id) === 1 &&
+      // 使い切る予定と一部だけの確定か、その逆なら、同じ操作の結果とは言えない。
+      (!lost || ended === ends);
     return {
       planned: used,
       // 選択の記録がなければ、減っていないことを0とは示さない。
       consumed:
         clear && lost === expected && (lost || chosen !== null) ? lost : null,
-      differs: clear && !ended && lost !== expected,
+      differs: clear && lost !== expected,
     };
   });
   const known =
@@ -267,10 +278,14 @@ export function judgeConsumption(
       items: known,
       basis: `${plan}。同じ確定で消費数を確かめられた予定は${sure}件、予定にない所持の変更は${other}件です。合計は分かりません`,
     };
-  if (!known || ops.length !== chosen)
+  if (
+    !known ||
+    chosen?.length !== ops.length ||
+    !ops.every(({ id }) => chosen.includes(id))
+  )
     return unknown(
       "not-recorded",
-      `${plan}。${chosen === null ? "使い切る品の選択の記録がありません" : `選んだ品の記録は${chosen}件で、保存した予定と数が合いません`}。合計は分かりません`,
+      `${plan}。${chosen === null ? "使い切る品の選択の記録がありません" : `選んだ品の記録は${chosen.length}件で、保存した予定の品と合いません`}。合計は分かりません`,
       { consumed: null, items: known },
     );
   const consumed = known.reduce((n, item) => n + item.consumed!, 0);

@@ -1380,8 +1380,8 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
     text: label,
     count,
   });
-  // 確定の直前の品。since は、その品を最後に改訂した時刻。この申請は時刻10に確定した。
-  const store = (items: (typeof cloth)[], edges = holds, since = 0) => ({
+  // 確定の直前の品。source は、品の改訂と関係の変更で進む版の今の値。この申請の確定では6から7へ進んだ。
+  const store = (items: (typeof cloth)[], edges = holds, now = 7) => ({
     edges: async (_: string, ids: string[]) =>
       new Map([...edges].filter(([id]) => ids.includes(id))),
     itemsBefore: async (
@@ -1389,15 +1389,13 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
       entries: {
         id: string;
         version: number | null;
-        unchangedSince: number | null;
+        source: number | null;
       }[],
     ) =>
       new Map(
-        entries.flatMap(({ id, version, unchangedSince }) => {
+        entries.flatMap(({ id, version, source }) => {
           const item = items.find((i) => i.id === id);
-          return item &&
-            (version === 4 ||
-              (unchangedSince !== null && since < unchangedSince))
+          return item && (version === 4 || source === now)
             ? [[id, node(item)] as const]
             : [];
         }),
@@ -1464,20 +1462,24 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
         })),
       )
     ).changes;
-  const losses = (changes: Change, items = stock, edges = holds, since = 0) =>
+  const receipt = (changes: Change, edges = holds) => ({
+    changes,
+    versions: Object.fromEntries([
+      ...changes.revisions.map((n) => [
+        `node:${n.id}`,
+        { before: 4, after: 5 },
+      ]),
+      ...changes.endEdges.map((id) => [
+        `source:${edges.get(id)?.target}`,
+        { before: 6, after: 7 },
+      ]),
+    ]),
+  });
+  const losses = (changes: Change, items = stock, edges = holds, now = 7) =>
     readLosses(
-      store(items, edges, since),
+      store(items, edges, now),
       "架空の世界",
-      {
-        at: 10,
-        changes,
-        versions: Object.fromEntries(
-          changes.revisions.map((n) => [
-            `node:${n.id}`,
-            { before: 4, after: 5 },
-          ]),
-        ),
-      },
+      receipt(changes, edges),
       (read) => read({}),
     );
   const judge = (
@@ -1491,7 +1493,7 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
         receipts: new Set([id]),
         reservations: [],
         consumption: {
-          row: { template: "treat", chosen: 0, parts: null, ...row },
+          row: { template: "treat", chosen: [], parts: null, ...row },
           losses: lost,
         },
         ...change,
@@ -1533,7 +1535,7 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
       const ops = uses(chosen(template, { ...target, ...picks }));
       const row = (success: boolean) => ({
         template,
-        chosen: counts.length,
+        chosen: consumptionByItem(ops).map(({ id }) => id),
         parts: [{ success, ops: ops.length ? ops : null }],
       });
       const total = counts.reduce<number>((n, count) => n + count, 0);
@@ -1558,7 +1560,7 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
     const ops = uses([{ id: cloth.id, count: 1 }], after);
     expect(
       judge(await losses(await commit(ops, after), after), {
-        chosen: 1,
+        chosen: [cloth.id],
         parts: [{ success: true, ops }],
       }),
     ).toMatchObject({ consumed: 1, check: "match" });
@@ -1568,7 +1570,10 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
     { id: cloth.id, count: 2 },
     { id: thread.id, count: 1 },
   ];
-  const success = (ops: ReturnType<typeof uses> | null, chosen = 2) => ({
+  const success = (
+    ops: ReturnType<typeof uses> | null,
+    chosen = consumptionByItem(ops ?? []).map(({ id }) => id),
+  ) => ({
     chosen,
     parts: [{ success: true, ops }],
   });
@@ -1588,7 +1593,10 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
     // 選んだ品の数より、保存した予定が少ない。
     const [first] = ops;
     expect(
-      judge(await losses(await commit([first!])), success([first!])),
+      judge(
+        await losses(await commit([first!])),
+        success([first!], [cloth.id, thread.id]),
+      ),
     ).toMatchObject({
       ...unknown,
       items: [{ planned: 2, consumed: 2 }],
@@ -1597,7 +1605,7 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
 
   test("使い切りは、所持の終了だけで決めず、移転・残品・後の改訂・記録の欠落を不明にする", async () => {
     const ops = uses([{ id: cloth.id, count: 3 }]);
-    const row = success(ops, 1);
+    const row = success(ops);
     const changes = await commit(ops);
     expect(changes).toMatchObject({
       revisions: [],
@@ -1632,11 +1640,16 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
       ),
     ).toMatchObject(unknown);
     for (const lost of [
-      // 確定と同じ時刻か、その後に改訂された品は、当時の個数を区別できない。
-      await losses(changes, stock, holds, 10),
-      await losses(changes, stock, holds, 11),
-      // 今の記録が予定と違っても、当時の個数とは示せないので不一致にしない。
-      await losses(changes, [{ ...cloth, count: 2 }]),
+      // 確定の後に版が進んだ品は、今の個数が予定と同じでも違っても、当時の個数と区別できない。
+      await losses(changes, stock, holds, 8),
+      await losses(changes, [{ ...cloth, count: 2 }], holds, 8),
+      // 版の記録がない控え。
+      await readLosses(
+        store(stock),
+        "架空の世界",
+        { changes, versions: {} },
+        (read) => read({}),
+      ),
       await losses(changes, []),
       await losses(changes, stock, new Map()),
     ])
@@ -1644,9 +1657,13 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
         ...unknown,
         items: [{ planned: 3, consumed: null }],
       });
+    // 確定の直後から版が進んでいないのに個数が違えば、予定との不一致とする。
+    expect(
+      judge(await losses(changes, [{ ...cloth, count: 2 }]), row),
+    ).toMatchObject({ consumed: null, check: "mismatch" });
     // 個数の記録がない品は、予定も消費も数にしない。
     const bare = [consumeOp({ id: cloth.id, label: cloth.label }, 1)];
-    expect(judge(await losses(changes), success(bare, 1))).toMatchObject({
+    expect(judge(await losses(changes), success(bare))).toMatchObject({
       ...unknown,
       items: [{ planned: null, consumed: null }],
     });
@@ -1665,7 +1682,7 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
       Partial<ConsumptionFacts["row"]>,
     ][] = [
       [clean, { chosen: null, parts: empty }],
-      [clean, { chosen: 1, parts: empty }],
+      [clean, { chosen: [cloth.id], parts: empty }],
       [clean, { template: null }],
       [clean, { parts: null }],
       [clean, { parts: [{ success: null, ops: null }] }],
@@ -1677,7 +1694,7 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
     // 判定に失敗し、減った品がなくても、選択と予定の記録が欠けていれば0にしない。
     const failed = [{ success: false, ops: null }];
     expect(judge(clean, { parts: failed })).toMatchObject({ consumed: 0 });
-    for (const chosen of [null, 1])
+    for (const chosen of [null, [cloth.id]])
       expect(judge(clean, { chosen, parts: failed })).toMatchObject({
         ...unknown,
         items: null,
@@ -1702,7 +1719,7 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
     });
     // 成功したのに、同じ確定で品が減っていない。
     expect(
-      judge(clean, success(uses([{ id: cloth.id, count: 2 }]), 1)),
+      judge(clean, success(uses([{ id: cloth.id, count: 2 }]))),
     ).toMatchObject({ consumed: null, check: "mismatch" });
     const other = { consumed: null, items: null, check: "not-applicable" };
     expect(judge(clean, { template: "oppose" })).toMatchObject(other);
@@ -1720,13 +1737,13 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
       Partial<ConsumptionFacts["row"]>,
       { planned: number; consumed: null }[],
     ][] = [
-      [lost, success(ops, 1), [{ planned: 2, consumed: null }]],
+      [lost, success(ops), [{ planned: 2, consumed: null }]],
       [
         clean,
-        { chosen: 1, parts: [{ success: false, ops }] },
+        { chosen: [cloth.id], parts: [{ success: false, ops }] },
         [{ planned: 2, consumed: null }],
       ],
-      [clean, success(null, 0), []],
+      [clean, success(null), []],
     ];
     const unsaved = { state: null, commit_id: null };
     for (const [lost, row, items] of rows) {
@@ -1750,13 +1767,20 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
     }
   });
 
-  test("選んだ欄の数と予定の数が、どちらへ食い違っても合計を出さない", async () => {
+  test("選んだ品と予定の品が、数でも中身でも食い違えば合計を出さない", async () => {
     const ops = uses([{ id: cloth.id, count: 2 }]);
     const lost = await losses(await commit(ops));
-    expect(judge(lost, success(ops, 1))).toMatchObject({ consumed: 2 });
-    for (const chosen of [0, 2])
+    expect(judge(lost, success(ops))).toMatchObject({ consumed: 2 });
+    const others = [
+      [],
+      [cloth.id, thread.id],
+      [cloth.id, cloth.id],
+      // 数は同じで、品が違う。
+      [thread.id],
+    ];
+    for (const chosen of others)
       expect(judge(lost, success(ops, chosen))).toMatchObject(unknown);
-    for (const chosen of [0, 2])
+    for (const chosen of others)
       expect(
         judge(await losses(none), { chosen, parts: [{ success: false, ops }] }),
       ).toMatchObject(unknown);
@@ -1769,18 +1793,18 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
       compare({
         receipts: new Set([id]),
         reservations: [],
-        consumption: { row: { template: "treat", ...success(ops, 1) }, losses },
+        consumption: { row: { template: "treat", ...success(ops) }, losses },
       }).report.completeness;
     for (const failed of [1, 2]) {
       let reads = 0;
       const lost = await readLosses(
         store(stock),
         "架空の世界",
-        { at: 10, changes, versions: {} },
+        receipt(changes),
         async (read) => (++reads === failed ? undefined : read({})),
       );
       expect(lost).toBe("read-failed");
-      expect(judge(lost, success(ops, 1))).toMatchObject({
+      expect(judge(lost, success(ops))).toMatchObject({
         consumed: null,
         check: "read-failed",
       });
@@ -1804,11 +1828,7 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
     const lost = await readLosses(
       store(many, held),
       "架空の世界",
-      {
-        at: 10,
-        changes: { ...none, endEdges: [...held.keys()] },
-        versions: {},
-      },
+      receipt({ ...none, endEdges: [...held.keys()] }, held),
       async (read) => {
         reads++;
         return read({});
@@ -1817,7 +1837,7 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
     expect(reads).toBe(2);
     expect((lost as Map<string, unknown>).size).toBe(300);
     const [first] = uses([{ id: many[0]!.id, count: 3 }], many);
-    expect(judge(lost, success([first!], 1))).toMatchObject({
+    expect(judge(lost, success([first!]))).toMatchObject({
       ...unknown,
       items: [{ planned: 3, consumed: 3 }],
     });
@@ -1848,7 +1868,7 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
     for (const count of [2, 3]) {
       const ops = uses([{ id: cloth.id, count }]);
       const changes = await commit(ops);
-      const row = success(ops, 1);
+      const row = success(ops);
       const items = [{ planned: count, consumed: null }];
       expect(judge(await losses(changes), row)).toMatchObject({
         consumed: count,
@@ -1902,12 +1922,12 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
   });
 
   test("選択の記録は、必ず選ぶ状態があるときだけ、品を選ばなかった裏付けにする", async () => {
-    const read = async (picked: string[] | null) =>
+    const read = async (picks: Record<string, unknown> | null) =>
       (
         await readTreatment(
           {
             query: async () => ({
-              rows: [{ template: "treat", parts: null, picked }],
+              rows: [{ template: "treat", parts: null, picks }],
             }),
           } as unknown as Parameters<typeof readTreatment>[0],
           "架空の世界",
@@ -1915,20 +1935,21 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
         )
       ).chosen;
     expect(await read(null)).toBeNull();
-    expect(await read([])).toBeNull();
-    expect(await read(["target", "material", "quantity"])).toBeNull();
-    expect(await read(["target", "state"])).toBe(0);
+    const state = wound.id;
+    for (const picks of [
+      {},
+      { material: cloth.id },
+      { state: null },
+      { state: "" },
+      { state: "架空の状態" },
+      { state, material: null },
+      { state, material: "" },
+    ])
+      expect(await read(picks)).toBeNull();
+    expect(await read({ state })).toEqual([]);
     expect(
-      await read([
-        "state",
-        "target",
-        "material",
-        "quantity",
-        "material2",
-        "quantity2",
-        "materialNote",
-      ]),
-    ).toBe(2);
+      await read({ state, material: cloth.id, material2: thread.id }),
+    ).toEqual([cloth.id, thread.id]);
     // 選択の記録がなければ、予定と確定が合う数だけを示し、合計と0は示さない。
     const ops = uses([{ id: cloth.id, count: 2 }]);
     for (const [ok, changes, consumed] of [
@@ -1941,6 +1962,24 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
           parts: [{ success: ok, ops }],
         }),
       ).toMatchObject({ ...unknown, items: [{ planned: 2, consumed }] });
+  });
+
+  test("使い切る予定と一部だけの確定、一部を使う予定と使い切りの確定は、個数が同じでも消費数にしない", async () => {
+    const part = uses([{ id: cloth.id, count: 2 }]);
+    const whole = uses([{ id: cloth.id, count: 3 }]);
+    for (const [ops, op, used, changes] of [
+      [part, "revise", 3, await commit(whole)],
+      [whole, "end", 2, await commit(part)],
+    ] as const) {
+      const planned = [{ ...ops[0]!, used }];
+      expect(planned[0]!.op).toBe(op);
+      expect(judge(await losses(changes), success(planned))).toEqual({
+        consumed: null,
+        items: [{ planned: used, consumed: null }],
+        check: "not-recorded",
+        missing: "not-recorded",
+      });
+    }
   });
 
   test("消費の照合を指定しない照会は、手当ての申請でも、足す前の契約どおりの応答を返す", () => {

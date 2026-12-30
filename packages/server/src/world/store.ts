@@ -3800,7 +3800,7 @@ export class WorldStore {
   }
 
   /**
-   * version を渡した品は、その版の改訂前の記録。unchangedSince を渡した品は、その時刻より前から変わっていない今の記録。
+   * version を渡した品は、その版の改訂前の記録。source を渡した品は、改訂と関係の変更で進む版がその値のままの、今の記録。
    * どちらも見つからない品は含めない。
    */
   async itemsBefore(
@@ -3808,15 +3808,17 @@ export class WorldStore {
     entries: {
       id: string;
       version: number | null;
-      unchangedSince: number | null;
+      source: number | null;
     }[],
     config: QueryConfig = {},
   ) {
     const { records } = await this.driver.executeQuery(
       `UNWIND $entries AS e
        OPTIONAL MATCH (r:WorldRevision {worldId:$worldId,nodeId:e.id,version:e.version})
-       OPTIONAL MATCH (n:WorldNode {worldId:$worldId,id:e.id}) WHERE n.knownFrom<e.unchangedSince
-       WITH coalesce(r.data,n.data) AS data WHERE data IS NOT NULL
+       OPTIONAL MATCH (n:WorldNode {worldId:$worldId,id:e.id}) WHERE e.source IS NOT NULL
+       WITH e,coalesce(r.data,n.data) AS data WHERE data IS NOT NULL
+       OPTIONAL MATCH (g:WorldGuard {worldId:$worldId,key:'source:'+e.id})
+       WITH e,data,g WHERE e.source IS NULL OR g.version=e.source
        RETURN data`,
       { worldId, entries },
       config,

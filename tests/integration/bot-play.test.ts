@@ -61931,8 +61931,10 @@ test("選択式の手当て・置き換えの消費を、要求ごとの予定�
     (await f.store.receipt(f.graph, part))!.at,
   );
   expect(await audit(part)).toEqual(matched(2));
-  expect(await audit(await attempt("treat", "1", 20))).toEqual(matched(1, 0));
-  expect(await audit(await attempt("replace", "1"))).toEqual(matched(1));
+  const failed = await attempt("treat", "1", 20);
+  expect(await audit(failed)).toEqual(matched(1, 0));
+  const replaced = await attempt("replace", "1");
+  expect(await audit(replaced)).toEqual(matched(1));
   const whole = await attempt("treat", "2");
   // 使い切りの確定には、品の改訂が残らない。
   expect(
@@ -61960,14 +61962,29 @@ test("選択式の手当て・置き換えの消費を、要求ごとの予定�
   expect(await audit(whole)).toEqual(missing(2, "read-failed"));
   items.mockRestore();
   expect(await audit(whole)).toEqual(matched(2));
-  // 使い切った後に品の記録が変われば、当時の個数と区別できないので、不一致でなく不明にする。
-  await commit(
-    { revisions: [{ ...cloth, kind: "existence", count: 9 }] },
-    (await f.store.receipt(f.graph, whole))!.at,
+  // 使い切った後に品の記録が変われば、適用する時刻が使い切りより前でも、同じ個数でも、当時の個数と区別できない。
+  const { at } = (await f.store.receipt(f.graph, replaced))!;
+  for (const count of [2, 9]) {
+    await commit({ revisions: [{ ...cloth, kind: "existence", count }] }, at);
+    expect(await audit(whole)).toEqual(missing(2, "not-recorded"));
+  }
+  // 選んだ品と予定の品が違えば、合計を示さない。
+  await isolated.databases.postgres.query(
+    "UPDATE bot_request SET judgment=jsonb_set(judgment,'{picks,material}',to_jsonb($2::text)) WHERE id=$1",
+    [failed, guest],
   );
-  expect(await audit(whole)).toEqual(missing(2, "not-recorded"));
-  // 必ず選ぶ状態がない選択の記録と、選択の記録がない申請は、品を選ばなかったことにしない。
-  for (const judgment of ["judgment#-'{picks,state}'", "NULL"]) {
+  expect(await audit(failed)).toEqual({
+    consumed: null,
+    items: [{ planned: 1, consumed: 0 }],
+    check: "not-recorded",
+  });
+  // 必ず選ぶ状態が空か、欠けた選択の記録と、選択の記録がない申請は、品を選ばなかったことにしない。
+  for (const judgment of [
+    "jsonb_set(judgment,'{picks,state}','null')",
+    "jsonb_set(judgment,'{picks,state}','\"\"')",
+    "judgment#-'{picks,state}'",
+    "NULL",
+  ]) {
     await isolated.databases.postgres.query(
       `UPDATE bot_request SET judgment=${judgment} WHERE id=$1`,
       [without],
