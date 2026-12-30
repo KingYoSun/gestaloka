@@ -521,3 +521,103 @@ it("preserves visible negotiation reasons but not the immediate purchase reasons
     { input: "購入", result: { state: "accepted" } },
   ]);
 });
+
+it("shows reciprocal direct moves only to the recorded applicant and approving recipient", async () => {
+  const moves = [
+    { label: "菓子", holding: { fromId: "giver", toId: "receiver" } },
+    { label: "銅貨", holding: { fromId: "receiver", toId: "giver" } },
+  ];
+  const accepted = { applicationId: trade, state: "accepted", items: moves };
+  const history = {
+    entries: [
+      { payload: { entries: [{ input: "受領を承認する", result: accepted }] } },
+    ],
+  };
+  let originalRequest = true;
+  let acceptedRecord = { actorId: "receiver", result: accepted };
+  let visibleGrant = true;
+  const query = vi.fn<
+    (
+      sql: string,
+      args: unknown[],
+    ) => Promise<{ rows: object[]; rowCount?: number }>
+  >(async (sql, args) => {
+    if (sql.includes("SELECT c.id,c.actor_id,c.excluded"))
+      return {
+        rows: originalRequest
+          ? [
+              {
+                id: trade,
+                actor_id: "giver",
+                transferRecipient: "receiver",
+              },
+            ]
+          : [],
+      };
+    if (sql.includes("AND c.payload->'receiptResult'->>'applicationId'=ANY"))
+      return { rows: [{ id: trade, entries: [acceptedRecord] }] };
+    if (sql.includes("SELECT first_approval.id"))
+      return { rows: args[2] === "receiver" ? [{ id: "approval" }] : [] };
+    if (sql.includes('AS "userId"'))
+      return {
+        rows:
+          args[0] === trade && args[2] === "giver"
+            ? [{ userId: "account", proven: true }]
+            : args[0] === "approval" && args[2] === "receiver"
+              ? [{ userId: "receiver-account", proven: true }]
+              : [],
+      };
+    if (sql.includes("JOIN app_user"))
+      return { rows: [{}], rowCount: visibleGrant ? 1 : 0 };
+    return { rows: [] };
+  });
+  const receipts = vi.fn(async () => [
+    { commitId: trade, committedAt: "2030-01-01T00:00:00Z" },
+  ]);
+  const play = new BotPlay({
+    pool: { query },
+    agent: { store: { receipts } },
+  } as unknown as WorldConstruction);
+  vi.spyOn(play, "world").mockResolvedValue({ id: "graph", at: 0 });
+  expect(await play.historyForViewer(gift, "giver", "account", history)).toBe(
+    history,
+  );
+  expect(
+    await play.historyForViewer(gift, "receiver", "receiver-account", history),
+  ).toBe(history);
+  const hidden = tradeHistoryView(history, new Map([[trade, "receipt"]]));
+  for (const [actor, user] of [
+    ["giver", "successor"],
+    ["receiver", "successor"],
+    ["witness", "account"],
+  ] as const)
+    expect(await play.historyForViewer(gift, actor, user, history)).toEqual(
+      hidden,
+    );
+
+  visibleGrant = false;
+  expect(
+    await play.historyForViewer(gift, "receiver", "receiver-account", history),
+  ).toEqual(hidden);
+  visibleGrant = true;
+  originalRequest = false;
+  expect(
+    await play.historyForViewer(gift, "receiver", "receiver-account", history),
+  ).toEqual(hidden);
+
+  originalRequest = true;
+  acceptedRecord = { actorId: "witness", result: accepted };
+  expect(
+    await play.historyForViewer(gift, "giver", "account", history),
+  ).toEqual(hidden);
+  const oneWay = { ...accepted, items: moves.slice(0, 1) };
+  acceptedRecord = { actorId: "receiver", result: oneWay };
+  const giftHistory = {
+    entries: [
+      { payload: { entries: [{ input: "受領を承認する", result: oneWay }] } },
+    ],
+  };
+  expect(
+    await play.historyForViewer(gift, "witness", "successor", giftHistory),
+  ).toBe(giftHistory);
+});

@@ -160,8 +160,10 @@ export function recordedTradeReceipt(
   id: string,
   message: string | null,
   approval: unknown,
+  parties?: readonly [sender: string, recipient: string],
 ) {
   if (
+    !parties &&
     message?.startsWith("交換が成立しました。「") &&
     message.endsWith("が同時に移りました。")
   )
@@ -175,6 +177,21 @@ export function recordedTradeReceipt(
       ? [{ from: holding.fromId, to: holding.toId }]
       : [];
   });
+  if (parties) {
+    const [sender, recipient] = parties;
+    const outbound = moves.filter(
+      ({ from, to }) => from === sender && to === recipient,
+    );
+    const inbound = moves.filter(
+      ({ from, to }) => from === recipient && to === sender,
+    );
+    return (
+      sender !== recipient &&
+      outbound.length > 0 &&
+      inbound.length > 0 &&
+      outbound.length + inbound.length === moves.length
+    );
+  }
   const buyer = moves[0]?.to;
   const seller = moves.find(
     ({ from, to }) => from === buyer && to !== buyer,

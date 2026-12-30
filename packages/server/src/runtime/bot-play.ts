@@ -11377,7 +11377,9 @@ export class BotPlay {
         stored?.purchase === true ||
         (trade?.row.command === "demand" &&
           trade.row.result?.state === "accepted");
-      const source = trade?.row.actor_id ?? stored?.actor_id;
+      const source =
+        trade?.row.actor_id ??
+        (stored?.transferRecipient ? undefined : stored?.actor_id);
       if (!source) {
         if (orphanPurchases.has(id)) hidden.set(id, "purchase");
         else unresolved.push(id);
@@ -11403,7 +11405,7 @@ export class BotPlay {
       const { rows } = await this.pool.query<{
         id: string;
         message: string | null;
-        entries: { result?: unknown }[];
+        entries: { actorId?: string; result?: unknown }[];
       }>(
         `SELECT c.payload->'receiptResult'->>'applicationId' AS id,
            c.payload->'receiptResult'->>'message' AS message,
@@ -11426,22 +11428,41 @@ export class BotPlay {
          GROUP BY c.id`,
         [world, unresolved],
       );
-      const instant = new Map<string, string>();
+      const parties = new Map<string, { sender?: string; recipient: string }>();
       for (const { id, message, entries } of rows) {
-        const buyer = recordedInstantTradeRecipient(id, entries);
-        if (buyer) instant.set(id, buyer);
+        const stored = sources.get(id);
+        const sender = stored?.actor_id;
+        const recipient = stored?.transferRecipient;
+        if (
+          sender &&
+          recipient &&
+          entries.some(
+            ({ actorId, result }) =>
+              actorId === recipient &&
+              recordedTradeReceipt(id, null, result, [sender, recipient]),
+          )
+        ) {
+          parties.set(id, { sender, recipient });
+          continue;
+        }
+        const instantRecipient = recordedInstantTradeRecipient(id, entries);
+        if (instantRecipient) parties.set(id, { recipient: instantRecipient });
         else if (
           recordedTradeReceipt(id, message, undefined) ||
           entries.some(({ result }) => recordedTradeReceipt(id, null, result))
         )
           hidden.set(id, "receipt");
       }
-      for (const [id, buyer] of instant) {
-        if (user && buyer === actor && !hidden.has(id))
+      for (const [id, { sender, recipient }] of parties) {
+        if (
+          user &&
+          (actor === sender || actor === recipient) &&
+          !hidden.has(id)
+        )
           candidates.push({
             id,
             kind: "receipt",
-            direct: false,
+            direct: actor === sender,
             applicant: false,
           });
         else hidden.set(id, "receipt");
@@ -11507,11 +11528,21 @@ export class BotPlay {
       excluded: boolean;
       purchase: boolean | null;
       recipient: boolean | null;
+      transferRecipient: string | null;
     }>(
-      `SELECT c.id,c.actor_id,c.excluded,c.purchase,c.recipient FROM (
+      `SELECT c.id,c.actor_id,c.excluded,c.purchase,c.recipient,
+           CASE WHEN c.applicant IS NOT TRUE THEN c.transfer_recipient END AS "transferRecipient"
+         FROM (
          SELECT r.id, r.actor_id,
            (r.command='exchange' OR a.id IS NOT NULL) AS excluded,
            ${storedTradeApplicantPredicate} AS applicant,
+           CASE WHEN r.command='update' AND r.result->>'state'='receiving'
+             AND r.result->>'applicationId'=r.id::text
+             AND r.result#>>'{receiving,applicationId}'=r.id::text
+             AND r.result#>>'{receiving,senderId}'=r.actor_id::text
+             AND r.result#>>'{receiving,recipients,1}' IS NULL
+             THEN r.result#>>'{receiving,recipients,0}'
+           END AS transfer_recipient,
            (r.command='demand' AND r.result->>'state'='receiving') AS recipient,
            -- 出現個体は代価を持たない。品が届き、代価が消費された要求を確かめる。
            (r.command='demand' AND r.result->>'state'='accepted' AND r.result#>>'{outcome,success}'='true'
@@ -11527,7 +11558,7 @@ export class BotPlay {
          FROM bot_request r
          LEFT JOIN play_application a ON a.id=r.id AND a.world_id=r.world_id AND a.sender=r.actor_id
          WHERE r.world_id=$1 AND r.id=ANY($2::uuid[])
-       ) c WHERE c.excluded OR c.applicant OR c.purchase`,
+       ) c WHERE c.excluded OR c.applicant OR c.purchase OR c.transfer_recipient IS NOT NULL`,
       [world, ids],
     );
     return new Map(rows.map((row) => [row.id, row]));
