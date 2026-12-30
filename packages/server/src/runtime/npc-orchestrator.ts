@@ -876,10 +876,14 @@ export class NpcOrchestrator {
     id: string,
     evidence: object,
     actors?: string[],
+    // 復旧で確かめた品は判定にだけ使い、用件の根拠や注文の明細には写さない。
+    recoveredItems?: ItemOutcome[],
   ) {
     const items =
+      recoveredItems ??
       z.array(ItemOutcome).safeParse("items" in evidence && evidence.items)
-        .data ?? [];
+        .data ??
+      [];
     if (kind === "receipt")
       await db.query(
         "outcome" in evidence && evidence.outcome === "accepted"
@@ -933,7 +937,6 @@ export class NpcOrchestrator {
       const stage = kind === "arrival" ? "production" : "receipt";
       const result = evidence as {
         outcome: string;
-        items?: unknown;
         payment?: unknown;
       };
       // 注文でない用件も、完了の条件の品が渡った受領で完了にする（ADR-212）。
@@ -941,12 +944,31 @@ export class NpcOrchestrator {
         row.order_record
           ? row.order_record[stage]?.requestId === id
           : stage === "receipt" &&
-            !!orderResult(row, stage, id, result.outcome, result.items).itemId,
+            !!orderResult(row, stage, id, result.outcome, items).itemId,
       );
       // 注文に結び付いていない申請で品が渡ったときは、相手・呼称・個数が合う最も古い未完了の注文の受領にする（#1260）。
       // 受領と同時に作られた品には渡し手の記録がないので、申請の送り手（actorsの先頭）を渡し手とする。
+      const candidates = recoveredItems
+        ? [
+            ...items
+              .reduce((totals, item) => {
+                const key = JSON.stringify([
+                  item.holding?.fromId,
+                  item.holding?.toId,
+                  item.label,
+                ]);
+                const prior = totals.get(key);
+                totals.set(key, {
+                  ...item,
+                  count: (prior?.count ?? 0) + (item.count ?? 1),
+                });
+                return totals;
+              }, new Map<string, ItemOutcome>())
+              .values(),
+          ]
+        : items;
       if (kind === "receipt" && result.outcome === "accepted" && !orders.length)
-        for (const item of items) {
+        for (const item of candidates) {
           if (!item.holding) continue;
           orders.push(
             ...(
@@ -967,30 +989,48 @@ export class NpcOrchestrator {
             ).rows,
           );
         }
-      for (const row of orders) {
+      for (const row of new Map(orders.map((row) => [row.id, row])).values()) {
         const fact = orderResult(
           row,
           stage,
           id,
           result.outcome,
-          result.items,
+          items,
           undefined,
           result.payment,
         );
         if (stage === "production" && row.order_record?.production?.method)
           fact.method = row.order_record.production.method;
         const closed = stage === "receipt" && !!fact.itemId;
+        const completion = recoveredItems
+          ? {
+              requestId: fact.requestId,
+              outcome: fact.outcome,
+              itemId: fact.itemId,
+            }
+          : fact;
         await db.query(
           "UPDATE npc_task SET order_record=order_record || $2::jsonb, state=CASE WHEN $3 THEN 'completed' ELSE state END WHERE id=$1",
-          [row.id, { [stage]: fact }, closed],
+          [row.id, { [stage]: completion }, closed],
         );
-        if (closed)
+        if (closed) {
+          const paid =
+            recoveredItems &&
+            row.proof?.kind === "item" &&
+            items.some(
+              ({ holding }) =>
+                holding?.fromId === row.counterpart_id &&
+                holding?.toId === row.actor_id,
+            );
           await NpcOrchestrator.ended(
             db,
             row,
             "completed",
-            "品の受け取りが確定しました。",
+            paid
+              ? "品と代価の受け取りが確定しました。"
+              : "品の受け取りが確定しました。",
           );
+        }
         if (kind === "arrival" && row.counterpart_id) {
           const label =
             row.proof?.kind === "item" ? row.proof.label : row.purpose;

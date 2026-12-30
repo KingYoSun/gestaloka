@@ -645,6 +645,7 @@ export class PlayApplications {
         }),
       },
       [row.sender, ...row.recipients],
+      recovered ? (result.items ?? []) : undefined,
     );
     if (
       row.share &&

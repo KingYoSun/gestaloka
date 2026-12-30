@@ -10470,6 +10470,13 @@ export class BotPlay {
   async #recoverReceipt(db: Db, session: Session, receipt: WorldReceipt) {
     const r = session.data.receiving!;
     const world = session.world_id;
+    const { id: graph } = await this.world(world, db);
+    const items = await recoveredTradeItems(
+      this.store,
+      graph,
+      receipt,
+      r,
+    ).catch(() => []);
     const traders = instantTrade(session, r)
       ? undefined
       : await receiptParties(db, world, r, undefined, receipt);
@@ -10489,7 +10496,9 @@ export class BotPlay {
       r.id,
       { outcome: "accepted" },
       [r.sender, ...r.recipients],
+      items,
     );
+    return items;
   }
   async #completeReceipt(
     db: Db,
@@ -10506,8 +10515,8 @@ export class BotPlay {
       : await this.store.receipt(w.id, r.id);
     if (prior && isTrade(r)) {
       await beforeWrite?.();
-      await this.#recoverReceipt(db, session, prior);
-      return { settled: undefined, recovered: prior };
+      const recoveredItems = await this.#recoverReceipt(db, session, prior);
+      return { settled: undefined, recovered: prior, recoveredItems };
     }
     // 担当の交代を待たせるため、売買の当事者は世界の確定より前に確かめる。出現個体との売買は単件照会の対象外なので含めない。
     const traders = instantTrade(session, r)
@@ -31437,12 +31446,7 @@ export class BotPlay {
               );
               throw committedRejection;
             }
-            const items = await recoveredTradeItems(
-              this.store,
-              w.id,
-              completion.recovered,
-              receiving,
-            ).catch(() => []);
+            const items = completion.recoveredItems;
             const details = items.length
               ? await itemOutcomeMessage(this.store.context(w.id), items).catch(
                   () => "",

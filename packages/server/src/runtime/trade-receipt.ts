@@ -265,7 +265,13 @@ export async function recoveredTradeItems(
       );
     });
     return count(goods) === (given.count ?? 1) && count(price) === payment.count
-      ? [...goods, ...price]
+      ? [
+          ...goods.map((item) => ({
+            ...item,
+            holding: { fromId: payment.to, toId: given.to },
+          })),
+          ...price,
+        ]
       : [];
   }
   if (!trade) return [];

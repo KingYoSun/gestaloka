@@ -559,7 +559,7 @@ test("系列品の復旧は指定の現物と代価を確認し、保管先を�
     {
       itemId: goods.id,
       label: "青布",
-      holding: { fromId: society, toId: "buyer" },
+      holding: { fromId: "seller", toId: "buyer" },
     },
     {
       itemId: paymentId,
