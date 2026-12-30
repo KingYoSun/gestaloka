@@ -97,6 +97,33 @@ export const PlayRequestReport = Observation.extend({
     .describe(
       "発言（say）で人物や生き物を登場させる申請の記録。照会でappearanceを指定したときだけ返す",
     ),
+  consumption: z
+    .object({
+      consumed: count
+        .nullable()
+        .describe(
+          "同じ要求の確定で減ったと確かめられた個数の合計。nullは不明か対象外で、0とは限らない",
+        ),
+      items: z
+        .array(
+          z.object({
+            planned: count
+              .nullable()
+              .describe("判定に保存した消費予定。nullは個数の記録なし"),
+            consumed: count
+              .nullable()
+              .describe("確定した消費数。失敗なら0。nullは不明"),
+          }),
+        )
+        .nullable()
+        .describe(
+          "消費予定の品ごとの照合。空は使い切る品を選ばなかった申請、nullは予定の記録なしか対象外",
+        ),
+    })
+    .optional()
+    .describe(
+      "選択式の手当て（treat）・置き換え（replace）で使い切る品の、予定と確定。照会でconsumptionを指定したときだけ返す",
+    ),
   payment: z
     .object({
       savedRun: z
@@ -158,6 +185,7 @@ export const PlayRequestReport = Observation.extend({
         "escrow",
         "provision",
         "appearance",
+        "consumption",
       ]),
       reservationId: z.uuid().optional(),
       verdict: Verdict,

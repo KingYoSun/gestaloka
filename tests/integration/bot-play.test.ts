@@ -61796,6 +61796,178 @@ test("発言での登場は、抽選前の停止・外れ・当たり・発言�
   expect(await s.saved()).toEqual(saved);
 }, 90000);
 
+test("選択式の手当て・置き換えの消費を、要求ごとの予定と確定から照合する（#1757）", async () => {
+  const f = await fixture(1);
+  const source = randomUUID();
+  const guest = derivedId(source + ":manual:0");
+  const admin = (await auth.person()).id;
+  mockCraft();
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "獣が岩陰から出てくる。",
+    instantNpcs: ["獣"],
+  });
+  const cloth = (
+    await f.apply([
+      {
+        type: "create",
+        label: "秘密の布",
+        count: 6,
+        holder: f.actors[0]!,
+        basis: "手作り",
+      },
+    ])
+  ).changes.nodes.find((n) => n.text === "秘密の布")!;
+  const commit = async (changes: Partial<Change>, at: number) => {
+    const commitId = randomUUID();
+    await f.store.commit(
+      await f.store.claim(f.graph, commitId),
+      f.store.context(f.graph),
+      {
+        commitId,
+        at,
+        changes: {
+          nodes: [],
+          edges: [],
+          revisions: [],
+          endEdges: [],
+          ...changes,
+        },
+      },
+    );
+  };
+  const marked: Change = { nodes: [], edges: [], revisions: [], endEdges: [] };
+  if (!(await f.store.context(f.graph).node(guest)))
+    marked.nodes.push({ id: guest, kind: "existence", text: "獣" });
+  for (const part of ["肩", "足", "背", "腹", "耳"])
+    mark(marked, guest, `${part}に秘密の傷がある。`);
+  for (const edge of marked.edges) delete edge.text;
+  await commit(marked, 0);
+  const wounds = marked.edges.map(({ id }) => id);
+  const attempt = async (template: string, quantity?: string, rolled = 3) => {
+    await giveTurn(f, 0);
+    const request = await chosen(f, 0, {
+      requestId: randomUUID(),
+      template,
+      picks: {
+        target: guest,
+        state: wounds.shift()!,
+        ...(quantity && { material: cloth.id, quantity }),
+      },
+      evidence: [],
+    });
+    vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(rolled);
+    expect(
+      await access.botCommand(f.people[0]!.id, f.world, request),
+    ).toMatchObject({ outcome: { success: rolled === 3 } });
+    return request.requestId;
+  };
+  const audit = async (id: string) => {
+    const report = PlayRequestReport.parse(
+      await auth.operations.execute(
+        admin,
+        randomUUID(),
+        {
+          operation: "playRequests.read",
+          worldId: f.world,
+          id,
+          consumption: true,
+        },
+        { players: access.players },
+      ),
+    );
+    expect(JSON.stringify(report)).not.toContain("秘密");
+    expect(JSON.stringify(report)).not.toContain(cloth.id);
+    const { verdict, reason } = report.checks.find(
+      ({ item }) => item === "consumption",
+    )!;
+    expect(report.request.command).toBe("oppose");
+    return { ...report.consumption!, check: reason ?? verdict };
+  };
+  const matched = (planned: number, consumed = planned) => ({
+    consumed,
+    items: [{ planned, consumed }],
+    check: "match",
+  });
+
+  const without = await attempt("treat");
+  const nothing = { consumed: 0, items: [], check: "match" };
+  expect(await audit(without)).toEqual(nothing);
+  const part = await attempt("treat", "2");
+  expect(await audit(part)).toEqual(matched(2));
+  // 同じ時刻に別の確定が4個から3個へ減らしても、この申請の消費は変わらない。
+  await commit(
+    { revisions: [{ ...cloth, kind: "existence", count: 3 }] },
+    (await f.store.receipt(f.graph, part))!.at,
+  );
+  expect(await audit(part)).toEqual(matched(2));
+  const failed = await attempt("treat", "1", 20);
+  expect(await audit(failed)).toEqual(matched(1, 0));
+  const replaced = await attempt("replace", "1");
+  expect(await audit(replaced)).toEqual(matched(1));
+  const whole = await attempt("treat", "2");
+  // 使い切りの確定には、品の改訂が残らない。
+  expect(
+    (await f.store.receipt(f.graph, whole))!.changes.revisions.filter(
+      ({ kind }) => kind === "existence",
+    ),
+  ).toEqual([]);
+  expect(await audit(whole)).toEqual(matched(2));
+
+  // 記録が欠けた申請と、読めなかった申請を、0にも予定の数にもしない。
+  const missing = (planned: number, check: string) => ({
+    consumed: null,
+    items: [{ planned, consumed: null }],
+    check,
+  });
+  await isolated.databases.graph.executeQuery(
+    "MATCH (r:WorldRevision {worldId:$world,nodeId:$id}) DELETE r",
+    { world: f.graph, id: cloth.id },
+  );
+  expect(await audit(part)).toEqual(missing(2, "not-recorded"));
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const items = vi
+    .spyOn(access.botPlay.store, "itemsBefore")
+    .mockRejectedValue(new Error("ServiceUnavailable"));
+  expect(await audit(whole)).toEqual(missing(2, "read-failed"));
+  items.mockRestore();
+  expect(await audit(whole)).toEqual(matched(2));
+  // 使い切った後に品の記録が変われば、適用する時刻が使い切りより前でも、同じ個数でも、当時の個数と区別できない。
+  const { at } = (await f.store.receipt(f.graph, replaced))!;
+  for (const count of [2, 9]) {
+    await commit({ revisions: [{ ...cloth, kind: "existence", count }] }, at);
+    expect(await audit(whole)).toEqual(missing(2, "not-recorded"));
+  }
+  // 選んだ品と予定の品が違えば、合計を示さない。
+  await isolated.databases.postgres.query(
+    "UPDATE bot_request SET judgment=jsonb_set(judgment,'{picks,material}',to_jsonb($2::text)) WHERE id=$1",
+    [failed, guest],
+  );
+  expect(await audit(failed)).toEqual({
+    consumed: null,
+    items: [{ planned: 1, consumed: 0 }],
+    check: "not-recorded",
+  });
+  // 必ず選ぶ状態が空か、欠けた選択の記録と、選択の記録がない申請は、品を選ばなかったことにしない。
+  for (const judgment of [
+    "jsonb_set(judgment,'{picks,state}','null')",
+    "jsonb_set(judgment,'{picks,state}','\"\"')",
+    "judgment#-'{picks,state}'",
+    "NULL",
+  ]) {
+    await isolated.databases.postgres.query(
+      `UPDATE bot_request SET judgment=${judgment} WHERE id=$1`,
+      [without],
+    );
+    expect(await audit(without)).toEqual({
+      consumed: null,
+      items: null,
+      check: "not-recorded",
+    });
+  }
+});
+
 test("対応を記録しない版で中断した申請は、加算の不明と加算なし、候補の不明と0件を分け、支払いの控えを残す（#1750、#1754）", async () => {
   // 記録しない版は、申請の行にも保存した計画にも候補を残さない。
   const forget = async (id: string) => {

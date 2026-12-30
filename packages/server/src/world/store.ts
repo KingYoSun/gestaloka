@@ -3799,6 +3799,38 @@ export class WorldStore {
     );
   }
 
+  /**
+   * version を渡した品は、その版の改訂前の記録。source を渡した品は、改訂と関係の変更で進む版がその値のままの、今の記録。
+   * どちらも見つからない品は含めない。
+   */
+  async itemsBefore(
+    worldId: string,
+    entries: {
+      id: string;
+      version: number | null;
+      source: number | null;
+    }[],
+    config: QueryConfig = {},
+  ) {
+    const { records } = await this.driver.executeQuery(
+      `UNWIND $entries AS e
+       OPTIONAL MATCH (r:WorldRevision {worldId:$worldId,nodeId:e.id,version:e.version})
+       OPTIONAL MATCH (n:WorldNode {worldId:$worldId,id:e.id}) WHERE e.source IS NOT NULL
+       WITH e,coalesce(r.data,n.data) AS data WHERE data IS NOT NULL
+       OPTIONAL MATCH (g:WorldGuard {worldId:$worldId,key:'source:'+e.id})
+       WITH e,data,g WHERE e.source IS NULL OR g.version=e.source
+       RETURN data`,
+      { worldId, entries },
+      config,
+    );
+    return new Map(
+      records.flatMap((r) => {
+        const node = WorldNode.parse(JSON.parse(r.get("data")));
+        return node.kind === "existence" ? [[node.id, node] as const] : [];
+      }),
+    );
+  }
+
   /** 取り置き1件の品と個数が、指定したものと合うか。取り置きがなければ undefined。 */
   async holdMatches(
     worldId: string,

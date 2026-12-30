@@ -721,6 +721,65 @@ test.each<[string, object, string[], string[]]>([
   10000,
 );
 
+test("消費の照合は、指定したときだけ求め、不明を0と見分けられる", async () => {
+  const asked: object[] = [];
+  server.use(
+    http.post("*/api/operations", async ({ request }) => {
+      const { command } = (await request.json()) as {
+        command: { operation: string };
+      };
+      if (command.operation !== "playRequests.read")
+        return json({ result: { items: [], next: null } });
+      asked.push(command);
+      return json({
+        result: {
+          worldId: A,
+          consumption: {
+            consumed: null,
+            items: [
+              { planned: 2, consumed: 0 },
+              { planned: 1, consumed: null },
+            ],
+          },
+        },
+      });
+    }),
+  );
+  show("jobs");
+  await choose("playRequests.read");
+  fireEvent.change(screen.getByLabelText("世界ID"), { target: { value: A } });
+  fireEvent.change(screen.getByLabelText("ID"), { target: { value: A } });
+  fireEvent.click(screen.getByLabelText("手当て・置き換えの消費の照合を指定"));
+  fireEvent.click(screen.getByRole("button", { name: "取得する" }));
+  await waitFor(() =>
+    expect(asked[0]).toEqual({
+      operation: "playRequests.read",
+      worldId: A,
+      id: A,
+      consumption: true,
+    }),
+  );
+  const results = await screen.findByRole("region", { name: "取得結果" });
+  await waitFor(() => {
+    for (const details of results.querySelectorAll("details:not([open])")) {
+      (details as HTMLDetailsElement).open = true;
+      fireEvent(details, new Event("toggle"));
+    }
+    const values = (title: string) =>
+      [...results.querySelectorAll("dt")]
+        .filter((term) => term.textContent === title)
+        .map((term) => term.nextElementSibling!.textContent);
+    expect(values("確定した消費数の合計（nullは不明か対象外）")).toEqual([
+      "未設定・未記録",
+    ]);
+    expect(values("消費予定")).toEqual(["2", "1"]);
+    expect(values("確定した消費数（nullは不明）")).toEqual([
+      "0",
+      "未設定・未記録",
+    ]);
+  });
+});
+
 const B = "22222222-2222-4222-8222-222222222222";
 test.each<[string, string, string, number, boolean]>([
   ["playRequests.read", "PLAY_REQUEST_NOT_FOUND", A, 404, true],

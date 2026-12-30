@@ -140,7 +140,7 @@ export const ConsumptionOp = z.object({
   count: z.number().optional(),
   leaves: z.string().optional(),
 });
-type ConsumptionOp = z.infer<typeof ConsumptionOp>;
+export type ConsumptionOp = z.infer<typeof ConsumptionOp>;
 
 // 操作のうち現物を減らすものを、物品と減る個数の一覧にする。
 export function consumed(ops: readonly ConsumptionOp[] | undefined) {

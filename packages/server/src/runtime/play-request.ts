@@ -9,6 +9,13 @@ import { type DeliveryRecord, recoveredMessage } from "./bot-play.js";
 import { readSnapshot, type ReadWithin } from "./observation.js";
 import { rewardFreed } from "./reservation-outcomes.js";
 import {
+  type ConsumptionFacts,
+  judgeConsumption,
+  readLosses,
+  readTreatment,
+  treats,
+} from "./request-consumption.js";
+import {
   readReservationTraces,
   type ReservationRecord,
 } from "./reservation-trace.js";
@@ -114,6 +121,8 @@ export type PlayRequestFacts = {
   entered?: number | undefined;
   /** 登場の照合を応答へ足す。省けば、足す前の版と同じ項目だけを返す（#1775）。 */
   appearance?: true | undefined;
+  /** 手当て・置き換えの消費の記録。省けば、照合を足さない（#1757）。 */
+  consumption?: ConsumptionFacts | undefined;
   /** 処理中か、読んでいる間に記録が変わった。 */
   changing: boolean;
   trace?: JudgedTrace | undefined;
@@ -994,9 +1003,31 @@ export function comparePlayRequest(
       );
   }
 
+  let consumption: Report["consumption"];
+  if (facts.consumption) {
+    const { verdict, reason, basis, ...counts } = judgeConsumption(
+      facts.consumption,
+      {
+        command: request.command,
+        world,
+        attributed: commit === id,
+        pending: facts.changing || !saved ? unsaved : undefined,
+      },
+    );
+    consumption = counts;
+    add(
+      "consumption",
+      reason ?? (verdict as Exclude<typeof verdict, "unknown">),
+      basis,
+    );
+  }
+
   const verdict = request.success ?? request.reviewed;
   return {
-    completeness: receipts && holds ? "complete" : "partial",
+    completeness:
+      receipts && holds && facts.consumption?.losses !== "read-failed"
+        ? "complete"
+        : "partial",
     missing: [
       ...checks.flatMap(({ item, reservationId, reason }) =>
         reason
@@ -1041,6 +1072,7 @@ export function comparePlayRequest(
         sp: { reported: request.spent, charged: request.charged },
       },
     }),
+    ...(consumption && { consumption }),
     payment: { savedRun, receipt: paid, from: payer },
     reservations: [...roles].map(([reservationId, roles]) => {
       const { current, state } = follow(reservationId);
@@ -1072,11 +1104,17 @@ export function comparePlayRequest(
 /** 記録を書き換えずに読む。グラフを挟んで前後に読み、変わっていれば処理の途中として扱う。 */
 export async function readPlayRequest(
   pool: Pick<pg.Pool, "connect">,
-  store: Pick<WorldStore, "receipts" | "heldItems" | "edges">,
+  store: Pick<WorldStore, "receipts" | "heldItems" | "edges" | "itemsBefore">,
   worldId: string,
   id: string,
   source: { observedAt: string; graph: string | null; within: ReadWithin },
-  appearance?: true,
+  {
+    appearance,
+    consumption,
+  }: {
+    appearance?: true | undefined;
+    consumption?: true | undefined;
+  } = {},
 ): Promise<Report> {
   // 対応の記録に添える世界の控えは、取引の外で先に読んだものを渡す。
   const read = (receipts: Awaited<ReturnType<WorldStore["receipts"]>> = []) =>
@@ -1110,6 +1148,7 @@ export async function readPlayRequest(
         ids,
         request,
         trace,
+        treatment: consumption && (await readTreatment(db, worldId, id)),
         reservations: (
           await db.query<ReservationRow>(
             "SELECT id,actor_id,requirements,reward FROM bot_reservation WHERE world_id=$1 AND id=ANY($2::uuid[]) ORDER BY id",
@@ -1193,6 +1232,13 @@ export async function readPlayRequest(
     );
     freed = edges ? rewardFreed(arrival!, itemId, edges) : "read-failed";
   }
+  const committedAs = receipts?.find(
+    ({ commitId }) => commitId === id && commitId === committed(before.request),
+  );
+  const losses =
+    before.treatment && treats(before.treatment.template) && committedAs
+      ? await readLosses(store, source.graph!, committedAs, source.within)
+      : undefined;
   const after = await read(receipts);
   const unchanged = (facts: typeof before) =>
     JSON.stringify({ ...facts, trace: undefined });
@@ -1216,6 +1262,7 @@ export async function readPlayRequest(
         before.locked || after.locked || unchanged(before) !== unchanged(after),
       trace: after.trace,
       appearance,
+      consumption: before.treatment && { row: before.treatment, losses },
     }),
   });
 }
