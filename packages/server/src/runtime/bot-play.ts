@@ -26389,21 +26389,31 @@ export class BotPlay {
     input: Input | z.infer<typeof PlayerPlayCommand>,
     result: Record<string, unknown>,
   ) {
-    if (input.command === "receive") {
+    if (
+      input.command === "receive" ||
+      (input.command === "withdraw" &&
+        !input.reservationId &&
+        input.applicationId)
+    ) {
       if (result.code === tradeAlreadySettled.code)
         reject(tradeAlreadySettled.code, tradeAlreadySettled.message);
       if (
+        input.applicationId &&
         result.applicationId === input.applicationId &&
         (result.state === "accepted" ||
           (result.state === "confirmed" && typeof result.message === "string"))
-      )
-        await this.applications.checkSavedReceipt(
+      ) {
+        const checked = await this.applications.checkSavedReceipt(
           this.pool,
           world,
           actor,
           input.applicationId,
           user,
+          input.command === "withdraw" ? "seller" : "buyer",
         );
+        if (checked && result.state === "confirmed")
+          return { ...result, state: "accepted" };
+      }
     }
     if (
       result.state === "receiving" &&
@@ -30570,6 +30580,7 @@ export class BotPlay {
                   w,
                   actor,
                   input.applicationId!,
+                  user,
                 )
             : input.command === "receive"
               ? await this.applications.receive(
@@ -30638,7 +30649,10 @@ export class BotPlay {
                 : "未決の申請を取得しました",
           },
         };
-        return await finish(result);
+        const saved = await finish(result);
+        return saved.state === "confirmed" && "applicationId" in application
+          ? { ...saved, state: "accepted" }
+          : saved;
       }
       worldLockPhase("resolve-session");
       let session = await this.current(world, actor, db);

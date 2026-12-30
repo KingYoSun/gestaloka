@@ -21,7 +21,15 @@ const completed = {
   message: "青布×2",
 };
 
-function setup({ interrupted = false, paid = true, confirmed = true } = {}) {
+function setup({
+  interrupted = false,
+  paid = true,
+  confirmed = true,
+  pending = false,
+  ordinary = false,
+  assigned = false,
+  conflictingApproval = false,
+} = {}) {
   const row = {
     id: "sale",
     world_id: world,
@@ -32,7 +40,7 @@ function setup({ interrupted = false, paid = true, confirmed = true } = {}) {
       ...(paid && { seriesExchange: {} }),
       changes: { nodes: [], revisions: [] },
     },
-    result: interrupted ? null : completed,
+    result: interrupted || pending ? null : completed,
   };
   const query = vi.fn(async (sql: string, args: unknown[] = []) => {
     let rows: unknown[] = [];
@@ -46,6 +54,14 @@ function setup({ interrupted = false, paid = true, confirmed = true } = {}) {
         { userId: "seller-user", current: true, assigned: false, proven: true },
       ];
     if (
+      sql.includes("WHERE buyer.proven AND NOT buyer.assigned") &&
+      args[2] === "original" &&
+      ordinary &&
+      !assigned &&
+      !conflictingApproval
+    )
+      rows = [{}];
+    if (
       sql.includes("FROM exchange_notice e") &&
       args[4] === "original" &&
       !interrupted
@@ -57,6 +73,7 @@ function setup({ interrupted = false, paid = true, confirmed = true } = {}) {
   const store = {
     receipt: vi.fn(async () => {
       if (!confirmed) throw Error("確定の照会に失敗");
+      if (pending) return;
       return { commitId: row.id, committedAt };
     }),
     context: () => ({ node: async (id: string) => ({ text: id }) }),
@@ -75,11 +92,20 @@ function setup({ interrupted = false, paid = true, confirmed = true } = {}) {
       source,
       user,
     });
-  const replay = (user: string) =>
-    applications.checkSavedReceipt(db, world, actor, row.id, user);
+  const replay = (user: string, side: "buyer" | "seller" = "buyer") =>
+    applications.checkSavedReceipt(
+      db,
+      world,
+      side === "seller" ? row.sender : actor,
+      row.id,
+      user,
+      side,
+    );
+  const withdraw = (user: string) =>
+    applications.withdraw(db, world, graph, row.sender, row.id, user);
   const statements = (part: string) =>
     query.mock.calls.filter(([sql]) => sql.includes(part));
-  return { row, receive, replay, replan, store, statements };
+  return { row, receive, withdraw, replay, replan, store, statements };
 }
 
 test.each([true, false])(
@@ -93,7 +119,7 @@ test.each([true, false])(
     await expect(app.replay("successor")).rejects.toMatchObject(
       tradeAlreadySettled,
     );
-    await expect(app.replay("original")).resolves.toBeUndefined();
+    await expect(app.replay("original")).resolves.toBe(true);
     expect(
       await app.receive("original-request", "original", accept),
     ).toMatchObject({
@@ -143,3 +169,81 @@ test("世界の確定を確認できなければ再申請を促さず、贈り�
   await expect(gift.replay("successor")).resolves.toBeUndefined();
   expect(gift.store.receipt).not.toHaveBeenCalled();
 });
+
+test.each([false, true])(
+  "確定後の取り下げを本人にだけ表示し、再送では再決済しない（中断 %s）",
+  async (interrupted) => {
+    const app = setup({ interrupted });
+    expect(await app.withdraw("successor")).toEqual({
+      state: "confirmed",
+      ...tradeAlreadySettled,
+    });
+    expect(await app.withdraw("successor")).toEqual({
+      state: "confirmed",
+      ...tradeAlreadySettled,
+    });
+    await expect(app.replay("successor", "seller")).rejects.toMatchObject(
+      tradeAlreadySettled,
+    );
+    expect(await app.withdraw("seller-user")).toMatchObject({
+      state: "confirmed",
+      items,
+    });
+    await expect(app.replay("seller-user", "seller")).resolves.toBe(true);
+    expect(app.statements("UPDATE play_application SET result")).toHaveLength(
+      interrupted ? 1 : 0,
+    );
+    expect(app.statements("INSERT INTO exchange_notice")).toHaveLength(
+      interrupted ? 1 : 0,
+    );
+    expect(app.store.commit).not.toHaveBeenCalled();
+  },
+);
+
+test("未確定の取り下げと贈り物の結果は維持する", async () => {
+  const pending = setup({ pending: true });
+  expect(await pending.withdraw("seller-user")).toMatchObject({
+    state: "withdrawn",
+  });
+  expect(pending.statements("WHERE buyer.proven")).toHaveLength(0);
+  const gift = setup({ paid: false });
+  expect(await gift.withdraw("successor")).toEqual(completed);
+  await expect(gift.replay("successor", "seller")).resolves.toBeUndefined();
+  expect(gift.store.receipt).not.toHaveBeenCalled();
+});
+
+test.each([true, false])(
+  "一般プレイヤー本人だけが、承認結果のない確定済み売買の応答を読める（承認 %s）",
+  async (accept) => {
+    const app = setup({ interrupted: true, ordinary: true });
+    expect(await app.receive("new", "original", accept)).toMatchObject({
+      state: "confirmed",
+      items,
+    });
+    await expect(app.replay("original")).resolves.toBe(true);
+    await expect(app.replay("successor")).rejects.toMatchObject(
+      tradeAlreadySettled,
+    );
+    const evidence = app.statements(
+      "WHERE buyer.proven AND NOT buyer.assigned",
+    );
+    expect(
+      evidence.some(
+        ([sql, args]) =>
+          sql.includes("NOT EXISTS (SELECT id,user_id FROM bot_request") &&
+          args.join(",") === "world,buyer,original,sale",
+      ),
+    ).toBe(true);
+  },
+);
+
+test.each([{ assigned: true }, { conflictingApproval: true }])(
+  "担当や矛盾する承認があれば一般プレイヤーの裏付けは使わない（%j）",
+  async (evidence) => {
+    const app = setup({ interrupted: true, ordinary: true, ...evidence });
+    expect(await app.receive("new", "original", true)).toEqual({
+      state: "confirmed",
+      ...tradeAlreadySettled,
+    });
+  },
+);

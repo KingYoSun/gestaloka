@@ -42853,16 +42853,20 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
       expect(session?.data.receiving).toBeUndefined();
       expect(session?.data.lastReceipt?.result.applicationId).not.toBe(id);
     }
-    // 復旧で承認者を裏付けられない場合は、決着の案内だけを返す。
-    for (let n = 0; n < 2; n++)
-      await f.send(i, input).catch((error: unknown) =>
-        expect(error).toMatchObject({
-          code:
-            i === 0
-              ? "RECEIVING_TURN_REQUIRED"
-              : "TRADE_REQUEST_ALREADY_SETTLED",
-        }),
-      );
+    // 時間差では、本人だけが操作できた場合は世界で確定した結果を確認できる。
+    for (let n = 0; n < 2; n++) {
+      if (i === 2)
+        expect(await f.send(i, input)).toMatchObject({
+          state: "accepted",
+          items: expect.any(Array),
+        });
+      else
+        await f
+          .send(i, input)
+          .catch((error: unknown) =>
+            expect(error).toMatchObject({ code: "RECEIVING_TURN_REQUIRED" }),
+          );
+    }
     // 確定した品だと裏付けられないので、単件照会で読める売買でも、本人への通知は成立と申請IDだけにする。
     expect((await told(1, id)).map(({ text }) => text)).toEqual([
       tradeMessage(id, undefined),
@@ -42898,6 +42902,28 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
 
   // 時間差の売買では、別の要求でも前任の承認の明細を返さない。
   const pg = isolated.databases.postgres;
+  const deniedResult = {
+    code: "TRADE_REQUEST_ALREADY_SETTLED",
+    message:
+      "この要求は処理済みです。再申請せず、現在の所持品などで取引の結果を確認してください",
+  };
+  const expectDenied = async (attempt: Promise<unknown>) => {
+    const { error } = await attempt.then(
+      () => ({ error: undefined }),
+      (error: unknown) => ({ error }),
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe(deniedResult.message);
+    const { callsUsed, ...response } = JSON.parse(JSON.stringify(error));
+    if (callsUsed !== undefined) expect(callsUsed).toEqual(expect.any(Number));
+    expect(response).toEqual({
+      status: 409,
+      code: deniedResult.code,
+    });
+  };
+  const savedResult = async (requestId: string) =>
+    (await pg.query("SELECT result FROM bot_request WHERE id=$1", [requestId]))
+      .rows[0]?.result;
   await pg.query("DELETE FROM world_access WHERE subject_id=$1", [subject]);
   for (const [interrupted, accept] of [
     [false, true],
@@ -42914,11 +42940,14 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
         items: expect.any(Array),
       });
       expect(await f.send(2, input)).toEqual(approval);
-      expect(
-        await f.send(2, { ...input, requestId: randomUUID() }),
-      ).toMatchObject({
+      const next = { ...input, requestId: randomUUID() };
+      for (let n = 0; n < 2; n++)
+        expect(await f.send(2, next)).toMatchObject({
+          state: "accepted",
+          items: approval.items,
+        });
+      expect(await savedResult(next.requestId)).toMatchObject({
         state: "confirmed",
-        items: approval.items,
       });
       expect(await tradeOf(f, 2, id)).toMatchObject({ role: "buyer" });
     }
@@ -42929,23 +42958,14 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
     const write = vi.spyOn(f.store, "commit");
     try {
       for (const request of [next, next, input])
-        await expect(send(2, 0, request)).rejects.toMatchObject({
-          code: "TRADE_REQUEST_ALREADY_SETTLED",
-          message: expect.stringContaining("再申請せず"),
-        });
+        await expectDenied(send(2, 0, request));
       expect(write).not.toHaveBeenCalled();
     } finally {
       write.mockRestore();
     }
-    const result = (
-      await pg.query("SELECT result FROM bot_request WHERE id=$1", [
-        next.requestId,
-      ])
-    ).rows[0]?.result;
-    expect(result).toEqual({
-      code: "TRADE_REQUEST_ALREADY_SETTLED",
+    expect(await savedResult(next.requestId)).toEqual({
       state: "confirmed",
-      message: expect.stringContaining("再申請せず"),
+      ...deniedResult,
     });
     expect(
       (
@@ -42973,6 +42993,62 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
     });
     expect(!!(await f.store.receipt(f.graph, id))).toBe(accept);
     await assign(f, 2);
+  }
+
+  // 取り下げも、決着した売買の明細を後任に見せない。
+  for (const interrupted of [false, true]) {
+    const { id, input } = await open(2);
+    const withdraw = {
+      command: "withdraw",
+      applicationId: id,
+      requestId: randomUUID(),
+    };
+    if (interrupted) await stop(true, () => f.send(2, input));
+    else {
+      await f.send(2, input);
+      for (let n = 0; n < 2; n++)
+        expect(await f.send(1, withdraw)).toMatchObject({
+          state: "accepted",
+          items: expect.any(Array),
+        });
+      expect(await savedResult(withdraw.requestId)).toMatchObject({
+        state: "confirmed",
+      });
+    }
+    const receipt = await f.store.receipt(f.graph, id);
+    expect(receipt).toBeDefined();
+    await assign(f, 1, f.people[0]!.id);
+    const next = { ...withdraw, requestId: randomUUID() };
+    const write = vi.spyOn(f.store, "commit");
+    try {
+      if (!interrupted) await expectDenied(send(1, 0, withdraw));
+      for (let n = 0; n < 2; n++) await expectDenied(send(1, 0, next));
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      write.mockRestore();
+    }
+    expect(await savedResult(next.requestId)).toEqual({
+      state: "confirmed",
+      ...deniedResult,
+    });
+    expect(
+      (
+        await pg.query(
+          "SELECT result->>'state' AS state FROM play_application WHERE id=$1",
+          [id],
+        )
+      ).rows[0]?.state,
+    ).toBe("accepted");
+    expect(await f.store.receipt(f.graph, id)).toEqual(receipt);
+    expect(await told(1, id, 0)).toEqual([]);
+    const notices = await pg.query(
+      "SELECT actor_id FROM exchange_notice WHERE request_id=$1",
+      [id],
+    );
+    expect(new Set(notices.rows.map(({ actor_id }) => actor_id)).size).toBe(
+      notices.rows.length,
+    );
+    await assign(f, 1);
   }
 
   // 決着の後に担当が替わっても、後任の通知には出ない。

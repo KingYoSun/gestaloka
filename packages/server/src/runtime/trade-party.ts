@@ -136,16 +136,23 @@ const approvalApplication = `COALESCE(
 export const tradeApprovalIndex = `CREATE INDEX IF NOT EXISTS bot_request_trade_approval_owner
   ON bot_request(world_id,actor_id,(${approvalApplication}),user_id NULLS FIRST,received_at) WHERE command='receive';`;
 
+export const tradeApprovalRequests = (
+  id: string,
+  world: string,
+  actor: string,
+) =>
+  `SELECT id,user_id FROM bot_request
+   WHERE world_id=${world} AND actor_id=${actor} AND command='receive'
+     AND ${approvalApplication}=${id}::text`;
+
 export const tradeApprovals = (
   id: string,
   world: string,
   actor: string,
   at: string,
 ) => {
-  const matching = `SELECT id,user_id FROM bot_request
-   WHERE world_id=${world} AND actor_id=${actor} AND command='receive'
-     AND received_at BETWEEN ${at}::timestamptz-interval '1 hour' AND ${at}
-     AND ${approvalApplication}=${id}::text`;
+  const matching = `${tradeApprovalRequests(id, world, actor)}
+     AND received_at BETWEEN ${at}::timestamptz-interval '1 hour' AND ${at}`;
   // 索引の両端が同じ利用者なら、途中の承認もその利用者。利用者不明の行も両端の比較に含める。
   return `SELECT first_approval.id,first_approval.user_id
    FROM (${matching} ORDER BY user_id NULLS FIRST LIMIT 1) first_approval
