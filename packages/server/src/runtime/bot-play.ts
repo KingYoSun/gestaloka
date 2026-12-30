@@ -318,6 +318,7 @@ import {
 } from "./environment.js";
 import {
   exchangeMessage,
+  instantPurchaseNoticeId,
   noticeTrade,
   ownExchangeNotices,
   ownParties,
@@ -12385,18 +12386,24 @@ export class BotPlay {
           ? text
           : offer
             ? `${exchangeMessage(offer)}（申請ID: ${request}）`
-            : tradeMessage(
-                request,
-                id === tradeNoticeId(request, actor, true)
-                  ? undefined
-                  : await this.tradeReceipt(world, actor, user, request).then(
-                      (found) => found?.trade,
-                      (error: unknown) => {
-                        console.error("売買の明細の照会に失敗", request, error);
-                        return undefined;
-                      },
-                    ),
-              ),
+            : id === instantPurchaseNoticeId(request, actor)
+              ? `売買が成立しました（申請ID: ${request}）`
+              : tradeMessage(
+                  request,
+                  id === tradeNoticeId(request, actor, true)
+                    ? undefined
+                    : await this.tradeReceipt(world, actor, user, request).then(
+                        (found) => found?.trade,
+                        (error: unknown) => {
+                          console.error(
+                            "売買の明細の照会に失敗",
+                            request,
+                            error,
+                          );
+                          return undefined;
+                        },
+                      ),
+                ),
         unread,
       });
     const page = PlayerNotices.parse({ notices });

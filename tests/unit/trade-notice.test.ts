@@ -4,6 +4,8 @@ import type { z } from "zod";
 import { BotPlay } from "../../packages/server/src/runtime/bot-play.js";
 import {
   exchangeParties,
+  instantPurchaseNoticeId,
+  noticeInstantPurchase,
   noticeTrade,
   receiptParties,
   settledBeforeNotices,
@@ -386,6 +388,7 @@ test("通知の一覧は読むたびに明細を照会し、照会できない�
     ...more,
   });
   const late = tradeNoticeId(id(30), buyer, true);
+  const instant = instantPurchaseNoticeId(id(34), buyer);
   expect(late).not.toBe(tradeNoticeId(id(30), buyer));
   const rows = [
     row(20, { request: id(30) }),
@@ -397,6 +400,7 @@ test("通知の一覧は読むたびに明細を照会し、照会できない�
     row(24, { text: "既読の知らせ", unread: false }),
     // 確定の後に止まり、後から決着した売買。単件照会で読めても、申請時の品は載せない。
     { ...row(25, { request: id(30) }), id: late },
+    { ...row(26, { request: id(34) }), id: instant },
   ];
   const updates: [string, unknown][] = [];
   const reads: [string, unknown[]][] = [];
@@ -430,6 +434,7 @@ test("通知の一覧は読むたびに明細を照会し、照会できない�
     "人物あての知らせ",
     "既読の知らせ",
     tradeMessage(id(30), undefined),
+    `売買が成立しました（申請ID: ${id(34)}）`,
   ]);
   expect(looked).toEqual([30, 31, 32].map((n) => [world, buyer, "b", id(n)]));
   const subject = tradeAssignmentSubject(world, buyer, "b");
@@ -437,7 +442,7 @@ test("通知の一覧は読むたびに明細を照会し、照会できない�
     ["player_notice", [world, buyer, "b", [id(20)], subject]],
     [
       "exchange_notice",
-      [world, buyer, "b", [...[20, 21, 22, 23].map(id), late]],
+      [world, buyer, "b", [...[20, 21, 22, 23].map(id), late, instant]],
     ],
   ]);
   expect(reads[0]?.[1]).toEqual([world, buyer, "b", subject]);
@@ -448,4 +453,31 @@ test("通知の一覧は読むたびに明細を照会し、照会できない�
     expect(sql).toContain("SELECT user_id,true AS purchase FROM bot_request");
     expect(sql).toContain("trade.purchase AND EXISTS");
   }
+});
+
+test("出現個体の購入通知は本人の要求を参照し、明細や利用者を通知行へ保存しない", async () => {
+  const query = vi.fn();
+  const at = new Date(started);
+  await noticeInstantPurchase({ query }, world, buyer, request, "本人", at);
+  expect(query).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining("SELECT $5,r.world_id,r.actor_id,r.id,r.id,$6"),
+    [
+      request,
+      world,
+      buyer,
+      "本人",
+      instantPurchaseNoticeId(request, buyer),
+      at,
+    ],
+  );
+  const sql = String(query.mock.calls[0]?.[0]);
+  for (const condition of [
+    "r.user_id=$4",
+    "r.command='exchange'",
+    "r.result IS NULL",
+    "n.controller='bot'",
+    "s.active AND s.user_id=r.user_id",
+    "ON CONFLICT DO NOTHING",
+  ])
+    expect(sql).toContain(condition);
 });

@@ -109,6 +109,40 @@ export const tradeNoticeId = (
     `exchange-notice:${request}:${actor}${restored ? ":restored" : ""}`,
   );
 
+const instantPurchaseRoute = "instant-exchange";
+export const instantPurchaseNoticeId = (request: string, actor: string) =>
+  derivedId(`application:${request}:${instantPurchaseRoute}:${actor}`);
+
+// 出現個体からの購入は、今実行した本人の要求にだけ通知を結び付ける。
+export async function noticeInstantPurchase(
+  db: Db,
+  world: string,
+  actor: string,
+  request: string,
+  user: string,
+  at: Date,
+) {
+  await db.query(
+    `WITH inserted AS (
+       INSERT INTO exchange_notice(id,world_id,actor_id,source_id,request_id,created_at)
+       SELECT $5,r.world_id,r.actor_id,r.id,r.id,$6 FROM bot_request r
+       WHERE r.id=$1 AND r.world_id=$2 AND r.actor_id=$3 AND r.user_id=$4
+         AND r.command='exchange' AND r.result IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM bot_npc n WHERE n.world_id=r.world_id AND n.actor_id=r.actor_id
+             AND (n.controller='bot' AND n.user_id=r.user_id) IS NOT TRUE
+         )
+         AND EXISTS (
+           SELECT 1 FROM world_access a JOIN world_subject s ON s.id=a.subject_id
+           WHERE a.construction_id=r.world_id AND a.actor_id=r.actor_id AND a.role='player'
+             AND s.active AND s.user_id=r.user_id
+         )
+       ON CONFLICT DO NOTHING RETURNING actor_id
+     ) SELECT pg_notify('gestaloka_turn',$2::text||':'||actor_id::text) FROM inserted`,
+    [request, world, actor, user, instantPurchaseNoticeId(request, actor), at],
+  );
+}
+
 // 明細は、読む時点の単件照会で得たものだけを載せる。照会できないか、確定した品だと裏付けられなければ、成立したことと申請IDだけを知らせる。
 export function tradeMessage(
   request: string,

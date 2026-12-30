@@ -14,6 +14,7 @@ import {
   exchangeMessage,
   exchangeNoticeTable,
   exchangeParties,
+  noticeInstantPurchase,
   noticeTrade,
   receiptParties,
   settledBeforeNotices,
@@ -1211,8 +1212,7 @@ export class PlayApplications {
       );
     const context = this.store.context(w.id),
       prior = confirmed ?? (await this.store.receipt(w.id, request));
-    // 出現個体との交換は単件照会の対象外なので、明細の通知にしない。
-    const earlier = await settledBeforeNotices(db, prior);
+    const earlier = !!row && (await settledBeforeNotices(db, prior));
     const own = row
       ? await exchangeParties(
           db,
@@ -1361,9 +1361,13 @@ export class PlayApplications {
     }
     const text = exchangeMessage(offer);
     // 成立時の本人を確かめられない側には知らせない。
-    await noticeTrade(db, world, request, own, this.now(), offer.id);
-    if (!row || earlier)
-      await this.notice(db, world, `${request}:exchange`, [buyer], text);
+    if (row) {
+      await noticeTrade(db, world, request, own, this.now(), offer.id);
+      if (earlier)
+        await this.notice(db, world, `${request}:exchange`, [buyer], text);
+    } else if (!prior && user) {
+      await noticeInstantPurchase(db, world, buyer, request, user, this.now());
+    }
     return {
       sellerId: offer.sellerId,
       result: {

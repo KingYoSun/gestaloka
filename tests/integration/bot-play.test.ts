@@ -72,6 +72,7 @@ import {
 } from "../../packages/server/src/runtime/scene-stall.js";
 import {
   tradeMessage,
+  instantPurchaseNoticeId,
   tradeNoticeId,
 } from "../../packages/server/src/runtime/exchange-notice.js";
 import { NpcOrchestrator } from "../../packages/server/src/runtime/npc-orchestrator.js";
@@ -22693,6 +22694,53 @@ test("出現個体の発生用ノードへ結んだ取引は同席中だけ受�
     bought = await f.send(0, order);
   expect(bought).toMatchObject({ state: "accepted", offerId });
   expect(await f.send(0, order)).toEqual(bought);
+  const noticeId = instantPurchaseNoticeId(order.requestId, buyer);
+  const db = isolated.databases.postgres;
+  expect(
+    (
+      await db.query(
+        `SELECT id,source_id,offer_id,application_notice_id(request_id,'instant-exchange',actor_id) AS derived
+     FROM exchange_notice WHERE request_id=$1`,
+        [order.requestId],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      id: noticeId,
+      source_id: order.requestId,
+      offer_id: null,
+      derived: noticeId,
+    },
+  ]);
+  expect(
+    (await access.notices(f.people[0]!.id, f.world, buyer)).notices.filter(
+      ({ text }) => text.includes(order.requestId),
+    ),
+  ).toMatchObject([
+    { id: noticeId, text: `売買が成立しました（申請ID: ${order.requestId}）` },
+  ]);
+  expect(await tradeOf(f, 0, order.requestId)).toBeUndefined();
+  const transaction = await db.connect();
+  try {
+    await transaction.query("BEGIN");
+    await transaction.query("DELETE FROM bot_request WHERE id=$1", [
+      order.requestId,
+    ]);
+    expect(
+      (
+        await transaction.query("SELECT 1 FROM exchange_notice WHERE id=$1", [
+          noticeId,
+        ])
+      ).rows,
+    ).toEqual([]);
+  } finally {
+    await transaction.query("ROLLBACK");
+    transaction.release();
+  }
+  expect(
+    (await db.query("SELECT 1 FROM exchange_notice WHERE id=$1", [noticeId]))
+      .rows,
+  ).toHaveLength(1);
   const items = (await readBelongings(f.store.context(f.graph), buyer)).items;
   expect(items).toEqual(
     expect.arrayContaining([
