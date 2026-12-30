@@ -920,7 +920,16 @@ it("withholds only potentially reciprocal items when historical bag ownership is
     input: "受領を承認する",
     result: { applicationId: id, state: "accepted", items: transfers },
   });
-  const query = vi.fn(async (sql: string, [, ids]: [string, string[]]) => {
+  const query = vi.fn(async (sql: string, args: unknown[]) => {
+    const ids = Array.isArray(args[1]) ? args[1] : [];
+    if (sql.includes('AS "userId"'))
+      return {
+        rows:
+          args[0] === trade && args[2] === seller
+            ? [{ userId: "seller-user", proven: true }]
+            : [],
+      };
+    if (sql.includes("JOIN app_user")) return { rows: [{}], rowCount: 1 };
     if (sql.includes("SELECT c.id,c.actor_id,c.excluded"))
       return {
         rows: originalRequest
@@ -1045,6 +1054,7 @@ it("withholds only potentially reciprocal items when historical bag ownership is
   const otherBag = "00000000-0000-4000-8000-000000000024";
   const oneWay = [
     [good],
+    [good, handoff],
     [good, { ...price, holding: good.holding }],
     [good, { ...price, holding: { fromId: bag, toId: third } }],
     [good, { ...price, holding: { fromId: otherBag, toId: buyer } }],
@@ -1093,7 +1103,74 @@ it("withholds only potentially reciprocal items when historical bag ownership is
   }
   additional.clear();
 
+  const bagTrade = [
+    good,
+    { ...price, holding: { fromId: buyer, toId: third } },
+  ];
+  items = bagTrade;
+  holdings.mockClear();
+  holdings.mockResolvedValueOnce(
+    new Map([[bag, [{ ...wallet, source: third }]]]),
+  );
+  const bagView = await play.historyForViewer(
+    "world",
+    seller,
+    undefined,
+    history(),
+  );
+  expect(holdings).toHaveBeenCalledTimes(1);
+  expect(bagView.entries[0]?.payload.entries[0]).not.toHaveProperty(
+    "result.items",
+  );
+
+  const bagGift = { ...handoff, holding: { fromId: bag, toId: third } };
+  const directGood = { ...good, holding: { fromId: seller, toId: buyer } };
+  items = [directGood, price, bagGift];
+  holdings.mockClear();
+  receipts.mockClear();
+  const direct = history();
+  expect(
+    await play.historyForViewer("world", seller, "seller-user", direct),
+  ).toBe(direct);
+  expect(receipts).toHaveBeenCalledExactlyOnceWith("graph", [trade]);
+  expect(holdings).not.toHaveBeenCalled();
+  receipts.mockResolvedValueOnce([]);
+  const missing = await play.historyForViewer(
+    "world",
+    seller,
+    "seller-user",
+    direct,
+  );
+  expect(missing.result.entries[0]?.payload.entries[0]).toMatchObject({
+    result: { items: [bagGift] },
+  });
+  expect(holdings).not.toHaveBeenCalled();
+
   originalRequest = false;
+  applicant = seller;
+  items = [created, price, bagGift];
+  const createdAndGift = await play.historyForViewer(
+    "world",
+    third,
+    undefined,
+    history(),
+  );
+  expect(createdAndGift.result.entries[0]?.payload.entries[0]).toMatchObject({
+    result: { items: [bagGift] },
+  });
+  expect(holdings).not.toHaveBeenCalled();
+  items = [created, { ...price, holding: { fromId: buyer, toId: bag } }];
+  const paymentIntoBag = await play.historyForViewer(
+    "world",
+    third,
+    undefined,
+    history(),
+  );
+  expect(
+    paymentIntoBag.result.entries[0]?.payload.entries[0],
+  ).not.toHaveProperty("result.items");
+  expect(holdings).toHaveBeenCalledTimes(1);
+  applicant = undefined;
   for (items of [
     [created, price],
     [price, created, handoff],

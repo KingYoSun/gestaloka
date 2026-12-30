@@ -11559,13 +11559,30 @@ export class BotPlay {
         new Set(moves.map(({ from }) => from)).size > 1 &&
         new Set(moves.map(({ to }) => to)).size > 1;
       const created = new Set(items.map(historyCreatedRecipient));
-      if (!reciprocal && !moves.some(({ from }) => created.has(from))) continue;
+      const pay = moves.filter(({ from }) => created.has(from));
+      if (!reciprocal && !pay.length) continue;
+      // 人物だけで逆向きの移転が否定できる申請は所持を読まない。
+      const party = (id: string) => (parties.has(id) ? id : undefined);
+      const direct = { from: party, to: party, before: (id: string) => id };
+      const unverified = moves.some(
+        ({ from, to }) => !party(from) || !party(to),
+      );
       if (
-        moves.some((move) => !parties.has(move.from) || !parties.has(move.to))
+        pay.some(({ to }) => !party(to)) ||
+        (reciprocal &&
+          unverified &&
+          possibleHistoryExchangeItems(items, direct).size)
       ) {
         bagIds.add(id);
         receiptIds.add(id);
-      } else if (user && sender) receiptIds.add(id);
+      } else if (
+        user &&
+        sender &&
+        (historyExchangePairs(items, direct).length ||
+          historyCreatedExchange(items, sender, recipients, direct).pairs
+            .length)
+      )
+        receiptIds.add(id);
     }
     if (user) for (const { id } of candidates) receiptIds.add(id);
     const graph = receiptIds.size
