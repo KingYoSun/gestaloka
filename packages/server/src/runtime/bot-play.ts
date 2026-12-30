@@ -317,7 +317,12 @@ import {
 } from "./environment.js";
 import {
   exchangeMessage,
+  noticeTrade,
   ownExchangeNotices,
+  ownParties,
+  receiptParties,
+  settledBeforeNotices,
+  tradeMessage,
   unreadNotices,
 } from "./exchange-notice.js";
 import {
@@ -10390,6 +10395,12 @@ export class BotPlay {
     const world = session.world_id;
     const w = await this.world(world, db);
     const prior = await this.store.receipt(w.id, r.id);
+    // 担当の交代を待たせるため、売買の当事者は世界の確定より前に確かめる。出現個体との売買は単件照会の対象外なので含めない。
+    const traders = session.data.members.some(
+      (m) => m.instant && [r.sender, ...r.recipients].includes(m.actorId),
+    )
+      ? undefined
+      : await receiptParties(db, world, r, reply, prior);
     const rejectingActor = reply?.actor;
     // 確定後の復旧は、保存した結果を使い再判定しない。
     const decision = prior
@@ -10581,6 +10592,7 @@ export class BotPlay {
     }
     worldLockPhase("record-receipt-outcome");
     await beforeWrite?.();
+    if (traders) await noticeTrade(db, world, r.id, traders, this.now());
     if (r.companion)
       await this.companions.index(db, world, r.companion, r.sender);
     // 育てられる本人が承認した予約は、ここで作る（ADR-144）。
@@ -12273,7 +12285,7 @@ export class BotPlay {
         (old ? ` UNION ALL ${part(`AND kind IS NULL AND ${old.sql}`)}` : "")
       : part("");
     if (!category || category === "system")
-      source += ` UNION ALL (SELECT e.id,e.created_at,NULL,e.read,(SELECT offer FROM play_application WHERE id=e.offer_id),e.request_id
+      source += ` UNION ALL (SELECT e.id,e.created_at,NULL,e.read,(SELECT offer FROM play_application WHERE id=e.offer_id AND e.source_id IS NULL),e.request_id
         ${ownExchangeNotices(`$${values.push(user)}`)} ORDER BY e.read,e.created_at DESC,e.id LIMIT 20)`;
     const { rows } = await this.pool.query<{
       id: string;
@@ -12287,18 +12299,35 @@ export class BotPlay {
       ORDER BY read,created_at DESC,id LIMIT 20`,
       values,
     );
-    const page = PlayerNotices.parse({
-      notices: rows.map(({ at, text, offer, request, ...row }) => ({
-        ...row,
+    // 売買の明細は保存せず、今の本人が読める単件照会から組み立てる。明細を付ける前の通知だけは、出品の条件の文で出す。
+    // 照会に失敗しても一覧は止めない。既読にした後も、読み直せばその時の照会の結果が出る。
+    const notices = [];
+    for (const { id, at, text, unread, offer, request } of rows)
+      notices.push({
+        id,
         at: at.toISOString(),
-        text: offer ? `${exchangeMessage(offer)}（申請ID: ${request}）` : text,
-      })),
-    });
+        text: !request
+          ? text
+          : offer
+            ? `${exchangeMessage(offer)}（申請ID: ${request}）`
+            : tradeMessage(
+                request,
+                await this.tradeReceipt(world, actor, user, request).then(
+                  (found) => found?.trade,
+                  (error: unknown) => {
+                    console.error("売買の明細の照会に失敗", request, error);
+                    return undefined;
+                  },
+                ),
+              ),
+        unread,
+      });
+    const page = PlayerNotices.parse({ notices });
     for (const [table, sold] of [
       ["player_notice", false],
       ["exchange_notice", true],
     ] as const) {
-      const ids = rows.filter((n) => n.unread && !!n.offer === sold);
+      const ids = rows.filter((n) => n.unread && !!n.request === sold);
       if (ids.length)
         await this.pool.query(
           `UPDATE ${table} SET read=true WHERE id=ANY($1::uuid[])`,
@@ -30260,6 +30289,7 @@ export class BotPlay {
                     sold = plan.menu;
                     return plan;
                   },
+                  input.requestId,
                 )
               : input.command === "exchange" &&
                   (await this.store.receipt(w.id, input.requestId))
@@ -30565,6 +30595,7 @@ export class BotPlay {
           const completion = await this.#completeReceipt(db, session, {
             actor,
             accept: input.accept,
+            request: input.requestId,
           });
           const { settled } = completion;
           confirmedChanges = completion.changes;
@@ -31644,6 +31675,25 @@ export class BotPlay {
                     [input.requestId],
                   );
                 }
+                // 要求で成立した売買は、要求した本人だけを確かめられる。
+                if (
+                  input.command === "demand" &&
+                  input.terms.kind === "trade" &&
+                  plan.items?.length &&
+                  !d.members.some(
+                    (m) => m.instant && m.actorId === input.targetId,
+                  ) &&
+                  !(await settledBeforeNotices(db, receipt))
+                )
+                  await noticeTrade(
+                    db,
+                    world,
+                    input.requestId,
+                    await ownParties(db, world, input.requestId, [
+                      { actorId: actor, source: input.requestId },
+                    ]),
+                    this.now(),
+                  );
                 const locateMessage = await unchangedLocateMessage(
                   plan.locates,
                   receipt,

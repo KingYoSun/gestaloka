@@ -28,6 +28,8 @@ export type ReceiptReply = {
   actor: string;
   accept: boolean;
   instant?: boolean;
+  // 承認を送った要求。
+  request?: string;
 };
 
 // 同席、時間差ともに、受領者と発行時の範囲はサーバーの保存記録から取る。

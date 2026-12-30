@@ -13,8 +13,12 @@ import { homeApprovalMs, type HomeRequest } from "./death-policy.js";
 import {
   exchangeMessage,
   exchangeNoticeTable,
-  noticeSeller,
-  offeredBySeller,
+  noticeTrade,
+  ownParties,
+  receiptParties,
+  settledBeforeNotices,
+  startTradeNotices,
+  type TradeParty,
 } from "./exchange-notice.js";
 import { memoKind, type NoticeKind } from "./notice-category.js";
 import { NpcOrchestrator } from "./npc-orchestrator.js";
@@ -151,6 +155,8 @@ export type ReplanInput = {
   seriesExchange?: unknown;
   items?: ItemOutcome[] | undefined;
 };
+// 承認した人物と、その承認の要求。
+type TradeReply = { actor: string; request?: string | undefined };
 type ReplanHandoff = (input: ReplanInput & { deadline: string }) => Promise<{
   context: WorldContext;
   changes: Change;
@@ -413,6 +419,7 @@ export class PlayApplications {
     CREATE INDEX IF NOT EXISTS play_application_deadline ON play_application(deadline) WHERE result IS NULL;
     ${exchangeNoticeTable}`,
     );
+    await startTradeNotices(this.pool);
   }
 
   async notice(
@@ -588,6 +595,8 @@ export class PlayApplications {
     row: Row,
     result: Omit<Result, "applicationId">,
     from?: string,
+    // 成立した売買の当事者。申請の結果の文は明細を含み、後任も読めるので、本人と確かめられない側にも送らない。
+    traders?: TradeParty[],
   ): Promise<Result> {
     const outcome = { applicationId: row.id, ...result };
     await db.query("UPDATE play_application SET result=$2 WHERE id=$1", [
@@ -603,6 +612,8 @@ export class PlayApplications {
         `${from}からメモが届きました。「${row.share.text}」（メモID ${row.share.changes.nodes[0]!.id}）`,
         await memoKind(db, row.world_id, row.sender),
       );
+    else if (traders)
+      await noticeTrade(db, row.world_id, row.id, traders, this.now());
     else if (row.share)
       await this.notice(
         db,
@@ -650,11 +661,39 @@ export class PlayApplications {
     ).rows[0];
   }
 
-  async #settled(db: Db, w: World, row: Row) {
+  // 承認で成立する売買の当事者のうち、知らせてよい本人。世界の確定より前に求める。
+  #traders(
+    db: Db,
+    { id, world_id, sender, share }: Row,
+    reply?: TradeReply,
+    settled?: { committedAt: string },
+  ) {
+    return receiptParties(
+      db,
+      world_id,
+      {
+        id,
+        sender,
+        trade: share?.trade,
+        seriesExchange: share?.seriesExchange,
+      },
+      reply,
+      settled,
+    );
+  }
+
+  async #settled(db: Db, w: World, row: Row, reply?: TradeReply) {
     if (row.result) return row.result;
     if (!row.share) return;
     const prior = await this.store.receipt(w.id, row.id);
-    if (prior) return this.#confirmed(db, w, row, prior.commitId);
+    if (prior)
+      return this.#confirmed(
+        db,
+        w,
+        row,
+        prior.commitId,
+        await this.#traders(db, row, reply, prior),
+      );
     if (row.deadline && row.deadline <= this.now())
       return this.#finish(db, row, {
         state: "expired",
@@ -668,6 +707,7 @@ export class PlayApplications {
     w: World,
     row: Row,
     commitId: string,
+    traders: TradeParty[] | undefined,
     items = row.share?.items,
   ) {
     const context = this.store.context(w.id),
@@ -686,6 +726,7 @@ export class PlayApplications {
             : "全員が承認し、申請を確定しました",
       },
       memo && ((await context.node(row.sender))?.text ?? "ほかの人物"),
+      traders,
     );
   }
 
@@ -697,10 +738,12 @@ export class PlayApplications {
     id: string,
     accept: boolean,
     replan: ReplanHandoff,
+    request?: string,
   ) {
     const row = await this.#row(db, world, id);
     if (!row?.share || !row.recipients.includes(actor)) return;
-    const settled = await this.#settled(db, w, row);
+    const reply = { actor, request };
+    const settled = await this.#settled(db, w, row, reply);
     if (settled) return settled;
     const share = row.share;
     const decision = await receiptDecision(
@@ -727,6 +770,7 @@ export class PlayApplications {
         message: "受領者が申請を却下しました",
       });
     const storedScope = share.directScope ?? directChangeScope(share.changes);
+    const traders = await this.#traders(db, row, reply);
     let items = share.items;
     // 受け渡しと交換は、承認の時点の状態で計画し直す。
     const replanned = !!(share.handoff ?? share.trade ?? share.seriesExchange);
@@ -772,7 +816,7 @@ export class PlayApplications {
         break;
       } catch (error) {
         if (replanned && movedSincePlan(error)) {
-          const result = await this.#settled(db, w, row);
+          const result = await this.#settled(db, w, row, reply);
           if (result) return result;
           if (attempt === 0) continue;
           reject(
@@ -798,7 +842,7 @@ export class PlayApplications {
         });
       }
     }
-    return this.#confirmed(db, w, row, id, items);
+    return this.#confirmed(db, w, row, id, traders, items);
   }
 
   async withdraw(db: Db, world: string, w: World, actor: string, id: string) {
@@ -1009,7 +1053,20 @@ export class PlayApplications {
       );
     const context = this.store.context(w.id),
       prior = await this.store.receipt(w.id, request);
-    const own = !!row && (await offeredBySeller(db, world, offer, !!prior));
+    // 出現個体との交換は単件照会の対象外なので、明細の通知にしない。
+    const earlier = await settledBeforeNotices(db, prior);
+    const own = row
+      ? await ownParties(
+          db,
+          world,
+          request,
+          [
+            { actorId: offer.sellerId, source: offer.id },
+            ...(earlier ? [] : [{ actorId: buyer, source: request }]),
+          ],
+          prior,
+        )
+      : [];
     if (!prior) {
       if (
         row &&
@@ -1147,9 +1204,10 @@ export class PlayApplications {
       }
     }
     const text = exchangeMessage(offer);
-    // 成立時の売り手本人を確かめられなければ、売り手には知らせない。
-    if (own) await noticeSeller(db, world, offer, request, this.now());
-    await this.notice(db, world, `${request}:exchange`, [buyer], text);
+    // 成立時の本人を確かめられない側には知らせない。
+    await noticeTrade(db, world, request, own, this.now(), offer.id, !earlier);
+    if (!row || earlier)
+      await this.notice(db, world, `${request}:exchange`, [buyer], text);
     return {
       sellerId: offer.sellerId,
       result: {

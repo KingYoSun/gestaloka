@@ -70,6 +70,7 @@ import {
   stalledMessage,
   stalledReadme,
 } from "../../packages/server/src/runtime/scene-stall.js";
+import { tradeMessage } from "../../packages/server/src/runtime/exchange-notice.js";
 import { NpcOrchestrator } from "../../packages/server/src/runtime/npc-orchestrator.js";
 import { orderStatus } from "../../packages/server/src/runtime/npc-work.js";
 import { unrolledReasons } from "../../packages/server/src/runtime/play-dice-messages.js";
@@ -6796,8 +6797,18 @@ async function sellerNoticeShops() {
       )
     ).rows as { id: string; read: boolean }[];
   };
-  const text = (i: number, id?: string) =>
-    `店${i}の菓子×1と木の実×1の交換が成立しました${id ? `（申請ID: ${id}）` : ""}`;
+  // 明細を付ける前の通知の文。
+  const text = (i: number, id: string) =>
+    `店${i}の菓子×1と木の実×1の交換が成立しました（申請ID: ${id}）`;
+  const detail = async (i: number, id: string, role: "buyer" | "seller") =>
+    tradeMessage(id, {
+      at: (await f.store.receipt(f.graph, id))!.committedAt,
+      role,
+      counterpart: "",
+      items: [{ label: `店${i}の菓子`, count: 1 }],
+      payment: [{ label: "「木の実」に合う品", count: 1 }],
+      unitPrice: "",
+    });
   return {
     ...f,
     db,
@@ -6811,6 +6822,7 @@ async function sellerNoticeShops() {
     trade,
     saved,
     text,
+    detail,
   };
 }
 
@@ -6818,8 +6830,11 @@ test("公開交換の成立は成立時の売り手本人だけに申請IDを添
   const s = await sellerNoticeShops();
   const first = await s.offer(0);
   const sold = await s.buy(first);
-  // 買い手の通知は今までどおりで、申請IDは付かない。
-  expect(await s.read(1)).toEqual([{ text: s.text(0), unread: true }]);
+  // 買い手にも、本人だけに同じ明細を1件知らせる。
+  expect(await s.saved(1)).toEqual([{ id: sold, read: false }]);
+  expect(await s.read(1)).toEqual([
+    { text: await s.detail(0, sold, "buyer"), unread: true },
+  ]);
   // 通知の申請IDで、買い手と同じ取引を照会できる。照会では既読にならない。
   expect(await s.trade(0, sold)).toEqual({
     ...(await s.trade(1, sold)),
@@ -6865,7 +6880,7 @@ test("公開交換の成立は成立時の売り手本人だけに申請IDを添
   expect(await s.waiting(0, 2)).not.toBeNull();
   expect(await s.read(0, 2, "message")).toEqual([]);
   expect(await s.read(0, 2, "system")).toEqual([
-    { text: s.text(0, next), unread: true },
+    { text: await s.detail(0, next, "seller"), unread: true },
     { text: "人物あての知らせ", unread: false },
   ]);
   expect(await s.waiting(0, 2)).toBeNull();
@@ -6875,7 +6890,7 @@ test("公開交換の成立は成立時の売り手本人だけに申請IDを添
   ]);
   expect(await s.unread(0)).toBe(1);
   expect((await s.read(0)).filter((n) => n.text.includes("申請ID"))).toEqual([
-    { text: s.text(0, sold), unread: true },
+    { text: await s.detail(0, sold, "seller"), unread: true },
   ]);
   expect(await s.unread(0)).toBeUndefined();
   // 出品の後に担当が替わっても、本人に戻ってから成立すれば知らせる。
@@ -6884,7 +6899,7 @@ test("公開交換の成立は成立時の売り手本人だけに申請IDを添
   expect(await s.unread(0, 2)).toBeUndefined();
   expect(await s.unread(0)).toBe(1);
   expect(await s.read(0)).toContainEqual({
-    text: s.text(0, back),
+    text: await s.detail(0, back, "seller"),
     unread: true,
   });
 
@@ -6906,9 +6921,13 @@ test("公開交換の成立は成立時の売り手本人だけに申請IDを添
   )) as { notices: { read: boolean }[] };
   expect(notices.map(({ read }) => read)).toEqual([true, true, true, true]);
 
-  // 買い手の要求が消えても残り、出品の要求が消えれば一緒に消える。
+  // 買い手の要求が消えても残り、明細は伏せる。出品の要求が消えれば一緒に消える。
   await s.db.query("DELETE FROM bot_request WHERE id=$1", [sold]);
   expect(await s.saved(0)).toHaveLength(3);
+  expect(await s.read(0)).toContainEqual({
+    text: tradeMessage(sold, undefined),
+    unread: false,
+  });
   await s.db.query("DELETE FROM play_application WHERE id=$1", [first]);
   await s.db.query("DELETE FROM bot_request WHERE id=$1", [first]);
   expect(await s.saved(0)).toEqual([{ id: next, read: true }]);
@@ -7046,8 +7065,13 @@ test("公開交換の再送は売り手へ二重に知らせず、停止中に�
   // 世界の確定の後、結果を保存する前に止める。
   const interrupt = async (offerId: string) => {
     const input = s.order(offerId);
-    vi.spyOn(access.botPlay.applications, "notice").mockRejectedValueOnce(
-      new Error("成立の後に中断"),
+    const { applications } = access.botPlay;
+    const exchange = applications.exchange.bind(applications);
+    vi.spyOn(applications, "exchange").mockImplementationOnce(
+      async (...args) => {
+        await exchange(...args);
+        throw new Error("成立の後に中断");
+      },
     );
     await expect(s.send(1, input)).rejects.toThrow("成立の後に中断");
     expect(await s.store.receipt(s.graph, input.requestId)).toBeDefined();
@@ -7083,9 +7107,28 @@ test("公開交換の再送は売り手へ二重に知らせず、停止中に�
   expect(await s.saved(0)).toEqual([{ id: kept.requestId, read: false }]);
   expect(await s.read(0, 3)).toEqual([]);
   // 買い手には、どの成立も一度だけ届く。
-  expect(await s.read(1)).toEqual(
-    Array.from({ length: 4 }, () => ({ text: s.text(0), unread: true })),
-  );
+  const bought = await s.read(1);
+  expect(bought).toHaveLength(4);
+  for (const { requestId } of [kept, first, later, away])
+    expect(bought).toContainEqual({
+      text: await s.detail(0, requestId, "buyer"),
+      unread: true,
+    });
+
+  // 明細の通知を始める前に世界で確定していた売買は、後から再送しても今までの通知だけになる。
+  const early = await interrupt(await s.offer(3));
+  await s.db.query("UPDATE trade_notice_start SET at=now()+interval '1 day'");
+  try {
+    await resend(early);
+  } finally {
+    await s.db.query("UPDATE trade_notice_start SET at='2000-01-01'");
+  }
+  expect(await s.read(3)).toEqual([
+    { text: s.text(3, early.requestId), unread: true },
+  ]);
+  expect((await s.read(1)).filter(({ unread }) => unread)).toEqual([
+    { text: "店3の菓子×1と木の実×1の交換が成立しました", unread: true },
+  ]);
 }, 120000);
 
 test("公開交換の確定中に来た担当の割り当ては、初めてでも交代でも成立の後まで待つ", async () => {
@@ -42534,6 +42577,109 @@ const assign = (
     },
     { players: access.players },
   );
+
+test("会話の売買の成立は、同席でも時間差でも確かめられた本人だけに明細を一度知らせ、後任には申請の結果も見せない", async () => {
+  const f = await fixture();
+  const [buyer, seller, other] = f.actors as [string, string, string];
+  const db = isolated.databases.postgres;
+  await f.apply(
+    (
+      [
+        [buyer, "青石", 80],
+        [other, "青石", 80],
+        [seller, "布", 20],
+      ] as const
+    ).map(([holder, label, count]) => ({
+      type: "create",
+      holder,
+      label,
+      count,
+      basis: "初期設定",
+    })),
+  );
+  await f.send(0, { command: "contact", targetId: seller });
+  await assign(f, 1);
+  const offer = async (buyerId: string) => {
+    await giveTurn(f, 1);
+    return (
+      await f.send(1, {
+        command: "offer-exchange",
+        buyerId,
+        itemLabel: "布",
+        count: 2,
+        paymentLabel: "青石",
+        paymentCount: 6,
+      })
+    ).applicationId as string;
+  };
+  const read = async (i: number, id: string, by = i) =>
+    (
+      await access.notices(f.people[by]!.id, f.world, f.actors[i])
+    ).notices.flatMap(({ text }) => (text.includes(id) ? [text] : []));
+  const detail = async (id: string, role: "buyer" | "seller") =>
+    tradeMessage(id, {
+      at: (await f.store.receipt(f.graph, id))!.committedAt,
+      role,
+      counterpart: "",
+      items: [{ label: "布", count: 2 }],
+      payment: [{ label: "青石", count: 6 }],
+      unitPrice: "",
+    });
+  const receive = (applicationId: string, accept = true) => ({
+    command: "receive",
+    requestId: randomUUID(),
+    applicationId,
+    accept,
+  });
+
+  // 0番は同席して、2番は離れた場所から後で承認する。同じ承認を再送しても増えない。
+  for (const i of [0, 2]) {
+    const id = await offer(f.actors[i]!);
+    const input = receive(id);
+    for (let n = 0; n < 2; n++) await f.send(i, input);
+    for (const [who, role] of [
+      [i, "buyer"],
+      [1, "seller"],
+    ] as const)
+      expect(
+        (await read(who, id)).filter((text) => !text.includes("受領依頼")),
+      ).toEqual([await detail(id, role)]);
+    expect(await read(2 - i, id)).toEqual([]);
+    // 保存する行に、品名も金額も写さない。
+    const { rows } = await db.query(
+      "SELECT offer_id,to_jsonb(e)::text AS row FROM exchange_notice e WHERE request_id=$1",
+      [id],
+    );
+    expect(rows).toHaveLength(2);
+    for (const { offer_id, row } of rows) {
+      expect(offer_id).toBeNull();
+      expect(row).not.toMatch(/布|青石/);
+    }
+  }
+
+  // 断られた申し出は、今までどおり結果だけを両方に知らせる。
+  const refused = await offer(other);
+  await f.send(2, receive(refused, false));
+  for (const i of [1, 2])
+    expect(await read(i, refused)).toContainEqual(
+      expect.stringContaining("却下しました"),
+    );
+
+  // 申し出の後、承認の前に担当が替わった。成立は買い手だけに知らせ、後任にも元の本人にも出さない。
+  const moved = await offer(other);
+  await assign(f, 1, f.people[0]!.id);
+  await f.send(2, receive(moved));
+  expect(await f.store.receipt(f.graph, moved)).toBeDefined();
+  expect(await read(2, moved)).toContainEqual(await detail(moved, "buyer"));
+  expect(await read(1, moved, 0)).toEqual([]);
+  // 前任が成立させた売買の通知も、後任の一覧・未読に出ない。
+  expect(
+    (await access.botPlay.unread(f.world, seller, f.people[0]!.id))
+      .unreadNotices,
+  ).toBeUndefined();
+  await assign(f, 1);
+  expect(await read(1, moved)).toEqual([]);
+}, 120000);
 
 test("売買の単件照会は成立時の当事者にだけ同じ明細を返し、同席者・後任・該当なしを区別しない", async () => {
   const f = await fixture();
