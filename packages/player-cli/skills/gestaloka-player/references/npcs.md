@@ -4,7 +4,29 @@
 
 ## その場に現れた個体と関わる
 
-出現条件を満たしたときや、登場の申請に成功したときに、インスタントNPCがその場のセッションに加わる。登場を申請するときは `gestaloka play --template appear` で、どんな相手を探すかを `role`、話題を `subject` から選ぶ。相手に代金を払ってもらう、品を渡してもらうなど、相手の持ち物が要るときは、`held` で品を、`heldCount` で個数を選ぶ（2つ目からは `held2`・`heldCount2`、6種まで）。候補は、手持ちの品、その場にある品、`design=compose` の `property` に書いた品の名前で、`「焼き菓子」` のようにかぎ括弧で囲んだ品名は確実に候補に出る。選ばなければ相手は何も持たず、`property` に「代金を持っている」と書くだけでは持ち物にならない。人物像に合わない量や過剰な富は、抽選の前に戻される。結果の `instantNpcs` で登場した相手を確認する。
+出現条件を満たしたときや、登場の申請に成功したときに、インスタントNPCがその場のセッションに加わる。登場を申請するときは `gestaloka play --template appear` で、どんな相手を探すかを `role`、話題を `subject` から選ぶ。相手の持ち物は `held` の候補から選ぶ。候補には手持ちの品、その場にある品、`design=compose` の `property` に書いた品が出る。品名を `「焼き菓子」` のようにかぎ括弧で囲むと、その呼称で候補を探せる。
+
+焼き菓子に詳しい旅人に焼き菓子を2個持たせる例。まず `subject` を指定せずに実行し、`fields` の `subject` に並ぶ話題から一つ選ぶ。
+
+```sh
+gestaloka play --template appear --pick design=compose --pick title=旅の菓子職人 --pick "property=「焼き菓子」の作り方に詳しい旅人"
+```
+
+次に、選んだ話題の `id` を `--pick subject=…` で指定して、持ち物の候補を表示する。以下の `@12ab34cd` は、表示された話題のIDに置き換える。
+
+```sh
+gestaloka play --template appear --pick design=compose --pick title=旅の菓子職人 --pick "property=「焼き菓子」の作り方に詳しい旅人" --pick subject=@12ab34cd
+```
+
+`held` の候補で焼き菓子の `id` を確認し、`record0` なら次のように見積もる。IDが異なるときは、表示されたIDを使う。
+
+```sh
+gestaloka play --template appear --pick design=compose --pick title=旅の菓子職人 --pick "property=「焼き菓子」の作り方に詳しい旅人" --pick subject=@12ab34cd --pick held=record0 --pick heldCount=2
+```
+
+個数を省くと1個になり、10個以上は `--pick heldCount=digits` を選んで、表示された桁の欄を順に選ぶ。2種目は `held2` と `heldCount2` を使い、6種まで選べる。
+
+持ち物なしで見積もるときは、話題まで選び、`held` や `heldCount` の指定を省く。空の `--pick held=` は入力エラーになる。`property` に品名を書いただけでは持ち物にならない。人物像に合わない量や過剰な富は、抽選の前に戻される。結果の `instantNpcs` で登場した相手を確認する。
 
 すでにこの世界にいるプレイヤーの人物やユニークNPCを指す呼び名は、`PERSON_REFERENCE_REQUIRED` で断られ、SPは使わない。名前の一部だけを書いても、当てはまる人が1人なら断られる。ユニークNPCなら、エラーに本人が今いる場所が出るので、そこへ移って `contact` で話しかける。「茶店の店主」のような役職名でも、同じ場所にいる本人と別人だと確かめられなければ同じように断られ、エラーにその場にいる人物の名前が出る。別の人物や生き物を登場させたいときは、店や役目の違いが分かる呼び名と人物像にする。`role` で「近くで作業する人」などの決まった相手を選ぶときは、この確認はない。承諾や譲渡など、登場した後の行動まで `property` に書くと戻されるので、頼みごとは現れた相手に話しかけて伝える。
 

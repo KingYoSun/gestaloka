@@ -271,6 +271,7 @@ const commands = {
       craftGuide +
       "\nほかのテンプレートでは、候補にあれば --pick design=compose で提案できます。craft、learn、appear、explore は title と property、rename は title だけ、それ以外は property だけを入力します。飛行などの特別な手段がなければ着けない場所を explore で探すときは、requires に通るのに要る手段を書き、means で使う技能・状態・品・乗り物を選びます。travel の destination と explore の to には、候補にない離れた場所も、道でつながる既存の場所ならIDで指定できます。IDを直接指定する操作には提案欄がありません。\n" +
       proposalGuide +
+      '\nappear で焼き菓子を2個持たせる例です。--pick design=compose --pick "property=「焼き菓子」の作り方に詳しい旅人" のように、品名を囲むかぎ括弧も入力します。held の候補で焼き菓子の id を確認し、record0 なら --pick held=record0 --pick heldCount=2 を付けます。個数を省くと1個です。持ち物なしなら held と heldCount の指定を省きます。空の --pick held= は使えません。2種目は held2 と heldCount2 で、6種まで選べます。[登場の入力例](npcs.md#その場に現れた個体と関わる)' +
       "\n複数の出現個体を手当てする treat は、見積もりで表示された revision を --submit --revision <版> に指定します。版が違うときは見積もり直してください。" +
       "\nmethod=process では材料が必須で技能は任意です。method=skill では skill が必須で、法則などの条件に応じて材料も選びます。材料は5種類まで、method=buy の代価は1種類です。呼称と系列が同じ品は複数の束でも1種類と数えます。次の束は material2 と quantity2 で指定します。\n最初の材料の小片は product=part、束は product=bundle、技能と同じ呼称の品は product=sample です。保管先の登録は product=grant、場所の説明にある現物の特定は product=place-item を選びます。依頼の推奨工程は候補にあれば procedure=order で選べます。plan=now を選ぶときも所要時間を確認してください。\nBOOKの補足は --query で検索し、種類、カテゴリ、タグやブックマークで絞れます。--related で候補に関連する記録を開き、--after に nextEvidence を指定して続きを読みます。戻るには前の検索条件で再表示します。検索だけで補足が選ばれることはありません。\n根拠には、自分が行い、今も確定記録を読める実演を選べます。応答に experienceState: unavailable があれば、実演の取得が完了していません。evidence にある候補はそのまま使えますが、実演はこれで全部とも0件とも限りません。同じ --pick と --evidence で実行し直してください。" +
       pageGuide +
