@@ -7760,8 +7760,8 @@ export class BotPlay {
             reasonRecipients: people,
             strikes,
             ...(treatment && {
-              confirmTreatment: async (db: Db) => {
-                const current = await this.current(
+              confirmTreatment: async (db: Db, dependencies: Dependency[]) => {
+                const current = await this.#session(
                   session.world_id,
                   actorId,
                   db,
@@ -7769,19 +7769,23 @@ export class BotPlay {
                 if (current?.data.turn !== actorId || current.data.receiving)
                   return treatmentChanged();
                 try {
+                  context.dependOn(dependencies);
                   const now = await this.#treatmentSnapshot(
                     context,
                     current,
                     actorId,
                     effect.effects!,
+                    db,
                   );
                   if (now.revision !== treatment.revision) treatmentChanged();
-                  context.dependOn(
-                    (await choice?.checkSource?.(
-                      ...choice.evidence.map(({ id }) => id),
-                    )) ?? [],
-                  );
                   await context.validate();
+                  const at = this.now().getTime();
+                  if (
+                    [...(choice?.sources?.values() ?? [])].some(
+                      ({ until }) => until !== undefined && until <= at,
+                    )
+                  )
+                    treatmentChanged();
                 } catch (error) {
                   if (error instanceof WorldConflict) treatmentChanged();
                   throw error;
@@ -25195,7 +25199,7 @@ export class BotPlay {
       respawns?: Awaited<ReturnType<typeof latestRespawns>>;
       // 1回の行動で働きかける相手の並び。同じIDを並べた数が、その相手への回数になる（ADR-171）。
       strikes?: string[];
-      confirmTreatment?: (db: Db) => Promise<void>;
+      confirmTreatment?: (db: Db, dependencies: Dependency[]) => Promise<void>;
     } = {},
   ) {
     const { pool, fumble } = await readDicePolicy(this.pool, world);
@@ -25644,12 +25648,27 @@ export class BotPlay {
         });
     }
     const roll = async (db?: Db) => {
-      if (db) await confirmTreatment?.(db);
       if (spRequest) await this.#reserveOpposition(spRequest, db);
       return this.#roll(requestId, setting, spRequest, protect, factors, db);
     };
-    const saved = treatment
-      ? await this.#withWorldReadLock(world, roll, "multi-target-treat")
+    // 根拠を読み直す処理はPostgresの接続を借りる。世界ロックの外で取得し、内側では依存版を照合する。
+    const dependencies = confirmTreatment
+      ? await choice
+          ?.checkSource?.(...choice.evidence.map(({ id }) => id))
+          .catch((error: unknown) => {
+            if (error instanceof WorldConflict) treatmentChanged();
+            throw error;
+          })
+      : undefined;
+    const saved = confirmTreatment
+      ? await this.#withWorldReadLock(
+          world,
+          async (db) => {
+            await confirmTreatment(db, dependencies ?? []);
+            return roll(db);
+          },
+          "multi-target-treat",
+        )
       : await roll();
     return {
       ...saved,
@@ -27374,6 +27393,7 @@ export class BotPlay {
         text.trim()
       )
         definitions.set(relation.id, text);
+    const proof = this.store.context(w.id, [], experienceTimeout);
     const research = await researchChoices(
       this.pool,
       world,
@@ -27390,10 +27410,10 @@ export class BotPlay {
         states: physical.states,
         placeStates: states,
       },
-      this.store.context(w.id, [], experienceTimeout),
+      proof,
       experiences,
     );
-    return { ctx, locations, facts, ...research };
+    return { ctx, proof, locations, facts, ...research };
   }
 
   async book(
@@ -27940,7 +27960,8 @@ export class BotPlay {
           w.id,
           user,
         );
-        await RuntimeControl.withActiveRuntime(this.pool, () => {
+        await RuntimeControl.withActiveRuntime(this.pool, async (db) => {
+          await acquireWorldLock(db, world);
           const at = this.now().getTime();
           if (until !== undefined && until <= at) return changed();
           return this.#commit(
@@ -27962,9 +27983,10 @@ export class BotPlay {
     session: Session | undefined,
     actor: string,
     effects: NonNullable<OppositionProposal["effects"]>,
+    db: Db = this.pool,
   ): Promise<TreatmentSnapshot> {
     if (!session) return treatmentChanged();
-    const places = await this.#places(context, actor);
+    const places = await this.#places(context, actor, db);
     const rows = await Promise.all(
       effects.map(async ({ targetId, endStateIds = [] }) => {
         const instant = session.data.members.find(
@@ -28285,7 +28307,7 @@ export class BotPlay {
       preview.revision = digest([
         world,
         actor,
-        command,
+        treatment ? { ...command, requestId: undefined } : command,
         selected,
         goal,
         ...(proposal ? [proposal] : []),
@@ -28297,7 +28319,7 @@ export class BotPlay {
         strict,
         extension,
         preview.expectedSp,
-        ...(treatment ? [treatment.revision] : []),
+        ...(treatment ? [user, treatment.revision] : []),
         ...(advances ? [advances, progress ?? null] : []),
       ]);
       preview.notes = [
@@ -28530,6 +28552,14 @@ export class BotPlay {
       this.#settledChoice(world, actor, user, input, hash, connectionId);
     const earlier = await settled();
     if (earlier) return earlier;
+    const prepared = await this.#prepareChoice(world, actor, user, input).catch(
+      async (error: unknown) => {
+        const replay = await settled();
+        if (replay) return { replay };
+        throw error;
+      },
+    );
+    if ("replay" in prepared) return prepared.replay;
     const {
       preview,
       command,
@@ -28547,13 +28577,12 @@ export class BotPlay {
       progress,
       verdicts,
       calls = [],
-    } = await this.#prepareChoice(world, actor, user, input);
-    if (
+    } = prepared;
+    const oversized =
       preview.usedBytes > packetLimit ||
-      preview.materialBytes > materialBudget
-    )
-      limitError(preview.usedBytes, preview.materialBytes);
+      preview.materialBytes > materialBudget;
     if (
+      oversized ||
       !command ||
       preview.revision !== input.revision ||
       (advances && !progress)
@@ -28561,6 +28590,7 @@ export class BotPlay {
       // 見積もり直す間に、同じ要求の先の実行が確定していれば、その結果を返す。
       const settledMeanwhile = await settled();
       if (settledMeanwhile) return settledMeanwhile;
+      if (oversized) limitError(preview.usedBytes, preview.materialBytes);
       if (advances && !progress)
         reject("JUDGMENT_UNAVAILABLE", unavailableReview);
       reject(
@@ -28582,7 +28612,7 @@ export class BotPlay {
           stagesMaterials,
           treatment,
           checkSource: async (...ids) => {
-            const { ctx, sourcesFor, facts } = await this.#bookFacts(
+            const { ctx, proof, sourcesFor, facts } = await this.#bookFacts(
               world,
               actor,
               {
@@ -28606,7 +28636,7 @@ export class BotPlay {
                   "選んだ根拠が変わりました。現在の記録を確認してください。",
                 );
             }
-            if (treatment) return ctx.dependencies;
+            if (treatment) return [...ctx.dependencies, ...proof.dependencies];
           },
           at: this.now().getTime(),
           template: input.template,
@@ -28675,12 +28705,13 @@ export class BotPlay {
       await this.pool.query<{
         actor_id: string;
         world_id: string;
+        user_id: string | null;
         hash: string;
         result: Record<string, unknown> | null;
         planned: boolean;
         input: Input | null;
       }>(
-        `SELECT r.actor_id,r.world_id,r.hash,r.result,p.id IS NOT NULL AS planned,p.plan->'input' AS input
+        `SELECT r.actor_id,r.world_id,r.user_id,r.hash,r.result,p.id IS NOT NULL AS planned,p.plan->'input' AS input
           FROM bot_request r LEFT JOIN bot_plan p ON p.id=r.id WHERE r.id=$1`,
         [input.requestId],
       )
@@ -28689,6 +28720,7 @@ export class BotPlay {
     if (
       saved.actor_id !== actor ||
       saved.world_id !== world ||
+      saved.user_id !== user ||
       (saved.hash !== hash && saved.hash !== digest(input))
     )
       reject("REQUEST_CONFLICT", "同じ要求IDに異なる選択は使用できません。");
@@ -29007,7 +29039,8 @@ export class BotPlay {
     const choice = typeof assignment === "object" ? assignment : undefined;
     const expectedAssignment =
       typeof assignment === "string" ? assignment : assignment?.assignmentId;
-    const hash = selection.getStore()?.hash ?? digest(submitted);
+    const choiceHash = selection.getStore()?.hash;
+    const hash = choiceHash ?? digest(submitted);
     // 履歴の再送を先に解決する。改変済みの対象を前提に申請し直さない。
     const replay =
       submitted.command === "apply" ||
@@ -29017,10 +29050,11 @@ export class BotPlay {
             await this.pool.query<{
               actor_id: string;
               world_id: string;
+              user_id: string | null;
               hash: string;
               result: Record<string, unknown> | null;
             }>(
-              "SELECT actor_id,world_id,hash,result FROM bot_request WHERE id=$1",
+              "SELECT actor_id,world_id,user_id,hash,result FROM bot_request WHERE id=$1",
               [submitted.requestId],
             )
           ).rows[0]
@@ -29046,6 +29080,7 @@ export class BotPlay {
       if (
         replay.actor_id !== actor ||
         replay.world_id !== world ||
+        (choiceHash && replay.user_id !== user) ||
         replay.hash !== hash
       )
         reject("REQUEST_CONFLICT", "同じ要求IDに異なる内容は使用できません");
@@ -29127,6 +29162,7 @@ export class BotPlay {
       await this.pool.query<{
         actor_id: string;
         world_id: string;
+        user_id: string | null;
         hash: string;
         result: Record<string, unknown> | null;
         creation_pending: PendingCreation | null;
@@ -29135,6 +29171,7 @@ export class BotPlay {
     if (
       saved.actor_id !== actor ||
       saved.world_id !== world ||
+      (choiceHash && saved.user_id !== user) ||
       saved.hash !== hash
     )
       reject("REQUEST_CONFLICT", "同じ要求IDに異なる内容は使用できません");

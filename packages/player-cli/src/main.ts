@@ -693,6 +693,10 @@ async function selectPlay(
   expectedSp?: number,
   research?: PlaySelection["research"],
 ) {
+  const multiTreatment =
+    selection.template === "treat" && !!selection.picks.target2;
+  if (!multiTreatment && values.revision !== undefined)
+    throw new Error("--revision は複数の出現個体を手当てするときに使います");
   const preview = SelectionPreview.parse(
     await http(
       profile,
@@ -747,6 +751,11 @@ async function selectPlay(
     process.exitCode = 1;
     return { ...result, state: "error", code, message };
   };
+  if (multiTreatment && !values.revision)
+    return blocked(
+      "REVISION_REQUIRED",
+      "対象・傷・根拠の見積もりを確認し、表示された revision を --submit --revision <版> に指定してください。",
+    );
   if (usedBytes > limitBytes || materialBytes > materialLimitBytes)
     return blocked(
       "JUDGMENT_MATERIAL_LIMIT",
@@ -759,6 +768,11 @@ async function selectPlay(
       preview.summary ||
         "選択が完了していません。fields の必須項目を確認してください。",
     );
+  if (multiTreatment && values.revision !== revision)
+    return blocked(
+      "CHOICE_CHANGED",
+      "見積もりの版が変わりました。対象・傷・根拠を見積もり直してください。",
+    );
   if (expectedSp !== undefined && (preview.expectedSp ?? 0) > expectedSp)
     return blocked(
       "SP_QUOTE_CHANGED",
@@ -768,7 +782,11 @@ async function selectPlay(
   return submit(
     profile,
     limit === undefined ? sessionPath : `${sessionPath}?expectedSp=${limit}`,
-    ChooseCommand.parse({ command: "choose", ...selection, revision }),
+    ChooseCommand.parse({
+      command: "choose",
+      ...selection,
+      revision: multiTreatment ? values.revision : revision,
+    }),
     true,
     selection.requestId,
   );
@@ -823,6 +841,7 @@ async function run() {
             "after",
             "quote",
             "submit",
+            "revision",
             "expected-sp",
           ]),
     ];
@@ -915,6 +934,18 @@ async function run() {
     throw new Error("--quote と --expected-sp はプレイ操作に指定してください");
   if (values.check && !(command === "friend" && positionals[1] === "message"))
     throw new Error("--check は friend message に指定してください");
+  if (
+    values.revision !== undefined &&
+    (command !== "play" ||
+      values.template !== "treat" ||
+      !values.submit ||
+      values.quote ||
+      values["edit-evidence"] ||
+      values.file)
+  )
+    throw new Error(
+      "--revision は複数の出現個体を手当てする treat の --submit に指定してください",
+    );
   if (command === "version")
     return {
       version: cliVersion,

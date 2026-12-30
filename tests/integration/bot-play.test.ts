@@ -69924,7 +69924,7 @@ test("選択式の手当て・置き換え・終了で、同席の出現個体�
 });
 
 test.each([
-  { name: "全終了", applicable: [1, 1], rolled: 3 },
+  { name: "全終了と同時再送", applicable: [1, 1], rolled: 3, replay: true },
   { name: "一方だけ終了", applicable: [1, 0], rolled: 3 },
   { name: "失敗", applicable: [1, 1], rolled: 20 },
   { name: "本人への危険がある失敗", applicable: [1, 1], rolled: 20, risk: 1 },
@@ -69940,6 +69940,12 @@ test.each([
     name: "照会中に根拠だけ改訂",
     applicable: [1, 1],
     changed: true,
+    stop: "CHOICE_CHANGED",
+  },
+  {
+    name: "世界ロックの取得直前に根拠だけ改訂",
+    applicable: [1, 1],
+    changedBeforeLock: true,
     stop: "CHOICE_CHANGED",
   },
 ])("複数の手当てで確定した傷を関係IDで返す ($name)", async (scenario) => {
@@ -69983,6 +69989,19 @@ test.each([
   for (const edge of setup.edges) delete edge.text;
   const [a, b, prep] = setup.edges as [WorldEdge, WorldEdge, WorldEdge];
   await commit(setup);
+  const changeBasis = () =>
+    commit({
+      nodes: [],
+      edges: [],
+      endEdges: [],
+      revisions: [
+        {
+          id: prep.target,
+          kind: "script",
+          text: "霧を出す準備が片付けられた。",
+        },
+      ],
+    });
   const requestId = randomUUID();
   const wrap = "手に洗った布が巻かれている。";
   const selection = {
@@ -70005,19 +70024,7 @@ test.each([
     .mockClear()
     .mockImplementation(async (_id, _role, _state, questions) => {
       if (!questions.treatmentReach) return { ...craftScores, s0Support: 1 };
-      if (scenario.changed)
-        await commit({
-          nodes: [],
-          edges: [],
-          endEdges: [],
-          revisions: [
-            {
-              id: prep.target,
-              kind: "script",
-              text: "霧を出す準備が片付けられた。",
-            },
-          ],
-        });
+      if (scenario.changed) await changeBasis();
       return {
         ...craftScores,
         treatmentReach: scenario.reach ?? 1,
@@ -70030,7 +70037,10 @@ test.each([
       };
     });
   const sp = (await f.status(0)).dailySp.remaining;
-  const preview = await access.botChoices(user, f.world, selection);
+  const preview = await access.botChoices(user, f.world, {
+    ...selection,
+    requestId: randomUUID(),
+  });
   expect(preview).toMatchObject({ ready: true, expectedSp: 1 });
   expect(preview.summary).toContain(names[0]);
   expect(preview.summary).toContain(names[1]);
@@ -70038,12 +70048,75 @@ test.each([
     expect.objectContaining({ id: prep.id }),
   );
   expect(judge).not.toHaveBeenCalled();
-  const send = () =>
-    access.botCommand(user, f.world, {
-      ...selection,
-      command: "choose",
-      revision: preview.revision!,
-    });
+  const command = {
+    ...selection,
+    command: "choose" as const,
+    revision: preview.revision!,
+  };
+  const send = () => access.botCommand(user, f.world, command);
+  const db = isolated.databases.postgres;
+  const sendUnderCheck = async () => {
+    const query = db.query.bind(db) as (...args: unknown[]) => Promise<unknown>;
+    let first: Awaited<ReturnType<typeof send>> | undefined;
+    let afterFirstRead = false;
+    let lockStart: number | undefined;
+    let lockEnd: number | undefined;
+    let reservations = 0;
+    const monitor = vi.spyOn(db, "query").mockImplementation((async (
+      ...args: unknown[]
+    ) => {
+      const result = await query(...args);
+      if (
+        scenario.replay &&
+        !afterFirstRead &&
+        String(args[0]).startsWith(
+          "SELECT r.actor_id,r.world_id,r.user_id,r.hash",
+        )
+      ) {
+        afterFirstRead = true;
+        first = await send();
+      }
+      return result;
+    }) as never);
+    const lock =
+      "SELECT pg_advisory_xact_lock_shared(hashtextextended($1,225))";
+    const reserve = "UPDATE bot_adjudication SET sp_user";
+    try {
+      const result = await beforeQuery(
+        [lock, reserve, "COMMIT", "ROLLBACK"],
+        async (sql) => {
+          if (
+            sql === lock &&
+            lockStart === undefined &&
+            judge.mock.calls.some(
+              ([, , , questions]) => questions.treatmentReach,
+            )
+          ) {
+            if (scenario.changedBeforeLock) await changeBasis();
+            lockStart = monitor.mock.calls.length;
+          } else if (sql === reserve) {
+            reservations++;
+          } else if (
+            (sql === "COMMIT" || sql === "ROLLBACK") &&
+            lockStart !== undefined &&
+            lockEnd === undefined
+          ) {
+            lockEnd = monitor.mock.calls.length;
+          }
+        },
+        send,
+      );
+      if (scenario.replay) expect(result).toEqual(first);
+      return result;
+    } finally {
+      monitor.mockRestore();
+      if (!scenario.stop || scenario.changedBeforeLock) {
+        expect(lockStart).toBeDefined();
+        expect(lockEnd).toBe(lockStart);
+      }
+      expect(reservations).toBe(scenario.stop ? 0 : 1);
+    }
+  };
   const receipt = () => f.store.receipt(f.graph, requestId);
   const judgedTreatment = () => {
     const main = judge.mock.calls.filter(([, , , qs]) => qs.treatmentReach);
@@ -70053,14 +70126,24 @@ test.each([
     return main[0]![2];
   };
   if (scenario.stop) {
-    await expect(send()).rejects.toMatchObject({ code: scenario.stop });
+    await expect(sendUnderCheck()).rejects.toMatchObject({
+      code: scenario.stop,
+    });
     judgedTreatment();
     expect(dice).not.toHaveBeenCalled();
     expect(await receipt()).toBeUndefined();
     expect((await f.status(0)).dailySp.remaining).toBe(sp);
     return;
   }
-  const result = await send();
+  const result = await sendUnderCheck();
+  if (scenario.replay) {
+    await expect(
+      access.botPlay.choose(f.world, f.actors[0]!, randomUUID(), command),
+    ).rejects.toMatchObject({ code: "REQUEST_CONFLICT" });
+    await expect(
+      access.botCommand(user, f.world, { ...command, evidence: [] }),
+    ).rejects.toMatchObject({ code: "REQUEST_CONFLICT" });
+  }
   expect(judgedTreatment()).toMatchObject({
     treatmentBasis: [{ id: prep.id, kind: "placeState" }],
     treatmentWounds: [
@@ -70592,7 +70675,17 @@ test("本人が自分に付けた状態だけを短縮し、元の本文と期�
     expect(await ctx().node(own.target)).toEqual(original);
   }
   const at = Date.now();
-  const saved = await send();
+  let checkedBeforeWrite = false;
+  const saved = await beforeQuery(
+    "SELECT pg_advisory_xact_lock(hashtextextended($1,225))",
+    async () => {
+      expect(decide).toHaveBeenCalledTimes(3);
+      expect(await ctx().node(own.target)).toEqual(original);
+      checkedBeforeWrite = true;
+    },
+    send,
+  );
+  expect(checkedBeforeWrite).toBe(true);
   expect(saved).toMatchObject({ id: own.id, summarizableText: edit.summary });
   expect(await ctx().node(own.target, at - 1)).toEqual(original);
   const current = await ctx().node(own.target);
