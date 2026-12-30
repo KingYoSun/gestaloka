@@ -188,7 +188,16 @@ export async function readTradeReceipt(
   const { row, buyer, seller, goods, payment } = found;
   if (actor !== buyer && actor !== seller) return;
   const receipt = await store.receipt(graph, id);
-  if (!receipt || !(await settledBy(pool, scope, row, receipt.committedAt)))
+  const direct =
+    actor === row.actor_id
+      ? id
+      : row.offer?.sellerId === actor
+        ? row.offer.id
+        : undefined;
+  if (
+    !receipt ||
+    !(await tradeReceiptParty(pool, scope, receipt.committedAt, direct))
+  )
     return;
   const other = actor === buyer ? seller : buyer;
   const name = (await store.context(graph).node(other, receipt.at))?.text;
@@ -214,15 +223,13 @@ export async function readTradeReceipt(
 }
 
 // この取引を成立させた要求が、本人のものか。要求の記録がない側は確かめられない。
-async function settledBy(
-  pool: pg.Pool,
+export async function tradeReceiptParty(
+  pool: Pick<pg.Pool, "query">,
   scope: { world: string; actor: string; user: string; id: string },
-  { actor_id, offer }: Row,
   committedAt: string,
+  direct?: string,
 ) {
   const { world, actor, user, id } = scope;
-  const offerId = offer?.sellerId === actor ? offer.id : undefined;
-  const direct = actor === actor_id ? id : offerId;
   let source = direct;
   if (!direct) {
     // 承認は時刻で探す範囲を限り、申請IDと成立の結果で結び付ける。

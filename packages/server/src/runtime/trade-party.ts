@@ -4,6 +4,18 @@ import { lockBoardPlayer } from "./place-board.js";
 
 type Db = Pick<pg.Pool, "query">;
 
+export const tradeResultRequired = {
+  code: "TRADE_REQUEST_RESULT_REQUIRED",
+  message:
+    "取引の結果を確認できません。再申請せず、時間をおいて現在の所持品などで確認してください",
+} as const;
+
+export const tradeAlreadySettled = {
+  code: "TRADE_REQUEST_ALREADY_SETTLED",
+  message:
+    "この要求は処理済みです。再申請せず、現在の所持品などで取引の結果を確認してください",
+} as const;
+
 export const isTrade = (receipt: {
   trade?: { terms: { paymentLabel?: string } } | undefined;
   seriesExchange?: unknown;

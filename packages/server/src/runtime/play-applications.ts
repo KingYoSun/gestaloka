@@ -22,7 +22,12 @@ import {
 } from "./exchange-notice.js";
 import { memoKind, type NoticeKind } from "./notice-category.js";
 import { oldTradeNoticeIndexes } from "./old-trade-notice.js";
-import { isTrade } from "./trade-party.js";
+import {
+  isTrade,
+  tradeAlreadySettled,
+  tradeResultRequired,
+} from "./trade-party.js";
+import { tradeReceiptParty } from "./trade-receipt.js";
 import { NpcOrchestrator } from "./npc-orchestrator.js";
 import { japanTime } from "./state-lifetime.js";
 import { changeScope } from "../world/change-scope.js";
@@ -684,10 +689,11 @@ export class PlayApplications {
     );
   }
 
-  async #settled(db: Db, w: World, row: Row) {
+  async #settled(db: Db, w: World, row: Row, receipt?: WorldReceipt | null) {
     if (row.result) return row.result;
     if (!row.share) return;
-    const prior = await this.store.receipt(w.id, row.id);
+    const prior =
+      receipt === undefined ? await this.store.receipt(w.id, row.id) : receipt;
     if (prior)
       return this.#confirmed(
         db,
@@ -701,6 +707,43 @@ export class PlayApplications {
         state: "expired",
         message: "受領期限が過ぎました",
       });
+  }
+
+  // 応答を作り直す要求は承認の根拠にしない。確定時の通知か、単件照会と同じ承認記録を使う。
+  async #readTradeReceipt(graph: string, id: string) {
+    return this.store.receipt(graph, id).catch(() => {
+      const { code, message } = tradeResultRequired;
+      return reject(code, message);
+    });
+  }
+
+  async checkSavedReceipt(
+    db: Db,
+    world: string,
+    actor: string,
+    id: string,
+    user: string,
+  ) {
+    const {
+      rows: [application],
+    } = await db.query<{ graph: string; share: Share | null }>(
+      `SELECT c.world_id AS graph,a.share FROM play_application a
+       JOIN world_construction c ON c.id=a.world_id
+       WHERE a.id=$1 AND a.world_id=$2 AND $3=ANY(a.recipients)`,
+      [id, world, actor],
+    );
+    if (!application?.share || !isTrade(application.share)) return;
+    const prior = await this.#readTradeReceipt(application.graph, id);
+    if (!prior)
+      return reject(tradeResultRequired.code, tradeResultRequired.message);
+    if (
+      !(await tradeReceiptParty(
+        db,
+        { world, actor, user, id },
+        prior.committedAt,
+      ))
+    )
+      reject(tradeAlreadySettled.code, tradeAlreadySettled.message);
   }
 
   async recoverTradeReceipt(
@@ -766,9 +809,31 @@ export class PlayApplications {
   ) {
     const row = await this.#row(db, world, id);
     if (!row?.share || !row.recipients.includes(actor)) return;
-    const settled = await this.#settled(db, w, row);
-    if (settled) return settled;
     const share = row.share;
+    const settledResult = async () => {
+      if (
+        !approval ||
+        !isTrade(share) ||
+        (row.result && row.result.state !== "accepted")
+      )
+        return this.#settled(db, w, row);
+      const prior = await this.#readTradeReceipt(w.id, id);
+      const settled = await this.#settled(db, w, row, prior ?? null);
+      if (settled?.state !== "accepted") return settled;
+      if (!prior)
+        return reject(tradeResultRequired.code, tradeResultRequired.message);
+      const entitled = await tradeReceiptParty(
+        db,
+        { world, actor, user: approval.user, id },
+        prior.committedAt,
+      );
+      // 後処理を確定してから断るため、呼び出し元へ保存用の結果を返す。
+      return entitled
+        ? { ...settled, state: "confirmed" as const }
+        : { state: "confirmed" as const, ...tradeAlreadySettled };
+    };
+    const settled = await settledResult();
+    if (settled) return settled;
     const decision = await receiptDecision(
       { ...share, recipients: row.recipients, decided: row.approved },
       { actor, accept },
@@ -843,7 +908,7 @@ export class PlayApplications {
         break;
       } catch (error) {
         if (replanned && movedSincePlan(error)) {
-          const result = await this.#settled(db, w, row);
+          const result = await settledResult();
           if (result) return result;
           if (attempt === 0) continue;
           reject(

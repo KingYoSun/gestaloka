@@ -42853,13 +42853,16 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
       expect(session?.data.receiving).toBeUndefined();
       expect(session?.data.lastReceipt?.result.applicationId).not.toBe(id);
     }
-    // 決着した後の再送は、同席では受領の手番がないと断る。
+    // 復旧で承認者を裏付けられない場合は、決着の案内だけを返す。
     for (let n = 0; n < 2; n++)
-      await f
-        .send(i, input)
-        .catch((error: unknown) =>
-          expect(error).toMatchObject({ code: "RECEIVING_TURN_REQUIRED" }),
-        );
+      await f.send(i, input).catch((error: unknown) =>
+        expect(error).toMatchObject({
+          code:
+            i === 0
+              ? "RECEIVING_TURN_REQUIRED"
+              : "TRADE_REQUEST_ALREADY_SETTLED",
+        }),
+      );
     // 確定した品だと裏付けられないので、単件照会で読める売買でも、本人への通知は成立と申請IDだけにする。
     expect((await told(1, id)).map(({ text }) => text)).toEqual([
       tradeMessage(id, undefined),
@@ -42892,6 +42895,85 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
   await f.send(2, direct.input);
   expect(await told(2, direct.id, 0)).toEqual([]);
   expect(await told(2, direct.id)).toHaveLength(1);
+
+  // 時間差の売買では、別の要求でも前任の承認の明細を返さない。
+  const pg = isolated.databases.postgres;
+  await pg.query("DELETE FROM world_access WHERE subject_id=$1", [subject]);
+  for (const [interrupted, accept] of [
+    [false, true],
+    [false, false],
+    [true, true],
+    [true, false],
+  ] as const) {
+    const { id, input } = await open(2);
+    if (interrupted) await stop(true, () => f.send(2, input));
+    else {
+      const approval = await f.send(2, input);
+      expect(approval).toMatchObject({
+        state: "accepted",
+        items: expect.any(Array),
+      });
+      expect(await f.send(2, input)).toEqual(approval);
+      expect(
+        await f.send(2, { ...input, requestId: randomUUID() }),
+      ).toMatchObject({
+        state: "confirmed",
+        items: approval.items,
+      });
+      expect(await tradeOf(f, 2, id)).toMatchObject({ role: "buyer" });
+    }
+    const receipt = await f.store.receipt(f.graph, id);
+    expect(receipt).toBeDefined();
+    await assign(f, 2, f.people[0]!.id);
+    const next = { ...input, requestId: randomUUID(), accept };
+    const write = vi.spyOn(f.store, "commit");
+    try {
+      for (const request of [next, next, input])
+        await expect(send(2, 0, request)).rejects.toMatchObject({
+          code: "TRADE_REQUEST_ALREADY_SETTLED",
+          message: expect.stringContaining("再申請せず"),
+        });
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      write.mockRestore();
+    }
+    const result = (
+      await pg.query("SELECT result FROM bot_request WHERE id=$1", [
+        next.requestId,
+      ])
+    ).rows[0]?.result;
+    expect(result).toEqual({
+      code: "TRADE_REQUEST_ALREADY_SETTLED",
+      state: "confirmed",
+      message: expect.stringContaining("再申請せず"),
+    });
+    expect(
+      (
+        await pg.query(
+          "SELECT result->>'state' AS state FROM play_application WHERE id=$1",
+          [id],
+        )
+      ).rows[0]?.state,
+    ).toBe("accepted");
+    expect(await f.store.receipt(f.graph, id)).toEqual(receipt);
+    expect(await told(2, id, 0)).toEqual([]);
+    expect(await told(1, id)).toHaveLength(1);
+    await assign(f, 2);
+  }
+
+  // 世界で未確定なら、交代後の本人も新しい要求で受領・拒否できる。
+  for (const accept of [true, false]) {
+    const { id, input } = await open(2);
+    await stop(false, () => f.send(2, input));
+    await assign(f, 2, f.people[0]!.id);
+    expect(
+      await send(2, 0, { ...input, requestId: randomUUID(), accept }),
+    ).toMatchObject({
+      state: accept ? "accepted" : "rejected",
+    });
+    expect(!!(await f.store.receipt(f.graph, id))).toBe(accept);
+    await assign(f, 2);
+  }
 
   // 決着の後に担当が替わっても、後任の通知には出ない。
   await assign(f, 1, f.people[2]!.id);

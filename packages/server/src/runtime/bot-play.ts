@@ -425,7 +425,9 @@ import { readTradeReceipt, settledTrade } from "./trade-receipt.js";
 import {
   isTrade,
   lockTradeParty,
+  tradeAlreadySettled,
   tradeAssignmentSubject,
+  tradeResultRequired,
 } from "./trade-party.js";
 import {
   oldTradeAssignment,
@@ -26383,9 +26385,26 @@ export class BotPlay {
   async #replay(
     world: string,
     actor: string,
+    user: string,
     input: Input | z.infer<typeof PlayerPlayCommand>,
     result: Record<string, unknown>,
   ) {
+    if (input.command === "receive") {
+      if (result.code === tradeAlreadySettled.code)
+        reject(tradeAlreadySettled.code, tradeAlreadySettled.message);
+      if (
+        result.applicationId === input.applicationId &&
+        (result.state === "accepted" ||
+          (result.state === "confirmed" && typeof result.message === "string"))
+      )
+        await this.applications.checkSavedReceipt(
+          this.pool,
+          world,
+          actor,
+          input.applicationId,
+          user,
+        );
+    }
     if (
       result.state === "receiving" &&
       result.applicationId === input.requestId
@@ -28750,6 +28769,7 @@ export class BotPlay {
       return this.#replay(
         world,
         actor,
+        user,
         { command: "applications", requestId: input.requestId },
         saved.result,
       );
@@ -29125,19 +29145,13 @@ export class BotPlay {
               "元の利用者だけがこの売買を続けられます。担当を引き継いだ場合は、新しい要求IDで申請してください",
             );
         }
-        reject(
-          "TRADE_REQUEST_RESULT_REQUIRED",
-          "取引の結果を確認できません。再申請せず、時間をおいて現在の所持品などで確認してください",
-        );
+        reject(tradeResultRequired.code, tradeResultRequired.message);
       },
       "trade-resend",
       "write",
     );
     if (processed)
-      reject(
-        "TRADE_REQUEST_ALREADY_SETTLED",
-        "この要求は処理済みです。再申請せず、現在の所持品などで取引の結果を確認してください",
-      );
+      reject(tradeAlreadySettled.code, tradeAlreadySettled.message);
   }
 
   // グラフが確定した操作の後処理だけを保存する。再送者による承認や手番の実行はしない。
@@ -29270,7 +29284,7 @@ export class BotPlay {
         replay.hash !== hash
       )
         reject("REQUEST_CONFLICT", "同じ要求IDに異なる内容は使用できません");
-      return this.#replay(world, actor, submitted, replay.result);
+      return this.#replay(world, actor, user, submitted, replay.result);
     }
     if (expectedSp !== undefined && submitted.command !== "draw")
       requireSpQuote(expectedSp, playQuote(submitted).expectedSp);
@@ -29365,7 +29379,8 @@ export class BotPlay {
       if (choiceHash)
         reject("REQUEST_CONFLICT", "同じ要求IDに異なる内容は使用できません");
     }
-    if (saved.result) return this.#replay(world, actor, input, saved.result);
+    if (saved.result)
+      return this.#replay(world, actor, user, input, saved.result);
     if (
       (
         await this.pool.query("SELECT 1 FROM bot_plan WHERE id=$1", [
@@ -29499,7 +29514,7 @@ export class BotPlay {
         result: Record<string, unknown> | null;
       }>("SELECT result FROM bot_request WHERE id=$1", [input.requestId]);
       if (rows[0]?.result)
-        return this.#replay(world, actor, input, rows[0].result);
+        return this.#replay(world, actor, user, input, rows[0].result);
       if (!active && !next) rejectAdjudication();
       active = next;
     }
@@ -29520,7 +29535,7 @@ export class BotPlay {
         result: Record<string, unknown> | null;
       }>("SELECT result FROM bot_request WHERE id=$1", [input.requestId]);
       if (rows[0]?.result)
-        return this.#replay(world, actor, input, rows[0].result);
+        return this.#replay(world, actor, user, input, rows[0].result);
       throw error;
     } finally {
       clearInterval(heartbeat);
@@ -29698,7 +29713,7 @@ export class BotPlay {
         result: Record<string, unknown> | null;
       }>("SELECT result FROM bot_request WHERE id=$1", [input.requestId]);
       if (rows[0]!.result)
-        return this.#replay(world, actor, input, rows[0]!.result);
+        return this.#replay(world, actor, user, input, rows[0]!.result);
       prepared = await this.current(world, actor);
       const turnKey =
         prepared && prepared.data.turn === actor && !prepared.data.receiving
@@ -30044,7 +30059,7 @@ export class BotPlay {
       ).rows[0]!;
       if (saved.result) {
         await settle("COMMIT");
-        return this.#replay(world, actor, input, saved.result);
+        return this.#replay(world, actor, user, input, saved.result);
       }
       await this.#requireLivingActor(this.store.context(w.id), actor);
       if (inquiry) {
@@ -30591,6 +30606,18 @@ export class BotPlay {
                   )
                 : undefined;
       if (application) {
+        if (
+          "code" in application &&
+          application.code === tradeAlreadySettled.code
+        ) {
+          await this.#saveResult(db, input.requestId, application);
+          committedRejection = new AccessError(
+            409,
+            tradeAlreadySettled.code,
+            tradeAlreadySettled.message,
+          );
+          throw committedRejection;
+        }
         if (sold && "state" in application && application.state === "accepted")
           await this.applications.listMenu(
             db,
