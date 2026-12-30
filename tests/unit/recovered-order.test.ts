@@ -24,7 +24,7 @@ const order = {
   actor_id: seller,
   world_id: world,
   counterpart_id: buyer,
-  purpose: "注文",
+  purpose: "青布を用意する",
   proof: { kind: "item", label: goods.label, count: 2, toId: buyer },
   order_record: { receipt: { requestId: receipt, outcome: "pending" } },
 };

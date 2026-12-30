@@ -1024,7 +1024,9 @@ export class NpcOrchestrator {
             );
           await NpcOrchestrator.ended(
             db,
-            row,
+            recoveredItems
+              ? { ...row, purpose: row.order_record ? "注文" : "用件" }
+              : row,
             "completed",
             paid
               ? "品と代価の受け取りが確定しました。"
