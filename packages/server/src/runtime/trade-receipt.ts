@@ -216,7 +216,9 @@ export async function readTradeReceipt(
       receipt.committedAt,
       direct,
       direct === id &&
-        (row.command === "offer-exchange" || row.command === "say"),
+        (row.command === "offer-exchange" ||
+          row.command === "say" ||
+          row.command === "update"),
     ))
   )
     return;

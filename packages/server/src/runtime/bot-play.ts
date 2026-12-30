@@ -32104,6 +32104,20 @@ export class BotPlay {
                   input.requestId,
                   plan.items,
                 );
+              // 系列品を代価にする申請も、実際に受領を開いた元の要求で本人を確かめる。
+              const verifyApplicant =
+                input.command === "update" &&
+                !!input.seriesExchange &&
+                !!plan.seriesExchange &&
+                !plan.demand &&
+                !choice?.orchestration &&
+                !committed &&
+                !d.members.some(
+                  (m) =>
+                    m.instant &&
+                    (m.actorId === actor ||
+                      plan.recipients.includes(m.actorId)),
+                );
               if (deadline && "text" in input) {
                 const preview = await receiptPreview(plan);
                 await this.applications.send(
@@ -32131,6 +32145,14 @@ export class BotPlay {
                       : {}),
                   },
                 );
+                if (verifyApplicant)
+                  await markConversationApplicant(
+                    db,
+                    world,
+                    actor,
+                    input.requestId,
+                    user,
+                  );
                 result = {
                   applicationId: input.requestId,
                   state: "pending",
@@ -32224,6 +32246,14 @@ export class BotPlay {
                     result: dice.length ? { dice } : {},
                   },
                 );
+                if (verifyApplicant)
+                  await markConversationApplicant(
+                    db,
+                    world,
+                    actor,
+                    input.requestId,
+                    user,
+                  );
                 result = { applicationId: input.requestId, state: "receiving" };
                 if (isDrawConfiguration(input))
                   result = {

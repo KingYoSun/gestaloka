@@ -42247,7 +42247,7 @@ test.each([
 });
 
 test("買い手からも、相手の品と自分の系列品の交換を申請できる（ADR-157）", async () => {
-  const f = await fixture(2);
+  const f = await fixture(3);
   const [buyer, seller] = f.actors as [string, string];
   const goods = randomUUID(),
     coins = randomUUID(),
@@ -42281,7 +42281,9 @@ test("買い手からも、相手の品と自分の系列品の交換を申請�
       requestHash: "c".repeat(64),
     },
   });
+  await recordJoins(f);
   await f.send(0, { command: "contact", targetId: seller });
+  await assign(f, 0);
   await giveTurn(f, 0);
   const move = {
     type: "move",
@@ -42310,7 +42312,8 @@ test("買い手からも、相手の品と自分の系列品の交換を申請�
     },
   });
   // 払う品が足りない申請と、品を二つ並べた申請は受け付けない。
-  await expect(f.send(0, buy(11))).rejects.toMatchObject({
+  const failed = buy(11);
+  await expect(f.send(0, failed)).rejects.toMatchObject({
     code: "EXCHANGE_UNAVAILABLE",
   });
   await expect(f.send(0, buy(4, [move, move]))).rejects.toMatchObject({
@@ -42321,16 +42324,39 @@ test("買い手からも、相手の品と自分の系列品の交換を申請�
     state: "receiving",
     applicationId: input.requestId,
   });
+  const db = isolated.databases.postgres;
+  const marked = async (id: string) =>
+    (
+      await db.query(
+        "SELECT conversation_applicant_verified AS verified FROM bot_request WHERE id=$1",
+        [id],
+      )
+    ).rows[0]?.verified;
+  expect(await marked(failed.requestId)).not.toBe(true);
+  expect(await marked(input.requestId)).toBe(true);
   expect((await f.status(1)).receiving?.preview).toEqual([
     expect.stringContaining("銅貨 × 4"),
     expect.stringContaining("青菜の籠"),
   ]);
   // 売り手が承認すると、品と代価が同時に移る。
+  await assign(f, 0, f.people[2]!.id);
   await f.send(1, {
     command: "receive",
     applicationId: input.requestId,
     accept: true,
   });
+  expect(
+    await access.tradeReceipt(f.people[2]!.id, f.world, input.requestId, buyer),
+  ).toBeUndefined();
+  expect(
+    (
+      await db.query(
+        "SELECT id FROM exchange_notice WHERE request_id=$1 AND actor_id=$2",
+        [input.requestId, buyer],
+      )
+    ).rows,
+  ).toHaveLength(0);
+  await assign(f, 0);
   expect((await context().holding(goods))?.source).toBe(buyer);
   const held = async (actor: string) =>
     (await readBelongings(context(), actor)).items.find(
@@ -42343,6 +42369,11 @@ test("買い手からも、相手の品と自分の系列品の交換を申請�
       items: [{ label: "青菜の籠", count: 1 }],
       payment: [{ label: "銅貨", count: 4 }],
     });
+  await db.query(
+    "UPDATE bot_request SET conversation_applicant_verified=NULL WHERE id=$1",
+    [input.requestId],
+  );
+  expect(await tradeOf(f, 0, input.requestId)).toBeUndefined();
 });
 
 test.each([true, false])(
@@ -44014,6 +44045,14 @@ test("同席していない相手との系列品の交換は、相手の承認�
       },
     }),
   ).toMatchObject({ state: "pending", applicationId: requestId });
+  expect(
+    (
+      await isolated.databases.postgres.query(
+        "SELECT conversation_applicant_verified FROM bot_request WHERE id=$1",
+        [requestId],
+      )
+    ).rows,
+  ).toEqual([{ conversation_applicant_verified: true }]);
   const held = async (actor: string) =>
     (await readBelongings(context(), actor)).items.map((item) => [
       item.label,
