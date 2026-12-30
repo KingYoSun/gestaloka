@@ -76,88 +76,114 @@ export function tradeMessage(
     : `売買が成立しました。明細は、今は照会できません（申請ID: ${request}）`;
 }
 
-// 売買の当事者と、本人がその売買に加わった要求（申請・出品・承認）。
-export type TradeParty = { actorId: string; source: string };
+/**
+ * 売買の当事者と、その人が売買に加わった要求（申請・出品・承認）。user は、今その要求を実行している利用者。
+ * plain は、明細を付ける前の通知と同じ行にする。
+ */
+export type TradeParty = {
+  actorId: string;
+  source: string;
+  user?: string | undefined;
+  plain?: boolean;
+};
 
 /**
- * 要求を送った利用者が、今その人物を操作する本人か。取引が終わるまで担当の交代（npcs.put）を待たせるので、
- * 世界の確定より前に呼べば成立時の本人になる。確定した後（known が偽）は、担当の行がある人物では確かめられない。
+ * 当事者の本人の裏付け。要求の行の利用者は、最初に送った人である。同じ人物を使える別の利用者が、同じ要求IDで続きを
+ * 実行できるので、行の利用者だけでは本人とみなさない。取引が終わるまで担当の交代（npcs.put）を待たせる。
+ * - current: 要求の利用者が、今その人物を操作できる。担当の行がなければ真。
+ * - proven: 要求の利用者が実行もした。今実行している利用者と同じか、要求の時から今まで、その人物を操作できる利用者が
+ *   ほかにいないと分かる場合だけ真。担当の行がなければ人物の登録で、あれば今の担当を割り当てた記録で確かめる。
  */
-async function ownParty(
+async function standing(
   db: Db,
   world: string,
-  { actorId, source }: TradeParty,
-  known: boolean,
+  { actorId, source, user }: TradeParty,
 ) {
   await lockBoardPlayer(db, world, actorId, "use");
-  const user = known
-    ? (
-        await db.query<{ user_id: string }>(
-          "SELECT user_id FROM bot_npc WHERE world_id=$1 AND actor_id=$2 AND controller='bot' FOR SHARE",
-          [world, actorId],
-        )
-      ).rows[0]?.user_id
-    : undefined;
-  const { rowCount } = await db.query(
-    `SELECT 1 FROM bot_request WHERE id=$1 AND world_id=$2 AND actor_id=$3 AND user_id IS NOT NULL
-     AND (user_id=$4 OR NOT EXISTS (SELECT 1 FROM bot_npc WHERE world_id=$2 AND actor_id=$3))`,
-    [source, world, actorId, user],
+  await db.query(
+    "SELECT 1 FROM bot_npc WHERE world_id=$1 AND actor_id=$2 FOR SHARE",
+    [world, actorId],
   );
-  return !!rowCount;
+  const { rows } = await db.query<{
+    assigned: boolean;
+    current: boolean | null;
+    proven: boolean | null;
+  }>(
+    `SELECT n.actor_id IS NOT NULL AS assigned,
+       n.actor_id IS NULL OR (n.controller='bot' AND n.user_id=r.user_id) AS current,
+       CASE WHEN $4::uuid IS NOT NULL THEN r.user_id=$4
+         WHEN n.actor_id IS NULL THEN (
+           SELECT count(DISTINCT s.user_id)=1 AND bool_or(s.user_id=r.user_id)
+           FROM world_access a JOIN world_subject s ON s.id=a.subject_id
+           WHERE a.construction_id=$2 AND a.actor_id=$3 AND a.role='player')
+         ELSE EXISTS (SELECT 1 FROM operation_audit a WHERE a.request_id=n.assignment_id
+           AND a.operation='npcs.put' AND a.outcome='accepted' AND a.created_at<=r.received_at) END AS proven
+     FROM bot_request r LEFT JOIN bot_npc n ON n.world_id=r.world_id AND n.actor_id=r.actor_id
+     WHERE r.id=$1 AND r.world_id=$2 AND r.actor_id=$3 AND r.user_id IS NOT NULL`,
+    [source, world, actorId, user ?? null],
+  );
+  return rows[0];
 }
 
-/**
- * 成立を知らせてよい当事者。request は売買の申請IDで、世界の確定のIDと同じ。公開交換と要求（demand）は、その要求を送った人の
- * 操作で成立するので、確定した後の再送（settled）でも、送った本人が当事者だと分かる。
- */
-export async function ownParties(
-  db: Db,
-  world: string,
-  request: string,
-  parties: TradeParty[],
-  settled?: Settled,
-) {
+/** 成立を知らせてよい当事者。本人の裏付けがない側は含めない。 */
+export async function ownParties(db: Db, world: string, parties: TradeParty[]) {
   const own: TradeParty[] = [];
-  for (const party of parties)
-    if (await ownParty(db, world, party, !settled || party.source === request))
-      own.push(party);
+  for (const party of parties) {
+    const found = await standing(db, world, party);
+    if (found?.current && found.proven) own.push(party);
+  }
   return own;
 }
 
 /**
- * 相手の承認で成立する、代価のある売買の当事者。承認の要求が分からなければ、承認した側は含めない。
+ * 公開交換の当事者。出品した人が実行もしたという裏付けがなければ、売り手には今までの条件で、明細のない今までの通知だけを残す。
+ * 明細の通知を始める前に確定していた交換（earlier）も同じ。
+ */
+export async function exchangeParties(
+  db: Db,
+  world: string,
+  seller: TradeParty,
+  buyer: TradeParty,
+  settled: Settled,
+  earlier: boolean,
+) {
+  const found = await standing(db, world, seller);
+  const plain = earlier || !found?.proven;
+  const own =
+    found?.current && !(plain && settled && found.assigned)
+      ? [{ ...seller, plain }]
+      : [];
+  return earlier ? own : [...own, ...(await ownParties(db, world, [buyer]))];
+}
+
+type TradeReceiving = {
+  trade?: { terms: { paymentLabel?: string } } | undefined;
+  seriesExchange?: unknown;
+};
+/** 相手の承認で成立する、代価のある売買か。 */
+export const isTrade = (r: TradeReceiving) =>
+  !!(r.trade?.terms.paymentLabel ?? r.seriesExchange);
+
+/**
+ * 相手の承認で成立する、代価のある売買の当事者。確定した後は、どの承認で成立したかを示す記録がないので、承認した側は含めない。
+ * 残っている承認の要求や、後から届いた回答からは推定しない。
  * 明細の通知の対象でない申請（代価がない、始める前に確定していた）では undefined を返し、今までの通知に任せる。
  */
 export async function receiptParties(
   db: Db,
   world: string,
-  r: {
-    id: string;
-    sender: string;
-    trade?: { terms: { paymentLabel?: string } } | undefined;
-    seriesExchange?: unknown;
-  },
-  reply: { actor: string; request?: string | undefined } | undefined,
+  r: TradeReceiving & { id: string; sender: string },
+  approval: TradeParty | undefined,
   settled: Settled,
 ) {
-  if (
-    !(r.trade?.terms.paymentLabel ?? r.seriesExchange) ||
-    (await settledBeforeNotices(db, settled))
-  )
-    return;
-  // 申請は承認より前の要求なので、確定した後は、公開交換と違って成立時の本人を示さない。
-  const own: TradeParty[] = [];
-  for (const party of [
+  if (!isTrade(r) || (await settledBeforeNotices(db, settled))) return;
+  return ownParties(db, world, [
     { actorId: r.sender, source: r.id },
-    ...(reply?.request
-      ? [{ actorId: reply.actor, source: reply.request }]
-      : []),
-  ])
-    if (await ownParty(db, world, party, !settled)) own.push(party);
-  return own;
+    ...(approval && !settled ? [approval] : []),
+  ]);
 }
 
-/** offer は公開交換の出品で、その売り手の行にだけ残す。detailed が偽なら、明細を付ける前の通知と同じ行にする。 */
+/** offer は公開交換の出品で、その売り手の行にだけ残す。 */
 export async function noticeTrade(
   db: Db,
   world: string,
@@ -165,9 +191,8 @@ export async function noticeTrade(
   parties: TradeParty[],
   at: Date,
   offer?: string,
-  detailed = true,
 ) {
-  for (const { actorId, source } of parties)
+  for (const { actorId, source, plain } of parties)
     await db.query(
       `WITH inserted AS (
          INSERT INTO exchange_notice(id,world_id,actor_id,offer_id,source_id,request_id,created_at)
@@ -178,7 +203,7 @@ export async function noticeTrade(
         world,
         actorId,
         source === offer ? offer : null,
-        detailed ? source : null,
+        plain ? null : source,
         request,
         at,
       ],

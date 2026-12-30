@@ -6893,13 +6893,13 @@ test("公開交換の成立は成立時の売り手本人だけに申請IDを添
     { text: await s.detail(0, sold, "seller"), unread: true },
   ]);
   expect(await s.unread(0)).toBeUndefined();
-  // 出品の後に担当が替わっても、本人に戻ってから成立すれば知らせる。
+  // 出品の後に担当が替わっても、本人に戻ってから成立すれば知らせる。出品した人が実行もした裏付けはないので、今までの文にする。
   await s.assign(0, 0);
   const back = await s.buy(first);
   expect(await s.unread(0, 2)).toBeUndefined();
   expect(await s.unread(0)).toBe(1);
   expect(await s.read(0)).toContainEqual({
-    text: await s.detail(0, back, "seller"),
+    text: s.text(0, back),
     unread: true,
   });
 
@@ -42679,6 +42679,145 @@ test("会話の売買の成立は、同席でも時間差でも確かめられ�
   ).toBeUndefined();
   await assign(f, 1);
   expect(await read(1, moved)).toEqual([]);
+}, 120000);
+
+test("確定直後に止まった会話の売買は、どの経路でも成立で決着し、裏付けのある売り手だけに一度知らせる", async () => {
+  const f = await fixture();
+  const [buyer, seller, other] = f.actors as [string, string, string];
+  await f.apply(
+    (
+      [
+        [buyer, "青石", 80],
+        [other, "青石", 80],
+        [seller, "布", 40],
+      ] as const
+    ).map(([holder, label, count]) => ({
+      type: "create",
+      holder,
+      label,
+      count,
+      basis: "初期設定",
+    })),
+  );
+  await assign(f, 1);
+  let now: number | undefined;
+  vi.spyOn(access.botPlay, "now").mockImplementation(
+    () => new Date(now ?? Date.now()),
+  );
+  const told = async (i: number, id: string, by = i) =>
+    (
+      await access.notices(f.people[by]!.id, f.world, f.actors[i])
+    ).notices.filter(
+      ({ text }) => text.includes(id) && !text.includes("受領依頼"),
+    );
+  const send = (i: number, by: number, input: Record<string, unknown>) =>
+    access.botCommand(
+      f.people[by]!.id,
+      f.world,
+      PlayCommand.parse(input),
+      f.actors[i],
+    );
+  const open = async (i: number) => {
+    if (i === 0) await f.send(0, { command: "contact", targetId: seller });
+    await giveTurn(f, 1);
+    const { applicationId } = await f.send(1, {
+      command: "offer-exchange",
+      buyerId: f.actors[i],
+      itemLabel: "布",
+      count: 1,
+      paymentLabel: "青石",
+      paymentCount: 3,
+    });
+    return {
+      id: applicationId as string,
+      input: {
+        command: "receive",
+        requestId: randomUUID(),
+        applicationId,
+        accept: true,
+      },
+    };
+  };
+  // 世界の確定の前か後に止める。
+  const stop = async (after: boolean, attempt: () => Promise<unknown>) => {
+    const commit = f.store.commit.bind(f.store);
+    const held = vi
+      .spyOn(f.store, "commit")
+      .mockImplementationOnce(async (...args) => {
+        if (after) await commit(...args);
+        throw new Error("承認の途中で中断");
+      });
+    await expect(attempt()).rejects.toThrow("承認の途中で中断");
+    held.mockRestore();
+  };
+  const expire = async () => {
+    now = Date.now() + 30 * 86_400_000;
+    await access.botPlay.expire(f.world);
+    now = undefined;
+  };
+
+  // 0番は同席、2番は離れた場所から承認する。
+  for (const [i, first] of [
+    [0, "resend"],
+    [0, "expire"],
+    [0, "leave"],
+    [2, "resend"],
+    [2, "expire"],
+    [2, "withdraw"],
+  ] as const) {
+    const { id, input } = await open(i);
+    await stop(true, () => f.send(i, input));
+    expect(await f.store.receipt(f.graph, id)).toBeDefined();
+    if (first === "expire") await expire();
+    if (first === "leave") await f.send(0, { command: "leave" });
+    if (first === "withdraw")
+      expect(
+        await f.send(1, { command: "withdraw", applicationId: id }),
+      ).toMatchObject({ state: "accepted" });
+    // 決着した後の再送は、同席では受領の手番がないと断る。
+    for (let n = 0; n < 2; n++)
+      await f
+        .send(i, input)
+        .catch((error: unknown) =>
+          expect(error).toMatchObject({ code: "RECEIVING_TURN_REQUIRED" }),
+        );
+    if (i === 0)
+      expect(
+        await access.botPlay.requestResult(
+          f.world,
+          seller,
+          f.people[1]!.id,
+          id,
+        ),
+      ).toMatchObject({ state: "accepted" });
+    const sold = await told(1, id);
+    expect(sold).toHaveLength(1);
+    expect(sold[0]!.text).toContain("売買が成立しました");
+    // どの承認で成立したかの記録がないので、承認した側には成立も申請IDも知らせない。
+    expect(await told(i, id)).toEqual([]);
+  }
+
+  // 同じ人物を使える別の利用者が、先に失敗した承認を同じ要求IDで成立させた。
+  const subject = randomUUID();
+  await isolated.databases.postgres.query(
+    "INSERT INTO world_subject(id,user_id) VALUES($1,$2)",
+    [subject, f.people[0]!.id],
+  );
+  await isolated.databases.postgres.query(
+    "INSERT INTO world_access(subject_id,construction_id,role,actor_id) VALUES($1,$2,'player',$3)",
+    [subject, f.world, other],
+  );
+  const { id, input } = await open(2);
+  await stop(false, () => f.send(2, input));
+  expect(await f.store.receipt(f.graph, id)).toBeUndefined();
+  expect(await send(2, 0, input)).toMatchObject({ state: "accepted" });
+  for (const by of [0, 2]) expect(await told(2, id, by)).toEqual([]);
+  expect(await told(1, id)).toHaveLength(1);
+  // 1回で承認すれば、同じ人物を使える人がほかにいても、承認した本人だけに知らせる。
+  const direct = await open(2);
+  await f.send(2, direct.input);
+  expect(await told(2, direct.id, 0)).toEqual([]);
+  expect(await told(2, direct.id)).toHaveLength(1);
 }, 120000);
 
 test("売買の単件照会は成立時の当事者にだけ同じ明細を返し、同席者・後任・該当なしを区別しない", async () => {

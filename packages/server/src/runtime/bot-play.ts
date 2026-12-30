@@ -317,6 +317,7 @@ import {
 } from "./environment.js";
 import {
   exchangeMessage,
+  isTrade,
   noticeTrade,
   ownExchangeNotices,
   ownParties,
@@ -8769,6 +8770,7 @@ export class BotPlay {
               { id: graph, at: exchange.at },
               current,
               actor,
+              undefined,
               {
                 command: "exchange",
                 requestId: request,
@@ -9967,7 +9969,7 @@ export class BotPlay {
           apart.map((m) => m.actorId),
         )
       )
-        await this.#settle(db, session, "cancelled");
+        await this.#close(db, session, "cancelled");
       if (apart.some((member) => member.actorId === session.data.turn)) {
         await this.#next(db, session);
         ended.set(session.id, before.number);
@@ -10344,6 +10346,20 @@ export class BotPlay {
         ...r.recipients,
       ]);
     }
+    // 承認の再送を待たずに決着した売買にも、単件照会が明細を読む受領者の行を残す。
+    const approved = r.recipients.filter((id) => awaitingReceipt(r, id));
+    if (outcome === "accepted" && isTrade(r) && approved.length)
+      await this.#record(db, session, {
+        entries: approved.map((actorId) => ({
+          actorId,
+          input: "受領を承認する",
+          result: {
+            applicationId: r.id,
+            ...(items?.length ? { items } : {}),
+            state: outcome,
+          },
+        })),
+      });
     if (outcome === "accepted" || rejectedBy)
       await indexReceiptDecision(db, r.id);
     if (outcome === "accepted" && r.menu)
@@ -10384,6 +10400,14 @@ export class BotPlay {
     );
     return { items, result };
   }
+  // 世界で確定した後に止まった売買は、期限切れや退出で不成立にせず、確定した結果で決着させる。
+  async #close(db: Db, session: Session, outcome: "expired" | "cancelled") {
+    const r = session.data.receiving!;
+    const { id } = await this.world(session.world_id, db);
+    if (isTrade(r) && (await this.store.receipt(id, r.id)))
+      await this.#completeReceipt(db, session);
+    else await this.#settle(db, session, outcome);
+  }
   async #completeReceipt(
     db: Db,
     session: Session,
@@ -10400,7 +10424,13 @@ export class BotPlay {
       (m) => m.instant && [r.sender, ...r.recipients].includes(m.actorId),
     )
       ? undefined
-      : await receiptParties(db, world, r, reply, prior);
+      : await receiptParties(
+          db,
+          world,
+          r,
+          reply?.approval && { actorId: reply.actor, ...reply.approval },
+          prior,
+        );
     const rejectingActor = reply?.actor;
     // 確定後の復旧は、保存した結果を使い再判定しない。
     const decision = prior
@@ -10420,7 +10450,9 @@ export class BotPlay {
     }
     const unanswered =
       decision?.unanswered ??
-      (reply ? [] : r.recipients.filter((id) => awaitingReceipt(r, id)));
+      (reply || isTrade(r)
+        ? []
+        : r.recipients.filter((id) => awaitingReceipt(r, id)));
     const declined = r.declined ?? [];
     const staying = [...declined, ...unanswered];
     const ops = r.locates?.filter(
@@ -10681,7 +10713,7 @@ export class BotPlay {
           undefined,
           beforeWrite,
         ));
-      else await this.#settle(db, session, "expired");
+      else await this.#close(db, session, "expired");
       if (await this.#turnCallsExhausted(db, session))
         await this.#next(db, session);
     }
@@ -13671,6 +13703,7 @@ export class BotPlay {
     w: { id: string; at: number },
     session: Session | undefined,
     actor: string,
+    user: string | undefined,
     input: Extract<Input, { command: "exchange" }>,
     recovering = false,
     fit?: MaterialFit,
@@ -13689,6 +13722,7 @@ export class BotPlay {
       world,
       w,
       actor,
+      user,
       input.requestId,
       input.offerId,
       input.paymentItemId,
@@ -30289,7 +30323,7 @@ export class BotPlay {
                     sold = plan.menu;
                     return plan;
                   },
-                  input.requestId,
+                  { source: input.requestId, user },
                 )
               : input.command === "exchange" &&
                   (await this.store.receipt(w.id, input.requestId))
@@ -30299,6 +30333,7 @@ export class BotPlay {
                     w,
                     await this.current(world, actor, db),
                     actor,
+                    user,
                     input,
                     true,
                   )
@@ -30506,7 +30541,7 @@ export class BotPlay {
             receiving &&
             (receiving.sender === actor ||
               receiving.recipients.includes(actor));
-          if (cancelled) await this.#settle(db, session, "cancelled");
+          if (cancelled) await this.#close(db, session, "cancelled");
           if (d.turn === actor) {
             endedTurn = { number: d.number, reason: input.command };
             await this.#next(db, session);
@@ -30595,7 +30630,7 @@ export class BotPlay {
           const completion = await this.#completeReceipt(db, session, {
             actor,
             accept: input.accept,
-            request: input.requestId,
+            approval: { source: input.requestId, user },
           });
           const { settled } = completion;
           confirmedChanges = completion.changes;
@@ -30934,6 +30969,7 @@ export class BotPlay {
                 w,
                 session,
                 actor,
+                user,
                 input,
                 false,
                 materialFit,
@@ -31689,8 +31725,12 @@ export class BotPlay {
                     db,
                     world,
                     input.requestId,
-                    await ownParties(db, world, input.requestId, [
-                      { actorId: actor, source: input.requestId },
+                    await ownParties(db, world, [
+                      {
+                        actorId: actor,
+                        source: input.requestId,
+                        user: committed ? undefined : user,
+                      },
                     ]),
                     this.now(),
                   );

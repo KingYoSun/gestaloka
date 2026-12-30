@@ -13,8 +13,8 @@ import { homeApprovalMs, type HomeRequest } from "./death-policy.js";
 import {
   exchangeMessage,
   exchangeNoticeTable,
+  exchangeParties,
   noticeTrade,
-  ownParties,
   receiptParties,
   settledBeforeNotices,
   startTradeNotices,
@@ -155,8 +155,6 @@ export type ReplanInput = {
   seriesExchange?: unknown;
   items?: ItemOutcome[] | undefined;
 };
-// 承認した人物と、その承認の要求。
-type TradeReply = { actor: string; request?: string | undefined };
 type ReplanHandoff = (input: ReplanInput & { deadline: string }) => Promise<{
   context: WorldContext;
   changes: Change;
@@ -665,7 +663,7 @@ export class PlayApplications {
   #traders(
     db: Db,
     { id, world_id, sender, share }: Row,
-    reply?: TradeReply,
+    approval?: TradeParty,
     settled?: { committedAt: string },
   ) {
     return receiptParties(
@@ -677,12 +675,12 @@ export class PlayApplications {
         trade: share?.trade,
         seriesExchange: share?.seriesExchange,
       },
-      reply,
+      approval,
       settled,
     );
   }
 
-  async #settled(db: Db, w: World, row: Row, reply?: TradeReply) {
+  async #settled(db: Db, w: World, row: Row) {
     if (row.result) return row.result;
     if (!row.share) return;
     const prior = await this.store.receipt(w.id, row.id);
@@ -692,7 +690,7 @@ export class PlayApplications {
         w,
         row,
         prior.commitId,
-        await this.#traders(db, row, reply, prior),
+        await this.#traders(db, row, undefined, prior),
       );
     if (row.deadline && row.deadline <= this.now())
       return this.#finish(db, row, {
@@ -738,12 +736,11 @@ export class PlayApplications {
     id: string,
     accept: boolean,
     replan: ReplanHandoff,
-    request?: string,
+    approval?: { source: string; user: string },
   ) {
     const row = await this.#row(db, world, id);
     if (!row?.share || !row.recipients.includes(actor)) return;
-    const reply = { actor, request };
-    const settled = await this.#settled(db, w, row, reply);
+    const settled = await this.#settled(db, w, row);
     if (settled) return settled;
     const share = row.share;
     const decision = await receiptDecision(
@@ -770,7 +767,11 @@ export class PlayApplications {
         message: "受領者が申請を却下しました",
       });
     const storedScope = share.directScope ?? directChangeScope(share.changes);
-    const traders = await this.#traders(db, row, reply);
+    const traders = await this.#traders(
+      db,
+      row,
+      approval && { actorId: actor, ...approval },
+    );
     let items = share.items;
     // 受け渡しと交換は、承認の時点の状態で計画し直す。
     const replanned = !!(share.handoff ?? share.trade ?? share.seriesExchange);
@@ -816,7 +817,7 @@ export class PlayApplications {
         break;
       } catch (error) {
         if (replanned && movedSincePlan(error)) {
-          const result = await this.#settled(db, w, row, reply);
+          const result = await this.#settled(db, w, row);
           if (result) return result;
           if (attempt === 0) continue;
           reject(
@@ -1038,6 +1039,7 @@ export class PlayApplications {
     world: string,
     w: World,
     buyer: string,
+    user: string | undefined,
     request: string,
     id: string,
     paymentItemId: string,
@@ -1056,15 +1058,13 @@ export class PlayApplications {
     // 出現個体との交換は単件照会の対象外なので、明細の通知にしない。
     const earlier = await settledBeforeNotices(db, prior);
     const own = row
-      ? await ownParties(
+      ? await exchangeParties(
           db,
           world,
-          request,
-          [
-            { actorId: offer.sellerId, source: offer.id },
-            ...(earlier ? [] : [{ actorId: buyer, source: request }]),
-          ],
+          { actorId: offer.sellerId, source: offer.id },
+          { actorId: buyer, source: request, user: prior ? undefined : user },
           prior,
+          earlier,
         )
       : [];
     if (!prior) {
@@ -1205,7 +1205,7 @@ export class PlayApplications {
     }
     const text = exchangeMessage(offer);
     // 成立時の本人を確かめられない側には知らせない。
-    await noticeTrade(db, world, request, own, this.now(), offer.id, !earlier);
+    await noticeTrade(db, world, request, own, this.now(), offer.id);
     if (!row || earlier)
       await this.notice(db, world, `${request}:exchange`, [buyer], text);
     return {

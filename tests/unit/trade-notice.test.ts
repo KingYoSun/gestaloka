@@ -3,8 +3,8 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { z } from "zod";
 import { BotPlay } from "../../packages/server/src/runtime/bot-play.js";
 import {
+  exchangeParties,
   noticeTrade,
-  ownParties,
   receiptParties,
   settledBeforeNotices,
   tradeMessage,
@@ -32,24 +32,36 @@ const trade: z.infer<typeof TradeReceipt> = {
 
 afterEach(() => vi.restoreAllMocks());
 
-// 要求の利用者と、今の担当だけを持つ架空のDB。送られた行はそのまま残す。
+// 要求の利用者、今の担当、人物を使える利用者だけを持つ架空のDB。送られた行はそのまま残す。
+// late は、要求の後に割り当てた担当。
+type Npc = { controller: string; user: string; late?: boolean };
 function fakeDb(
   users: Record<string, string>,
-  npcs: Record<string, { controller: string; user: string }> = {},
+  npcs: Record<string, Npc> = {},
+  access: Record<string, string[]> = {},
 ) {
   const inserted: unknown[][] = [];
   const query = async (sql: string, values: unknown[] = []) => {
-    const [first, second, third, fourth] = values as string[];
+    const [first, , third, fourth] = values as string[];
     let rows: unknown[] = [];
     if (sql.includes("trade_notice_start"))
       rows = Date.parse(started) > Date.parse(first!) ? [{}] : [];
-    else if (sql.includes("FOR SHARE")) {
-      const npc = npcs[second!];
-      rows = npc?.controller === "bot" ? [{ user_id: npc.user }] : [];
-    } else if (sql.includes("FROM bot_request")) {
-      const [source, actor, user] = [first!, third!, fourth];
-      const owner = users[`${source}:${actor}`];
-      rows = owner && (owner === user || !npcs[actor]) ? [{}] : [];
+    else if (sql.includes("FROM bot_request")) {
+      const owner = users[`${first}:${third}`];
+      const npc = npcs[third!];
+      const only = access[third!] ?? [owner];
+      if (owner)
+        rows = [
+          {
+            assigned: !!npc,
+            current: !npc || (npc.controller === "bot" && npc.user === owner),
+            proven: fourth
+              ? owner === fourth
+              : npc
+                ? !npc.late
+                : only.length === 1 && only[0] === owner,
+          },
+        ];
     } else if (sql.includes("INSERT INTO exchange_notice"))
       inserted.push(values);
     return { rows, rowCount: rows.length };
@@ -69,40 +81,46 @@ test("売買の明細は品目・数量・金額・成立時刻だけを載せ�
   );
 });
 
+const bot = (user: string, late = false) => ({ controller: "bot", user, late });
+
 test("承認で成立する売買は、成立時の本人だと確かめられた側だけに知らせる", async () => {
   const r = {
     id: request,
     sender: seller,
     trade: { terms: { paymentLabel: "青石" } },
   };
-  const answer = { actor: buyer, request: reply };
   const users = { [`${request}:${seller}`]: "s", [`${reply}:${buyer}`]: "b" };
-  const parties = {
-    seller: { actorId: seller, source: request },
-    buyer: { actorId: buyer, source: reply },
-  };
-  const bot = (user: string) => ({ controller: "bot", user });
+  const from = { actorId: seller, source: request };
+  const to = { actorId: buyer, source: reply, user: "b" };
   const find = (
-    npcs: Parameters<typeof fakeDb>[1],
+    npcs: Record<string, Npc>,
     settled?: typeof after,
     given: Parameters<typeof receiptParties>[2] = r,
-    by: Parameters<typeof receiptParties>[3] = answer,
-  ) => receiptParties(fakeDb(users, npcs).db, world, given, by, settled);
-  expect(await find({})).toEqual([parties.seller, parties.buyer]);
+    by: typeof to | undefined = to,
+    access?: Record<string, string[]>,
+  ) =>
+    receiptParties(fakeDb(users, npcs, access).db, world, given, by, settled);
+  expect(await find({})).toEqual([from, to]);
   expect(await find({ [seller]: bot("s"), [buyer]: bot("b") })).toEqual([
-    parties.seller,
-    parties.buyer,
+    from,
+    to,
   ]);
-  // 申請の後に担当が替わった側、サーバー担当、承認の要求が分からない側。
-  expect(await find({ [seller]: bot("後任") })).toEqual([parties.buyer]);
-  expect(await find({ [seller]: { controller: "server", user: "s" } })).toEqual(
-    [parties.buyer],
-  );
-  expect(await find({}, undefined, r, { actor: buyer })).toEqual([
-    parties.seller,
-  ]);
-  // 確定した後の再送では、今の担当が成立時の本人だったかを確かめられない。
-  expect(await find({ [seller]: bot("s") }, after)).toEqual([parties.buyer]);
+  // 申請の後に担当が替わった側、替わって戻った側、サーバー担当。
+  for (const npc of [
+    bot("後任"),
+    bot("s", true),
+    { controller: "server", user: "s" },
+  ])
+    expect(await find({ [seller]: npc })).toEqual([to]);
+  // 承認を実行した人が、要求を最初に送った人と違う。
+  expect(await find({}, undefined, r, { ...to, user: "別人" })).toEqual([from]);
+  // 同じ人物を使える人がほかにいれば、申請した人は分からず、今承認した人だけが分かる。
+  const shared = { [seller]: ["s", "別人"], [buyer]: ["b", "別人"] };
+  expect(await find({}, undefined, r, to, shared)).toEqual([to]);
+  // 確定した後は、承認した側を推定しない。申請した側は、担当の行があっても裏付けがあれば分かる。
+  expect(await find({}, after)).toEqual([from]);
+  expect(await find({ [seller]: bot("s") }, after)).toEqual([from]);
+  expect(await find({ [seller]: bot("s", true) }, after)).toEqual([]);
   // 代価のない受け渡しと、始める前に確定していた売買は、今までの通知に任せる。
   expect(await find({}, undefined, { ...r, trade: { terms: {} } })).toBe(
     undefined,
@@ -124,28 +142,95 @@ test("始めた時刻より前に世界で確定した売買だけを、今ま�
   expect(await settledBeforeNotices(db, after)).toBe(false);
 });
 
-test("公開交換は再送でも買い手の本人が分かり、本人の根拠になる出品は売り手の行だけに残す", async () => {
-  const { db, inserted } = fakeDb(
-    { [`${offer}:${seller}`]: "s", [`${request}:${buyer}`]: "b" },
+test("公開交換は、裏付けのない売り手には今までの通知だけを残し、裏付けのない買い手には知らせない", async () => {
+  const users = { [`${offer}:${seller}`]: "s", [`${request}:${buyer}`]: "b" };
+  const from = { actorId: seller, source: offer };
+  const to = { actorId: buyer, source: request };
+  const find = async (
+    npcs: Record<string, Npc>,
     {
-      [seller]: { controller: "bot", user: "s" },
-      [buyer]: { controller: "bot", user: "b" },
+      user,
+      settled,
+      access,
+    }: {
+      user?: string;
+      settled?: typeof after;
+      access?: Record<string, string[]>;
     },
-  );
-  const parties = [
-    { actorId: seller, source: offer },
-    { actorId: buyer, source: request },
-  ];
-  expect(await ownParties(db, world, request, parties)).toEqual(parties);
-  expect(await ownParties(db, world, request, parties, after)).toEqual([
-    parties[1],
-  ]);
+  ) =>
+    (
+      await exchangeParties(
+        fakeDb(users, npcs, access).db,
+        world,
+        from,
+        { ...to, user },
+        settled,
+        settled === before,
+      )
+    ).map(({ actorId, plain }) => [actorId, !!plain]);
+  const shared = { [seller]: ["s", "別人"], [buyer]: ["b", "別人"] };
+  for (const [npcs, how, expected] of [
+    [
+      {},
+      { user: "b" },
+      [
+        [seller, false],
+        [buyer, false],
+      ],
+    ],
+    [
+      {},
+      { user: "b", access: shared },
+      [
+        [seller, true],
+        [buyer, false],
+      ],
+    ],
+    [{}, { user: "別人", access: shared }, [[seller, true]]],
+    [
+      { [seller]: bot("s", true) },
+      { user: "b" },
+      [
+        [seller, true],
+        [buyer, false],
+      ],
+    ],
+    [{ [seller]: bot("後任") }, { user: "b" }, [[buyer, false]]],
+    // 確定した後の再送。
+    [
+      {},
+      { settled: after },
+      [
+        [seller, false],
+        [buyer, false],
+      ],
+    ],
+    [{}, { settled: after, access: shared }, [[seller, true]]],
+    [
+      { [seller]: bot("s") },
+      { settled: after },
+      [
+        [seller, false],
+        [buyer, false],
+      ],
+    ],
+    [{ [seller]: bot("s", true) }, { settled: after }, [[buyer, false]]],
+    // 明細の通知を始める前に確定していた。
+    [{}, { settled: before }, [[seller, true]]],
+    [{ [seller]: bot("s") }, { settled: before }, []],
+  ] as const)
+    expect(await find(npcs, how as Parameters<typeof find>[1])).toEqual(
+      expected,
+    );
+
+  const { db, inserted } = fakeDb({});
   const at = new Date(started);
-  await noticeTrade(db, world, request, parties, at, offer);
-  await noticeTrade(db, world, request, parties, at, offer);
-  await noticeTrade(db, world, request, [parties[0]!], at, offer, false);
+  for (let n = 0; n < 2; n++)
+    await noticeTrade(db, world, request, [from, to], at, offer);
+  await noticeTrade(db, world, request, [{ ...from, plain: true }], at, offer);
   const rows = inserted.map(([key, , actor, ...row]) => ({ key, actor, row }));
   expect(rows.map(({ actor, row }) => [actor, ...row])).toEqual([
+    // 本人の根拠になる出品は、売り手の行だけに残す。
     [seller, offer, offer, request, at],
     [buyer, null, request, request, at],
     [seller, offer, offer, request, at],
