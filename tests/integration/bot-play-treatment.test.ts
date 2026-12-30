@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { beforeAll, expect, test, vi } from "vitest";
 import type { Change, WorldEdge } from "@gestaloka/contracts";
+import { readBelongings } from "@gestaloka/server/belongings";
 import { derivedId, WorldContext } from "@gestaloka/server/world";
 import type { PoolClient } from "pg";
 import * as diceRuntime from "../../packages/server/dist/runtime/dice.js";
@@ -251,6 +252,8 @@ const multipleTreatmentNote = "対象を増やすほど成功しにくくなり�
 
 test("選択式の手当て・置き換え・終了で、同席の出現個体に付いた状態を終える", async () => {
   const f = await fixture(1);
+  const actor = f.actors[0]!;
+  const ctx = () => f.store.context(f.graph);
   const source = randomUUID();
   const guest = derivedId(source + ":manual:0");
   mockCraft();
@@ -260,26 +263,44 @@ test("選択式の手当て・置き換え・終了で、同席の出現個体�
     text: "獣が岩陰から出てくる。",
     instantNpcs: ["獣"],
   });
+  const create = { type: "create" as const, holder: actor, basis: "試験用" };
+  const { changes } = await f.apply([
+    { ...create, label: "洗い薬", count: 3, use: { leaves: "空の小瓶" } },
+    { ...create, label: "空の小瓶", count: 2 },
+    { ...create, label: "湿布", count: 1 },
+    { ...create, label: "塗り薬", use: { leaves: "空の容器" } },
+  ]);
+  const stock = (label: string) =>
+    changes.nodes.find((n) => n.text === label)!.id;
+  const wash = stock("洗い薬");
+  const patch = stock("湿布");
+  const ointment = stock("塗り薬");
+  const inventory = async () => {
+    const counts: Record<string, number> = {};
+    for (const { label, count } of (await readBelongings(ctx(), actor)).items)
+      counts[label] = (counts[label] ?? 0) + (count ?? 1);
+    return counts;
+  };
   const attempt = async (
     template: string,
     picks: Record<string, string>,
     property?: string,
   ) => {
     await giveTurn(f, 0);
-    return access.botCommand(
-      f.people[0]!.id,
-      f.world,
-      await chosen(f, 0, {
-        requestId: randomUUID(),
-        template,
-        picks: {
-          target: guest,
-          ...picks,
-          ...(property && { design: "compose", property }),
-        },
-        evidence: [],
-      }),
-    );
+    const request = await chosen(f, 0, {
+      requestId: randomUUID(),
+      template,
+      picks: {
+        target: guest,
+        ...picks,
+        ...(property && { design: "compose", property }),
+      },
+      evidence: [],
+    });
+    const send = () => access.botCommand(f.people[0]!.id, f.world, request);
+    const result = await send();
+    if (picks.material) expect(await send()).toEqual(result);
+    return result;
   };
   const success = { outcome: { success: true }, spentSp: 1 };
   const bite = "肩に噛み傷がある。";
@@ -300,12 +321,14 @@ test("選択式の手当て・置き換え・終了で、同席の出現個体�
     string,
   ];
   const current = async () => {
-    const ctx = f.store.context(f.graph);
-    const edges = await ctx.relations(guest, "status", "out", Date.now());
+    const context = ctx();
+    const edges = await context.relations(guest, "status", "out", Date.now());
     const rows = await Promise.all(
       edges
         .filter((e) => e.role === "content" && !e.text?.startsWith("location"))
-        .map(async (e) => [e.id, (await ctx.node(e.target))!.text] as const),
+        .map(
+          async (e) => [e.id, (await context.node(e.target))!.text] as const,
+        ),
     );
     return new Map(rows);
   };
@@ -331,24 +354,37 @@ test("選択式の手当て・置き換え・終了で、同席の出現個体�
   expect(single.ready).toBe(true);
   expect(single.notes).not.toContain(multipleTreatmentNote);
 
-  // 失敗したら、どの状態も残る。
+  const initial = await inventory();
+  expect(initial).toEqual({ 洗い薬: 3, 空の小瓶: 2, 湿布: 1, 塗り薬: 1 });
+  const treatment = { state: wound, material: wash, quantity: "2" };
+  // 失敗したら、どの状態も残り、品も変わらない。
   vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(20);
-  await expect(attempt("treat", { state: wound })).resolves.toMatchObject({
+  await expect(attempt("treat", treatment)).resolves.toMatchObject({
     outcome: { success: false },
   });
   expect((await current()).size).toBe(4);
+  expect(await inventory()).toEqual(initial);
 
   // 重なった同じ文の傷は、1回の手当てで一緒に終わる。
-  await expect(attempt("treat", { state: wound })).resolves.toMatchObject(
-    success,
-  );
+  await expect(attempt("treat", treatment)).resolves.toMatchObject({
+    ...success,
+    action: { message: expect.stringContaining("「空の小瓶」が残りました。") },
+  });
+  expect(await inventory()).toEqual({ ...initial, 洗い薬: 1, 空の小瓶: 4 });
   const treated = await current();
   expect([...treated.keys()].toSorted()).toEqual([limp, bristle].toSorted());
 
   const splint = "足に添え木が当てられている。";
   await expect(
-    attempt("replace", { state: limp }, splint),
+    attempt(
+      "replace",
+      { state: limp, material: wash, material2: patch, material3: ointment },
+      splint,
+    ),
   ).resolves.toMatchObject(success);
+  expect(await inventory()).toEqual({ 空の小瓶: 5, 空の容器: 1 });
+  expect(await ctx().node(stock("空の小瓶"))).toMatchObject({ count: 5 });
+  expect(await ctx().node(ointment)).toMatchObject({ text: "空の容器" });
   const replaced = await current();
   expect(replaced.has(limp)).toBe(false);
   expect([...replaced.values()]).toContain(splint);
@@ -456,6 +492,20 @@ test.each([
   ];
   const selectedWounds = [b, a, ...(duplicate ? [duplicate] : [])];
   await commit(setup, setupAt);
+  const wash = scenario.replay
+    ? (
+        await f.apply([
+          {
+            type: "create",
+            label: "洗い薬",
+            count: 3,
+            holder: f.actors[0]!,
+            basis: "試験用",
+            use: { leaves: "空の小瓶" },
+          },
+        ])
+      ).changes.nodes.find(({ text }) => text === "洗い薬")!.id
+    : undefined;
   let at = setupAt;
   if (scenario.expiry)
     vi.spyOn(access.botPlay, "now").mockImplementation(() => new Date(at));
@@ -485,6 +535,7 @@ test.each([
       design: "compose",
       property: wrap,
       method: "二人の手にその場の霧を当てる",
+      ...(wash && { material: wash, quantity: "2" }),
     },
     evidence: [prep.id],
   };
@@ -727,6 +778,16 @@ test.each([
   );
   expect(rows[0]?.basis).toContain("広場の状況");
   expect(await send()).toEqual(result);
+  if (wash) {
+    const { items } = await readBelongings(
+      f.store.context(f.graph),
+      f.actors[0]!,
+    );
+    expect(items).toMatchObject([
+      { id: wash, count: 1 },
+      { label: "空の小瓶", count: 2 },
+    ]);
+  }
   expect(dice).toHaveBeenCalledTimes(scenario.risk ? 2 : 1);
   judgedTreatment();
   expect((await f.status(0)).dailySp.remaining).toBe(sp - 1);

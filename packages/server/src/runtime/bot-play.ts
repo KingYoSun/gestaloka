@@ -2920,7 +2920,7 @@ function creationGroups(input: Input, actor: string) {
   });
   return { originals, groups };
 }
-type Consumable = { id: string; label: string; count?: number };
+type Consumable = { id: string; label: string; count?: number; use?: ItemUse };
 type CraftPlan = Extract<
   WorldApplication,
   { type: "generate"; plans: unknown }
@@ -25400,11 +25400,20 @@ export class BotPlay {
     }
     for (const { id, text } of proposal.revisions ?? [])
       ops.push({ op: "revise", id, text });
+    // 選択式の手当て・置き換えで使う品は、所持を照合した品の定義に従って残品を残す。
+    const selectedTreatment =
+      choice?.template === "treat" || choice?.template === "replace";
     const spent: SavedOp[] = [];
     for (const { id, count = 1, leaves } of proposal.materials ?? []) {
       const item = consumable.find((m) => m.id === id);
       if (!item || count > (item.count ?? 1)) return invalid();
-      spent.push(consumeOp(item, count, leaves ?? undefined));
+      spent.push(
+        consumeOp(
+          item,
+          count,
+          selectedTreatment ? item.use?.leaves : (leaves ?? undefined),
+        ),
+      );
     }
     let checked: SavedOp[];
     try {

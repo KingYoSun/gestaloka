@@ -1452,13 +1452,16 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
           latestTime: async () => 0,
           relations: async (at: string) =>
             [...holds.values()].filter(({ target }) => target === at),
+          inventoryLimits: async () => ({ unitsPerSlot: 10 }),
+          mergeCandidates: async () => [],
         } as unknown as WorldContext,
         id,
         1,
-        consumptionByItem(ops).map(({ id, count }) => ({
+        consumptionByItem(ops).map(({ id, count, leaves }) => ({
           type: "consume" as const,
           id,
           ...(count !== undefined && { count }),
+          ...(leaves && { leaves }),
         })),
       )
     ).changes;
@@ -1620,15 +1623,15 @@ describe("手当て・置き換えの消費の照合（#1757）", () => {
       judge(await losses({ ...changes, edges: [moved] }), row),
     ).toMatchObject(unknown);
     // 残品になった品は、所持を終えずに呼称だけが変わる。
-    expect(
-      judge(
-        await losses({
-          ...none,
-          revisions: [{ ...node(cloth), text: "架空の空き袋" }],
-        }),
-        row,
-      ),
-    ).toMatchObject(unknown);
+    const withRemainder = [consumeOp(cloth, 3, "架空の空き袋")];
+    const renamed = await commit(withRemainder);
+    expect(renamed).toMatchObject({
+      revisions: [{ id: cloth.id, text: "架空の空き袋", count: 3 }],
+      endEdges: [],
+    });
+    expect(judge(await losses(renamed), success(withRemainder))).toMatchObject(
+      unknown,
+    );
     // ほかの束が同じ確定で増えた。
     expect(
       judge(
