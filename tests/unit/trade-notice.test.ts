@@ -44,7 +44,7 @@ function fakeDb(
 ) {
   const inserted: unknown[][] = [];
   const query = async (sql: string, values: unknown[] = []) => {
-    const [first, , third, fourth] = values as string[];
+    const [first, , third] = values as string[];
     let rows: unknown[] = [];
     if (sql.includes("trade_notice_start"))
       rows = Date.parse(started) > Date.parse(first!) ? [{}] : [];
@@ -52,16 +52,18 @@ function fakeDb(
       const owner = users[`${first}:${third}`];
       const npc = npcs[third!];
       const grants = access[third!] ?? [{ user: owner, joined: true }];
+      const current = !npc || (npc.controller === "bot" && npc.user === owner);
+      const exclusiveGrant =
+        grants.length > 0 &&
+        grants.every((a) => a.user === owner && (!!npc || a.joined));
       if (owner)
         rows = [
           {
+            userId: owner,
             assigned: !!npc,
-            current: !npc || (npc.controller === "bot" && npc.user === owner),
-            proven: fourth
-              ? owner === fourth
-              : grants.length > 0 &&
-                grants.every((a) => a.user === owner && (!!npc || a.joined)) &&
-                !npc?.replaced,
+            current,
+            exclusiveGrant,
+            proven: current && exclusiveGrant && !npc?.replaced,
           },
         ];
     } else if (sql.includes("INSERT INTO exchange_notice"))
@@ -157,7 +159,7 @@ test("始めた時刻より前に世界で確定した売買だけを、今ま�
   expect(await settledBeforeNotices(db, after)).toBe(false);
 });
 
-test("公開交換は、裏付けのない売り手には今までの通知だけを残し、裏付けのない買い手には知らせない", async () => {
+test("公開交換は、成立時の本人を確認できた側に知らせる", async () => {
   const users = { [`${offer}:${seller}`]: "s", [`${request}:${buyer}`]: "b" };
   const from = { actorId: seller, source: offer };
   const to = { actorId: buyer, source: request };
@@ -200,15 +202,8 @@ test("公開交換は、裏付けのない売り手には今までの通知だ�
         [buyer, false],
       ],
     ],
-    [
-      {},
-      { user: "b", access: shared },
-      [
-        [seller, true],
-        [buyer, false],
-      ],
-    ],
-    [{}, { user: "別人", access: shared }, [[seller, true]]],
+    [{}, { user: "b", access: shared }, [[buyer, false]]],
+    [{}, { user: "別人", access: shared }, []],
     [
       { [seller]: bot("s", true) },
       { user: "b" },
@@ -227,8 +222,8 @@ test("公開交換は、裏付けのない売り手には今までの通知だ�
         [buyer, false],
       ],
     ],
-    [{}, { settled: after, access: shared }, [[seller, true]]],
-    [{}, { settled: after, access: unjoined }, [[seller, true]]],
+    [{}, { settled: after, access: shared }, []],
+    [{}, { settled: after, access: unjoined }, []],
     [
       { [seller]: bot("s") },
       { settled: after },
@@ -302,7 +297,7 @@ test("通知の一覧は読むたびに明細を照会し、照会できない�
       pool: {
         query: async (sql: string, values: unknown[]) => {
           const table = /^UPDATE (\w+)/.exec(sql)?.[1];
-          if (table) updates.push([table, values[0]]);
+          if (table) updates.push([table, values]);
           return { rows: table ? [] : rows };
         },
       },
@@ -328,7 +323,10 @@ test("通知の一覧は読むたびに明細を照会し、照会できない�
   ]);
   expect(looked).toEqual([30, 31, 32].map((n) => [world, buyer, "b", id(n)]));
   expect(updates).toEqual([
-    ["player_notice", [id(20)]],
-    ["exchange_notice", [...[20, 21, 22, 23].map(id), late]],
+    ["player_notice", [world, buyer, "b", [id(20)]]],
+    [
+      "exchange_notice",
+      [world, buyer, "b", [...[20, 21, 22, 23].map(id), late]],
+    ],
   ]);
 });

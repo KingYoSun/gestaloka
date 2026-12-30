@@ -2,8 +2,14 @@ import type { ExchangeOffer, TradeReceipt } from "@gestaloka/contracts";
 import type pg from "pg";
 import type { z } from "zod";
 import { derivedId } from "../world/model.js";
-import { lockBoardPlayer } from "./place-board.js";
 import { japanTime } from "./state-lifetime.js";
+import { oldTradeNoticeVisible } from "./old-trade-notice.js";
+import {
+  isTrade,
+  lockTradeParty,
+  tradePartyStanding,
+  tradeStanding,
+} from "./trade-party.js";
 
 type Db = Pick<pg.Pool, "query">;
 
@@ -48,10 +54,50 @@ export async function settledBeforeNotices(db: Db, settled: Settled) {
 /** 本人が読める通知。条件の$1は世界、$2は人物。user は利用者の番号。 */
 export const ownExchangeNotices = (user: string) =>
   `FROM exchange_notice e JOIN bot_request r ON r.id=COALESCE(e.source_id,e.offer_id)
-   WHERE e.world_id=$1 AND e.actor_id=$2 AND r.user_id=${user}`;
+   WHERE e.world_id=$1 AND e.actor_id=$2 AND r.world_id=e.world_id
+     AND r.actor_id=e.actor_id AND r.user_id=${user}
+     AND (e.source_id IS NOT NULL OR EXISTS (SELECT 1 FROM (${tradeStanding("e.offer_id", "e.world_id", "e.actor_id")}) party
+       WHERE party.assigned OR party."exclusiveGrant"))`;
+
+export async function soldBy(
+  db: Db,
+  {
+    world,
+    actor,
+    user,
+    id,
+  }: { world: string; actor: string; user: string; id: string },
+  offer: string,
+) {
+  const { rowCount } = await db.query(
+    `SELECT 1 ${ownExchangeNotices("$3")} AND e.request_id=$4 AND e.offer_id=$5 LIMIT 1`,
+    [world, actor, user, id, offer],
+  );
+  return !!rowCount;
+}
+
+// 新しい本人宛て通知には、成立時に照合した要求への参照がある。
+export async function notifiedTradeParty(
+  db: Db,
+  {
+    world,
+    actor,
+    user,
+    id,
+  }: { world: string; actor: string; user: string; id: string },
+) {
+  const { rowCount } = await db.query(
+    `SELECT 1 FROM exchange_notice e JOIN bot_request r ON r.id=e.source_id
+     WHERE e.id=$1 AND e.world_id=$2 AND e.actor_id=$3 AND e.request_id=$4
+       AND r.world_id=e.world_id AND r.actor_id=e.actor_id AND r.user_id=$5`,
+    [tradeNoticeId(id, actor), world, actor, id, user],
+  );
+  return !!rowCount;
+}
 
 /** 本人の未読の通知を、人物あての通知と合わせて選ぶ。$1は世界、$2は人物、$3は利用者。 */
-export const unreadNotices = `SELECT id,created_at FROM player_notice WHERE world_id=$1 AND actor_id=$2 AND NOT read
+export const unreadNotices = `SELECT id,created_at FROM player_notice p
+  WHERE world_id=$1 AND actor_id=$2 AND NOT read AND ${oldTradeNoticeVisible("$3")}
   UNION ALL SELECT e.id,e.created_at ${ownExchangeNotices("$3")} AND NOT e.read`;
 
 // 公開交換の成立の文。買い手の応答に残り、成立時の条件を確かめるのにも使う。
@@ -102,50 +148,20 @@ export type TradeParty = {
   restored?: boolean;
 };
 
-/**
- * 当事者の本人の裏付け。要求の行の利用者は、最初に送った人である。同じ人物を使える別の利用者が、同じ要求IDで続きを
- * 実行できるので、行の利用者だけでは本人とみなさない。取引が終わるまで担当の交代（npcs.put）を待たせる。
- * - current: 要求の利用者が、今その人物を操作できる。担当の行がなければ真。
- * - proven: 要求の利用者が実行もした。今実行している利用者と同じか、その人物を操作できた利用者がほかにいないと、
- *   既存の記録で分かる場合だけ真。人物への権限がすべて要求の利用者のもので、さらに次のどちらかを満たす。
- *   担当の行がなければ、どの権限も本人の参加（world_join）で付いた。担当の行は、割り当てを外しても退会でも消えないので、
- *   行がなければ担当が付いたことはない。担当の行があれば、今の割り当ての記録があり、ほかの割り当ての記録がない（単件照会と同じ条件）。
- *   割り当ての記録の時刻は要求の時刻で、実際に替わった時刻を示さないので使わない。
- */
+// 今実行中の利用者を照合できるときは、その本人確認を使う。それ以外は単件照会と同じ根拠を使う。
 async function standing(
   db: Db,
   world: string,
   { actorId, source, user }: TradeParty,
 ) {
-  await lockBoardPlayer(db, world, actorId, "use");
-  await db.query(
-    "SELECT 1 FROM bot_npc WHERE world_id=$1 AND actor_id=$2 FOR SHARE",
-    [world, actorId],
+  await lockTradeParty(db, world, actorId);
+  const party = await tradePartyStanding(db, world, actorId, source);
+  return (
+    party && {
+      ...party,
+      proven: user === undefined ? party.proven : user === party.userId,
+    }
   );
-  const { rows } = await db.query<{
-    assigned: boolean;
-    current: boolean | null;
-    proven: boolean | null;
-  }>(
-    `SELECT n.actor_id IS NOT NULL AS assigned,
-       n.actor_id IS NULL OR (n.controller='bot' AND n.user_id=r.user_id) AS current,
-       CASE WHEN $4::uuid IS NOT NULL THEN r.user_id=$4 ELSE (
-         SELECT bool_and(COALESCE(s.user_id=r.user_id AND (n.actor_id IS NOT NULL OR j.id IS NOT NULL),false))
-         FROM world_access a JOIN world_subject s ON s.id=a.subject_id
-         LEFT JOIN world_join j ON j.id=a.id AND j.subject_id=a.subject_id
-           AND j.construction_id=a.construction_id AND j.actor_id=a.actor_id
-         WHERE a.construction_id=$2 AND a.actor_id=$3 AND a.role='player'
-       ) AND (n.actor_id IS NULL OR (
-         EXISTS (SELECT 1 FROM operation_audit a WHERE a.request_id=n.assignment_id
-           AND a.operation='npcs.put' AND a.outcome='accepted' AND a.details->>'actorId'=n.actor_id::text)
-         AND NOT EXISTS (SELECT 1 FROM operation_audit a WHERE a.request_id<>n.assignment_id
-           AND a.operation='npcs.put' AND a.outcome='accepted' AND a.details->>'actorId'=n.actor_id::text)
-       )) END AS proven
-     FROM bot_request r LEFT JOIN bot_npc n ON n.world_id=r.world_id AND n.actor_id=r.actor_id
-     WHERE r.id=$1 AND r.world_id=$2 AND r.actor_id=$3 AND r.user_id IS NOT NULL`,
-    [source, world, actorId, user ?? null],
-  );
-  return rows[0];
 }
 
 /** 成立を知らせてよい当事者。本人の裏付けがない側は含めない。 */
@@ -173,19 +189,12 @@ export async function exchangeParties(
   const found = await standing(db, world, seller);
   const plain = earlier || !found?.proven;
   const own =
-    found?.current && !(plain && settled && found.assigned)
+    found?.current &&
+    (found.assigned ? !(plain && settled) : found.exclusiveGrant)
       ? [{ ...seller, plain }]
       : [];
   return earlier ? own : [...own, ...(await ownParties(db, world, [buyer]))];
 }
-
-type TradeReceiving = {
-  trade?: { terms: { paymentLabel?: string } } | undefined;
-  seriesExchange?: unknown;
-};
-/** 相手の承認で成立する、代価のある売買か。 */
-export const isTrade = (r: TradeReceiving) =>
-  !!(r.trade?.terms.paymentLabel ?? r.seriesExchange);
 
 /**
  * 相手の承認で成立する、代価のある売買の当事者。確定した後は、どの承認で成立したかを示す記録がないので、承認した側は含めない。
@@ -195,7 +204,7 @@ export const isTrade = (r: TradeReceiving) =>
 export async function receiptParties(
   db: Db,
   world: string,
-  r: TradeReceiving & { id: string; sender: string },
+  r: Parameters<typeof isTrade>[0] & { id: string; sender: string },
   approval: TradeParty | undefined,
   settled: Settled,
 ) {
