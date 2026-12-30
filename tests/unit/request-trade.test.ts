@@ -57,7 +57,9 @@ const row: TradeRow = {
   applicationCommit: null,
   applicationItems: null,
   tradeTerms: null,
+  buying: null,
   seriesTerms: null,
+  receiving: false,
   outcome: null,
   code: null,
   message: null,
@@ -305,11 +307,124 @@ test("代価の消費は、記録された消費と確定差分が一致した�
   ).toMatchObject({ payment: "unknown", destination: "unknown" });
 });
 
-test("贈与や、代価を指定しない双方向の受け渡しを売買として扱わない", async () => {
+test("代価を指定しない双方向の受け渡しは売買の記録不足とする", async () => {
   const input = {
     ...conversation,
     command: "update",
     received: conversation.received,
+  };
+  const result = await judgeTrade(
+    store(),
+    world,
+    request,
+    input,
+    moved(seller),
+    within,
+    false,
+  );
+  expect(result.trade).toMatchObject({
+    settlement: "unknown",
+    payment: "unknown",
+  });
+  expect(result.missing).toContainEqual({
+    item: "trade.kind",
+    reason: "not-recorded",
+  });
+});
+
+test.each([false, true])(
+  "担当NPCの同席売買は代価の向きが記録になければ不明とする（買い取り %s）",
+  async (buying) => {
+    const read = store();
+    const input = {
+      ...conversation,
+      command: "say",
+      received: buying
+        ? [
+            {
+              ...conversation.received[1],
+              holding: { fromId: seller, toId: buyer },
+            },
+            {
+              ...conversation.received[0],
+              holding: { fromId: buyer, toId: seller },
+            },
+          ]
+        : [
+            {
+              ...conversation.received[0],
+              created: true,
+              holding: { fromId: null, toId: buyer },
+            },
+            conversation.received[1],
+          ],
+    };
+    const result = await judgeTrade(
+      read,
+      world,
+      request,
+      input,
+      moved(seller),
+      within,
+      false,
+    );
+    expect(result.trade).toMatchObject({
+      approval: "approved",
+      settlement: "committed",
+      payment: "unknown",
+      destination: "unknown",
+    });
+    expect(result.missing).toEqual([
+      { item: "trade.payment", reason: "not-recorded" },
+    ]);
+    expect(read.itemVersions).not.toHaveBeenCalled();
+  },
+);
+
+test("即時の買い取り要求は申請した側の代価を照合する", async () => {
+  const input = {
+    ...row,
+    command: "demand",
+    offer: null,
+    requestItems: conversation.received,
+  };
+  const result = await judgeTrade(
+    store(),
+    world,
+    request,
+    input,
+    moved(seller),
+    within,
+    false,
+  );
+  expect(result.trade).toMatchObject({
+    approval: "not-applicable",
+    settlement: "committed",
+    payment: "transferred",
+    destination: "seller",
+  });
+});
+
+const saleTerms = {
+  buyerId: buyer,
+  itemLabel: "架空の布",
+  count: 1,
+  paymentLabel: "架空の青石",
+  paymentCount: 3,
+};
+test("担当NPCの時間差の売買は保存した方向と確定差分を照合する", async () => {
+  const input = {
+    ...conversation,
+    command: "say",
+    sender: seller,
+    tradeTerms: saleTerms,
+    buying: false,
+    applicationState: "accepted",
+    applicationCommit: request,
+    applicationItems: conversation.received,
+    received: null,
+    outcome: null,
+    decision: null,
   };
   expect(
     (
@@ -323,8 +438,203 @@ test("贈与や、代価を指定しない双方向の受け渡しを売買と�
         false,
       )
     ).trade,
-  ).toMatchObject({ settlement: "not-applicable", payment: "not-applicable" });
+  ).toMatchObject({
+    approval: "approved",
+    settlement: "committed",
+    payment: "transferred",
+    destination: "seller",
+  });
 });
+
+test("担当NPCの時間差の買い取りは払った品だけを照合する", async () => {
+  const read = store();
+  const input = {
+    ...row,
+    command: "say",
+    actor: buyer,
+    offer: null,
+    requestState: "pending",
+    requestCommit: null,
+    sender: buyer,
+    buying: true,
+    tradeTerms: {
+      buyerId: seller,
+      itemLabel: "架空の青石",
+      count: 3,
+      paymentLabel: "架空の布",
+      paymentCount: 1,
+    },
+    applicationState: "accepted",
+    applicationCommit: request,
+    applicationItems: [
+      {
+        itemId: receiver,
+        label: "架空の青石",
+        count: 3,
+        holding: { fromId: buyer, toId: seller },
+      },
+      {
+        itemId: cloth,
+        label: "架空の布",
+        count: 1,
+        holding: { fromId: seller, toId: buyer },
+      },
+    ],
+  };
+  expect(
+    (
+      await judgeTrade(
+        read,
+        world,
+        request,
+        input,
+        moved(seller),
+        within,
+        false,
+      )
+    ).trade,
+  ).toMatchObject({
+    settlement: "committed",
+    payment: "transferred",
+    destination: "seller",
+  });
+  const goodsOnly = receipt({
+    edges: [stock(buyer, cloth)],
+    endEdges: [ended],
+  });
+  goodsOnly.versions![`source:${cloth}`] = { before: 1, after: 2 };
+  read.edges.mockResolvedValue(new Map([[ended, stock(seller, cloth, ended)]]));
+  read.before.set(cloth, { ...coin(cloth, 1), text: "架空の布" });
+  expect(
+    (await judgeTrade(read, world, request, input, goodsOnly, within, false))
+      .trade,
+  ).toMatchObject({
+    settlement: "committed",
+    payment: "unknown",
+    destination: "unknown",
+  });
+  expect(
+    (
+      await judgeTrade(
+        store(),
+        world,
+        request,
+        { ...input, buying: null },
+        moved(seller),
+        within,
+        false,
+      )
+    ).trade,
+  ).toMatchObject({
+    settlement: "committed",
+    payment: "unknown",
+    destination: "unknown",
+  });
+});
+
+test("時間差の贈与は売買の対象外とし、不足を出さない", async () => {
+  const input = {
+    ...conversation,
+    command: "say",
+    sender: seller,
+    tradeTerms: { buyerId: buyer, itemLabel: "架空の布", count: 1 },
+    buying: false,
+    applicationState: "accepted",
+    applicationCommit: request,
+    applicationItems: [conversation.received[0]],
+  };
+  const result = await judgeTrade(
+    store(),
+    world,
+    request,
+    input,
+    receipt(),
+    within,
+    false,
+  );
+  expect(result.trade).toMatchObject({
+    approval: "not-applicable",
+    settlement: "not-applicable",
+    payment: "not-applicable",
+  });
+  expect(result.missing).toEqual([]);
+});
+
+test.each(["offer-exchange", "say", "demand", "update"])(
+  "同席の承認待ちは現在の受領が同じ要求なら pending を示す %s",
+  async (command) => {
+    const input = {
+      ...row,
+      command,
+      offer: null,
+      requestState: "receiving",
+      requestCommit: null,
+      receiving: true,
+      ...(command === "say" && { tradeTerms: saleTerms, buying: false }),
+    };
+    const result = await judgeTrade(
+      store(),
+      world,
+      request,
+      input,
+      undefined,
+      within,
+      false,
+    );
+    expect(result.trade).toMatchObject({
+      approval: "pending",
+      settlement: "pending",
+      payment: "not-applied",
+    });
+    expect(result.missing.some(({ item }) => item === "trade.approval")).toBe(
+      false,
+    );
+    const old = await judgeTrade(
+      store(),
+      world,
+      request,
+      { ...input, receiving: false },
+      undefined,
+      within,
+      false,
+    );
+    expect(old.trade).toMatchObject({
+      approval: "unknown",
+      settlement: "unknown",
+    });
+  },
+);
+
+test.each(["say", "demand", "update"])(
+  "売買の種類が残らない同席の却下でも受領結果を示す %s",
+  async (command) => {
+    const input = {
+      ...conversation,
+      command,
+      outcome: "rejected",
+      decision: "受領を拒否する",
+      received: null,
+    };
+    const result = await judgeTrade(
+      store(),
+      world,
+      request,
+      input,
+      undefined,
+      within,
+      false,
+    );
+    expect(result.trade).toMatchObject({
+      approval: "declined",
+      settlement: "not-committed",
+      payment: "not-applied",
+    });
+    expect(result.missing).toContainEqual({
+      item: "trade.kind",
+      reason: "not-recorded",
+    });
+  },
+);
 
 test("系列交換の新しい代価の束には分割元のIDがなくても両側の数量差を照合する", async () => {
   const seriesId = uid(22);

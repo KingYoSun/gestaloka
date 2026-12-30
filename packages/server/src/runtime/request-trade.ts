@@ -19,12 +19,15 @@ const outcomes = z.array(
     count: count.optional(),
     holding: z.object({ fromId: id.nullable(), toId: id }).optional(),
     consumed: z.literal(true).optional(),
+    created: z.literal(true).optional(),
   }),
 );
 const terms = z.object({
   buyerId: id,
-  paymentLabel: z.string().min(1),
-  paymentCount: count,
+  itemLabel: z.string().min(1),
+  count,
+  paymentLabel: z.string().min(1).optional(),
+  paymentCount: count.optional(),
 });
 const offer = z.object({
   sellerId: id,
@@ -53,7 +56,9 @@ export type TradeRow = {
   applicationCommit: string | null;
   applicationItems: unknown;
   tradeTerms: unknown;
+  buying: boolean | null;
   seriesTerms: unknown;
+  receiving: boolean;
   outcome: string | null;
   code: string | null;
   message: string | null;
@@ -75,7 +80,11 @@ export async function readTradeRow(
        CASE WHEN a.result->>'applicationId'=r.id::text THEN a.result->>'state' END AS "applicationState",
        a.result->>'commitId' AS "applicationCommit",
        CASE WHEN a.result->>'applicationId'=r.id::text THEN a.result->'items' END AS "applicationItems",
-       a.share#>'{trade,terms}' AS "tradeTerms",a.share#>'{seriesExchange,payment}' AS "seriesTerms",
+       coalesce(a.share#>'{trade,terms}',live.receipt#>'{trade,terms}') AS "tradeTerms",
+       CASE coalesce(a.share#>'{trade,buying}',live.receipt#>'{trade,buying}')
+         WHEN 'true'::jsonb THEN true WHEN 'false'::jsonb THEN false END AS buying,
+       coalesce(a.share#>'{seriesExchange,payment}',live.receipt#>'{seriesExchange,payment}') AS "seriesTerms",
+       live.receipt IS NOT NULL AS receiving,
        c.result->>'outcome' AS outcome,c.result->>'code' AS code,c.result->>'message' AS message,
        CASE WHEN c.entry#>>'{result,applicationId}'=r.id::text THEN c.entry->>'actorId' END AS "decisionActor",
        CASE WHEN c.entry#>>'{result,applicationId}'=r.id::text THEN c.entry->>'input' END AS decision,
@@ -85,6 +94,13 @@ export async function readTradeRow(
      LEFT JOIN play_application a ON a.id=r.id AND a.world_id=r.world_id AND a.share IS NOT NULL
      LEFT JOIN play_application o ON r.command='exchange' AND o.world_id=r.world_id
        AND o.id=CASE WHEN pg_input_is_valid(r.result->>'offerId','uuid') THEN (r.result->>'offerId')::uuid END
+     LEFT JOIN LATERAL (
+       SELECT s.data->'receiving' AS receipt
+       FROM bot_scene scene JOIN bot_session s ON s.id=scene.session_id AND s.world_id=r.world_id
+       WHERE a.id IS NULL AND r.result->>'state'='receiving' AND NOT scene.closed
+         AND scene.world_id=r.world_id AND scene.actor_id=r.actor_id
+         AND s.data#>>'{receiving,id}'=r.id::text
+     ) live ON true
      LEFT JOIN LATERAL (
        SELECT c.payload->'receiptResult' AS result,
          (SELECT next.payload#>'{entries,0}' FROM bot_chat next
@@ -113,7 +129,37 @@ type Payment = {
   consumed?: Map<string, number>;
 };
 
-function paymentOf(row: TradeRow): Payment | undefined {
+function savedItems(row: TradeRow) {
+  return outcomes.safeParse(
+    row.applicationItems ??
+      row.received ??
+      (row.command === "demand" && row.requestState === "accepted"
+        ? row.requestItems
+        : null),
+  ).data;
+}
+
+// 品が双方向に渡っても、申し出た人物が売り手か買い手かは決まらない。
+function reciprocal(row: TradeRow, items: ReturnType<typeof savedItems>) {
+  const peer = id.safeParse(row.decisionActor).data;
+  if (!peer || peer === row.actor || !items) return false;
+  return (
+    items.some(
+      ({ holding, created }) =>
+        holding?.toId === peer &&
+        (holding.fromId === row.actor || (holding.fromId === null && created)),
+    ) &&
+    items.some(
+      ({ holding }) => holding?.fromId === peer && holding.toId === row.actor,
+    )
+  );
+}
+
+function paymentOf(
+  row: TradeRow,
+  saved: z.infer<typeof terms> | undefined,
+  items: ReturnType<typeof savedItems>,
+): Payment | undefined {
   const posted = offer.safeParse(row.offer).data;
   if (row.command === "exchange")
     return posted && posted.storageId !== row.actor
@@ -140,24 +186,18 @@ function paymentOf(row: TradeRow): Payment | undefined {
       singleSource: true,
     };
 
-  const saved = terms.safeParse(row.tradeTerms).data;
-  const items = outcomes.safeParse(
-    row.applicationItems ??
-      row.received ??
-      (row.command === "demand" ? row.requestItems : null),
-  ).data;
   const goods = items?.[0]?.holding;
-  const buyer = saved?.buyerId ?? goods?.toId;
+  const receiver = saved?.buyerId ?? goods?.toId;
   // 対面の系列交換は、成立時のサーバー出力にだけ代価の呼称と個数が残る。
   const decisionActor = id.safeParse(row.decisionActor).data;
   if (
     row.command === "update" &&
     !row.sender &&
-    buyer &&
+    receiver &&
     decisionActor &&
     goods
   ) {
-    const seller = row.actor === buyer ? decisionActor : row.actor;
+    const seller = row.actor === receiver ? decisionActor : row.actor;
     const prefix = `交換が成立しました。「${items![0]!.label}×${items![0]!.count}」と「`;
     const paid =
       row.message?.startsWith(prefix) &&
@@ -166,13 +206,13 @@ function paymentOf(row: TradeRow): Payment | undefined {
       );
     if (
       paid &&
-      seller !== buyer &&
+      seller !== receiver &&
       goods.fromId &&
-      [row.actor, decisionActor].includes(buyer) &&
+      [row.actor, decisionActor].includes(receiver) &&
       Number.isSafeInteger(Number(paid[2]))
     )
       return {
-        buyer,
+        buyer: receiver,
         destination: seller,
         kind: "seller",
         amount: Number(paid[2]),
@@ -182,30 +222,56 @@ function paymentOf(row: TradeRow): Payment | undefined {
       };
   }
   // 双方向に品が動いても、売買の記録がなければどちらが代価か決まらない。
-  if (!saved && row.command !== "offer-exchange" && row.command !== "demand")
+  if (!items || !receiver || !goods || goods.toId !== receiver) return;
+  let buyer: string;
+  let seller: string | undefined;
+  let label: string | undefined;
+  let expected: number | undefined;
+  if (
+    row.sender &&
+    saved?.paymentLabel !== undefined &&
+    saved.paymentCount !== undefined &&
+    typeof row.buying === "boolean"
+  ) {
+    // 買い取りでは保存時の「買い手」は申し出を受けた売り手。
+    // itemLabel/count が実際に払う代価、paymentLabel/paymentCount が買う品。
+    buyer = row.buying ? row.sender : receiver;
+    seller = row.buying ? receiver : row.sender;
+    label = row.buying ? saved.itemLabel : saved.paymentLabel;
+    expected = row.buying ? saved.count : saved.paymentCount;
+    if (goods.fromId !== null && goods.fromId !== row.sender) return;
+  } else if (row.command === "offer-exchange" && !row.sender) {
+    buyer = receiver;
+    seller = row.actor;
+    if (goods.fromId !== null && goods.fromId !== seller) return;
+  } else if (
+    row.command === "demand" &&
+    row.requestState === "accepted" &&
+    receiver === row.actor
+  ) {
+    buyer = receiver;
+    seller =
+      goods.fromId ??
+      items.find(({ holding }) => holding?.fromId === buyer)?.holding?.toId;
+  } else {
     return;
-
-  const seller =
-    row.sender ??
-    goods?.fromId ??
-    items?.find(({ holding }) => holding?.fromId === buyer)?.holding?.toId ??
-    row.actor;
-  if (!buyer || buyer === seller || !items || (goods && goods.toId !== buyer))
-    return;
+  }
+  if (!seller || buyer === seller) return;
   const targets = new Map<string, number>();
   const consumed = new Map<string, number>();
   const labels = new Set<string>();
-  for (const { itemId, holding, consumed: used, label, count } of items.slice(
-    1,
-  )) {
+  for (const { itemId, holding, consumed: used, label: name, count } of items) {
+    if (label !== undefined && name !== label) continue;
     const group = used
-      ? consumed
+      ? row.buying
+        ? undefined
+        : consumed
       : holding?.fromId === buyer && holding.toId === seller
         ? targets
         : undefined;
     if (!group) continue;
     group.set(itemId, (group.get(itemId) ?? 0) + (count ?? 1));
-    labels.add(label);
+    labels.add(name);
   }
   const amount = [...targets.values(), ...consumed.values()].reduce(
     (a, b) => a + b,
@@ -215,8 +281,7 @@ function paymentOf(row: TradeRow): Payment | undefined {
     labels.size !== 1 ||
     !amount ||
     (targets.size && consumed.size) ||
-    (saved &&
-      (amount !== saved.paymentCount || !labels.has(saved.paymentLabel)))
+    (expected !== undefined && amount !== expected)
   )
     return;
   return {
@@ -451,15 +516,35 @@ export async function judgeTrade(
   const lacks = (stage: string, reason: Reason = "not-recorded") =>
     missing.push({ item: `trade.${stage}`, reason });
   const publicExchange = row.command === "exchange";
-  const payment = paymentOf(row);
-  const subject =
+  const saved = terms.safeParse(row.tradeTerms).data;
+  const gift =
+    saved &&
+    row.buying !== true &&
+    saved.paymentLabel === undefined &&
+    saved.paymentCount === undefined;
+  const outcome = row.applicationState ?? row.outcome;
+  const items = savedItems(row);
+  const payment = gift ? undefined : paymentOf(row, saved, items);
+  const known =
     publicExchange ||
     row.command === "offer-exchange" ||
+    (saved?.paymentLabel !== undefined && saved.paymentCount !== undefined) ||
+    series.safeParse(row.seriesTerms).success ||
+    !!payment ||
+    ((row.command === "say" || row.command === null) &&
+      row.outcome === "accepted" &&
+      reciprocal(row, items));
+  const possible =
     row.tradeTerms != null ||
     row.seriesTerms != null ||
-    !!payment ||
-    row.code === "EXCHANGE_UNAVAILABLE";
-  if (!subject)
+    row.command === "demand" ||
+    ((row.command === "say" ||
+      row.command === "update" ||
+      row.command === null) &&
+      (outcome !== null ||
+        row.requestState === "receiving" ||
+        row.requestState === "pending"));
+  if (gift || (!known && !possible))
     return {
       trade: {
         approval: "not-applicable",
@@ -470,13 +555,16 @@ export async function judgeTrade(
       } satisfies Trade,
       missing,
     };
+  if (!known) lacks("kind");
 
   const sameResult = [row.requestCommit, row.applicationCommit].every(
     (id) => id == null || id === request,
   );
   const applied = receipt?.commitId === request && sameResult;
-  const outcome = row.applicationState ?? row.outcome;
-  if (publicExchange || (row.command === "demand" && !outcome)) {
+  if (
+    publicExchange ||
+    (row.command === "demand" && row.requestState === "accepted" && !outcome)
+  ) {
     trade.approval = "not-applicable";
     if (publicExchange) trade.basis.push("exchange-request");
   } else if (
@@ -498,10 +586,13 @@ export async function judgeTrade(
     row.decision === "受領を承認する" ||
     row.decision === "受領を拒否する" ||
     (outcome === "accepted" && applied) ||
-    row.code === "EXCHANGE_UNAVAILABLE"
+    (known && row.code === "EXCHANGE_UNAVAILABLE")
   ) {
     trade.approval =
       row.decision === "受領を拒否する" ? "declined" : "approved";
+    trade.basis.push("receipt-decision");
+  } else if (row.receiving && !outcome) {
+    trade.approval = "pending";
     trade.basis.push("receipt-decision");
   }
   if (trade.approval === "unknown") lacks("approval");
@@ -512,7 +603,7 @@ export async function judgeTrade(
     "cancelled",
     "expired",
   ].includes(outcome ?? "");
-  if (applied && !rejected) {
+  if (known && applied && !rejected) {
     trade.settlement = "committed";
     trade.basis.push("world-receipt");
     const proof =
