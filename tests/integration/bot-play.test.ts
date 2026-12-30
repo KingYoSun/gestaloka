@@ -69821,6 +69821,8 @@ test("選択式の state で同席の出現個体に状態を残し、次の手�
   expect((await f.status(0)).actorId).toBe(guest);
 });
 
+const multipleTreatmentNote = "対象を増やすほど成功しにくくなります";
+
 test("選択式の手当て・置き換え・終了で、同席の出現個体に付いた状態を終える", async () => {
   const f = await fixture(1);
   const source = randomUUID();
@@ -69894,6 +69896,14 @@ test("選択式の手当て・置き換え・終了で、同席の出現個体�
     [bite, ...texts].toSorted(),
   );
   const wound = options.find(({ label }) => label === bite)!.id;
+  const single = await access.botChoices(f.people[0]!.id, f.world, {
+    requestId: randomUUID(),
+    template: "treat",
+    picks: { target: guest, state: wound },
+    evidence: [],
+  });
+  expect(single.ready).toBe(true);
+  expect(single.notes).not.toContain(multipleTreatmentNote);
 
   // 失敗したら、どの状態も残る。
   vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(20);
@@ -70083,6 +70093,20 @@ test.each([
   expect(preview.evidence).toContainEqual(
     expect.objectContaining({ id: prep.id }),
   );
+  expect(
+    preview.notes?.filter((note) => note === multipleTreatmentNote),
+  ).toEqual([multipleTreatmentNote]);
+  if (scenario.replay) {
+    const withoutEvidence = await access.botChoices(user, f.world, {
+      ...selection,
+      requestId: randomUUID(),
+      evidence: [],
+    });
+    expect(withoutEvidence.ready).toBe(true);
+    expect(
+      withoutEvidence.notes?.filter((note) => note === multipleTreatmentNote),
+    ).toEqual([multipleTreatmentNote]);
+  }
   expect(judge).not.toHaveBeenCalled();
   const command = {
     ...selection,

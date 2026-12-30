@@ -28354,6 +28354,7 @@ export class BotPlay {
               selected.length
                 ? `選んだ根拠は${selected.map(({ label }) => `「${label}」`).join("、")}です。一度で全員に届き、傷ごとに効くかを送信後に照合します。`
                 : "一度で全員に届く手段を示す技能・品・現在の準備を根拠に選んでください。",
+              "対象を増やすほど成功しにくくなります",
             ]
           : []),
         ...(await this.#submitNotes(
