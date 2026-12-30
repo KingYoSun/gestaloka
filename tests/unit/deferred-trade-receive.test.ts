@@ -29,6 +29,7 @@ function setup({
   ordinary = false,
   assigned = false,
   legacyApprovers = [],
+  registrations = ["original"],
 }: {
   interrupted?: boolean;
   paid?: boolean;
@@ -37,6 +38,7 @@ function setup({
   ordinary?: boolean;
   assigned?: boolean;
   legacyApprovers?: (string | null)[];
+  registrations?: string[];
 } = {}) {
   const row = {
     id: "sale",
@@ -66,6 +68,10 @@ function setup({
       args[2] === "original" &&
       ordinary &&
       !assigned &&
+      !(
+        sql.includes("a.subject_id<>$3::uuid") &&
+        registrations.some((subject) => subject !== args[2])
+      ) &&
       !(sql.includes("user_id IS DISTINCT FROM $3::uuid")
         ? legacyApprovers.some((user) => user !== args[2])
         : legacyApprovers.length)
@@ -284,5 +290,40 @@ test.each([
       state: "confirmed",
       ...tradeAlreadySettled,
     });
+  },
+);
+
+test.each([
+  { registrations: ["original"], interrupted: true, readable: true },
+  { registrations: ["legacy"], interrupted: true, readable: false },
+  { registrations: ["original", "legacy"], interrupted: true, readable: false },
+  { registrations: ["legacy"], interrupted: false, readable: true },
+])(
+  "受領応答の直接登録判定（%j）",
+  async ({ registrations, interrupted, readable }) => {
+    const app = setup({ ordinary: true, registrations, interrupted });
+    const result = await app.receive("new", "original", true);
+    if (readable) {
+      expect(result).toMatchObject({ state: "confirmed", items });
+      await expect(app.replay("original")).resolves.toBe(true);
+    } else {
+      expect(result).toEqual({ state: "confirmed", ...tradeAlreadySettled });
+      await expect(app.replay("original")).rejects.toMatchObject(
+        tradeAlreadySettled,
+      );
+    }
+    const fallback = app.statements(
+      "WHERE buyer.proven AND NOT buyer.assigned",
+    );
+    if (!interrupted) expect(fallback).toHaveLength(0);
+    else {
+      expect(fallback).toHaveLength(2);
+      for (const [sql, params] of fallback) {
+        expect(sql).toContain(
+          "WHERE a.construction_id=$1 AND a.actor_id=$2 AND a.role='player'\n             AND a.subject_id<>$3::uuid",
+        );
+        expect(params).toEqual([world, actor, "original", "sale"]);
+      }
+    }
   },
 );
