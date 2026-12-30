@@ -32,13 +32,14 @@ const trade: z.infer<typeof TradeReceipt> = {
 
 afterEach(() => vi.restoreAllMocks());
 
-// 要求の利用者、今の担当、人物を使える利用者だけを持つ架空のDB。送られた行はそのまま残す。
-// late は、要求の後に割り当てた担当。
-type Npc = { controller: string; user: string; late?: boolean };
+// 要求の利用者、今の担当、人物に参加した利用者だけを持つ架空のDB。送られた行はそのまま残す。
+// replaced は、担当の割り当てが2回以上ある人物。access は人物への権限で、joined が偽なら参加の記録がない。
+type Npc = { controller: string; user: string; replaced?: boolean };
+type Access = Record<string, { user: string; joined: boolean }[]>;
 function fakeDb(
   users: Record<string, string>,
   npcs: Record<string, Npc> = {},
-  access: Record<string, string[]> = {},
+  access: Access = {},
 ) {
   const inserted: unknown[][] = [];
   const query = async (sql: string, values: unknown[] = []) => {
@@ -49,7 +50,7 @@ function fakeDb(
     else if (sql.includes("FROM bot_request")) {
       const owner = users[`${first}:${third}`];
       const npc = npcs[third!];
-      const only = access[third!] ?? [owner];
+      const grants = access[third!] ?? [{ user: owner, joined: true }];
       if (owner)
         rows = [
           {
@@ -57,9 +58,9 @@ function fakeDb(
             current: !npc || (npc.controller === "bot" && npc.user === owner),
             proven: fourth
               ? owner === fourth
-              : npc
-                ? !npc.late
-                : only.length === 1 && only[0] === owner,
+              : grants.length > 0 &&
+                grants.every((a) => a.user === owner && (!!npc || a.joined)) &&
+                !npc?.replaced,
           },
         ];
     } else if (sql.includes("INSERT INTO exchange_notice"))
@@ -81,7 +82,13 @@ test("売買の明細は品目・数量・金額・成立時刻だけを載せ�
   );
 });
 
-const bot = (user: string, late = false) => ({ controller: "bot", user, late });
+const bot = (user: string, replaced = false) => ({
+  controller: "bot",
+  user,
+  replaced,
+});
+const joined = (...users: string[]) =>
+  users.map((user) => ({ user, joined: true }));
 
 test("承認で成立する売買は、成立時の本人だと確かめられた側だけに知らせる", async () => {
   const r = {
@@ -97,7 +104,7 @@ test("承認で成立する売買は、成立時の本人だと確かめられ�
     settled?: typeof after,
     given: Parameters<typeof receiptParties>[2] = r,
     by: typeof to | undefined = to,
-    access?: Record<string, string[]>,
+    access?: Access,
   ) =>
     receiptParties(fakeDb(users, npcs, access).db, world, given, by, settled);
   expect(await find({})).toEqual([from, to]);
@@ -105,7 +112,7 @@ test("承認で成立する売買は、成立時の本人だと確かめられ�
     from,
     to,
   ]);
-  // 申請の後に担当が替わった側、替わって戻った側、サーバー担当。
+  // 担当が替わった側、替わって戻った側、サーバー担当。
   for (const npc of [
     bot("後任"),
     bot("s", true),
@@ -115,8 +122,14 @@ test("承認で成立する売買は、成立時の本人だと確かめられ�
   // 承認を実行した人が、要求を最初に送った人と違う。
   expect(await find({}, undefined, r, { ...to, user: "別人" })).toEqual([from]);
   // 同じ人物を使える人がほかにいれば、申請した人は分からず、今承認した人だけが分かる。
-  const shared = { [seller]: ["s", "別人"], [buyer]: ["b", "別人"] };
+  const shared = {
+    [seller]: joined("s", "別人"),
+    [buyer]: joined("b", "別人"),
+  };
   expect(await find({}, undefined, r, to, shared)).toEqual([to]);
+  // 今使える人が1人でも、参加の記録がないか権限の行がなければ、申請した人は分からない。
+  for (const grants of [[{ user: "s", joined: false }], []])
+    expect(await find({}, after, r, to, { [seller]: grants })).toEqual([]);
   // 確定した後は、承認した側を推定しない。申請した側は、担当の行があっても裏付けがあれば分かる。
   expect(await find({}, after)).toEqual([from]);
   expect(await find({ [seller]: bot("s") }, after)).toEqual([from]);
@@ -155,7 +168,7 @@ test("公開交換は、裏付けのない売り手には今までの通知だ�
     }: {
       user?: string;
       settled?: typeof after;
-      access?: Record<string, string[]>;
+      access?: Access;
     },
   ) =>
     (
@@ -168,7 +181,14 @@ test("公開交換は、裏付けのない売り手には今までの通知だ�
         settled === before,
       )
     ).map(({ actorId, plain }) => [actorId, !!plain]);
-  const shared = { [seller]: ["s", "別人"], [buyer]: ["b", "別人"] };
+  const shared = {
+    [seller]: joined("s", "別人"),
+    [buyer]: joined("b", "別人"),
+  };
+  const unjoined = {
+    [seller]: [{ user: "s", joined: false }],
+    [buyer]: [{ user: "b", joined: false }],
+  };
   for (const [npcs, how, expected] of [
     [
       {},
@@ -206,6 +226,7 @@ test("公開交換は、裏付けのない売り手には今までの通知だ�
       ],
     ],
     [{}, { settled: after, access: shared }, [[seller, true]]],
+    [{}, { settled: after, access: unjoined }, [[seller, true]]],
     [
       { [seller]: bot("s") },
       { settled: after },

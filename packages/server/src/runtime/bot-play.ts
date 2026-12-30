@@ -1310,6 +1310,12 @@ function deciding(session: Session, actors: string[]) {
 
 type Receipt = NonNullable<Session["data"]["receiving"]>;
 
+// 出現個体が当事者の申請か。
+const instantTrade = (session: Session, r: Receipt) =>
+  session.data.members.some(
+    (m) => m.instant && [r.sender, ...r.recipients].includes(m.actorId),
+  );
+
 function awaitingReceipt(receipt: Receipt, actor: string) {
   return receipt.recipients.includes(actor) && !receipt.decided.includes(actor);
 }
@@ -10346,20 +10352,6 @@ export class BotPlay {
         ...r.recipients,
       ]);
     }
-    // 承認の再送を待たずに決着した売買にも、単件照会が明細を読む受領者の行を残す。
-    const approved = r.recipients.filter((id) => awaitingReceipt(r, id));
-    if (outcome === "accepted" && isTrade(r) && approved.length)
-      await this.#record(db, session, {
-        entries: approved.map((actorId) => ({
-          actorId,
-          input: "受領を承認する",
-          result: {
-            applicationId: r.id,
-            ...(items?.length ? { items } : {}),
-            state: outcome,
-          },
-        })),
-      });
     if (outcome === "accepted" || rejectedBy)
       await indexReceiptDecision(db, r.id);
     if (outcome === "accepted" && r.menu)
@@ -10400,13 +10392,52 @@ export class BotPlay {
     );
     return { items, result };
   }
-  // 世界で確定した後に止まった売買は、期限切れや退出で不成立にせず、確定した結果で決着させる。
+  // 世界で確定した後に止まった売買は、期限切れや退出で不成立にせず、成立で決着させる。
+  // だれの承認で確定したか、どの束が移ったかの控えはない。成立は、裏付けのある申請した本人の履歴だけに、品を示さずに残す。
+  // 承認した側と同席者の履歴には何も足さない。
   async #close(db: Db, session: Session, outcome: "expired" | "cancelled") {
     const r = session.data.receiving!;
-    const { id } = await this.world(session.world_id, db);
-    if (isTrade(r) && (await this.store.receipt(id, r.id)))
-      await this.#completeReceipt(db, session);
-    else await this.#settle(db, session, outcome);
+    const world = session.world_id;
+    const receipt = isTrade(r)
+      ? await this.store.receipt((await this.world(world, db)).id, r.id)
+      : undefined;
+    if (!receipt) return this.#settle(db, session, outcome);
+    const own = await ownParties(db, world, [
+      { actorId: r.sender, source: r.id },
+    ]);
+    if (own.length) {
+      const result = {
+        applicationId: r.id,
+        outcome: "accepted" as const,
+        turn: session.data.number,
+        at: this.now().toISOString(),
+        message: "申請が確定しました",
+      };
+      session.data.lastReceipt = { sender: r.sender, result };
+      await this.#record(db, session, { receiptResult: result }, [r.sender]);
+      await indexReceiptDecision(db, r.id);
+      if (
+        !instantTrade(session, r) &&
+        !(await settledBeforeNotices(db, receipt))
+      )
+        await noticeTrade(db, world, r.id, own, this.now());
+    }
+    await db.query(
+      "UPDATE npc_task_step SET result=$2 WHERE id=$1 AND result IS NOT NULL",
+      [
+        r.id,
+        { applicationId: r.id, state: "accepted", commitId: receipt.commitId },
+      ],
+    );
+    delete session.data.receiving;
+    await NpcOrchestrator.event(
+      db,
+      world,
+      "receipt",
+      r.id,
+      { outcome: "accepted" },
+      [r.sender, ...r.recipients],
+    );
   }
   async #completeReceipt(
     db: Db,
@@ -10420,9 +10451,7 @@ export class BotPlay {
     const w = await this.world(world, db);
     const prior = await this.store.receipt(w.id, r.id);
     // 担当の交代を待たせるため、売買の当事者は世界の確定より前に確かめる。出現個体との売買は単件照会の対象外なので含めない。
-    const traders = session.data.members.some(
-      (m) => m.instant && [r.sender, ...r.recipients].includes(m.actorId),
-    )
+    const traders = instantTrade(session, r)
       ? undefined
       : await receiptParties(
           db,
@@ -10450,9 +10479,7 @@ export class BotPlay {
     }
     const unanswered =
       decision?.unanswered ??
-      (reply || isTrade(r)
-        ? []
-        : r.recipients.filter((id) => awaitingReceipt(r, id)));
+      (reply ? [] : r.recipients.filter((id) => awaitingReceipt(r, id)));
     const declined = r.declined ?? [];
     const staying = [...declined, ...unanswered];
     const ops = r.locates?.filter(

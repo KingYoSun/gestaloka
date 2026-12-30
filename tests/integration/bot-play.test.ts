@@ -6669,10 +6669,25 @@ test("公開交換は売り手の退出中も系列を照合し、最後の在�
   expect(await tradeOf(f, 0, orders[winner]!.requestId)).toBeUndefined();
 });
 
+// 人物を製品の参加と同じ形にする。参加の記録と権限の行は、同じIDを持つ。
+async function recordJoins(f: Awaited<ReturnType<typeof fixture>>) {
+  const operation = randomUUID();
+  await isolated.databases.postgres.query(
+    "INSERT INTO world_operation(id,run_id,commit_id,request,system_prompt,state) VALUES($1,$1,$1,'{}','','complete')",
+    [operation],
+  );
+  await isolated.databases.postgres.query(
+    `INSERT INTO world_join(id,subject_id,construction_id,operation_id,state,actor_id,at)
+     SELECT id,subject_id,construction_id,$2,'ready',actor_id,0 FROM world_access WHERE construction_id=$1 AND role='player'`,
+    [f.world, operation],
+  );
+}
+
 // 0番と3番が店を持つ。1番が客、2番は後から担当になる人。
 async function sellerNoticeShops() {
   const f = await fixture(4),
     db = isolated.databases.postgres;
+  await recordJoins(f);
   const [, buyer] = f.actors as [string, string];
   const seed = await f.apply([
     ...[0, 3].map((i) => ({
@@ -6874,13 +6889,13 @@ test("公開交換の成立は成立時の売り手本人だけに申請IDを添
   await s.buy(first);
   expect(await s.saved(0)).toEqual([{ id: sold, read: false }]);
 
-  // 後任が自分で出品した分は後任にだけ届き、元の本人には届かない。
+  // 後任が自分で出品した分は後任にだけ届き、元の本人には届かない。参加した人がほかにいるので、今までの文にする。
   const next = await s.buy(await s.offer(0, 2));
   expect(await s.unread(0, 2)).toBe(1);
   expect(await s.waiting(0, 2)).not.toBeNull();
   expect(await s.read(0, 2, "message")).toEqual([]);
   expect(await s.read(0, 2, "system")).toEqual([
-    { text: await s.detail(0, next, "seller"), unread: true },
+    { text: s.text(0, next), unread: true },
     { text: "人物あての知らせ", unread: false },
   ]);
   expect(await s.waiting(0, 2)).toBeNull();
@@ -42597,6 +42612,7 @@ test("会話の売買の成立は、同席でも時間差でも確かめられ�
       basis: "初期設定",
     })),
   );
+  await recordJoins(f);
   await f.send(0, { command: "contact", targetId: seller });
   await assign(f, 1);
   const offer = async (buyerId: string) => {
@@ -42682,8 +42698,15 @@ test("会話の売買の成立は、同席でも時間差でも確かめられ�
 }, 120000);
 
 test("確定直後に止まった会話の売買は、どの経路でも成立で決着し、裏付けのある売り手だけに一度知らせる", async () => {
-  const f = await fixture();
-  const [buyer, seller, other] = f.actors as [string, string, string];
+  // 3番は、売買に加わらない同席者。
+  const f = await fixture(4);
+  const [buyer, seller, other, witness] = f.actors as [
+    string,
+    string,
+    string,
+    string,
+  ];
+  await recordJoins(f);
   await f.apply(
     (
       [
@@ -42717,8 +42740,22 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
       PlayCommand.parse(input),
       f.actors[i],
     );
+  // その人物の履歴に、申請IDを含んで残った行。
+  const history = async (actor: string, id: string) =>
+    (
+      await isolated.databases.postgres.query<{ text: string }>(
+        `SELECT c.payload::text AS text FROM bot_record r JOIN bot_chat c ON c.id=r.chat_id
+         WHERE r.actor_id=$1 AND c.payload::text LIKE '%'||$2||'%' ORDER BY c.id`,
+        [actor, id],
+      )
+    ).rows.map(({ text }) => text);
   const open = async (i: number) => {
-    if (i === 0) await f.send(0, { command: "contact", targetId: seller });
+    if (i === 0)
+      for (const n of [0, 3]) {
+        const session = await access.botPlay.current(f.world, f.actors[n]!);
+        if (!session?.data.members.some((m) => m.actorId === seller))
+          await f.send(n, { command: "contact", targetId: seller });
+      }
     await giveTurn(f, 1);
     const { applicationId } = await f.send(1, {
       command: "offer-exchange",
@@ -42768,12 +42805,28 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
     const { id, input } = await open(i);
     await stop(true, () => f.send(i, input));
     expect(await f.store.receipt(f.graph, id)).toBeDefined();
+    const seen = new Map<string, string[]>();
+    for (const actor of [buyer, witness])
+      seen.set(actor, await history(actor, id));
     if (first === "expire") await expire();
     if (first === "leave") await f.send(0, { command: "leave" });
     if (first === "withdraw")
       expect(
         await f.send(1, { command: "withdraw", applicationId: id }),
       ).toMatchObject({ state: "accepted" });
+    // 承認を待たずに決着した会話では、成立は申請した本人の履歴だけに、品を示さずに残る。
+    if (i === 0 && first !== "resend") {
+      for (const [actor, before] of seen)
+        // 申し出そのものは手番の終わりに同席者の履歴へ残るが、成立したことは出ない。
+        for (const text of (await history(actor, id)).slice(before.length))
+          expect(text).not.toMatch(/receiptResult|accepted|確定|受領を承認/);
+      const settled = (await history(seller, id)).filter((text) =>
+        text.includes("receiptResult"),
+      );
+      expect(settled).toHaveLength(1);
+      expect(settled[0]).toContain("申請が確定しました");
+      expect(settled[0]).not.toMatch(/布|青石/);
+    }
     // 決着した後の再送は、同席では受領の手番がないと断る。
     for (let n = 0; n < 2; n++)
       await f

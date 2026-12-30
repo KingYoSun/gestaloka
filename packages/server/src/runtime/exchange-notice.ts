@@ -91,8 +91,11 @@ export type TradeParty = {
  * 当事者の本人の裏付け。要求の行の利用者は、最初に送った人である。同じ人物を使える別の利用者が、同じ要求IDで続きを
  * 実行できるので、行の利用者だけでは本人とみなさない。取引が終わるまで担当の交代（npcs.put）を待たせる。
  * - current: 要求の利用者が、今その人物を操作できる。担当の行がなければ真。
- * - proven: 要求の利用者が実行もした。今実行している利用者と同じか、要求の時から今まで、その人物を操作できる利用者が
- *   ほかにいないと分かる場合だけ真。担当の行がなければ人物の登録で、あれば今の担当を割り当てた記録で確かめる。
+ * - proven: 要求の利用者が実行もした。今実行している利用者と同じか、その人物を操作できた利用者がほかにいないと、
+ *   既存の記録で分かる場合だけ真。人物への権限がすべて要求の利用者のもので、さらに次のどちらかを満たす。
+ *   担当の行がなければ、どの権限も本人の参加（world_join）で付いた。担当の行は、割り当てを外しても退会でも消えないので、
+ *   行がなければ担当が付いたことはない。担当の行があれば、今の割り当ての記録があり、ほかの割り当ての記録がない（単件照会と同じ条件）。
+ *   割り当ての記録の時刻は要求の時刻で、実際に替わった時刻を示さないので使わない。
  */
 async function standing(
   db: Db,
@@ -111,13 +114,18 @@ async function standing(
   }>(
     `SELECT n.actor_id IS NOT NULL AS assigned,
        n.actor_id IS NULL OR (n.controller='bot' AND n.user_id=r.user_id) AS current,
-       CASE WHEN $4::uuid IS NOT NULL THEN r.user_id=$4
-         WHEN n.actor_id IS NULL THEN (
-           SELECT count(DISTINCT s.user_id)=1 AND bool_or(s.user_id=r.user_id)
-           FROM world_access a JOIN world_subject s ON s.id=a.subject_id
-           WHERE a.construction_id=$2 AND a.actor_id=$3 AND a.role='player')
-         ELSE EXISTS (SELECT 1 FROM operation_audit a WHERE a.request_id=n.assignment_id
-           AND a.operation='npcs.put' AND a.outcome='accepted' AND a.created_at<=r.received_at) END AS proven
+       CASE WHEN $4::uuid IS NOT NULL THEN r.user_id=$4 ELSE (
+         SELECT bool_and(COALESCE(s.user_id=r.user_id AND (n.actor_id IS NOT NULL OR j.id IS NOT NULL),false))
+         FROM world_access a JOIN world_subject s ON s.id=a.subject_id
+         LEFT JOIN world_join j ON j.id=a.id AND j.subject_id=a.subject_id
+           AND j.construction_id=a.construction_id AND j.actor_id=a.actor_id
+         WHERE a.construction_id=$2 AND a.actor_id=$3 AND a.role='player'
+       ) AND (n.actor_id IS NULL OR (
+         EXISTS (SELECT 1 FROM operation_audit a WHERE a.request_id=n.assignment_id
+           AND a.operation='npcs.put' AND a.outcome='accepted' AND a.details->>'actorId'=n.actor_id::text)
+         AND NOT EXISTS (SELECT 1 FROM operation_audit a WHERE a.request_id<>n.assignment_id
+           AND a.operation='npcs.put' AND a.outcome='accepted' AND a.details->>'actorId'=n.actor_id::text)
+       )) END AS proven
      FROM bot_request r LEFT JOIN bot_npc n ON n.world_id=r.world_id AND n.actor_id=r.actor_id
      WHERE r.id=$1 AND r.world_id=$2 AND r.actor_id=$3 AND r.user_id IS NOT NULL`,
     [source, world, actorId, user ?? null],
@@ -136,7 +144,7 @@ export async function ownParties(db: Db, world: string, parties: TradeParty[]) {
 }
 
 /**
- * 公開交換の当事者。出品した人が実行もしたという裏付けがなければ、売り手には今までの条件で、明細のない今までの通知だけを残す。
+ * 公開交換の当事者。出品した人が実行もしたという裏付けがなければ、売り手には今までの条件で、今までの文の通知だけを残す。
  * 明細の通知を始める前に確定していた交換（earlier）も同じ。
  */
 export async function exchangeParties(
