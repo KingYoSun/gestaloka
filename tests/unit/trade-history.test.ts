@@ -319,3 +319,57 @@ it("loads history confirmations once and assigns them by commit ID", async () =>
   );
   expect(unavailable).toEqual(watched);
 });
+
+it("redacts an erased room trade from its approval on another page and leaves gifts intact", async () => {
+  const holding = (fromId: string, toId: string) => ({
+    holding: { fromId, toId },
+  });
+  const goods = holding("seller", "buyer");
+  const payment = holding("buyer", "seller");
+  const approvals = [
+    {
+      id: trade,
+      approval: {
+        applicationId: trade,
+        state: "accepted",
+        items: [goods, payment],
+      },
+    },
+    {
+      id: gift,
+      approval: { applicationId: gift, state: "accepted", items: [goods] },
+    },
+    {
+      id: purchase,
+      approval: {
+        applicationId: gift,
+        state: "accepted",
+        items: [goods, payment],
+      },
+    },
+  ];
+  const query = vi.fn(async (sql: string) => ({
+    rows: sql.includes("AND c.payload->'receiptResult'->>'applicationId'=ANY")
+      ? approvals
+      : [],
+  }));
+  const play = new BotPlay({
+    pool: { query },
+    agent: { store: {} },
+  } as unknown as WorldConstruction);
+  const entries = [trade, gift, purchase].map((applicationId) => ({
+    payload: {
+      entries: [
+        {
+          input: "受領",
+          result: { state: "accepted", applicationId, items: [goods] },
+        },
+      ],
+    },
+  }));
+  const view = await play.historyForViewer(trade, gift, undefined, { entries });
+  expect(
+    view.entries.map((row) => row.payload.entries[0]?.result.items),
+  ).toEqual([undefined, [goods], [goods]]);
+  expect(query).toHaveBeenCalledTimes(3);
+});

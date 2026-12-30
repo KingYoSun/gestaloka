@@ -434,6 +434,7 @@ import {
 import {
   historyPurchasesWithoutRequest,
   historyTradeIds,
+  recordedTradeReceipt,
   tradeHistoryView,
   type HistoryTrade,
 } from "./trade-history.js";
@@ -11397,16 +11398,24 @@ export class BotPlay {
     }
 
     if (unresolved.length) {
-      const { rows } = await this.pool.query<{ id: string }>(
-        `SELECT DISTINCT c.payload->'receiptResult'->>'applicationId' AS id
+      const { rows } = await this.pool.query<{
+        id: string;
+        message: string | null;
+        approval: unknown;
+      }>(
+        `SELECT c.payload->'receiptResult'->>'applicationId' AS id,
+           c.payload->'receiptResult'->>'message' AS message,
+           (SELECT n.payload#>'{entries,0,result}' FROM bot_chat n
+            WHERE n.session_id=c.session_id AND n.id>c.id ORDER BY n.id LIMIT 1) AS approval
          FROM bot_chat c JOIN bot_session s ON s.id=c.session_id
          WHERE s.world_id=$1 AND c.payload ? 'receiptResult'
            AND c.payload->'receiptResult'->>'applicationId'=ANY($2::text[])
-           AND c.payload->'receiptResult'->>'outcome'='accepted'
-           AND c.payload->'receiptResult'->>'message' LIKE '交換が成立しました。「%'`,
+           AND c.payload->'receiptResult'->>'outcome'='accepted'`,
         [world, unresolved],
       );
-      for (const { id } of rows) hidden.set(id, "receipt");
+      for (const { id, message, approval } of rows)
+        if (recordedTradeReceipt(id, message, approval))
+          hidden.set(id, "receipt");
     }
     if (user && candidates.length) {
       const receipts = await this.world(world)

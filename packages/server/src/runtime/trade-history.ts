@@ -108,6 +108,41 @@ export function historyPurchasesWithoutRequest(value: unknown) {
   return ids;
 }
 
+// 要求が消えた場合は成立の行に結び付いた承認の移転だけで判別する。
+export function recordedTradeReceipt(
+  id: string,
+  message: string | null,
+  approval: unknown,
+) {
+  if (
+    message?.startsWith("交換が成立しました。「") &&
+    message.endsWith("が同時に移りました。")
+  )
+    return true;
+  const result = object(approval);
+  if (result?.applicationId !== id || result.state !== "accepted") return false;
+  const moves = list(result.items).flatMap((item) => {
+    const holding = object(object(item)?.holding);
+    return typeof holding?.toId === "string" &&
+      (typeof holding.fromId === "string" || holding.fromId === null)
+      ? [{ from: holding.fromId, to: holding.toId }]
+      : [];
+  });
+  const buyer = moves[0]?.to;
+  const seller = moves.find(
+    ({ from, to }) => from === buyer && to !== buyer,
+  )?.to;
+  return (
+    !!buyer &&
+    !!seller &&
+    moves.every(
+      ({ from, to }) =>
+        (to === buyer && (from === seller || from === null)) ||
+        (to === seller && from === buyer),
+    )
+  );
+}
+
 export function historyTradeIds(value: unknown) {
   const ids = new Set<string>();
   for (const payload of historyPayloads(value)) {
