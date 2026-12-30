@@ -42843,6 +42843,22 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
       expect(
         await f.send(1, { command: "withdraw", applicationId: id }),
       ).toMatchObject({ state: "accepted" });
+    if (i === 2 && first === "resend") {
+      const confirmed = (await f.store.receipt(f.graph, id))!;
+      // 旧版で同じ本人が確定後に送り直した記録。
+      await isolated.databases.postgres.query(
+        `INSERT INTO bot_request(id,world_id,actor_id,hash,user_id,command,received_at,result)
+         VALUES($1,$2,$3,'legacy-test',$4,'receive',$5,jsonb_build_object('state','accepted','applicationId',$6::text))`,
+        [
+          randomUUID(),
+          f.world,
+          other,
+          f.people[2]!.id,
+          new Date(Date.parse(confirmed.committedAt) + 60_000),
+          id,
+        ],
+      );
+    }
     // 承認を待たずに決着した会話では、人物の履歴と直近の受領結果のどれにも、成立を残さない。後任も読むためである。
     if (i === 0 && first !== "resend") {
       for (const [actor, before] of seen)
@@ -42866,6 +42882,15 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
           .catch((error: unknown) =>
             expect(error).toMatchObject({ code: "RECEIVING_TURN_REQUIRED" }),
           );
+    }
+    if (i === 2 && first === "resend") {
+      expect(
+        await f.send(i, { ...input, requestId: randomUUID() }),
+      ).toMatchObject({
+        state: "accepted",
+        items: expect.any(Array),
+      });
+      expect(await tradeOf(f, i, id)).toBeUndefined();
     }
     // 確定した品だと裏付けられないので、単件照会で読める売買でも、本人への通知は成立と申請IDだけにする。
     expect((await told(1, id)).map(({ text }) => text)).toEqual([

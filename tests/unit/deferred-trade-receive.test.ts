@@ -28,7 +28,15 @@ function setup({
   pending = false,
   ordinary = false,
   assigned = false,
-  conflictingApproval = false,
+  legacyApprovers = [],
+}: {
+  interrupted?: boolean;
+  paid?: boolean;
+  confirmed?: boolean;
+  pending?: boolean;
+  ordinary?: boolean;
+  assigned?: boolean;
+  legacyApprovers?: (string | null)[];
 } = {}) {
   const row = {
     id: "sale",
@@ -58,7 +66,9 @@ function setup({
       args[2] === "original" &&
       ordinary &&
       !assigned &&
-      !conflictingApproval
+      !(sql.includes("user_id IS DISTINCT FROM $3::uuid")
+        ? legacyApprovers.some((user) => user !== args[2])
+        : legacyApprovers.length)
     )
       rows = [{}];
     if (
@@ -237,7 +247,36 @@ test.each([true, false])(
   },
 );
 
-test.each([{ assigned: true }, { conflictingApproval: true }])(
+test("確定後に残った本人だけの旧承認は、元の要求・別の要求・再送の応答を妨げない", async () => {
+  const app = setup({
+    interrupted: true,
+    ordinary: true,
+    legacyApprovers: ["original", "original"],
+  });
+  for (const source of ["original-request", "new"])
+    expect(await app.receive(source, "original", true)).toMatchObject({
+      state: "confirmed",
+      items,
+    });
+  await expect(app.replay("original")).resolves.toBe(true);
+  expect(
+    app
+      .statements("WHERE buyer.proven AND NOT buyer.assigned")
+      .every(
+        ([sql]) =>
+          sql.includes("user_id IS DISTINCT FROM $3::uuid") &&
+          !sql.includes("received_at"),
+      ),
+  ).toBe(true);
+});
+
+test.each([
+  { assigned: true },
+  { legacyApprovers: ["other"] },
+  { legacyApprovers: [null] },
+  { legacyApprovers: ["original", "other"] },
+  { legacyApprovers: ["original", null] },
+])(
   "担当や矛盾する承認があれば一般プレイヤーの裏付けは使わない（%j）",
   async (evidence) => {
     const app = setup({ interrupted: true, ordinary: true, ...evidence });

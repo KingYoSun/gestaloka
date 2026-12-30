@@ -737,11 +737,11 @@ export class PlayApplications {
     if (side === "seller") return false;
 
     // 中断で承認結果が残らなくても、一般プレイヤー本人だけが操作できた場合は応答で確認できる。
-    // 利用者不明や混在する承認も除外できるよう、照会で採らなかった承認記録も調べる。
+    // 照会で採らなかった承認記録も調べ、別人や利用者不明の記録があれば補わない。
     const { rowCount } = await db.query(
       `SELECT 1 FROM (${tradeStandingFor("$1", "$2", "$3")}) buyer
        WHERE buyer.proven AND NOT buyer.assigned
-         AND NOT EXISTS (${tradeApprovalRequests("$4", "$1", "$2")})
+         AND NOT EXISTS (${tradeApprovalRequests("$4", "$1", "$2")} AND user_id IS DISTINCT FROM $3::uuid)
          AND NOT EXISTS (
            SELECT 1 FROM operation_audit
            WHERE operation='npcs.put' AND outcome='accepted' AND details->>'actorId'=$2::uuid::text
