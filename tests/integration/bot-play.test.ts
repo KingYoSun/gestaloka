@@ -42794,6 +42794,7 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
   };
 
   // 0番は同席、2番は離れた場所から承認する。
+  const settled: string[] = [];
   for (const [i, first] of [
     [0, "resend"],
     [0, "expire"],
@@ -42806,7 +42807,7 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
     await stop(true, () => f.send(i, input));
     expect(await f.store.receipt(f.graph, id)).toBeDefined();
     const seen = new Map<string, string[]>();
-    for (const actor of [buyer, witness])
+    for (const actor of [buyer, seller, witness])
       seen.set(actor, await history(actor, id));
     if (first === "expire") await expire();
     if (first === "leave") await f.send(0, { command: "leave" });
@@ -42814,18 +42815,15 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
       expect(
         await f.send(1, { command: "withdraw", applicationId: id }),
       ).toMatchObject({ state: "accepted" });
-    // 承認を待たずに決着した会話では、成立は申請した本人の履歴だけに、品を示さずに残る。
+    // 承認を待たずに決着した会話では、人物の履歴と直近の受領結果のどれにも、成立を残さない。後任も読むためである。
     if (i === 0 && first !== "resend") {
       for (const [actor, before] of seen)
-        // 申し出そのものは手番の終わりに同席者の履歴へ残るが、成立したことは出ない。
+        // 申し出そのものは手番の終わりに同席者の履歴へ残る。
         for (const text of (await history(actor, id)).slice(before.length))
           expect(text).not.toMatch(/receiptResult|accepted|確定|受領を承認/);
-      const settled = (await history(seller, id)).filter((text) =>
-        text.includes("receiptResult"),
-      );
-      expect(settled).toHaveLength(1);
-      expect(settled[0]).toContain("申請が確定しました");
-      expect(settled[0]).not.toMatch(/布|青石/);
+      const session = await access.botPlay.current(f.world, seller);
+      expect(session?.data.receiving).toBeUndefined();
+      expect(session?.data.lastReceipt?.result.applicationId).not.toBe(id);
     }
     // 決着した後の再送は、同席では受領の手番がないと断る。
     for (let n = 0; n < 2; n++)
@@ -42834,18 +42832,13 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
         .catch((error: unknown) =>
           expect(error).toMatchObject({ code: "RECEIVING_TURN_REQUIRED" }),
         );
-    if (i === 0)
-      expect(
-        await access.botPlay.requestResult(
-          f.world,
-          seller,
-          f.people[1]!.id,
-          id,
-        ),
-      ).toMatchObject({ state: "accepted" });
-    const sold = await told(1, id);
-    expect(sold).toHaveLength(1);
-    expect(sold[0]!.text).toContain("売買が成立しました");
+    // 確定した品だと裏付けられないので、単件照会で読める売買でも、本人への通知は成立と申請IDだけにする。
+    expect((await told(1, id)).map(({ text }) => text)).toEqual([
+      tradeMessage(id, undefined),
+    ]);
+    if (first === "resend")
+      expect(await tradeOf(f, 1, id)).toMatchObject({ role: "seller" });
+    settled.push(id);
     // どの承認で成立したかの記録がないので、承認した側には成立も申請IDも知らせない。
     expect(await told(i, id)).toEqual([]);
   }
@@ -42871,6 +42864,10 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
   await f.send(2, direct.input);
   expect(await told(2, direct.id, 0)).toEqual([]);
   expect(await told(2, direct.id)).toHaveLength(1);
+
+  // 決着の後に担当が替わっても、後任の通知には出ない。
+  await assign(f, 1, f.people[2]!.id);
+  for (const id of settled) expect(await told(1, id, 2)).toEqual([]);
 }, 120000);
 
 test("売買の単件照会は成立時の当事者にだけ同じ明細を返し、同席者・後任・該当なしを区別しない", async () => {

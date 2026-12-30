@@ -58,7 +58,21 @@ export const unreadNotices = `SELECT id,created_at FROM player_notice WHERE worl
 export const exchangeMessage = (offer: z.infer<typeof ExchangeOffer>) =>
   `${offer.itemLabel}×${offer.count}と${offer.paymentLabel}×${offer.paymentCount}の交換が成立しました`;
 
-// 明細は、読む時点の単件照会で得たものだけを載せる。照会できなければ、成立したことと申請IDだけを知らせる。
+/**
+ * 通知の行のID。同じ売買の同じ人物は1件になる。
+ * restored は、確定の後に止まった売買を後から決着させた通知。保存した品は申請時の計画のもので、確定した束と違うことがある。
+ * 項目を増やさずに一覧で見分けられるよう、IDを分ける。決着と通知は同じ取引で保存するので、両方の行はできない。
+ */
+export const tradeNoticeId = (
+  request: string,
+  actor: string,
+  restored = false,
+) =>
+  derivedId(
+    `exchange-notice:${request}:${actor}${restored ? ":restored" : ""}`,
+  );
+
+// 明細は、読む時点の単件照会で得たものだけを載せる。照会できないか、確定した品だと裏付けられなければ、成立したことと申請IDだけを知らせる。
 export function tradeMessage(
   request: string,
   trade: z.infer<typeof TradeReceipt> | undefined,
@@ -73,18 +87,19 @@ export function tradeMessage(
       .join("、");
   return trade
     ? `${trade.role === "buyer" ? "買った" : "売った"}品の売買が成立しました。品目と数量：${lines(trade.items)}。金額：${lines(trade.payment)}。成立時刻：${japanTime(trade.at)}（申請ID: ${request}）`
-    : `売買が成立しました。明細は、今は照会できません（申請ID: ${request}）`;
+    : `売買が成立しました。明細は、この通知では確かめられません（申請ID: ${request}）`;
 }
 
 /**
  * 売買の当事者と、その人が売買に加わった要求（申請・出品・承認）。user は、今その要求を実行している利用者。
- * plain は、明細を付ける前の通知と同じ行にする。
+ * plain は、明細を付ける前の通知と同じ行にする。restored は、明細を載せない（tradeNoticeId）。
  */
 export type TradeParty = {
   actorId: string;
   source: string;
   user?: string | undefined;
   plain?: boolean;
+  restored?: boolean;
 };
 
 /**
@@ -186,7 +201,7 @@ export async function receiptParties(
 ) {
   if (!isTrade(r) || (await settledBeforeNotices(db, settled))) return;
   return ownParties(db, world, [
-    { actorId: r.sender, source: r.id },
+    { actorId: r.sender, source: r.id, ...(settled && { restored: true }) },
     ...(approval && !settled ? [approval] : []),
   ]);
 }
@@ -200,14 +215,14 @@ export async function noticeTrade(
   at: Date,
   offer?: string,
 ) {
-  for (const { actorId, source, plain } of parties)
+  for (const { actorId, source, plain, restored } of parties)
     await db.query(
       `WITH inserted AS (
          INSERT INTO exchange_notice(id,world_id,actor_id,offer_id,source_id,request_id,created_at)
          VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING RETURNING actor_id
        ) SELECT pg_notify('gestaloka_turn',$2::text||':'||actor_id::text) FROM inserted`,
       [
-        derivedId(`exchange-notice:${request}:${actorId}`),
+        tradeNoticeId(request, actorId, restored),
         world,
         actorId,
         source === offer ? offer : null,

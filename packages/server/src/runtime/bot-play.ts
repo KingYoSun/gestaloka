@@ -324,6 +324,7 @@ import {
   receiptParties,
   settledBeforeNotices,
   tradeMessage,
+  tradeNoticeId,
   unreadNotices,
 } from "./exchange-notice.js";
 import {
@@ -10393,8 +10394,7 @@ export class BotPlay {
     return { items, result };
   }
   // 世界で確定した後に止まった売買は、期限切れや退出で不成立にせず、成立で決着させる。
-  // だれの承認で確定したか、どの束が移ったかの控えはない。成立は、裏付けのある申請した本人の履歴だけに、品を示さずに残す。
-  // 承認した側と同席者の履歴には何も足さない。
+  // 人物の履歴と直近の受領結果は後任の担当も読むので、成立を書かない。裏付けのある申請した本人だけに、利用者で絞る通知で知らせる。
   async #close(db: Db, session: Session, outcome: "expired" | "cancelled") {
     const r = session.data.receiving!;
     const world = session.world_id;
@@ -10402,26 +10402,10 @@ export class BotPlay {
       ? await this.store.receipt((await this.world(world, db)).id, r.id)
       : undefined;
     if (!receipt) return this.#settle(db, session, outcome);
-    const own = await ownParties(db, world, [
-      { actorId: r.sender, source: r.id },
-    ]);
-    if (own.length) {
-      const result = {
-        applicationId: r.id,
-        outcome: "accepted" as const,
-        turn: session.data.number,
-        at: this.now().toISOString(),
-        message: "申請が確定しました",
-      };
-      session.data.lastReceipt = { sender: r.sender, result };
-      await this.#record(db, session, { receiptResult: result }, [r.sender]);
-      await indexReceiptDecision(db, r.id);
-      if (
-        !instantTrade(session, r) &&
-        !(await settledBeforeNotices(db, receipt))
-      )
-        await noticeTrade(db, world, r.id, own, this.now());
-    }
+    const traders = instantTrade(session, r)
+      ? undefined
+      : await receiptParties(db, world, r, undefined, receipt);
+    if (traders) await noticeTrade(db, world, r.id, traders, this.now());
     await db.query(
       "UPDATE npc_task_step SET result=$2 WHERE id=$1 AND result IS NOT NULL",
       [
@@ -12371,13 +12355,15 @@ export class BotPlay {
             ? `${exchangeMessage(offer)}（申請ID: ${request}）`
             : tradeMessage(
                 request,
-                await this.tradeReceipt(world, actor, user, request).then(
-                  (found) => found?.trade,
-                  (error: unknown) => {
-                    console.error("売買の明細の照会に失敗", request, error);
-                    return undefined;
-                  },
-                ),
+                id === tradeNoticeId(request, actor, true)
+                  ? undefined
+                  : await this.tradeReceipt(world, actor, user, request).then(
+                      (found) => found?.trade,
+                      (error: unknown) => {
+                        console.error("売買の明細の照会に失敗", request, error);
+                        return undefined;
+                      },
+                    ),
               ),
         unread,
       });
@@ -31757,6 +31743,7 @@ export class BotPlay {
                         actorId: actor,
                         source: input.requestId,
                         user: committed ? undefined : user,
+                        restored: committed,
                       },
                     ]),
                     this.now(),

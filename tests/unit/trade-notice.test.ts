@@ -8,6 +8,7 @@ import {
   receiptParties,
   settledBeforeNotices,
   tradeMessage,
+  tradeNoticeId,
 } from "../../packages/server/src/runtime/exchange-notice.js";
 
 const id = (n: number) =>
@@ -78,7 +79,7 @@ test("売買の明細は品目・数量・金額・成立時刻だけを載せ�
     /^売った品の/,
   );
   expect(tradeMessage(request, undefined)).toBe(
-    `売買が成立しました。明細は、今は照会できません（申請ID: ${request}）`,
+    `売買が成立しました。明細は、この通知では確かめられません（申請ID: ${request}）`,
   );
 });
 
@@ -130,9 +131,10 @@ test("承認で成立する売買は、成立時の本人だと確かめられ�
   // 今使える人が1人でも、参加の記録がないか権限の行がなければ、申請した人は分からない。
   for (const grants of [[{ user: "s", joined: false }], []])
     expect(await find({}, after, r, to, { [seller]: grants })).toEqual([]);
-  // 確定した後は、承認した側を推定しない。申請した側は、担当の行があっても裏付けがあれば分かる。
-  expect(await find({}, after)).toEqual([from]);
-  expect(await find({ [seller]: bot("s") }, after)).toEqual([from]);
+  // 確定した後は、承認した側を推定しない。申請した側は、担当の行があっても裏付けがあれば分かるが、明細は載せない。
+  const restored = [{ ...from, restored: true }];
+  expect(await find({}, after)).toEqual(restored);
+  expect(await find({ [seller]: bot("s") }, after)).toEqual(restored);
   expect(await find({ [seller]: bot("s", true) }, after)).toEqual([]);
   // 代価のない受け渡しと、始める前に確定していた売買は、今までの通知に任せる。
   expect(await find({}, undefined, { ...r, trade: { terms: {} } })).toBe(
@@ -280,6 +282,8 @@ test("通知の一覧は読むたびに明細を照会し、照会できない�
     request: null,
     ...more,
   });
+  const late = tradeNoticeId(id(30), buyer, true);
+  expect(late).not.toBe(tradeNoticeId(id(30), buyer));
   const rows = [
     row(20, { request: id(30) }),
     row(21, { request: id(31) }),
@@ -288,6 +292,8 @@ test("通知の一覧は読むたびに明細を照会し、照会できない�
     // 別の表に同じIDがある。
     row(20, { text: "人物あての知らせ" }),
     row(24, { text: "既読の知らせ", unread: false }),
+    // 確定の後に止まり、後から決着した売買。単件照会で読めても、申請時の品は載せない。
+    { ...row(25, { request: id(30) }), id: late },
   ];
   const updates: [string, unknown][] = [];
   const looked: unknown[][] = [];
@@ -318,10 +324,11 @@ test("通知の一覧は読むたびに明細を照会し、照会できない�
     `菓子×1と木の実×2の交換が成立しました（申請ID: ${id(33)}）`,
     "人物あての知らせ",
     "既読の知らせ",
+    tradeMessage(id(30), undefined),
   ]);
   expect(looked).toEqual([30, 31, 32].map((n) => [world, buyer, "b", id(n)]));
   expect(updates).toEqual([
     ["player_notice", [id(20)]],
-    ["exchange_notice", [20, 21, 22, 23].map(id)],
+    ["exchange_notice", [...[20, 21, 22, 23].map(id), late]],
   ]);
 });
