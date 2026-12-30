@@ -29167,9 +29167,10 @@ export class BotPlay {
       ) {
         return;
       }
+      // 復旧は申請の確定を記録する。どの利用者が承認したかの根拠にはしない。
       await this.#saveResult(db, input.requestId, {
         applicationId: input.applicationId,
-        state: "accepted",
+        state: "confirmed",
         commitId: receipt.commitId,
       });
     }
