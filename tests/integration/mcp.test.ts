@@ -842,7 +842,21 @@ test("要求IDの照会は、対象世界の権限を確かめ、別の世界の
       name: "playRequests_read",
       arguments: { requestId: randomUUID(), worldId, id: old },
     });
-    expect((usual as { text: string }[])[0]!.text).not.toContain("appearance");
+    expect((usual as { text: string }[])[0]!.text).not.toMatch(
+      /appearance|consumption/,
+    );
+    const { content: used } = await client.callTool({
+      name: "playRequests_read",
+      arguments: {
+        requestId: randomUUID(),
+        worldId,
+        id: old,
+        consumption: true,
+      },
+    });
+    expect(
+      JSON.parse((used as { text: string }[])[0]!.text).consumption,
+    ).toEqual({ consumed: null, items: null });
     vi.spyOn(console, "error").mockImplementation(() => {});
     const graph = vi
       .spyOn(access.botPlay.store, "receipts")

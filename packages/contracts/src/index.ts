@@ -1886,6 +1886,12 @@ export const Operation = z.discriminatedUnion("operation", [
         .describe(
           "trueなら、発言での登場の照合をappearanceとchecks・missingへ足す。省くと足さない",
         ),
+      consumption: z
+        .literal(true)
+        .optional()
+        .describe(
+          "trueなら、選択式の手当て・置き換えで使い切る品の照合をconsumptionとchecks・missingへ足す。省くと足さない",
+        ),
     })
     .strict(),
   z

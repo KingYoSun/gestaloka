@@ -117,6 +117,7 @@ export const labels: Record<string, string> = {
   value: "新しいAPIキー",
   worldId: "世界ID",
   appearance: "発言での登場の照合",
+  consumption: "手当て・置き換えの消費の照合",
   budgetUsd: "世界の予算上限（USD）",
   limitUsd: "予算上限（USD）",
   upperCostUsd: "計算済み額と未確定予約額の合計（USD）",
@@ -299,6 +300,11 @@ export const resultLabels: Record<string, Record<string, string>> = {
     "appearance.sp": "消費SP",
     "sp.reported": "応答の消費SP",
     "sp.charged": "計上したSP",
+    consumption: "手当て・置き換えで使い切る品",
+    "consumption.consumed": "確定した消費数の合計（nullは不明か対象外）",
+    "consumption.items": "品ごとの予定と確定（空は品の選択なし）",
+    "items.planned": "消費予定",
+    "items.consumed": "確定した消費数（nullは不明）",
     "reservations.state.active": "予約が残っています",
     "reservations.state.ended": "終了",
   },
@@ -581,10 +587,11 @@ export function Fields({
         ]),
       );
     const body = Object.entries(properties)
-      // 値が一つに決まる項目は出さない。登場の照合は、付けるかどうかを選ぶ。
+      // 値が一つに決まる項目は出さない。登場と消費の照合は、付けるかどうかを選ぶ。
       .filter(
         ([k, v]) =>
-          k !== "operation" && (v.const === undefined || k === "appearance"),
+          k !== "operation" &&
+          (v.const === undefined || k === "appearance" || k === "consumption"),
       )
       .map(([k, s]) => (
         <Fields

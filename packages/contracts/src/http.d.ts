@@ -18879,6 +18879,11 @@ export interface paths {
                              * @enum {boolean}
                              */
                             appearance?: true;
+                            /**
+                             * @description trueなら、選択式の手当て・置き換えで使い切る品の照合をconsumptionとchecks・missingへ足す。省くと足さない
+                             * @enum {boolean}
+                             */
+                            consumption?: true;
                         } | {
                             /** @enum {string} */
                             operation: "playActivity.read";
