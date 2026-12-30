@@ -51,6 +51,7 @@ export type TradeRow = {
   requestItems: unknown;
   offer: unknown;
   sender: string | null;
+  deferredNonTrade: boolean;
   approved: boolean;
   applicationState: string | null;
   applicationCommit: string | null;
@@ -77,6 +78,7 @@ export async function readTradeRow(
     `SELECT r.command,r.actor_id AS actor,r.result->>'state' AS "requestState",
        r.result->>'commitId' AS "requestCommit",r.result->'items' AS "requestItems",
        o.offer,a.sender,coalesce(cardinality(a.approved)>0,false) AS approved,
+       coalesce(jsonb_typeof(a.share)='object' AND NOT (a.share ?| ARRAY['trade','seriesExchange']),false) AS "deferredNonTrade",
        CASE WHEN a.result->>'applicationId'=r.id::text THEN a.result->>'state' END AS "applicationState",
        a.result->>'commitId' AS "applicationCommit",
        CASE WHEN a.result->>'applicationId'=r.id::text THEN a.result->'items' END AS "applicationItems",
@@ -246,7 +248,7 @@ function paymentOf(
     if (goods.fromId !== null && goods.fromId !== seller) return;
   } else if (
     row.command === "demand" &&
-    row.requestState === "accepted" &&
+    (row.requestState === "accepted" || row.outcome === "accepted") &&
     receiver === row.actor
   ) {
     buyer = receiver;
@@ -544,7 +546,7 @@ export async function judgeTrade(
       (outcome !== null ||
         row.requestState === "receiving" ||
         row.requestState === "pending"));
-  if (gift || (!known && !possible))
+  if (gift || row.deferredNonTrade || (!known && !possible))
     return {
       trade: {
         approval: "not-applicable",

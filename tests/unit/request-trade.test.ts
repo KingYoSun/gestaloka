@@ -52,6 +52,7 @@ const row: TradeRow = {
   requestItems: null,
   offer: { sellerId: seller, storageId: storage, paymentCount: 3 },
   sender: null,
+  deferredNonTrade: false,
   approved: false,
   applicationState: null,
   applicationCommit: null,
@@ -381,29 +382,42 @@ test.each([false, true])(
   },
 );
 
-test("即時の買い取り要求は申請した側の代価を照合する", async () => {
-  const input = {
-    ...row,
-    command: "demand",
-    offer: null,
-    requestItems: conversation.received,
-  };
-  const result = await judgeTrade(
-    store(),
-    world,
-    request,
-    input,
-    moved(seller),
-    within,
-    false,
-  );
-  expect(result.trade).toMatchObject({
-    approval: "not-applicable",
-    settlement: "committed",
-    payment: "transferred",
-    destination: "seller",
-  });
-});
+test.each(["accepted", "receiving"] as const)(
+  "買い取り要求は申請した側の代価を照合する（保存状態 %s）",
+  async (state) => {
+    const input = {
+      ...row,
+      command: "demand",
+      offer: null,
+      requestState: state,
+      ...(state === "accepted"
+        ? { requestItems: conversation.received }
+        : {
+            requestCommit: null,
+            outcome: "accepted",
+            decisionActor: buyer,
+            decision: "受領を承認する",
+            received: conversation.received,
+          }),
+    };
+    const result = await judgeTrade(
+      store(),
+      world,
+      request,
+      input,
+      moved(seller),
+      within,
+      false,
+    );
+    expect(result.trade).toMatchObject({
+      approval: state === "accepted" ? "not-applicable" : "approved",
+      settlement: "committed",
+      payment: "transferred",
+      destination: "seller",
+    });
+    expect(result.missing).toEqual([]);
+  },
+);
 
 const saleTerms = {
   buyerId: buyer,
@@ -559,6 +573,41 @@ test("時間差の贈与は売買の対象外とし、不足を出さない", as
   });
   expect(result.missing).toEqual([]);
 });
+
+test.each([null, "accepted", "rejected"])(
+  "保存した申請に売買のない時間差の受け渡しは対象外とする（決着 %s）",
+  async (applicationState) => {
+    const input = {
+      ...row,
+      command: "update",
+      offer: null,
+      sender: seller,
+      deferredNonTrade: true,
+      requestState: "pending",
+      requestCommit: null,
+      applicationState,
+      applicationItems:
+        applicationState === "accepted" ? [conversation.received[0]] : null,
+    };
+    const read = store();
+    const result = await judgeTrade(
+      read,
+      world,
+      request,
+      input,
+      applicationState === "accepted" ? receipt() : undefined,
+      within,
+      false,
+    );
+    expect(result.trade).toMatchObject({
+      approval: "not-applicable",
+      settlement: "not-applicable",
+      payment: "not-applicable",
+    });
+    expect(result.missing).toEqual([]);
+    expect(read.itemVersions).not.toHaveBeenCalled();
+  },
+);
 
 test.each(["offer-exchange", "say", "demand", "update"])(
   "同席の承認待ちは現在の受領が同じ要求なら pending を示す %s",
