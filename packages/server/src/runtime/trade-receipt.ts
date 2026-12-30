@@ -34,12 +34,13 @@ type Row = {
   result: { state?: string; message?: string; items?: ItemOutcome[] } | null;
   share: {
     trade?: ReceiptTrade;
-    seriesExchange?: { payment: SeriesPayment };
+    seriesExchange?: SeriesTrade;
     items?: ItemOutcome[];
   } | null;
   settled: ItemOutcome[] | null;
   offer: z.infer<typeof ExchangeOffer> | null;
   message: string | null;
+  receivedActor: string | null;
   received: {
     applicationId?: string;
     state?: string;
@@ -60,6 +61,10 @@ type TradePlan = {
   trade?: ReceiptTrade | undefined;
   seriesExchange?: unknown;
 };
+type SeriesTrade = {
+  given: { item: string; from: string | null; to: string; count?: number };
+  payment: SeriesPayment;
+};
 
 // 復旧では申請時の品を使わない。新しい所持、分割元、終わった所持を確定の控えと照合する。
 export async function recoveredTradeItems(
@@ -70,6 +75,7 @@ export async function recoveredTradeItems(
 ): Promise<ItemOutcome[]> {
   if (recipients.length !== 1) return [];
   const [recipient] = recipients;
+  const series = seriesExchange as SeriesTrade | undefined;
   const parties = new Set([sender, recipient!]);
   const { changes, versions } = receipt;
   const holdings = changes.edges.filter(
@@ -94,7 +100,11 @@ export async function recoveredTradeItems(
         .filter((id) => !created.has(id)),
       ...revised.map(({ id }) => id),
       ...endedHolds
-        .filter(({ source }) => parties.has(source))
+        .filter(
+          ({ source, target }) =>
+            parties.has(source) ||
+            (target === series?.given?.item && source === series.given.from),
+        )
         .map(({ target }) => target),
     ]),
   ];
@@ -122,24 +132,41 @@ export async function recoveredTradeItems(
       .map(({ id, version }) => ({ id, version, source: null })),
   );
   const items: ItemOutcome[] = [];
+  const origins = new Map<string, string>();
   for (const { id, target, source: toId, splitDescription } of holdings) {
-    const source = splitDescription?.source ?? target;
+    const privateSource =
+      series?.payment?.to === toId && created.has(target)
+        ? ids.find(
+            (source) =>
+              target === derivedId(`${receipt.commitId}:1:${source}:part`) &&
+              id === derivedId(`${receipt.commitId}:1:${source}:hold`),
+          )
+        : undefined;
+    const source = splitDescription?.source ?? privateSource ?? target;
     const endedForItem = endedHolds.filter(({ target }) => target === source);
     const current = stable.has(source) ? live.get(source) : undefined;
     const giver =
       endedForItem.length === 1
         ? endedForItem[0]?.source
-        : splitDescription && endedForItem.length === 0
+        : (splitDescription || privateSource) && endedForItem.length === 0
           ? current?.source
           : undefined;
     const made =
       target === derivedId(`${receipt.commitId}:0:node`) &&
       id === derivedId(`${receipt.commitId}:0:hold`) &&
       created.has(target);
-    if (!made && (!giver || giver === toId || !parties.has(giver))) continue;
+    const given = series?.given;
+    const authorizedStorage =
+      given?.item === source && given.from === giver && given.to === toId;
+    if (
+      !made &&
+      (!giver || giver === toId || (!parties.has(giver) && !authorizedStorage))
+    )
+      continue;
     const node =
       created.get(target) ?? before.get(target) ?? stable.get(target);
     if (node?.kind !== "existence") continue;
+    if (privateSource && node.seriesId !== series?.payment?.seriesId) continue;
     items.push({
       itemId: target,
       label: node.text,
@@ -147,6 +174,7 @@ export async function recoveredTradeItems(
       holding: { fromId: made ? null : giver!, toId },
       ...(made && { created: true }),
     });
+    origins.set(target, source);
   }
   // 合流先に新しい所持はできない。両側の増減が一意に対応した束だけ、増えた個数を返す。
   const movedByEdge = new Set(
@@ -154,6 +182,7 @@ export async function recoveredTradeItems(
       splitDescription ? [target, splitDescription.source] : [target],
     ),
   );
+  for (const id of origins.values()) movedByEdge.add(id);
   const changesByItem = new Map(revised.map((node) => [node.id, node]));
   const deltas = ids.flatMap((id) => {
     if (movedByEdge.has(id) || !stable.has(id)) return [];
@@ -169,7 +198,8 @@ export async function recoveredTradeItems(
       (released.length && !after ? stable.get(id) : undefined);
     if (
       !owner ||
-      !parties.has(owner) ||
+      (!parties.has(owner) &&
+        !(id === series?.given?.item && owner === series.given.from)) ||
       !prior ||
       (after &&
         (after.text !== prior.text || after.seriesId !== prior.seriesId))
@@ -201,35 +231,47 @@ export async function recoveredTradeItems(
       count: gain.count,
       holding: { fromId: loss.owner, toId: gain.owner },
     });
+    origins.set(gain.id, loss.id);
   }
-  const countAt = (to: string) =>
-    items
-      .filter(({ holding }) => holding?.toId === to)
-      .reduce((n, item) => n + (item.count ?? 1), 0);
   if (new Set(items.map(({ itemId }) => itemId)).size !== items.length)
     return [];
-  if (seriesExchange) {
-    const given = (
-      seriesExchange as {
-        given?: { from: string | null; to: string; count?: number };
-      }
-    ).given;
-    if (!given) return [];
-    const { to, from, count } = given;
+  const count = (items: ItemOutcome[]) =>
+    items.reduce((n, item) => n + (item.count ?? 1), 0);
+  if (series?.given && series.payment) {
+    const { given, payment } = series;
     const goods = items.filter(
-      ({ holding }) => holding?.toId === to && holding?.fromId === from,
+      ({ itemId, holding }) =>
+        origins.get(itemId) === given.item &&
+        holding?.toId === given.to &&
+        holding?.fromId === given.from,
     );
-    return goods.reduce((n, item) => n + (item.count ?? 1), 0) === (count ?? 1)
-      ? goods
+    const price = items.filter(({ itemId, label, holding }) => {
+      const node =
+        created.get(itemId) ?? changesByItem.get(itemId) ?? stable.get(itemId);
+      return (
+        label === payment.label &&
+        node?.kind === "existence" &&
+        node.seriesId === payment.seriesId &&
+        holding?.fromId === payment.from &&
+        holding.toId === payment.to
+      );
+    });
+    return count(goods) === (given.count ?? 1) && count(price) === payment.count
+      ? [...goods, ...price]
       : [];
   }
-  return trade &&
-    countAt(recipient!) === trade.terms.count &&
-    countAt(sender) === trade.terms.paymentCount
-    ? [
-        ...items.filter(({ holding }) => holding?.toId === recipient),
-        ...items.filter(({ holding }) => holding?.toId === sender),
-      ]
+  if (!trade) return [];
+  const goods = items.filter(
+    ({ holding, label }) =>
+      holding?.toId === recipient && label === trade.terms.itemLabel,
+  );
+  const price = items.filter(
+    ({ holding, label }) =>
+      holding?.toId === sender && label === trade.terms.paymentLabel,
+  );
+  return count(goods) === trade.terms.count &&
+    count(price) === trade.terms.paymentCount
+    ? [...goods, ...price]
     : [];
 }
 
@@ -257,8 +299,19 @@ function settledLines(row: Row, id: string): Line[] {
         ]
       : [];
   if (share?.trade) return moved(settled);
-  if (share?.seriesExchange)
-    return [...moved(settled ?? share.items), share.seriesExchange.payment];
+  if (share?.seriesExchange) {
+    const { given, payment } = share.seriesExchange;
+    const actual = moved(settled ?? share.items);
+    const goods = actual
+      .filter(({ to }) => to === payment.from)
+      .map((line) =>
+        line.from === given?.from ? { ...line, from: payment.to } : line,
+      );
+    const paid = actual.filter(
+      ({ from, to }) => from === payment.from && to === payment.to,
+    );
+    return [...goods, ...(paid.length ? paid : [payment])];
+  }
   if (command === "demand" && result?.state === "accepted")
     return moved(result.items);
   // 受領の結果の次に残る、受領者の行。この申請の成立を示すときだけ使う。
@@ -275,10 +328,12 @@ function settledLines(row: Row, id: string): Line[] {
         `交換が成立しました。「${goods.label}×${goods.count}」と「`,
       )[1] ?? "",
     );
-  return paid
+  const seller =
+    goods && (actor_id === goods.to ? row.receivedActor : actor_id);
+  return paid && seller && seller !== goods.to
     ? [
-        goods,
-        { label: paid[1]!, count: +paid[2]!, from: goods.to, to: goods.from! },
+        { ...goods, from: seller },
+        { label: paid[1]!, count: +paid[2]!, from: goods.to, to: seller },
       ]
     : [];
 }
@@ -323,15 +378,16 @@ export async function settledTrade(
 ) {
   const row = (
     await pool.query<Row>(
-      `SELECT r.command,r.actor_id,r.result,a.share,a.result->'items' AS settled,o.offer,c.message,c.received
+      `SELECT r.command,r.actor_id,r.result,a.share,a.result->'items' AS settled,o.offer,c.message,
+         c.approval->'result' AS received,c.approval->>'actorId' AS "receivedActor"
        FROM bot_request r
        LEFT JOIN play_application a ON a.id=r.id AND a.world_id=r.world_id
          AND a.sender=r.actor_id AND a.result->>'state'='accepted'
        LEFT JOIN play_application o ON r.command='exchange' AND o.id=(r.result->>'offerId')::uuid AND o.world_id=r.world_id
        LEFT JOIN LATERAL (
          SELECT c.payload->'receiptResult'->>'message' AS message,
-           (SELECT n.payload#>'{entries,0,result}' FROM bot_chat n
-            WHERE n.session_id=c.session_id AND n.id>c.id ORDER BY n.id LIMIT 1) AS received
+           (SELECT n.payload#>'{entries,0}' FROM bot_chat n
+            WHERE n.session_id=c.session_id AND n.id>c.id ORDER BY n.id LIMIT 1) AS approval
          FROM bot_chat c JOIN bot_session s ON s.id=c.session_id AND s.world_id=r.world_id
          WHERE c.payload ? 'receiptResult' AND c.payload->'receiptResult'->>'applicationId'=r.id::text
            AND c.payload->'receiptResult'->>'outcome'='accepted'

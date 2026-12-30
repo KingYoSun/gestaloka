@@ -18,6 +18,12 @@ const items = [
     count: 2,
     holding: { fromId: "seller", toId: actor },
   },
+  {
+    itemId: "coins",
+    label: "銀貨",
+    count: 4,
+    holding: { fromId: actor, toId: "seller" },
+  },
 ];
 const completed = {
   applicationId: "sale",
@@ -53,7 +59,15 @@ function setup({
     share: {
       items,
       ...(paid && {
-        seriesExchange: { given: { from: "seller", to: actor, count: 2 } },
+        trade: {
+          terms: {
+            buyerId: actor,
+            itemLabel: "青布",
+            count: 2,
+            paymentLabel: "銀貨",
+            paymentCount: 4,
+          },
+        },
       }),
       changes: { nodes: [], revisions: [] },
     },
@@ -103,12 +117,16 @@ function setup({
         changes: {
           nodes: [],
           revisions: [],
-          endEdges: ["old-hold"],
+          endEdges: ["old-hold", "old-coins"],
           edges: [
             { id: "new-hold", source: actor, target: "cloth", kind: "has" },
+            { id: "new-coins", source: "seller", target: "coins", kind: "has" },
           ],
         },
-        versions: { "source:cloth": { before: 1, after: 2 } },
+        versions: {
+          "source:cloth": { before: 1, after: 2 },
+          "source:coins": { before: 1, after: 2 },
+        },
       };
     }),
     context: () => ({
@@ -119,12 +137,14 @@ function setup({
       async () =>
         new Map([
           ["old-hold", { source: "seller", target: "cloth", kind: "has" }],
+          ["old-coins", { source: actor, target: "coins", kind: "has" }],
         ]),
     ),
     itemsBefore: vi.fn(
       async () =>
         new Map([
           ["cloth", { id: "cloth", kind: "existence", text: "青布", count: 2 }],
+          ["coins", { id: "coins", kind: "existence", text: "銀貨", count: 4 }],
         ]),
     ),
     commit: vi.fn(),

@@ -6,6 +6,7 @@ import {
   settledTrade,
 } from "../../packages/server/src/runtime/trade-receipt.js";
 import { exchangeMessage } from "../../packages/server/src/runtime/exchange-notice.js";
+import { derivedId } from "../../packages/server/src/world/model.js";
 import type {
   Receipt,
   WorldStore,
@@ -419,4 +420,116 @@ test("確定後の復旧で返す代価は、申請時の束でなく確定し�
   });
   earlier.set(wallet.id, { ...wallet, count: 7 });
   expect(await recoverMerged()).toEqual([]);
+});
+
+test("系列品の復旧は指定の現物と代価を確認し、保管先を売り手と数えない", async () => {
+  const society = "storage";
+  const stack = {
+    id: "wallet",
+    kind: "existence" as const,
+    text: "銀貨",
+    count: 5,
+    seriesId: "silver",
+  };
+  const goods = { id: "good", kind: "existence" as const, text: "青布" };
+  const paymentId = derivedId("sale:1:wallet:part");
+  const plan = {
+    sender: "seller",
+    recipients: ["buyer"],
+    seriesExchange: {
+      given: { item: goods.id, from: society, to: "buyer" },
+      payment: {
+        from: "buyer",
+        to: "seller",
+        label: "銀貨",
+        count: 4,
+        seriesId: "silver",
+        basis: "代価",
+      },
+    },
+  };
+  const commit: Receipt = {
+    runId: "run",
+    commitId: "sale",
+    at: 1,
+    committedAt: at,
+    changes: {
+      nodes: [{ ...stack, id: paymentId, count: 4 }],
+      revisions: [stack],
+      endEdges: ["storage-hold"],
+      edges: [
+        {
+          kind: "has",
+          id: "goods-hold",
+          source: "buyer",
+          target: goods.id,
+          period: { from: 1 },
+        },
+        {
+          kind: "has",
+          id: derivedId("sale:1:wallet:hold"),
+          source: "seller",
+          target: paymentId,
+          period: { from: 1 },
+        },
+      ],
+    },
+    versions: {
+      "source:good": { before: 1, after: 2 },
+      "source:wallet": { before: 1, after: 2 },
+    },
+  };
+  const stable = new Map<string, object>([
+    [goods.id, goods],
+    [stack.id, stack],
+  ]);
+  const graph = {
+    context: () => ({
+      holdings: async () => new Map([["wallet", { source: "buyer" }]]),
+    }),
+    edges: async () =>
+      new Map([
+        ["storage-hold", { kind: "has", source: society, target: goods.id }],
+      ]),
+    itemsBefore: async () => stable,
+  } as unknown as WorldStore;
+  const recovered = await recoveredTradeItems(graph, "graph", commit, plan);
+  expect(recovered).toEqual([
+    {
+      itemId: goods.id,
+      label: "青布",
+      holding: { fromId: society, toId: "buyer" },
+    },
+    {
+      itemId: paymentId,
+      label: "銀貨",
+      count: 4,
+      holding: { fromId: "buyer", toId: "seller" },
+    },
+  ]);
+  const { pool } = fixture({
+    rows: [
+      {
+        actor_id: "seller",
+        share: { seriesExchange: plan.seriesExchange },
+        settled: recovered,
+      },
+    ],
+  });
+  expect(await settledTrade(pool, "world", "sale")).toMatchObject({
+    buyer: "buyer",
+    seller: "seller",
+    payment: [{ itemId: paymentId, from: "buyer", to: "seller", count: 4 }],
+  });
+  expect(
+    await recoveredTradeItems(graph, "graph", commit, {
+      ...plan,
+      seriesExchange: {
+        ...plan.seriesExchange,
+        given: { ...plan.seriesExchange.given, item: "other-good" },
+      },
+    }),
+  ).toEqual([]);
+  stable.delete(stack.id);
+  expect(await recoveredTradeItems(graph, "graph", commit, plan)).toEqual([]);
 });
