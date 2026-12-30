@@ -42697,6 +42697,19 @@ test("会話の売買の成立は、同席でも時間差でも確かめられ�
   expect(await read(1, moved)).toEqual([]);
 }, 120000);
 
+type HistoryRow = Record<string, unknown> & { entries?: unknown[] };
+// 履歴の行のうち、その申請に触れる部分。手番の終わりの1行には同じ手番のほかの申請も並ぶので、行でなく項目ごとに選ぶ。
+const partsOf = (rows: HistoryRow[], id: string) =>
+  rows
+    .flatMap(({ entries = [], ...rest }) => [rest, ...entries])
+    .map((part) => JSON.stringify(part))
+    .filter((part) => part.includes(id));
+// そのうち、売買が決着したと読めるもの。申し出ただけの項目（receiving）は含まない。
+const settledParts = (rows: HistoryRow[], id: string) =>
+  partsOf(rows, id).filter((part) =>
+    /receiptResult|"(accepted|failed)"|確定|受領を承認/.test(part),
+  );
+
 test("確定直後に止まった会話の売買は、どの経路でも成立で決着し、裏付けのある売り手だけに一度知らせる", async () => {
   // 3番は、売買に加わらない同席者。
   const f = await fixture(4);
@@ -42723,10 +42736,6 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
     })),
   );
   await assign(f, 1);
-  let now: number | undefined;
-  vi.spyOn(access.botPlay, "now").mockImplementation(
-    () => new Date(now ?? Date.now()),
-  );
   const told = async (i: number, id: string, by = i) =>
     (
       await access.notices(f.people[by]!.id, f.world, f.actors[i])
@@ -42740,15 +42749,14 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
       PlayCommand.parse(input),
       f.actors[i],
     );
-  // その人物の履歴に、申請IDを含んで残った行。
-  const history = async (actor: string, id: string) =>
+  const history = async (actor: string) =>
     (
-      await isolated.databases.postgres.query<{ text: string }>(
-        `SELECT c.payload::text AS text FROM bot_record r JOIN bot_chat c ON c.id=r.chat_id
-         WHERE r.actor_id=$1 AND c.payload::text LIKE '%'||$2||'%' ORDER BY c.id`,
-        [actor, id],
+      await isolated.databases.postgres.query<{ payload: HistoryRow }>(
+        `SELECT c.payload FROM bot_record r JOIN bot_chat c ON c.id=r.chat_id
+         WHERE r.actor_id=$1 ORDER BY c.id`,
+        [actor],
       )
-    ).rows.map(({ text }) => text);
+    ).rows.map(({ payload }) => payload);
   const open = async (i: number) => {
     if (i === 0)
       for (const n of [0, 3]) {
@@ -42787,10 +42795,18 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
     await expect(attempt()).rejects.toThrow("承認の途中で中断");
     held.mockRestore();
   };
-  const expire = async () => {
-    now = Date.now() + 30 * 86_400_000;
+  // 時計は進めず、この申請の受領期限だけを過ぎたことにする。
+  const expire = async (id: string) => {
+    const past = "2000-01-01T00:00:00Z";
+    await isolated.databases.postgres.query(
+      "UPDATE bot_session SET data=jsonb_set(data,'{receiving,deadline}',to_jsonb($2::text)) WHERE data->'receiving'->>'id'=$1",
+      [id, past],
+    );
+    await isolated.databases.postgres.query(
+      "UPDATE play_application SET deadline=$2 WHERE id=$1",
+      [id, past],
+    );
     await access.botPlay.expire(f.world);
-    now = undefined;
   };
 
   // 0番は同席、2番は離れた場所から承認する。
@@ -42806,21 +42822,13 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
     const { id, input } = await open(i);
     await stop(true, () => f.send(i, input));
     expect(await f.store.receipt(f.graph, id)).toBeDefined();
-    const seen = new Map<string, string[]>();
-    for (const actor of [buyer, seller, witness])
-      seen.set(actor, await history(actor, id));
-    if (first === "expire") await expire();
+    if (first === "expire") await expire(id);
     if (first === "leave") await f.send(0, { command: "leave" });
     if (first === "withdraw")
       expect(
         await f.send(1, { command: "withdraw", applicationId: id }),
       ).toMatchObject({ state: "accepted" });
-    // 承認を待たずに決着した会話では、人物の履歴と直近の受領結果のどれにも、成立を残さない。後任も読むためである。
     if (i === 0 && first !== "resend") {
-      for (const [actor, before] of seen)
-        // 申し出そのものは手番の終わりに同席者の履歴へ残る。
-        for (const text of (await history(actor, id)).slice(before.length))
-          expect(text).not.toMatch(/receiptResult|accepted|確定|受領を承認/);
       const session = await access.botPlay.current(f.world, seller);
       expect(session?.data.receiving).toBeUndefined();
       expect(session?.data.lastReceipt?.result.applicationId).not.toBe(id);
@@ -42832,6 +42840,18 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
         .catch((error: unknown) =>
           expect(error).toMatchObject({ code: "RECEIVING_TURN_REQUIRED" }),
         );
+    if (i === 0) {
+      // 申し出の項目は、手番の終わりに同席者の履歴へ残る。退出した買い手には残らない。
+      if (first !== "resend") await giveTurn(f, 3);
+      for (const actor of [buyer, seller, witness]) {
+        const rows = await history(actor);
+        if (first !== "leave" || actor !== buyer)
+          expect(partsOf(rows, id)).not.toEqual([]);
+        // 承認の再送で決着すれば、今までどおり3人の履歴に成立が残る。承認を待たずに決着した会話では、後任も読む履歴に決着を残さない。
+        if (first === "resend") expect(settledParts(rows, id)).not.toEqual([]);
+        else expect(settledParts(rows, id)).toEqual([]);
+      }
+    }
     // 確定した品だと裏付けられないので、単件照会で読める売買でも、本人への通知は成立と申請IDだけにする。
     expect((await told(1, id)).map(({ text }) => text)).toEqual([
       tradeMessage(id, undefined),
@@ -43300,14 +43320,15 @@ test.each(tradeCases)("対面交換 $controller $series", async (variant) => {
   expect(await menus()).toEqual(series ? [sold] : []);
   if (!series) return;
   // 品書きは会話なしで何度でも買え、買うたびに品が作られて代価が売り手へ移る。
-  const buy = (offerId: string) =>
+  const buy = (offerId: string, requestId = randomUUID()) =>
     f.send(0, {
       command: "exchange",
       offerId,
       paymentItemId: price,
-      requestId: randomUUID(),
+      requestId,
     });
-  expect(await buy(sold.id)).toMatchObject({ state: "accepted" });
+  const bought = randomUUID();
+  expect(await buy(sold.id, bought)).toMatchObject({ state: "accepted" });
   expect(
     (await holdings())
       .filter((item) => item.label === "染め布")
@@ -43317,15 +43338,26 @@ test.each(tradeCases)("対面交換 $controller $series", async (variant) => {
     expect.objectContaining({ label: paymentLabel, count: 4 }),
   ]);
   expect(await menus()).toEqual([sold]);
-  // 自動で載った品書きでも、出品の要求が今の担当のものなら売り手に知らせる。サーバー担当では知らせない。
-  expect(
-    (
-      await isolated.databases.postgres.query(
-        "SELECT 1 FROM exchange_notice WHERE world_id=$1 AND actor_id=$2",
-        [f.world, npc],
-      )
-    ).rowCount,
-  ).toBe(controller === "bot" ? 1 : 0);
+  // 会話の売買と、それで載った品書きからの購入は別の売買なので、それぞれの申請IDで1件ずつ知らせる。サーバー担当の売り手には知らせない。
+  for (const [i, actor] of [buyer, npc].entries()) {
+    const ids =
+      actor === buyer || controller === "bot" ? [sold.id, bought] : [];
+    const { rows } = await isolated.databases.postgres.query<{
+      id: string;
+      count: number;
+    }>(
+      "SELECT request_id AS id,count(*)::int AS count FROM exchange_notice WHERE world_id=$1 AND actor_id=$2 GROUP BY request_id",
+      [f.world, actor],
+    );
+    expect(new Map(rows.map(({ id, count }) => [id, count]))).toEqual(
+      new Map(ids.map((id) => [id, 1])),
+    );
+    if (!ids.length) continue;
+    // 人物あての通知と合わせた一覧でも、同じ売買を二度知らせない。
+    const { notices } = await access.notices(f.people[i]!.id, f.world, actor);
+    for (const id of ids)
+      expect(notices.filter(({ text }) => text.includes(id))).toHaveLength(1);
+  }
   if (controller !== "server") return;
   // 「この相手だけの条件」の売買と、手持ちの実物を渡した売買は載らない。
   const stock = randomUUID(),
