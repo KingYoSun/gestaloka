@@ -70092,12 +70092,14 @@ test.each([
   const send = () => access.botCommand(user, f.world, command);
   const db = isolated.databases.postgres;
   const sendUnderCheck = async () => {
+    const client = await db.connect();
+    const clientPrototype = Reflect.getPrototypeOf(client) as PoolClient;
+    client.release();
     const query = db.query.bind(db) as (...args: unknown[]) => Promise<unknown>;
     let first: Awaited<ReturnType<typeof send>> | undefined;
     let afterFirstRead = false;
     let lockStart: number | undefined;
     let lockEnd: number | undefined;
-    let reservations = 0;
     const monitor = vi.spyOn(db, "query").mockImplementation((async (
       ...args: unknown[]
     ) => {
@@ -70117,7 +70119,6 @@ test.each([
     const lock =
       "SELECT pg_advisory_xact_lock_shared(hashtextextended($1,225))";
     const actorLock = "SELECT pg_advisory_xact_lock(hashtextextended($1,309))";
-    const reserve = "UPDATE bot_adjudication SET sp_user";
     const validate = WorldContext.prototype.validate;
     const validation =
       scenario.expiry?.during === "validation"
@@ -70129,9 +70130,11 @@ test.each([
               return validate.call(this);
             })
         : undefined;
+    // トレースが query を包み直しても、Pgへの送出だけを数える。取引が戻っても呼び出しは残る。
+    const dispatched = vi.spyOn(clientPrototype, "query");
     try {
       const result = await beforeQuery(
-        [lock, actorLock, reserve, "COMMIT", "ROLLBACK"],
+        [lock, actorLock, "COMMIT", "ROLLBACK"],
         async (sql) => {
           if (
             sql === lock &&
@@ -70149,8 +70152,6 @@ test.each([
             scenario.expiry?.during === "actorLock"
           ) {
             at = until + scenario.expiry.offset;
-          } else if (sql === reserve) {
-            reservations++;
           } else if (
             (sql === "COMMIT" || sql === "ROLLBACK") &&
             lockStart !== undefined &&
@@ -70164,6 +70165,17 @@ test.each([
       if (scenario.replay) expect(result).toEqual(first);
       return result;
     } finally {
+      const reserved = dispatched.mock.calls.flatMap(([sql, values]) =>
+        typeof sql === "string" &&
+        sql.startsWith(
+          "UPDATE bot_adjudication SET sp_user=$3,sp_reset=$4,sp_amount=$6",
+        ) &&
+        Array.isArray(values) &&
+        values[4] === requestId
+          ? [values[5]]
+          : [],
+      );
+      dispatched.mockRestore();
       monitor.mockRestore();
       validation?.mockRestore();
       if (scenario.expiry) expect(at).toBe(until + scenario.expiry.offset);
@@ -70171,7 +70183,7 @@ test.each([
         expect(lockStart).toBeDefined();
         expect(lockEnd).toBe(lockStart);
       }
-      expect(reservations).toBe(scenario.stop ? 0 : 1);
+      expect(reserved).toEqual(scenario.stop ? [] : [1]);
     }
   };
   const receipt = () => f.store.receipt(f.graph, requestId);
