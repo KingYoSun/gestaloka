@@ -486,6 +486,55 @@ export function setupBotPlayFixture() {
     return { report, effects: counted(report.effects) };
   }
 
+  async function selfStateFixture() {
+    const f = await fixture(2);
+    const [actor, peer] = f.actors as [string, string];
+    const user = f.people[0]!.id;
+    const ctx = () => f.store.context(f.graph);
+    const commit = async (changes: Change) => {
+      const commitId = randomUUID();
+      await f.store.commit(await f.store.claim(f.graph, commitId), ctx(), {
+        commitId,
+        at: Date.now(),
+        changes,
+      });
+    };
+    const changes: Change = {
+      nodes: [],
+      revisions: [],
+      edges: [],
+      endEdges: [],
+    };
+    const add = (source: string, actorId: string, text: string) => {
+      mark(changes, source, text);
+      const edge = changes.edges.at(-1)!;
+      delete edge.text;
+      edge.stateOrigin = { requestId: randomUUID(), actorId };
+      return edge;
+    };
+    return { f, actor, peer, user, ctx, commit, changes, add };
+  }
+
+  async function giveTurn(
+    f: Awaited<ReturnType<typeof fixture>>,
+    target: number,
+  ) {
+    for (let i = 0; i < f.actors.length + 4; i++) {
+      const status = await f.status(target);
+      if (status.actorId === f.actors[target]) return;
+      const holder = f.actors.findIndex((id) => id === status.actorId);
+      if (holder >= 0) await f.send(holder, { command: "end-turn" });
+      else {
+        // 対抗を受けて手番が回った出現個体は、何もせずに手番を終える。
+        f.calls.mockImplementationOnce(async (id) =>
+          answer(id, { command: "end-turn" }),
+        );
+        await access.botPlay.tickNpcs(f.world);
+      }
+    }
+    throw new Error("手番を渡せませんでした");
+  }
+
   return {
     isolated,
     get runtime(): FixtureRuntime {
@@ -500,6 +549,8 @@ export function setupBotPlayFixture() {
     fixture,
     chosen,
     needFixture,
+    selfStateFixture,
+    giveTurn,
     mockCraft,
     beforeQuery,
     cutReservation,
@@ -540,3 +591,16 @@ export function mark(
     })),
   );
 }
+
+export const answer = (id: string, content: unknown) => ({
+  id,
+  model: "fixture",
+  content: JSON.stringify(content),
+  finishReason: "stop",
+  usage: {
+    prompt_tokens: 1,
+    completion_tokens: 1,
+    prompt_cache_hit_tokens: 0,
+    prompt_cache_miss_tokens: 1,
+  },
+});
