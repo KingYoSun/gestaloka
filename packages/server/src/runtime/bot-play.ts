@@ -428,6 +428,7 @@ import {
   readTradeReceipt,
   recoveredTradeItems,
   settledTrade,
+  settledTrades,
   tradeReceiptParty,
 } from "./trade-receipt.js";
 import {
@@ -3135,6 +3136,22 @@ function stateRelations(
     );
 }
 /** Bots select their own material; only completed public actions enter the chat. */
+// 旧い申し出は利用者の発言ではなく、受領画面にシステムが追記した条件で判別する。
+const storedTradeApplicantPredicate = `(
+         r.conversation_applicant_verified IS TRUE
+         OR a.share ? 'seriesExchange' OR a.share#>>'{trade,terms,paymentLabel}' IS NOT NULL
+         OR (r.command='offer-exchange' AND r.result->>'applicationId'=r.id::text
+           AND r.result->>'state' IN ('receiving','pending'))
+         OR (r.command='demand' AND r.result->>'state'='receiving'
+           AND r.result#>>'{receiving,applicationId}'=r.id::text
+           AND r.result#>>'{receiving,senderId}'<>r.actor_id::text
+           AND r.result#>'{receiving,recipients}' ? r.actor_id::text)
+         OR (r.command='say' AND r.result->>'applicationId'=r.id::text
+           AND r.result#>>'{receiving,applicationId}'=r.id::text
+           AND split_part(r.result#>>'{receiving,text}',chr(10),-1)
+             ~ '×[0-9]+を.+×[0-9]+で(お譲りします|買い取ります)。$')
+)`;
+
 export class BotPlay {
   #resultAudience = new WeakMap<
     Db,
@@ -11337,46 +11354,25 @@ export class BotPlay {
     const hidden = new Map<string, HistoryTrade>();
     const visible = new Map<string, HistoryTrade>();
     const orphanPurchases = historyPurchasesWithoutRequest(archive);
+    const allIds = [...ids];
+    const [trades, sources] = await Promise.all([
+      settledTrades(this.pool, world, allIds),
+      this.#historyTradeSources(world, allIds),
+    ]);
+    const unresolved: string[] = [];
     let graph: string | undefined;
     for (const id of ids) {
-      const trade = await settledTrade(this.pool, world, id);
-      if (
-        trade?.row.share ||
-        trade?.row.offer ||
-        trade?.row.command === "exchange"
-      )
-        continue;
-      const purchaseActor = trade
-        ? undefined
-        : await this.#historyPurchaseApplicant(world, id);
+      const trade = trades.get(id);
+      const stored = sources.get(id);
+      if (stored?.excluded || trade?.row.share || trade?.row.offer) continue;
       const purchase =
-        purchaseActor !== undefined ||
+        stored?.purchase === true ||
         (trade?.row.command === "demand" &&
           trade.row.result?.state === "accepted");
-      const source =
-        trade?.row.actor_id ??
-        purchaseActor ??
-        (await this.#storedTradeApplicant(
-          this.pool,
-          world,
-          id,
-          undefined,
-          true,
-        ));
+      const source = trade?.row.actor_id ?? stored?.actor_id;
       if (!source) {
-        if (orphanPurchases.has(id)) {
-          hidden.set(id, "purchase");
-          continue;
-        }
-        const { rowCount } = await this.pool.query(
-          `SELECT 1 FROM bot_chat c JOIN bot_session s ON s.id=c.session_id
-           WHERE s.world_id=$1 AND c.payload ? 'receiptResult'
-             AND c.payload#>>'{receiptResult,applicationId}'=$2
-             AND c.payload#>>'{receiptResult,outcome}'='accepted'
-             AND c.payload#>>'{receiptResult,message}' LIKE '交換が成立しました。「%' LIMIT 1`,
-          [world, id],
-        );
-        if (rowCount) hidden.set(id, "receipt");
+        if (orphanPurchases.has(id)) hidden.set(id, "purchase");
+        else unresolved.push(id);
         continue;
       }
       const kind = purchase ? "purchase" : "receipt";
@@ -11393,7 +11389,9 @@ export class BotPlay {
         .receipt(graph, id)
         .catch(() => undefined);
       const direct =
-        source === actor && !(trade && demandTradeReceived(trade.row, id));
+        source === actor &&
+        !stored?.recipient &&
+        !(trade && demandTradeReceived(trade.row, id));
       if (
         receipt &&
         (await tradeReceiptParty(
@@ -11406,6 +11404,18 @@ export class BotPlay {
       )
         visible.set(id, kind);
       else hidden.set(id, kind);
+    }
+    if (unresolved.length) {
+      const { rows } = await this.pool.query<{ id: string }>(
+        `SELECT DISTINCT c.payload->'receiptResult'->>'applicationId' AS id
+         FROM bot_chat c JOIN bot_session s ON s.id=c.session_id
+         WHERE s.world_id=$1 AND c.payload ? 'receiptResult'
+           AND c.payload->'receiptResult'->>'applicationId'=ANY($2::text[])
+           AND c.payload->'receiptResult'->>'outcome'='accepted'
+           AND c.payload->'receiptResult'->>'message' LIKE '交換が成立しました。「%'`,
+        [world, unresolved],
+      );
+      for (const { id } of rows) hidden.set(id, "receipt");
     }
     if (visible.size) {
       const access = await this.pool.query(
@@ -11423,23 +11433,37 @@ export class BotPlay {
     return tradeHistoryView(archive, hidden);
   }
 
-  // 出現個体からの即時購入は代価を消費するので、二方向の移転による明細照会の対象にはならない。
-  async #historyPurchaseApplicant(world: string, id: string) {
-    const { rows } = await this.pool.query<{ actor_id: string }>(
-      `SELECT actor_id FROM bot_request r WHERE r.id=$1 AND r.world_id=$2 AND r.command='demand'
-         AND r.result->>'state'='accepted' AND r.result#>>'{outcome,success}'='true'
-         AND EXISTS (
-           SELECT 1 FROM jsonb_array_elements(
-             CASE WHEN jsonb_typeof(r.result->'items')='array' THEN r.result->'items' END
-           ) i WHERE i#>>'{holding,toId}'=r.actor_id::text
-         ) AND EXISTS (
-           SELECT 1 FROM jsonb_array_elements(
-             CASE WHEN jsonb_typeof(r.result->'items')='array' THEN r.result->'items' END
-           ) i WHERE i->>'consumed'='true'
-         )`,
-      [id, world],
+  async #historyTradeSources(world: string, ids: string[]) {
+    const { rows } = await this.pool.query<{
+      id: string;
+      actor_id: string;
+      excluded: boolean;
+      purchase: boolean | null;
+      recipient: boolean | null;
+    }>(
+      `SELECT c.id,c.actor_id,c.excluded,c.purchase,c.recipient FROM (
+         SELECT r.id, r.actor_id,
+           (r.command='exchange' OR a.id IS NOT NULL) AS excluded,
+           ${storedTradeApplicantPredicate} AS applicant,
+           (r.command='demand' AND r.result->>'state'='receiving') AS recipient,
+           -- 出現個体は代価を持たない。品が届き、代価が消費された要求を確かめる。
+           (r.command='demand' AND r.result->>'state'='accepted' AND r.result#>>'{outcome,success}'='true'
+            AND EXISTS (
+              SELECT 1 FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(r.result->'items')='array' THEN r.result->'items' END
+              ) i WHERE i#>>'{holding,toId}'=r.actor_id::text
+            ) AND EXISTS (
+              SELECT 1 FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(r.result->'items')='array' THEN r.result->'items' END
+              ) i WHERE i->>'consumed'='true'
+            )) AS purchase
+         FROM bot_request r
+         LEFT JOIN play_application a ON a.id=r.id AND a.world_id=r.world_id AND a.sender=r.actor_id
+         WHERE r.world_id=$1 AND r.id=ANY($2::uuid[])
+       ) c WHERE c.excluded OR c.applicant OR c.purchase`,
+      [world, ids],
     );
-    return rows[0]?.actor_id;
+    return new Map(rows.map((row) => [row.id, row]));
   }
 
   async needs(world: string, actor: string) {
@@ -26480,7 +26504,6 @@ export class BotPlay {
     world: string,
     id: string,
     recipient?: string,
-    roomOnly = false,
   ) {
     // 旧い会話の申し出では、受領画面の本文の末尾にシステムが足した条件を使う。
     // 参加者が添えた文や、人物通知の本文では売買かどうかを判定しない。
@@ -26488,23 +26511,9 @@ export class BotPlay {
       `SELECT r.actor_id FROM bot_request r
        LEFT JOIN play_application a ON a.id=r.id AND a.world_id=r.world_id AND a.sender=r.actor_id
        WHERE r.id=$1 AND r.world_id=$2
-         AND (NOT $4::boolean OR a.id IS NULL)
          AND ($3::uuid IS NULL OR $3=ANY(a.recipients) OR r.result#>'{receiving,recipients}' ? $3::text)
-         AND (
-         r.conversation_applicant_verified IS TRUE
-         OR a.share ? 'seriesExchange' OR a.share#>>'{trade,terms,paymentLabel}' IS NOT NULL
-         OR (r.command='offer-exchange' AND r.result->>'applicationId'=r.id::text
-           AND r.result->>'state' IN ('receiving','pending'))
-         OR (r.command='demand' AND r.result->>'state'='receiving'
-           AND r.result#>>'{receiving,applicationId}'=r.id::text
-           AND r.result#>>'{receiving,senderId}'<>r.actor_id::text
-           AND r.result#>'{receiving,recipients}' ? r.actor_id::text)
-         OR (r.command='say' AND r.result->>'applicationId'=r.id::text
-           AND r.result#>>'{receiving,applicationId}'=r.id::text
-           AND split_part(r.result#>>'{receiving,text}',chr(10),-1)
-             ~ '×[0-9]+を.+×[0-9]+で(お譲りします|買い取ります)。$')
-       )`,
-      [id, world, recipient ?? null, roomOnly],
+         AND ${storedTradeApplicantPredicate}`,
+      [id, world, recipient ?? null],
     );
     return rows[0]?.actor_id;
   }

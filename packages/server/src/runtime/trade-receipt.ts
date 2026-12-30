@@ -388,16 +388,7 @@ function unitPrice(
     : `${paid.label}×${paid.count / item.count}`;
 }
 
-// 成立時の品と代価は、照会と受領要求の再送で同じ記録から判別する。
-export async function settledTrade(
-  pool: Pick<pg.Pool, "query">,
-  world: string,
-  id: string,
-  confirmRecovery?: () => Promise<Receipt | undefined>,
-) {
-  const row = (
-    await pool.query<Row>(
-      `SELECT r.command,r.actor_id,r.result,a.share,a.result->'items' AS settled,o.offer,c.message,
+const settledTradeQuery = `SELECT r.command,r.actor_id,r.result,r.id,a.share,a.result->'items' AS settled,o.offer,c.message,
          c.approval->'result' AS received,c.approval->>'actorId' AS "receivedActor"
        FROM bot_request r
        LEFT JOIN play_application a ON a.id=r.id AND a.world_id=r.world_id
@@ -411,8 +402,18 @@ export async function settledTrade(
          WHERE c.payload ? 'receiptResult' AND c.payload->'receiptResult'->>'applicationId'=r.id::text
            AND c.payload->'receiptResult'->>'outcome'='accepted'
          ORDER BY c.id DESC LIMIT 1
-       ) c ON true
-       WHERE r.id=$1 AND r.world_id=$2`,
+       ) c ON true`;
+
+// 成立時の品と代価は、照会と受領要求の再送で同じ記録から判別する。
+export async function settledTrade(
+  pool: Pick<pg.Pool, "query">,
+  world: string,
+  id: string,
+  confirmRecovery?: () => Promise<Receipt | undefined>,
+) {
+  const row = (
+    await pool.query<Row>(
+      `${settledTradeQuery} WHERE r.id=$1 AND r.world_id=$2`,
       [id, world],
     )
   ).rows[0];
@@ -426,6 +427,30 @@ export async function settledTrade(
     row.result.commitId === id;
   const recoveredExchange =
     recovery && (await confirmRecovery?.())?.commitId === id;
+  return confirmedLines(row, id, recoveredExchange);
+}
+
+// 履歴の候補は一括で読む。公開交換の復旧は確定記録を要求する単件照会だけで復元する。
+export async function settledTrades(
+  pool: Pick<pg.Pool, "query">,
+  world: string,
+  ids: string[],
+) {
+  if (!ids.length)
+    return new Map<string, NonNullable<ReturnType<typeof confirmedLines>>>();
+  const { rows } = await pool.query<Row & { id: string }>(
+    `${settledTradeQuery} WHERE r.id=ANY($1::uuid[]) AND r.world_id=$2`,
+    [ids, world],
+  );
+  return new Map(
+    rows.flatMap((row) => {
+      const trade = confirmedLines(row, row.id, false);
+      return trade ? [[row.id, trade] as const] : [];
+    }),
+  );
+}
+
+function confirmedLines(row: Row, id: string, recoveredExchange: boolean) {
   const lines = settledLines(row, id, recoveredExchange);
   const buyer = lines[0]?.to;
   const goods = lines.filter((line) => line.to === buyer);

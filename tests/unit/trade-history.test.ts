@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { BotPlay } from "../../packages/server/src/runtime/bot-play.js";
+import type { WorldConstruction } from "../../packages/server/src/runtime/construction.js";
 import {
   historyPurchasesWithoutRequest,
   historyTradeIds,
@@ -188,4 +190,54 @@ describe("trade history as seen by a viewer", () => {
       ).size,
     ).toBe(0);
   });
+});
+
+it("does not query failed purchases and batches unresolved application IDs", async () => {
+  const query = vi.fn<
+    (sql: string, parameters: unknown[]) => Promise<{ rows: object[] }>
+  >(async () => ({ rows: [] }));
+  const play = new BotPlay({
+    pool: { query },
+    agent: { store: {} },
+  } as unknown as WorldConstruction);
+  const message = "青石×1を銅貨×4でお譲りします。";
+  const ids = Array.from(
+    { length: 50 },
+    (_, i) => `00000000-0000-4000-8000-${String(i + 10).padStart(12, "0")}`,
+  );
+  const archive = (entries: object[]) => ({
+    entries: [{ payload: { entries } }],
+  });
+  const failures = archive(
+    ids.map((commitId) => ({
+      input: "購入\n" + message,
+      result: {
+        state: "accepted",
+        commitId,
+        action: { message },
+        outcome: { success: false },
+      },
+    })),
+  );
+  expect(await play.historyForViewer(trade, gift, undefined, failures)).toBe(
+    failures,
+  );
+  expect(query).not.toHaveBeenCalled();
+
+  const decisions = archive(
+    ids.map((applicationId) => ({
+      input: "受領",
+      result: { state: "accepted", applicationId },
+    })),
+  );
+  expect(await play.historyForViewer(trade, gift, undefined, decisions)).toBe(
+    decisions,
+  );
+  expect(query).toHaveBeenCalledTimes(3);
+  expect(
+    query.mock.calls.map(([, params]) => params.find(Array.isArray)),
+  ).toEqual([ids, ids, ids]);
+  expect(query.mock.calls[2]?.[0]).toContain(
+    "payload->'receiptResult'->>'applicationId'=ANY",
+  );
 });

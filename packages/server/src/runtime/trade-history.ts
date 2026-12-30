@@ -33,7 +33,12 @@ function resultId(entry: Fields) {
   );
   if (applicationId) return applicationId;
   // 即時購入には申請欄がなく、システムの追記と確定IDが残る。
-  if (typeof object(result?.action)?.message === "string")
+  const message = object(result?.action)?.message;
+  if (
+    object(result?.outcome)?.success !== false &&
+    typeof message === "string" &&
+    message.endsWith("でお譲りします。")
+  )
     return validId(result?.commitId);
 }
 
