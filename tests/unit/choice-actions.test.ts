@@ -1194,6 +1194,36 @@ test("習得の題材と失う元技能は別に選べるが、既に持つ定�
     );
   expect(() => learn(option(text))).toThrow("同じ定義");
 });
+test.each([0, 1, 2])("習得で失う元技能を%d件選ぶ", (count) => {
+  const subject = option("木彫り");
+  const first = option("木目を読む");
+  const second = option("彫刻刀を研ぐ");
+  const picks = {
+    subject: subject.id,
+    plan: "now",
+    ...(count >= 1 && { consumeSkill: first.id }),
+    ...(count === 2 && { consumeSkill2: second.id }),
+  };
+  const evidence = count === 2 ? [second.id] : [];
+  const result = choices(
+    { template: "learn", requestId: facts.requestId, picks, evidence },
+    { ...facts, template: "learn", skills: [subject, first, second] },
+    [],
+  );
+  expect(result.command).toMatchObject({
+    action: {
+      plans: [
+        {
+          operation: { consumeSkillIds: [first.id, second.id].slice(0, count) },
+        },
+      ],
+    },
+  });
+  expect(result.mandatory).toEqual([subject.id]);
+  expect(result.selected.map(({ id }) => id).sort()).toEqual(
+    [subject.id, ...evidence].sort(),
+  );
+});
 test("題材だけで得た技能を重ねて題材にしても、説明を包まずに段数で書く", () => {
   const practiced = "。手順を確かめてから一人で実践できる。";
   const learn = (text: string, held: string[] = []) => {
