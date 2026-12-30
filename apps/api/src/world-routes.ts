@@ -1637,6 +1637,7 @@ export async function worldRoutes(
                   frame.viewerId,
                   after,
                   includeJoins,
+                  user,
                 );
           const key = JSON.stringify([
             frame.state,

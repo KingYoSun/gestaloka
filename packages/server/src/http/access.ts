@@ -505,7 +505,16 @@ export class WorldAccess {
       );
     }
     return Object.assign(
-      await this.playCharacters(id, result, connectionId),
+      await this.playCharacters(
+        id,
+        await this.botPlay.historyForViewer(
+          id,
+          grant.actor_id!,
+          subject,
+          result,
+        ),
+        connectionId,
+      ),
       (await this.botPlay.unread(id, grant.actor_id!, subject)) as Record<
         string,
         unknown
@@ -1280,7 +1289,7 @@ export class WorldAccess {
           !!judging,
         ),
       ),
-      ...history,
+      ...(await this.botPlay.historyForViewer(id, viewerId, subject, history)),
       ...(await stage("unread", () =>
         this.botPlay.unread(id, viewerId, subject),
       )),
