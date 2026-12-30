@@ -3812,23 +3812,47 @@ export class WorldStore {
     }[],
     config: QueryConfig = {},
   ) {
+    return (await this.itemVersions(worldId, entries, config)).before;
+  }
+
+  /** 現在のデータや所持先は、確定直後の版と一致する場合だけ返す。 */
+  async itemVersions(
+    worldId: string,
+    entries: {
+      id: string;
+      version: number | null;
+      source: number | null;
+      holderSource?: number;
+    }[],
+    config: QueryConfig,
+  ) {
     const { records } = await this.driver.executeQuery(
       `UNWIND $entries AS e
        OPTIONAL MATCH (r:WorldRevision {worldId:$worldId,nodeId:e.id,version:e.version})
-       OPTIONAL MATCH (n:WorldNode {worldId:$worldId,id:e.id}) WHERE e.source IS NOT NULL
-       WITH e,coalesce(r.data,n.data) AS data WHERE data IS NOT NULL
+       OPTIONAL MATCH (n:WorldNode {worldId:$worldId,id:e.id})
+       WHERE e.source IS NOT NULL OR e.holderSource IS NOT NULL
+       WITH e,r.data AS prior,n.data AS current,n.inventoryHolder AS holder
        OPTIONAL MATCH (g:WorldGuard {worldId:$worldId,key:'source:'+e.id})
-       WITH e,data,g WHERE e.source IS NULL OR g.version=e.source
-       RETURN data`,
+       WHERE e.source IS NOT NULL OR e.holderSource IS NOT NULL
+       RETURN e.id AS id,
+         CASE WHEN e.source IS NULL THEN prior WHEN g.version=e.source THEN coalesce(prior,current) END AS data,
+         CASE WHEN g.version=e.holderSource THEN holder END AS holder`,
       { worldId, entries },
       config,
     );
-    return new Map(
-      records.flatMap((r) => {
-        const node = WorldNode.parse(JSON.parse(r.get("data")));
-        return node.kind === "existence" ? [[node.id, node] as const] : [];
-      }),
-    );
+    const before = new Map<string, Extract<WorldNode, { kind: "existence" }>>();
+    const holders = new Map<string, string>();
+    for (const row of records) {
+      const data = row.get("data");
+      if (data) {
+        const node = WorldNode.parse(JSON.parse(data));
+        if (node.kind === "existence") before.set(node.id, node);
+      }
+      // 所持先の索引は、所持関係の変更と同じ取引で更新する。
+      const holder = row.get("holder");
+      if (holder) holders.set(row.get("id"), holder);
+    }
+    return { before, holders };
   }
 
   /** 取り置き1件の品と個数が、指定したものと合うか。取り置きがなければ undefined。 */

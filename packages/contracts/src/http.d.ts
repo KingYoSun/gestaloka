@@ -18884,6 +18884,11 @@ export interface paths {
                              * @enum {boolean}
                              */
                             consumption?: true;
+                            /**
+                             * @description trueなら、同じ要求の売買の承認・成立・代価・反映先を照合する
+                             * @enum {boolean}
+                             */
+                            trade?: true;
                         } | {
                             /** @enum {string} */
                             operation: "playActivity.read";

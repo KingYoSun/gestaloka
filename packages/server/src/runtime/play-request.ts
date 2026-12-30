@@ -15,6 +15,7 @@ import {
   readTreatment,
   treats,
 } from "./request-consumption.js";
+import { changingTrade, judgeTrade, readTradeRow } from "./request-trade.js";
 import {
   readReservationTraces,
   type ReservationRecord,
@@ -1104,16 +1105,21 @@ export function comparePlayRequest(
 /** 記録を書き換えずに読む。グラフを挟んで前後に読み、変わっていれば処理の途中として扱う。 */
 export async function readPlayRequest(
   pool: Pick<pg.Pool, "connect">,
-  store: Pick<WorldStore, "receipts" | "heldItems" | "edges" | "itemsBefore">,
+  store: Pick<
+    WorldStore,
+    "receipts" | "heldItems" | "edges" | "itemsBefore" | "itemVersions"
+  >,
   worldId: string,
   id: string,
   source: { observedAt: string; graph: string | null; within: ReadWithin },
   {
     appearance,
     consumption,
+    trade,
   }: {
     appearance?: true | undefined;
     consumption?: true | undefined;
+    trade?: true | undefined;
   } = {},
 ): Promise<Report> {
   // 対応の記録に添える世界の控えは、取引の外で先に読んだものを渡す。
@@ -1149,6 +1155,7 @@ export async function readPlayRequest(
         request,
         trace,
         treatment: consumption && (await readTreatment(db, worldId, id)),
+        trade: trade && (await readTradeRow(db, worldId, id)),
         reservations: (
           await db.query<ReservationRow>(
             "SELECT id,actor_id,requirements,reward FROM bot_reservation WHERE world_id=$1 AND id=ANY($2::uuid[]) ORDER BY id",
@@ -1239,30 +1246,47 @@ export async function readPlayRequest(
     before.treatment && treats(before.treatment.template) && committedAs
       ? await readLosses(store, source.graph!, committedAs, source.within)
       : undefined;
+  const tradeResult =
+    before.trade &&
+    (await judgeTrade(
+      store,
+      source.graph,
+      id,
+      before.trade,
+      receipts?.find(({ commitId }) => commitId === id),
+      source.within,
+      !receipts,
+    ));
   const after = await read(receipts);
   const unchanged = (facts: typeof before) =>
     JSON.stringify({ ...facts, trace: undefined });
+  const changing =
+    before.locked || after.locked || unchanged(before) !== unchanged(after);
+  const report = comparePlayRequest({
+    worldId,
+    id,
+    request: before.request,
+    reservations: before.reservations,
+    notices: before.notices,
+    freed,
+    heldItems: new Map(held?.map(({ id, itemId }) => [id, itemId])),
+    receipts: receipts && new Set(receipts.map((r) => r.commitId)),
+    holds,
+    entered:
+      speech?.kind === "event" ? (speech.appearances?.length ?? 0) : undefined,
+    changing,
+    trace: after.trace,
+    appearance,
+    consumption: before.treatment && { row: before.treatment, losses },
+  });
+  const evidence = tradeResult && (changing ? changingTrade() : tradeResult);
   return PlayRequestReport.parse({
     observedAt: source.observedAt,
-    ...comparePlayRequest({
-      worldId,
-      id,
-      request: before.request,
-      reservations: before.reservations,
-      notices: before.notices,
-      freed,
-      heldItems: new Map(held?.map(({ id, itemId }) => [id, itemId])),
-      receipts: receipts && new Set(receipts.map((r) => r.commitId)),
-      holds,
-      entered:
-        speech?.kind === "event"
-          ? (speech.appearances?.length ?? 0)
-          : undefined,
-      changing:
-        before.locked || after.locked || unchanged(before) !== unchanged(after),
-      trace: after.trace,
-      appearance,
-      consumption: before.treatment && { row: before.treatment, losses },
+    ...report,
+    ...(evidence && {
+      trade: evidence.trade,
+      completeness: evidence.missing.length ? "partial" : report.completeness,
+      missing: [...report.missing, ...evidence.missing],
     }),
   });
 }
