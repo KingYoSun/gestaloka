@@ -9030,9 +9030,14 @@ test("観測参照の初回補完は巡回で小分けに再開し、途中の�
     ...recorded,
     { ...edge(140, indirect), source: direct },
   ]);
-  await db.executeQuery(
-    "MATCH (g:WorldGuard {key:'migration:observation-reference-queue'}) DELETE g",
-  );
+  const resumeQueue = (queued: boolean) =>
+    db.executeQuery(
+      `MERGE (g:WorldGuard {worldId:'00000000-0000-0000-0000-000000000000',key:'observation-reference-backfill'})
+       ON CREATE SET g.version=0
+       SET g.queued=$queued,g.queueWorld=$world,g.queueAfter='0'`,
+      { world: f.graph, queued },
+    );
+  await resumeQueue(false);
   await f.store.setup();
   const state = async (observer = reader) => {
     const { records } = await db.executeQuery(
@@ -9054,10 +9059,14 @@ test("観測参照の初回補完は巡回で小分けに再開し、途中の�
     };
   };
   const ready = await state();
-  expect(ready).toMatchObject({ pending: true, indexed: 0, after: null });
+  // 起動では既存の記録を走査せず、登録も巡回に任せる。
+  expect(ready).toMatchObject({ pending: false, indexed: 0 });
   const observers = [reader, direct].toSorted();
+  // この世界の観測者を登録したら、ほかの世界の登録へ進む前に止める。
+  await f.store.backfillObservationReferences();
+  await resumeQueue(true);
+  let firstPage = await state();
   // 同じ隔離DBには、この試験より先に登録された世界の補完も残り得る。
-  let firstPage = ready;
   for (
     let page = 0;
     page < 16 && !firstPage.observers.includes(reader);
@@ -9066,7 +9075,12 @@ test("観測参照の初回補完は巡回で小分けに再開し、途中の�
     await f.store.backfillObservationReferences();
     firstPage = await state();
   }
-  expect(firstPage).toEqual({ ...ready, after: recorded[63]!.id, observers });
+  expect(firstPage).toEqual({
+    ...ready,
+    pending: true,
+    after: recorded[63]!.id,
+    observers,
+  });
 
   // 書き終えた直後に失敗しても、書いた一群とその進行位置を一緒に巻き戻す。
   const broken = db.session();
@@ -9086,7 +9100,7 @@ test("観測参照の初回補完は巡回で小分けに再開し、途中の�
   expect(await state()).toEqual(firstPage);
   await f.store.backfillObservationReferences();
   expect(await state()).toEqual({
-    ...ready,
+    ...firstPage,
     after: recorded[127]!.id,
     observers,
   });
@@ -9096,7 +9110,7 @@ test("観測参照の初回補完は巡回で小分けに再開し、途中の�
   await writeUnindexedObservations(f.graph, [late]);
   await f.store.backfillObservationReferences();
   expect(await state()).toEqual({
-    ...ready,
+    ...firstPage,
     revision: ready.revision + 1,
     after: recorded[128]!.id,
     offset: 127,

@@ -2993,7 +2993,6 @@ export class WorldStore {
       "CREATE INDEX WorldGuard_observation_reference_pending_world IF NOT EXISTS FOR (g:WorldGuard) ON (g.worldId,g.observationReferencePending)",
     );
     await this.driver.executeQuery("CALL db.awaitIndexes(300)");
-    await this.#queueExistingObservationReferences();
     await this.#replaceExperienceIndex();
     await this.#indexExperienceTargets();
     await this.#indexStateOrigins();
@@ -3077,58 +3076,43 @@ export class WorldStore {
     }
   }
 
-  // 初回に既存の観測者を登録する。観測本文の補完はワーカー側で処理する。
-  async #queueExistingObservationReferences() {
-    const cursorWorld = "00000000-0000-0000-0000-000000000000";
-    const cursorKey = "migration:observation-reference-queue";
-    const session = this.driver.session();
-    try {
-      for (;;) {
-        const done = await session.executeWrite(async (tx) => {
-          if ((await lock(tx, cursorWorld, cursorKey)) > 0) return true;
-          const cursor = (
-            await tx.run(
-              `MATCH (g:WorldGuard {worldId:$cursorWorld,key:$cursorKey})
-             RETURN coalesce(g.world,'') AS world,coalesce(g.after,'') AS after`,
-              { cursorWorld, cursorKey },
-            )
-          ).records[0]!;
-          const after = cursor.get("after") as string;
-          let world = cursor.get("world") as string;
-          if (!after)
-            world =
-              (
-                await tx.run(
-                  `MATCH (g:WorldGuard) WHERE g.worldId>$world AND g.key IS NOT NULL
-               RETURN g.worldId AS world ORDER BY g.worldId,g.key LIMIT 1`,
-                  { world },
-                )
-              ).records[0]?.get("world") ?? "";
-          let last = "";
-          if (world) {
-            const { records } = await tx.run(
-              `MATCH (g:WorldGuard {worldId:$world}) WHERE g.key>$after
-               WITH g ORDER BY g.key LIMIT 128
-               FOREACH (_ IN CASE WHEN g.key ENDS WITH ':see:out' AND
-                 g.version<>coalesce(g.observationReferenceVersion,0) THEN [1] ELSE [] END |
-                 SET g.observationReferencePending=true)
-               RETURN g.key AS key ORDER BY key`,
-              { world, after },
-            );
-            if (records.length === 128) last = records.at(-1)!.get("key");
-          }
+  // 既存の観測者を1回に1区切りだけ補完待ちへ登録する。未登録の観測者も、参照を読まれた時点で補完待ちになる。
+  async #queueObservers(
+    tx: ManagedTransaction,
+    cursor: { cursorWorld: string; cursorKey: string },
+    after: string,
+    world: string,
+  ) {
+    const limit = 2048;
+    if (!after)
+      world =
+        (
           await tx.run(
-            `MATCH (g:WorldGuard {worldId:$cursorWorld,key:$cursorKey})
-             SET g.world=$world,g.after=$last,g.version=$version`,
-            { cursorWorld, cursorKey, world, last, version: world ? 0 : 1 },
-          );
-          return !world;
-        });
-        if (done) return;
-      }
-    } finally {
-      await session.close();
+            `MATCH (g:WorldGuard) WHERE g.worldId>$world AND g.key IS NOT NULL
+             RETURN g.worldId AS world ORDER BY g.worldId,g.key LIMIT 1`,
+            { world },
+          )
+        ).records[0]?.get("world") ?? "";
+    let last = "";
+    if (world) {
+      // 複合索引と同じ順序にし、世界の残りを読み切る前に止める。
+      const { records } = await tx.run(
+        `MATCH (g:WorldGuard {worldId:$world}) WHERE g.key>$after
+         WITH g ORDER BY g.worldId,g.key LIMIT $limit
+         FOREACH (_ IN CASE WHEN g.key ENDS WITH ':see:out' AND
+           g.version<>coalesce(g.observationReferenceVersion,0) THEN [1] ELSE [] END |
+           SET g.observationReferencePending=true)
+         WITH max(g.key) AS last,count(*) AS size
+         RETURN CASE WHEN size=$limit THEN last ELSE '' END AS last`,
+        { world, after, limit: int(limit) },
+      );
+      last = records[0]!.get("last");
     }
+    await tx.run(
+      `MATCH (g:WorldGuard {worldId:$cursorWorld,key:$cursorKey})
+       SET g.queueWorld=$world,g.queueAfter=$last,g.queued=$queued`,
+      { ...cursor, world, last, queued: !world },
+    );
   }
 
   async backfillObservationReferences() {
@@ -3144,10 +3128,19 @@ export class WorldStore {
         const { records: saved } = await tx.run(
           `MATCH (g:WorldGuard {worldId:$cursorWorld,key:$cursorKey})
            RETURN g.world AS worldId,g.observers AS observers,g.versions AS versions,
-                  g.after AS after,coalesce(g.offset,0) AS offset`,
+                  g.after AS after,coalesce(g.offset,0) AS offset,
+                  coalesce(g.queued,false) AS queued,
+                  coalesce(g.queueWorld,'') AS queueWorld,coalesce(g.queueAfter,'') AS queueAfter`,
           cursor,
         );
         const active = saved[0]!;
+        if (!active.get("queued"))
+          await this.#queueObservers(
+            tx,
+            cursor,
+            active.get("queueAfter"),
+            active.get("queueWorld"),
+          );
         if (active.get("worldId"))
           return {
             version,
