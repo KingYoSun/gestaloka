@@ -288,19 +288,80 @@ export async function historyExchangeHolders(
     }
     frontier = [...parents].filter((id) => !read.has(id));
   }
-  const resolved = (id: string, parents: ReadonlyMap<string, string>) => {
+  const terminal = (id: string, parents: ReadonlyMap<string, string>) => {
     const seen = new Set<string>();
     let holder: string | undefined = id;
     while (holder && !seen.has(holder)) {
       if (people.has(holder)) return holder;
       seen.add(holder);
-      holder = parents.get(holder);
+      const parent = parents.get(holder);
+      if (!parent) return holder;
+      holder = parent;
     }
+  };
+  const resolved = (id: string, parents: ReadonlyMap<string, string>) => {
+    const holder = terminal(id, parents);
+    return holder && people.has(holder) ? holder : undefined;
   };
   return {
     from: (id: string) => resolved(id, previous),
     to: (id: string) => resolved(id, next),
+    before: (id: string) => terminal(id, previous) ?? id,
   };
+}
+
+export function historyCreatedRecipient(value: unknown) {
+  const item = object(value);
+  const holding = object(item?.holding);
+  if (
+    typeof holding?.toId === "string" &&
+    (holding.fromId === null ||
+      (holding.fromId === undefined && item?.created === true))
+  )
+    return holding.toId;
+}
+
+export function historyCreatedExchange(
+  items: unknown[],
+  seller: string | undefined,
+  buyers: string[],
+  holders: Awaited<ReturnType<typeof historyExchangeHolders>>,
+) {
+  const uncertain = new Set<string>();
+  const pairs = [...new Set(buyers)].flatMap((buyer) => {
+    if (buyer === seller) return [];
+    const goods = items
+      .filter((item) => historyCreatedRecipient(item) === buyer)
+      .map(historyTransferKey);
+    if (!goods.length) return [];
+    const payments = items.flatMap((item) => {
+      const move = historyMoveEndpoints(item);
+      if (!move || move.from !== buyer || move.to === buyer) return [];
+      const to = holders.to(move.to);
+      const key = historyTransferKey(item);
+      if (!to && seller && (holders.from(move.to) ?? seller) === seller) {
+        for (const good of goods) uncertain.add(good);
+        uncertain.add(key);
+        return [];
+      }
+      const counterpart = to ?? (!seller ? move.to : undefined);
+      return counterpart &&
+        counterpart !== buyer &&
+        (!seller || seller === counterpart)
+        ? [{ to: counterpart, key }]
+        : [];
+    });
+    const counterparts = new Set(payments.map(({ to }) => to));
+    return counterparts.size === 1
+      ? [
+          {
+            parties: [buyer, payments[0]!.to],
+            items: [...goods, ...payments.map(({ key }) => key)],
+          },
+        ]
+      : [];
+  });
+  return { pairs, uncertain };
 }
 
 export function historyExchangePairs(
@@ -331,36 +392,53 @@ export function historyExchangePairs(
   });
 }
 
-// 読取が失敗した時に、どの人物側か不明な端だけを候補として扱う。
+// 所持先の不明な袋には、逆向きの二つの移転で同じ持ち主を割り当てる。
 export function possibleHistoryExchangeItems(
   items: unknown[],
-  people: string[],
+  holders: Awaited<ReturnType<typeof historyExchangeHolders>>,
 ) {
-  const parties = new Set(people);
-  const omitted = new Set<string>();
-  if (parties.size < 2) return omitted;
   const moves = items.flatMap((item) => {
     const move = historyMoveEndpoints(item);
-    return move && move.from !== move.to
-      ? [
-          {
-            from: parties.has(move.from) ? move.from : undefined,
-            to: parties.has(move.to) ? move.to : undefined,
-            key: historyTransferKey(item),
-          },
-        ]
-      : [];
+    if (!move || move.from === move.to) return [];
+    const from = holders.from(move.from);
+    const to = holders.to(move.to);
+    return [
+      {
+        from: { id: holders.before(move.from), owner: from },
+        to: { id: holders.before(move.to), owner: to ?? holders.from(move.to) },
+        resolved: !!from && !!to,
+        key: historyTransferKey(item),
+      },
+    ];
   });
+  const omitted = new Set<string>();
   for (const [i, left] of moves.entries())
     for (const right of moves.slice(i + 1)) {
+      if (left.resolved && right.resolved) continue;
+      const first = left.from.owner ?? right.to.owner;
+      const second = left.to.owner ?? right.from.owner;
       if (
-        (left.from && right.to && left.from !== right.to) ||
-        (left.to && right.from && left.to !== right.from)
+        (left.from.owner &&
+          right.to.owner &&
+          left.from.owner !== right.to.owner) ||
+        (left.to.owner &&
+          right.from.owner &&
+          left.to.owner !== right.from.owner) ||
+        (first && first === second)
       )
         continue;
-      const first = left.from ?? right.to;
-      const second = left.to ?? right.from;
-      if (first && second && first === second) continue;
+      const unresolvedFirst = [left.from, right.to].filter(
+        ({ owner }) => !owner,
+      );
+      const unresolvedSecond = [left.to, right.from].filter(
+        ({ owner }) => !owner,
+      );
+      if (
+        unresolvedFirst.some(({ id }) =>
+          unresolvedSecond.some((endpoint) => endpoint.id === id),
+        )
+      )
+        continue;
       omitted.add(left.key);
       omitted.add(right.key);
     }

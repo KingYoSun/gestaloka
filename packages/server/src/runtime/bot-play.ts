@@ -432,6 +432,8 @@ import {
   tradeReceiptParty,
 } from "./trade-receipt.js";
 import {
+  historyCreatedExchange,
+  historyCreatedRecipient,
   historyExchangeHolders,
   historyExchangePairs,
   historyMoveEndpoints,
@@ -11373,6 +11375,8 @@ export class BotPlay {
       string,
       {
         sender?: string;
+        recordedSender?: string;
+        createdRecipients?: string[];
         recipients: string[];
         opened: Date | null;
         items: unknown[];
@@ -11473,8 +11477,17 @@ export class BotPlay {
           parties.set(id, { recipient: instantRecipient });
           continue;
         }
-        // 元の要求が消えても、会話に残る同じ申請の人物と成立済みの移転は照合できる。
-        if (!stored && entries.some((entry) => entry.applicationId === id)) {
+        // 要求が消えても、同じ申請の会話に残る成立済みの品を照合する。
+        if (!stored) {
+          const applicants = new Set(
+            entries.flatMap((entry) =>
+              entry.applicationId === id && entry.actorId
+                ? [entry.actorId]
+                : [],
+            ),
+          );
+          const recordedSender =
+            applicants.size === 1 ? [...applicants][0] : undefined;
           const recipients = [
             ...new Set(
               entries.flatMap((entry) =>
@@ -11482,15 +11495,32 @@ export class BotPlay {
               ),
             ),
           ];
-          const items = entries
-            .map((entry) => historyRoomItems(id, entry.result))
-            .reduce(
-              (largest, next) =>
-                next.length > largest.length ? next : largest,
-              [],
-            );
-          if (recipients.length > 1 && items.length > 1) {
-            manual.set(id, { recipients, opened: null, items });
+          const approvals = entries.flatMap((entry) => {
+            const items = historyRoomItems(id, entry.result);
+            return items.length && entry.actorId
+              ? [{ actor: entry.actorId, items }]
+              : [];
+          });
+          const items = approvals.reduce<unknown[]>(
+            (largest, entry) =>
+              entry.items.length > largest.length ? entry.items : largest,
+            [],
+          );
+          const createdRecipients = approvals
+            .filter((entry) => entry.actor !== recordedSender)
+            .map((entry) => entry.actor);
+          if (
+            items.length > 1 &&
+            ((applicants.size && recipients.length > 1) ||
+              items.some(historyCreatedRecipient))
+          ) {
+            manual.set(id, {
+              recipients,
+              createdRecipients,
+              ...(recordedSender && { recordedSender }),
+              opened: null,
+              items,
+            });
             continue;
           }
         }
@@ -11515,24 +11545,25 @@ export class BotPlay {
         else hidden.set(id, "receipt");
       }
     }
-    const bagIds = [...manual].flatMap(
-      ([id, { items, sender, recipients }]) => {
-        const parties = sender ? [sender, ...recipients] : recipients;
-        return items.some((item) => {
-          const move = historyMoveEndpoints(item);
-          return (
-            move && (!parties.includes(move.from) || !parties.includes(move.to))
-          );
-        })
-          ? [id]
-          : [];
-      },
-    );
-    const receiptIds = new Set(bagIds);
-    if (user) {
-      for (const { id } of candidates) receiptIds.add(id);
-      for (const id of manual.keys()) receiptIds.add(id);
+    const bagIds = new Set<string>();
+    const receiptIds = new Set<string>();
+    for (const [id, { items, sender, recipients }] of manual) {
+      const parties = new Set(sender ? [sender, ...recipients] : recipients);
+      const moves = items.flatMap((item) => historyMoveEndpoints(item) ?? []);
+      const hasCreated = items.some(historyCreatedRecipient);
+      if (
+        parties.size < 2 ||
+        (moves.length < 2 && !(moves.length && hasCreated))
+      )
+        continue;
+      if (
+        moves.some((move) => !parties.has(move.from) || !parties.has(move.to))
+      ) {
+        bagIds.add(id);
+        receiptIds.add(id);
+      } else if (user && sender) receiptIds.add(id);
     }
+    if (user) for (const { id } of candidates) receiptIds.add(id);
     const graph = receiptIds.size
       ? (await this.world(world).catch(() => undefined))?.id
       : undefined;
@@ -11574,7 +11605,7 @@ export class BotPlay {
         );
     }
     const endIds = new Set(
-      bagIds.flatMap((id) => byId.get(id)?.changes?.endEdges ?? []),
+      [...bagIds].flatMap((id) => byId.get(id)?.changes?.endEdges ?? []),
     );
     const historicalEdges =
       graph && endIds.size
@@ -11582,39 +11613,59 @@ export class BotPlay {
         : new Map<string, WorldEdge>();
     const exchangeView = new Map<
       string,
-      { items: unknown[]; all: Set<string>; allowed: Set<string> }
+      {
+        items: unknown[];
+        all: Set<string>;
+        allowed: Set<string>;
+        uncertain: Set<string>;
+      }
     >();
-    for (const [id, { sender, recipients, opened, items }] of manual) {
+    for (const [
+      id,
+      { sender, recordedSender, createdRecipients, recipients, opened, items },
+    ] of manual) {
       const receipt = byId.get(id);
       const people = sender ? [sender, ...recipients] : recipients;
       const endEdges = receipt?.changes?.endEdges ?? [];
-      const needsHoldings = bagIds.includes(id);
+      const needsHoldings = bagIds.has(id);
       const lookupFailed =
         needsHoldings &&
         (!receipt ||
           !context ||
           endEdges.some((edge) => !historicalEdges?.has(edge)));
-      const holders = lookupFailed
-        ? undefined
-        : await historyExchangeHolders(
-            context,
-            receipt?.at,
-            items,
-            people,
-            endEdges.flatMap((id) => {
-              const edge = historicalEdges?.get(id);
-              return edge ? [edge] : [];
-            }),
-            receipt?.changes?.edges,
-          ).catch(() => undefined);
-      if (!holders) {
-        const all = possibleHistoryExchangeItems(items, people);
-        if (all.size) exchangeView.set(id, { items, all, allowed: new Set() });
-        continue;
-      }
-      const pairs = historyExchangePairs(items, holders);
-      if (!pairs.length) continue;
-      const all = new Set(pairs.flatMap((pair) => pair.items));
+      const historicalHolders =
+        !needsHoldings || lookupFailed
+          ? undefined
+          : await historyExchangeHolders(
+              context,
+              receipt?.at,
+              items,
+              people,
+              endEdges.flatMap((id) => {
+                const edge = historicalEdges?.get(id);
+                return edge ? [edge] : [];
+              }),
+              receipt?.changes?.edges,
+            ).catch(() => undefined);
+      const holders =
+        historicalHolders ??
+        (await historyExchangeHolders(undefined, undefined, items, people));
+      const created = historyCreatedExchange(
+        items,
+        sender ?? recordedSender,
+        createdRecipients ?? recipients,
+        holders,
+      );
+      const pairs = [...historyExchangePairs(items, holders), ...created.pairs];
+      const uncertain = needsHoldings
+        ? possibleHistoryExchangeItems(items, holders)
+        : new Set<string>();
+      for (const key of created.uncertain) uncertain.add(key);
+      const all = new Set([
+        ...pairs.flatMap((pair) => pair.items),
+        ...uncertain,
+      ]);
+      if (!all.size) continue;
       const allowed = new Set<string>();
       if (
         user &&
@@ -11635,7 +11686,7 @@ export class BotPlay {
           if (pair.parties.includes(actor))
             for (const key of pair.items) allowed.add(key);
       }
-      exchangeView.set(id, { items, all, allowed });
+      exchangeView.set(id, { items, all, allowed, uncertain });
     }
     let grant = false;
     if (
@@ -11654,7 +11705,7 @@ export class BotPlay {
       grant = !!access.rowCount;
       if (!grant) for (const [id, kind] of visible) hidden.set(id, kind);
     }
-    for (const [id, { items, all, allowed }] of exchangeView) {
+    for (const [id, { items, all, allowed, uncertain }] of exchangeView) {
       const omit = new Set(
         [...all].filter((key) => !grant || !allowed.has(key)),
       );
@@ -11675,7 +11726,10 @@ export class BotPlay {
           : fallback;
       hidden.set(id, {
         items: omit,
-        message: "売買が成立しました。" + message,
+        message:
+          ([...omit].some((key) => uncertain.has(key))
+            ? "受領が成立しました。"
+            : "売買が成立しました。") + message,
       });
     }
     return tradeHistoryView(archive, hidden);

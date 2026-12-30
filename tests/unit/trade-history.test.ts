@@ -871,7 +871,7 @@ it("shows the separate handoff and checks an earlier approval against the origin
   }
 });
 
-it("withholds potentially reciprocal items when the historical bag read fails", async () => {
+it("withholds only potentially reciprocal items when historical bag ownership is unproven", async () => {
   const seller = "00000000-0000-4000-8000-000000000020";
   const buyer = "00000000-0000-4000-8000-000000000021";
   const third = "00000000-0000-4000-8000-000000000022";
@@ -905,7 +905,14 @@ it("withholds potentially reciprocal items when the historical bag read fails", 
     period: { from: 3 },
   };
   const holdings = vi.fn(async () => new Map([[bag, [wallet]]]));
-  let items = [good, price, handoff];
+  let items: {
+    itemId: string;
+    label: string;
+    holding: { fromId: string | null; toId: string };
+    created?: boolean;
+  }[] = [good, price, handoff];
+  let originalRequest = true;
+  let applicantEntry = false;
   const approval = () => ({
     actorId: buyer,
     input: "承認する",
@@ -914,12 +921,36 @@ it("withholds potentially reciprocal items when the historical bag read fails", 
   const query = vi.fn(async (sql: string) => {
     if (sql.includes("SELECT c.id,c.actor_id,c.excluded"))
       return {
-        rows: [
-          { id: trade, actor_id: seller, transferRecipients: [buyer, third] },
-        ],
+        rows: originalRequest
+          ? [
+              {
+                id: trade,
+                actor_id: seller,
+                transferRecipients: [buyer, third],
+              },
+            ]
+          : [],
       };
     if (sql.includes("AND c.payload->'receiptResult'->>'applicationId'=ANY"))
-      return { rows: [{ id: trade, entries: [approval()] }] };
+      return {
+        rows: [
+          {
+            id: trade,
+            entries: [
+              approval(),
+              ...(applicantEntry
+                ? [
+                    { actorId: seller, applicationId: trade },
+                    {
+                      actorId: third,
+                      result: { state: "receiving", applicationId: trade },
+                    },
+                  ]
+                : []),
+            ],
+          },
+        ],
+      };
     return { rows: [] };
   });
   const play = new BotPlay({
@@ -944,7 +975,8 @@ it("withholds potentially reciprocal items when the historical bag read fails", 
           receiptResult: {
             applicationId: trade,
             outcome: "accepted",
-            message: "青布、銀貨、押し花を渡しました",
+            message:
+              items.map(({ label }) => label).join("、") + "を渡しました",
           },
           entries: [approval(), { input: "挨拶する" }],
         },
@@ -957,6 +989,22 @@ it("withholds potentially reciprocal items when the historical bag read fails", 
     () => receipts.mockRejectedValueOnce(Error("receipts")),
     () => receipts.mockResolvedValueOnce([]),
     () => holdings.mockRejectedValueOnce(Error("holdings")),
+    () =>
+      holdings.mockResolvedValueOnce(
+        new Map([
+          [
+            bag,
+            [
+              { ...wallet, period: { from: 3, until: 10 } },
+              { ...wallet, source: buyer, period: { from: 10 } },
+            ],
+          ],
+        ]),
+      ),
+    () =>
+      holdings.mockResolvedValueOnce(
+        new Map([[bag, [{ ...wallet, period: { from: 10 } }]]]),
+      ),
   ]) {
     failure();
     const view = await play.historyForViewer(
@@ -976,20 +1024,68 @@ it("withholds potentially reciprocal items when the historical bag read fails", 
         "押し花",
       );
       expect(copy.entries[0]?.payload.receiptResult.message).not.toMatch(
-        /青布|銀貨/,
+        /青布|銀貨|売買|交換/,
       );
     }
   }
 
-  holdings.mockResolvedValueOnce(new Map([[bag, []]]));
-  const unproven = history();
-  expect(await play.historyForViewer("world", third, undefined, unproven)).toBe(
-    unproven,
-  );
-  items = [good, handoff];
+  items = [
+    { ...good, holding: { fromId: seller, toId: bag } },
+    { ...price, holding: { fromId: buyer, toId: bag } },
+  ];
   world.mockRejectedValueOnce(Error("world"));
-  const gifts = history();
-  expect(await play.historyForViewer("world", third, undefined, gifts)).toBe(
-    gifts,
+  const deposits = history();
+  expect(await play.historyForViewer("world", third, undefined, deposits)).toBe(
+    deposits,
   );
+
+  holdings.mockClear();
+  world.mockClear();
+  items = [good];
+  const giftHistory = history();
+  expect(
+    await play.historyForViewer("world", third, undefined, giftHistory),
+  ).toBe(giftHistory);
+  expect(holdings).not.toHaveBeenCalled();
+  expect(world).not.toHaveBeenCalled();
+
+  originalRequest = false;
+  const created = {
+    ...good,
+    created: true,
+    holding: { fromId: null, toId: buyer },
+  };
+  for (items of [
+    [created, price],
+    [price, created, handoff],
+  ]) {
+    const view = await play.historyForViewer(
+      "world",
+      third,
+      undefined,
+      history(),
+    );
+    for (const copy of [view, view.result]) {
+      const entry = copy.entries[0]?.payload.entries[0];
+      if (items.includes(handoff))
+        expect(entry).toMatchObject({ result: { items: [handoff] } });
+      else expect(entry).not.toHaveProperty("result.items");
+      const message = copy.entries[0]?.payload.receiptResult.message;
+      expect(message).not.toMatch(/青布|銀貨/);
+      if (items.includes(handoff)) expect(message).toContain("押し花");
+    }
+  }
+
+  applicantEntry = true;
+  items = [created, { ...price, holding: { fromId: buyer, toId: third } }];
+  const twoGifts = history();
+  expect(await play.historyForViewer("world", third, undefined, twoGifts)).toBe(
+    twoGifts,
+  );
+
+  items = [created];
+  const createdGift = history();
+  expect(
+    await play.historyForViewer("world", third, undefined, createdGift),
+  ).toBe(createdGift);
 });
