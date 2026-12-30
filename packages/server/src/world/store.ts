@@ -3799,17 +3799,24 @@ export class WorldStore {
     );
   }
 
-  /** 改訂した品はその版の記録、改訂していない品は今の記録。見つからない品は含めない。 */
+  /**
+   * version を渡した品は、その版の改訂前の記録。unchangedSince を渡した品は、その時刻より前から変わっていない今の記録。
+   * どちらも見つからない品は含めない。
+   */
   async itemsBefore(
     worldId: string,
-    entries: { id: string; version: number | null; revised: boolean }[],
+    entries: {
+      id: string;
+      version: number | null;
+      unchangedSince: number | null;
+    }[],
     config: QueryConfig = {},
   ) {
     const { records } = await this.driver.executeQuery(
       `UNWIND $entries AS e
        OPTIONAL MATCH (r:WorldRevision {worldId:$worldId,nodeId:e.id,version:e.version})
-       OPTIONAL MATCH (n:WorldNode {worldId:$worldId,id:e.id})
-       WITH CASE WHEN e.revised THEN r.data ELSE n.data END AS data WHERE data IS NOT NULL
+       OPTIONAL MATCH (n:WorldNode {worldId:$worldId,id:e.id}) WHERE n.knownFrom<e.unchangedSince
+       WITH coalesce(r.data,n.data) AS data WHERE data IS NOT NULL
        RETURN data`,
       { worldId, entries },
       config,

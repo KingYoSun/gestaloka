@@ -20,9 +20,12 @@ export type TreatmentRow = {
   /** 判定ごとの成否と消費の操作。null は判定の記録なし。 */
   parts: { success: boolean | null; ops: ConsumptionOp[] | null }[] | null;
 };
-/** 確定で減った品と個数。null は、減ったか手元を離れたが、個数を確かめられないもの。 */
-export type Losses = Map<string, number | null>;
-type Unread = "read-failed" | "truncated" | "not-recorded";
+/**
+ * 確定で減った品と個数。null は、減ったか手元を離れたが、個数を確かめられないもの。
+ * ended は所持が終わった品。個数は確定記録の版で裏付けられないので、予定との不一致の根拠にしない。
+ */
+export type Losses = Map<string, { count: number | null; ended?: true }>;
+type Unread = "read-failed" | "not-recorded";
 export type ConsumptionFacts = {
   row: TreatmentRow;
   /** 確定記録がなければ undefined。 */
@@ -31,16 +34,16 @@ export type ConsumptionFacts = {
 
 export const treats = (template: string | null) =>
   template === "treat" || template === "replace";
-// 1つの申請が動かす品の数を大きく超える確定は、読み切らずに不明とする。
-const limit = 200;
 
 export async function readTreatment(
   db: Pick<pg.PoolClient, "query">,
   worldId: string,
   id: string,
 ): Promise<TreatmentRow> {
-  const { rows } = await db.query<TreatmentRow>(
-    `SELECT t.template,CASE WHEN jsonb_typeof(r.judgment->'picks')='object' THEN (SELECT count(*)::int FROM jsonb_object_keys(r.judgment->'picks') k WHERE k ~ '^material[0-9]*$') END AS chosen,
+  const { rows } = await db.query<
+    Omit<TreatmentRow, "chosen"> & { picked: string[] | null }
+  >(
+    `SELECT t.template,CASE WHEN jsonb_typeof(r.judgment->'picks')='object' THEN array(SELECT jsonb_object_keys(r.judgment->'picks')) END AS picked,
         CASE WHEN t.template IN ('treat','replace') THEN (SELECT jsonb_agg(jsonb_build_object(
           'success',CASE WHEN jsonb_typeof(p->'success')='boolean' THEN p->'success' END,
           'ops',CASE WHEN jsonb_typeof(o)='array' THEN o END))
@@ -52,18 +55,24 @@ export async function readTreatment(
       WHERE r.world_id=$1 AND r.id=$2`,
     [worldId, id],
   );
-  return rows[0]!;
+  const { picked, ...row } = rows[0]!;
+  return {
+    ...row,
+    // 必ず選ぶ状態がない記録は、選択が欠けているので、品を選ばなかった裏付けにしない。
+    chosen: picked?.includes("state")
+      ? picked.filter((slot) => /^material\d*$/.test(slot)).length
+      : null,
+  };
 }
 
 /** 確定記録が指す改訂前の版と、終わった所持から、その確定だけで減った個数を読む。 */
 export async function readLosses(
   store: Pick<WorldStore, "edges" | "itemsBefore">,
   graph: string,
-  { changes, versions }: Pick<Receipt, "changes" | "versions">,
+  { at, changes, versions }: Pick<Receipt, "at" | "changes" | "versions">,
   within: ReadWithin,
 ): Promise<Losses | Unread> {
   const revisions = changes.revisions.filter((n) => n.kind === "existence");
-  if (revisions.length + changes.endEdges.length > limit) return "truncated";
   const ended = changes.endEdges.length
     ? await within((config) => store.edges(graph, changes.endEdges, config))
     : new Map<string, Change["edges"][number]>();
@@ -74,50 +83,93 @@ export async function readLosses(
   const released = new Set(
     [...ended.values()].filter(holds).map(({ target }) => target),
   );
+  const revised = new Set(revisions.map(({ id }) => id));
   const entries = [
     ...revisions.map(({ id }) => ({
       id,
       version: versions?.[`node:${id}`]?.before ?? null,
-      revised: true,
+      unchangedSince: null,
     })),
-    // 所持の終了だけでは品の版が進まず、確定記録にも残らない。品の今の記録を読む。
+    // 所持の終了だけでは品の版が進まず、確定記録にも残らない。確定と同じ時刻か、その後に改訂された品は読まない。
     ...[...released]
-      .filter((id) => !revisions.some((n) => n.id === id))
-      .map((id) => ({ id, version: null, revised: false })),
+      .filter((id) => !revised.has(id))
+      .map((id) => ({ id, version: null, unchangedSince: at })),
   ];
   const before = entries.length
     ? await within((config) => store.itemsBefore(graph, entries, config))
     : new Map<string, never>();
   if (!before) return "read-failed";
-  const losses: Losses = new Map();
-  let gained = false;
-  for (const now of revisions) {
-    const prior = before.get(now.id);
-    const lost = prior && (prior.count ?? 1) - (now.count ?? 1);
-    if (lost && lost < 0) gained = true;
-    if (lost === undefined || released.has(now.id)) losses.set(now.id, null);
-    else if (lost > 0) losses.set(now.id, lost);
-    // 個数を変えずに呼称を改めた品は、使い切った後の残品かもしれない。
-    else if (!lost && prior!.text !== now.text) losses.set(now.id, null);
+  // 同じ確定で取り分け・移転・残品の元になった品は、減った分をすべて消費とは言えない。
+  const moved = new Set<string>();
+  // どの品から移ったか分からない増加や新しい品があれば、どの品の減少も消費と区別できない。
+  let blurred = false;
+  const created = new Map(changes.nodes.map((n) => [n.id, n.kind]));
+  for (const e of changes.edges) {
+    if (!holds(e) && !(e.role === "about" && e.text === "ground-item"))
+      continue;
+    const kind = created.get(e.target);
+    if (e.splitDescription) moved.add(e.splitDescription.source);
+    else if (!kind) moved.add(e.target);
+    else if (kind === "existence") blurred = true;
   }
+  const left = revisions.map((now) => {
+    const prior = before.get(now.id);
+    return {
+      now,
+      lost: prior && (prior.count ?? 1) - (now.count ?? 1),
+      renamed: !!prior && prior.text !== now.text,
+    };
+  });
+  // 改訂前を読めない品は、同じ呼称の品から移った分で増えたかもしれない。
+  const unread = new Set(
+    left.flatMap(({ now, lost }) => (lost === undefined ? [now.text] : [])),
+  );
+  blurred ||= left.some(({ lost }) => lost !== undefined && lost < 0);
+  const losses: Losses = new Map();
+  for (const { now, lost, renamed } of left)
+    // 個数を変えずに呼称を改めた品は、使い切った後の残品かもしれない。
+    if (lost === undefined || lost > 0 || renamed || released.has(now.id))
+      losses.set(now.id, {
+        count:
+          !lost ||
+          renamed ||
+          blurred ||
+          moved.has(now.id) ||
+          released.has(now.id) ||
+          unread.has(now.text)
+            ? null
+            : lost,
+      });
   for (const id of released)
-    if (!losses.has(id))
-      losses.set(
-        id,
-        // 持ち主が替わったか、ほかの束へ移ったかもしれない品は、使い切りと決めない。
-        gained || changes.edges.some((e) => holds(e) && e.target === id)
-          ? null
-          : (before.get(id)?.count ?? null),
-      );
+    if (!losses.has(id)) {
+      const prior = before.get(id);
+      losses.set(id, {
+        ended: true,
+        count:
+          !prior || blurred || moved.has(id) || unread.has(prior.text)
+            ? null
+            : (prior.count ?? null),
+      });
+    }
   return losses;
 }
 
 /** 保存した消費予定と、同じ要求の確定で減った個数を比べる。予定から消費数を補わない。 */
 export function judgeConsumption(
   { row: { template, chosen, parts }, losses }: ConsumptionFacts,
-  command: string | null,
-  world: Report["request"]["world"],
-  unsaved: "changing" | "not-recorded" | undefined,
+  {
+    command,
+    world,
+    attributed,
+    pending,
+  }: {
+    command: string | null;
+    world: Report["request"]["world"];
+    /** 応答の確定IDが要求IDと食い違わないか。 */
+    attributed: boolean;
+    /** 結果が未保存か、照会中に記録が変わった。 */
+    pending: "changing" | "not-recorded" | undefined;
+  },
 ): Judged {
   const none = { consumed: null, items: null };
   const unknown = (
@@ -135,7 +187,7 @@ export function judgeConsumption(
     };
   if (!template)
     return unknown(
-      unsaved ?? "not-recorded",
+      pending ?? "not-recorded",
       "選択式の手当て・置き換えだったかの記録がありません",
     );
   const ops = (parts ?? []).flatMap(({ success, ops }) =>
@@ -145,7 +197,6 @@ export function judgeConsumption(
         : [],
     ),
   );
-  const failed = !!parts?.length && parts.every((p) => p.success === false);
   // 判定に消費の操作がないだけでは、予定なしとしない。品を選ばなかった記録と合わせて決める。
   const planned =
     ops.length > 0 || (chosen === 0 && !!parts?.length) ? ops : null;
@@ -159,53 +210,54 @@ export function judgeConsumption(
     items:
       planned?.map(({ used }) => ({ planned: used, consumed: null })) ?? null,
   };
-  if (!losses || typeof losses === "string")
-    return unknown(
-      typeof losses === "string"
-        ? losses
-        : world === "unavailable"
-          ? "read-failed"
-          : world === "pending"
-            ? "changing"
-            : "not-recorded",
-      `${plan}。${
-        losses === "truncated"
-          ? "確定した変更が多く、読み切っていません"
-          : losses === "not-recorded"
-            ? "確定した変更のうち、終わった関係の記録が足りません"
-            : losses || world === "unavailable"
-              ? "世界の記録を読めませんでした"
-              : "この申請の世界の確定記録がありません"
-      }。消費数は分かりません`,
-      blank,
+  const lacking = (
+    reason: NonNullable<Judged["reason"]>,
+    basis: string,
+  ): Judged =>
+    unknown(reason, `${plan}。${basis}。消費数は分かりません`, blank);
+  if (losses === "read-failed" || world === "unavailable")
+    return lacking("read-failed", "世界の記録を読めませんでした");
+  if (pending)
+    return lacking(
+      pending,
+      pending === "changing"
+        ? "処理中か、照会中に記録が変わりました"
+        : "申請の結果は未保存です",
     );
+  if (!attributed)
+    return lacking(
+      "not-recorded",
+      "応答の確定IDが要求IDと違い、この申請の消費か確かめられません",
+    );
+  if (losses === "not-recorded")
+    return lacking(
+      "not-recorded",
+      "確定した変更のうち、終わった関係の記録が足りません",
+    );
+  if (!losses)
+    return lacking("not-recorded", "この申請の世界の確定記録がありません");
   if (!parts?.length || parts.some(({ success }) => success === null))
-    return unknown(
-      unsaved ?? "not-recorded",
-      `${plan}。判定の成否の記録がなく、確定した変更を消費と結び付けられません`,
-      blank,
-    );
+    return lacking("not-recorded", "判定の成否の記録がありません");
   // 減った個数と、成功なら予定した個数、失敗なら0が合うときだけ、消費数とする。
+  const times = new Map<string, number>();
+  for (const { id } of ops) times.set(id, (times.get(id) ?? 0) + 1);
   const compared = ops.map(({ id, success, used }) => {
-    const lost = losses.has(id) ? losses.get(id)! : 0;
+    const { count: lost, ended } = losses.get(id) ?? { count: 0 };
     const expected = success ? used : 0;
     // 同じ品が2回出る予定は、減った個数を分けられない。
-    const clear =
-      lost !== null &&
-      expected !== null &&
-      ops.filter((op) => op.id === id).length === 1;
+    const clear = lost !== null && expected !== null && times.get(id) === 1;
     return {
       planned: used,
-      consumed: clear && lost === expected ? lost : null,
-      differs: clear && lost !== expected,
+      // 選択の記録がなければ、減っていないことを0とは示さない。
+      consumed:
+        clear && lost === expected && (lost || chosen !== null) ? lost : null,
+      differs: clear && !ended && lost !== expected,
     };
   });
   const known =
     planned && compared.map(({ planned, consumed }) => ({ planned, consumed }));
   const sure = compared.filter(({ consumed }) => consumed !== null).length;
-  const other = [...losses.keys()].filter(
-    (id) => !ops.some((op) => op.id === id),
-  ).length;
+  const other = [...losses.keys()].filter((id) => !times.has(id)).length;
   if (sure < ops.length || other)
     return {
       ...(compared.some(({ differs }) => differs)
@@ -215,18 +267,17 @@ export function judgeConsumption(
       items: known,
       basis: `${plan}。同じ確定で消費数を確かめられた予定は${sure}件、予定にない所持の変更は${other}件です。合計は分かりません`,
     };
-  // 失敗した申請は、予定の記録が足りなくても、確定に減った品がなければ消費なしと分かる。
-  if (!failed && (chosen === null ? !ops.length : ops.length < chosen))
+  if (!known || ops.length !== chosen)
     return unknown(
       "not-recorded",
-      `${plan}。使い切る品の選択と予定の記録がそろわないため、確かめられた分を合計とは示しません`,
+      `${plan}。${chosen === null ? "使い切る品の選択の記録がありません" : `選んだ品の記録は${chosen}件で、保存した予定と数が合いません`}。合計は分かりません`,
       { consumed: null, items: known },
     );
-  const consumed = (known ?? []).reduce((n, item) => n + item.consumed!, 0);
+  const consumed = known.reduce((n, item) => n + item.consumed!, 0);
   return {
     consumed,
     items: known,
     verdict: "match",
-    basis: `${plan}。${failed ? "判定は失敗し、" : ""}同じ要求の確定で減った個数は${consumed}`,
+    basis: `${plan}。同じ要求の確定で減った個数は${consumed}`,
   };
 }

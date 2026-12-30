@@ -1007,9 +1007,12 @@ export function comparePlayRequest(
   if (facts.consumption) {
     const { verdict, reason, basis, ...counts } = judgeConsumption(
       facts.consumption,
-      request.command,
-      world,
-      saved ? undefined : unsaved,
+      {
+        command: request.command,
+        world,
+        attributed: commit === id,
+        pending: facts.changing || !saved ? unsaved : undefined,
+      },
     );
     consumption = counts;
     add(
@@ -1230,7 +1233,7 @@ export async function readPlayRequest(
     freed = edges ? rewardFreed(arrival!, itemId, edges) : "read-failed";
   }
   const committedAs = receipts?.find(
-    ({ commitId }) => commitId === committed(before.request),
+    ({ commitId }) => commitId === id && commitId === committed(before.request),
   );
   const losses =
     before.treatment && treats(before.treatment.template) && committedAs
