@@ -246,7 +246,9 @@ export async function supplyGuide(
   facts: Pick<ChoiceFacts, "localItems" | "needs" | "places">,
   preview: Pick<SelectionPreview, "fields">,
   pickedItem: string | undefined,
-  readDescription: (place: ChoiceOption) => Promise<string | undefined>,
+  readDescription: (
+    place: Pick<ChoiceOption, "id" | "label">,
+  ) => Promise<string | undefined>,
 ) {
   const options =
     preview.fields.find((field) => field.slot === "item")?.options ?? [];
