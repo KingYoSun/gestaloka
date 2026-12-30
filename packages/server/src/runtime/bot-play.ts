@@ -434,6 +434,7 @@ import {
 import {
   historyPurchasesWithoutRequest,
   historyTradeIds,
+  recordedInstantTradeRecipient,
   recordedTradeReceipt,
   tradeHistoryView,
   type HistoryTrade,
@@ -3363,6 +3364,7 @@ export class BotPlay {
       CREATE INDEX IF NOT EXISTS bot_chat_session ON bot_chat(session_id,id);
       CREATE INDEX IF NOT EXISTS bot_chat_entry_actors ON bot_chat USING gin(jsonb_path_query_array(payload,'$.entries[*].actorId'));
       CREATE INDEX IF NOT EXISTS bot_chat_receipt_application ON bot_chat ((payload->'receiptResult'->>'applicationId')) WHERE payload ? 'receiptResult';
+      CREATE INDEX IF NOT EXISTS bot_chat_entry_application ON bot_chat USING gin(jsonb_path_query_array(payload,'$.entries[*].result.applicationId'));
       -- 予約した確定（ADR-144）。operations は届く物品、changes は後から成立する状態、quest_id は設計図の段階。
       CREATE TABLE IF NOT EXISTS bot_reservation (
       id uuid PRIMARY KEY,world_id uuid NOT NULL,actor_id uuid NOT NULL,due timestamptz NOT NULL,
@@ -11401,21 +11403,49 @@ export class BotPlay {
       const { rows } = await this.pool.query<{
         id: string;
         message: string | null;
-        approval: unknown;
+        entries: { result?: unknown }[];
       }>(
         `SELECT c.payload->'receiptResult'->>'applicationId' AS id,
            c.payload->'receiptResult'->>'message' AS message,
-           (SELECT n.payload#>'{entries,0,result}' FROM bot_chat n
-            WHERE n.session_id=c.session_id AND n.id>c.id ORDER BY n.id LIMIT 1) AS approval
+           COALESCE(jsonb_agg(evidence.entry) FILTER (WHERE evidence.entry IS NOT NULL),'[]'::jsonb) AS entries
          FROM bot_chat c JOIN bot_session s ON s.id=c.session_id
+         LEFT JOIN LATERAL (
+           SELECT e.entry FROM bot_chat n
+           CROSS JOIN LATERAL jsonb_array_elements(n.payload->'entries') e(entry)
+           WHERE n.session_id=c.session_id
+             AND jsonb_path_query_array(n.payload,'$.entries[*].result.applicationId')
+                 @> jsonb_build_array(c.payload->'receiptResult'->>'applicationId')
+             AND e.entry#>>'{result,applicationId}'=c.payload->'receiptResult'->>'applicationId'
+           UNION ALL
+           SELECT e.entry FROM jsonb_array_elements(s.data->'entries') e(entry)
+           WHERE e.entry#>>'{result,applicationId}'=c.payload->'receiptResult'->>'applicationId'
+         ) evidence ON true
          WHERE s.world_id=$1 AND c.payload ? 'receiptResult'
            AND c.payload->'receiptResult'->>'applicationId'=ANY($2::text[])
-           AND c.payload->'receiptResult'->>'outcome'='accepted'`,
+           AND c.payload->'receiptResult'->>'outcome'='accepted'
+         GROUP BY c.id`,
         [world, unresolved],
       );
-      for (const { id, message, approval } of rows)
-        if (recordedTradeReceipt(id, message, approval))
+      const instant = new Map<string, string>();
+      for (const { id, message, entries } of rows) {
+        const buyer = recordedInstantTradeRecipient(id, entries);
+        if (buyer) instant.set(id, buyer);
+        else if (
+          recordedTradeReceipt(id, message, undefined) ||
+          entries.some(({ result }) => recordedTradeReceipt(id, null, result))
+        )
           hidden.set(id, "receipt");
+      }
+      for (const [id, buyer] of instant) {
+        if (user && buyer === actor && !hidden.has(id))
+          candidates.push({
+            id,
+            kind: "receipt",
+            direct: false,
+            applicant: false,
+          });
+        else hidden.set(id, "receipt");
+      }
     }
     if (user && candidates.length) {
       const receipts = await this.world(world)

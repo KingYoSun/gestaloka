@@ -76,36 +76,83 @@ export function historyPurchasesWithoutRequest(value: unknown) {
         !entry.input.endsWith("\n" + message)
       )
         continue;
-      const goods = new Map<string, number>();
-      const price = new Map<string, number>();
-      for (const rawItem of list(result.items)) {
-        const item = object(rawItem);
-        const holding = object(item?.holding);
-        const label = item?.label;
-        const count = item?.count ?? 1;
-        if (
-          typeof label !== "string" ||
-          typeof count !== "number" ||
-          !Number.isSafeInteger(count) ||
-          count < 1
-        )
-          continue;
-        const amounts =
-          holding?.toId === actor
-            ? goods
-            : item?.consumed === true ||
-                (holding?.fromId === actor && typeof holding.toId === "string")
-              ? price
-              : undefined;
-        if (amounts) amounts.set(label, (amounts.get(label) ?? 0) + count);
-      }
-      if (goods.size !== 1 || price.size !== 1) continue;
-      const [[item, count]] = [...goods] as [[string, number]];
-      const [[payment, cost]] = [...price] as [[string, number]];
-      if (message === `${item}×${count}を${payment}×${cost}でお譲りします。`)
-        ids.add(id);
+      if (matchesTradeTerms(result.items, actor, message)) ids.add(id);
     }
   return ids;
+}
+
+function matchesTradeTerms(
+  items: unknown,
+  actor: string,
+  message: string,
+  instant?: string,
+) {
+  const goods = new Map<string, number>();
+  const price = new Map<string, number>();
+  for (const rawItem of list(items)) {
+    const item = object(rawItem);
+    const holding = object(item?.holding);
+    const label = item?.label;
+    const count = item?.count ?? 1;
+    if (
+      typeof label !== "string" ||
+      typeof count !== "number" ||
+      !Number.isSafeInteger(count) ||
+      count < 1
+    )
+      continue;
+    const amounts =
+      holding?.toId === actor &&
+      (!instant ||
+        holding.fromId === instant ||
+        (holding.fromId === null && item?.created === true))
+        ? goods
+        : item?.consumed === true ||
+            (!instant &&
+              holding?.fromId === actor &&
+              typeof holding.toId === "string")
+          ? price
+          : undefined;
+    if (amounts) amounts.set(label, (amounts.get(label) ?? 0) + count);
+  }
+  if (goods.size !== 1 || price.size !== 1) return false;
+  const [[item, count]] = [...goods] as [[string, number]];
+  const [[payment, cost]] = [...price] as [[string, number]];
+  return (
+    message === `${item}×${count}を${payment}×${cost}でお譲りします。` ||
+    (!!instant &&
+      message === `${payment}×${cost}を${item}×${count}で買い取ります。`)
+  );
+}
+
+export function recordedInstantTradeRecipient(id: string, entries: unknown[]) {
+  for (const value of entries) {
+    const entry = object(value);
+    const result = object(entry?.result);
+    if (
+      entry?.applicationId !== id ||
+      result?.state !== "accepted" ||
+      typeof entry.input !== "string" ||
+      typeof entry.actorId !== "string"
+    )
+      continue;
+    const terms = entry.input.slice(entry.input.lastIndexOf("\n") + 1);
+    const items = list(result.items);
+    const recipient = items
+      .map((item) => object(object(item)?.holding))
+      .find(
+        (holding) =>
+          holding &&
+          (holding.fromId === null || holding.fromId === entry.actorId) &&
+          typeof holding.toId === "string",
+      )?.toId;
+    if (
+      typeof recipient === "string" &&
+      recipient !== entry.actorId &&
+      matchesTradeTerms(items, recipient, terms, entry.actorId)
+    )
+      return recipient;
+  }
 }
 
 // 要求が消えた場合は成立の行に結び付いた承認の移転だけで判別する。
@@ -202,6 +249,18 @@ export function tradeHistoryView<T>(
             ...entry,
             input,
             result: {
+              ...(trade === "receipt" && result
+                ? Object.fromEntries(
+                    [
+                      "dice",
+                      "thresholdReasons",
+                      "diceReasons",
+                      "learningReasons",
+                    ]
+                      .filter((key) => result[key] !== undefined)
+                      .map((key) => [key, result[key]]),
+                  )
+                : {}),
               ...(result?.state === undefined ? {} : { state: result.state }),
               ...(result?.applicationId === undefined
                 ? {}

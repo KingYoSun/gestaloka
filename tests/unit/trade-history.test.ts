@@ -4,6 +4,7 @@ import type { WorldConstruction } from "../../packages/server/src/runtime/constr
 import {
   historyPurchasesWithoutRequest,
   historyTradeIds,
+  recordedInstantTradeRecipient,
   tradeHistoryView,
 } from "../../packages/server/src/runtime/trade-history.js";
 
@@ -350,7 +351,10 @@ it("redacts an erased room trade from its approval on another page and leaves gi
   ];
   const query = vi.fn(async (sql: string) => ({
     rows: sql.includes("AND c.payload->'receiptResult'->>'applicationId'=ANY")
-      ? approvals
+      ? approvals.map(({ id, approval }) => ({
+          id,
+          entries: [{ result: approval }],
+        }))
       : [],
   }));
   const play = new BotPlay({
@@ -372,4 +376,148 @@ it("redacts an erased room trade from its approval on another page and leaves gi
     view.entries.map((row) => row.payload.entries[0]?.result.items),
   ).toEqual([undefined, [goods], [goods]]);
   expect(query).toHaveBeenCalledTimes(3);
+});
+
+it("protects an instant offer from an approval-only page, with the buyer proof", async () => {
+  const items = [
+    {
+      label: "青布",
+      count: 2,
+      holding: { fromId: null, toId: "buyer" },
+      created: true,
+    },
+    { label: "銀貨", count: 1, consumed: true },
+    { label: "銀貨", count: 3, consumed: true },
+  ];
+  const offer = {
+    actorId: "instant",
+    applicationId: trade,
+    input: "この布を選んでください。\n青布×2を銀貨×4でお譲りします。",
+    result: { applicationId: trade, state: "accepted", items },
+  };
+  expect(recordedInstantTradeRecipient(purchase, [offer])).toBeUndefined();
+  expect(
+    recordedInstantTradeRecipient(trade, [
+      { ...offer, input: "青布×2をお渡しします。" },
+    ]),
+  ).toBeUndefined();
+  expect(
+    recordedInstantTradeRecipient(trade, [
+      { ...offer, input: "青布×2を銀貨×40でお譲りします。" },
+    ]),
+  ).toBeUndefined();
+  expect(
+    recordedInstantTradeRecipient(trade, [
+      {
+        ...offer,
+        input: "銀貨×4を青布×2で買い取ります。",
+        result: {
+          ...offer.result,
+          items: [
+            {
+              ...items[0],
+              holding: { fromId: "instant", toId: "buyer" },
+              created: undefined,
+            },
+            ...items.slice(1),
+          ],
+        },
+      },
+    ]),
+  ).toBe("buyer");
+  const query = vi.fn<
+    (
+      sql: string,
+      args: unknown[],
+    ) => Promise<{ rows: object[]; rowCount?: number }>
+  >(async (sql, args) => {
+    if (sql.includes("AND c.payload->'receiptResult'->>'applicationId'=ANY"))
+      return { rows: [{ id: trade, entries: [offer] }] };
+    if (sql.includes("SELECT first_approval.id"))
+      return { rows: args[2] === "buyer" ? [{ id: "accepted-by" }] : [] };
+    if (sql.includes('AS "userId"'))
+      return { rows: [{ userId: "account", proven: true }] };
+    if (sql.includes("JOIN app_user")) return { rows: [{}], rowCount: 1 };
+    return { rows: [] };
+  });
+  const receipts = vi.fn(async () => [
+    { commitId: trade, committedAt: "2030-01-01T00:00:00Z" },
+  ]);
+  const play = new BotPlay({
+    pool: { query },
+    agent: { store: { receipts } },
+  } as unknown as WorldConstruction);
+  vi.spyOn(play, "world").mockResolvedValue({ id: "graph", at: 0 });
+  const approval = { state: "accepted", applicationId: trade, items };
+  const history = {
+    entries: [
+      { payload: { entries: [{ input: "受領を承認する", result: approval }] } },
+    ],
+  };
+  expect(await play.historyForViewer(gift, "buyer", "account", history)).toBe(
+    history,
+  );
+  for (const [actor, user] of [
+    ["buyer", "successor"],
+    ["witness", "account"],
+    ["buyer", undefined],
+  ] as const) {
+    const view = await play.historyForViewer(gift, actor, user, history);
+    expect(view.entries[0]?.payload.entries[0]?.result).toEqual({
+      state: "accepted",
+      applicationId: trade,
+    });
+  }
+});
+
+it("preserves visible negotiation reasons but not the immediate purchase reasons", () => {
+  const reasons = {
+    dice: ["出目12"],
+    diceReasons: ["交渉"],
+    thresholdReasons: ["公開条件"],
+    learningReasons: ["技能"],
+  };
+  const history = {
+    entries: [
+      {
+        payload: {
+          entries: [
+            {
+              input: "相談",
+              result: {
+                applicationId: trade,
+                state: "accepted",
+                ...reasons,
+                items: ["明細"],
+              },
+            },
+            {
+              input: "購入\n品×1を代価×1でお譲りします。",
+              result: {
+                commitId: purchase,
+                action: { message: "品×1を代価×1でお譲りします。" },
+                state: "accepted",
+                ...reasons,
+              },
+            },
+          ],
+        },
+      },
+    ],
+  };
+  expect(
+    tradeHistoryView(
+      history,
+      new Map([
+        [trade, "receipt"],
+        [purchase, "purchase"],
+      ]),
+    ).entries[0]?.payload.entries,
+  ).toEqual([
+    {
+      input: "相談",
+      result: { applicationId: trade, state: "accepted", ...reasons },
+    },
+    { input: "購入", result: { state: "accepted" } },
+  ]);
 });
