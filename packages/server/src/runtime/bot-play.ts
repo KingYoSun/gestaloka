@@ -29111,7 +29111,7 @@ export class BotPlay {
         }
         reject(
           "TRADE_REQUEST_RESULT_REQUIRED",
-          "同じ要求では売買を続けられません。取引の結果は、現在の所持品や元の利用者への確認で確かめてください",
+          "取引の結果を確認できません。再申請せず、時間をおいて現在の所持品などで確認してください",
         );
       },
       "trade-resend",
