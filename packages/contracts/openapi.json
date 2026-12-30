@@ -56261,6 +56261,13 @@
                             "enum": [
                               true
                             ]
+                          },
+                          "trade": {
+                            "description": "trueなら、同じ要求の売買の承認・成立・代価・反映先を照合する",
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
                           }
                         },
                         "required": [

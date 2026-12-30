@@ -124,6 +124,53 @@ export const PlayRequestReport = Observation.extend({
     .describe(
       "選択式の手当て（treat）・置き換え（replace）で使い切る品の、予定と確定。照会でconsumptionを指定したときだけ返す",
     ),
+  trade: z
+    .object({
+      approval: z.enum([
+        "approved",
+        "declined",
+        "pending",
+        "unknown",
+        "not-applicable",
+      ]),
+      settlement: z.enum([
+        "committed",
+        "not-committed",
+        "pending",
+        "unknown",
+        "not-applicable",
+      ]),
+      payment: z.enum([
+        "transferred",
+        "consumed",
+        "not-applied",
+        "unknown",
+        "not-applicable",
+      ]),
+      destination: z.enum([
+        "seller",
+        "storage",
+        "consumed",
+        "unknown",
+        "not-applicable",
+      ]),
+      basis: z.array(
+        z.enum([
+          "receipt-decision",
+          "application-decision",
+          "exchange-request",
+          "world-receipt",
+          "holding-change",
+          "stack-increase",
+          "consumption-change",
+        ]),
+      ),
+    })
+    .strict()
+    .optional()
+    .describe(
+      "売買の承認・成立・代価・反映先と根拠の種類。照会でtradeを指定したときだけ返す。不明の理由はmissingに示す",
+    ),
   payment: z
     .object({
       savedRun: z

@@ -1892,6 +1892,12 @@ export const Operation = z.discriminatedUnion("operation", [
         .describe(
           "trueなら、選択式の手当て・置き換えで使い切る品の照合をconsumptionとchecks・missingへ足す。省くと足さない",
         ),
+      trade: z
+        .literal(true)
+        .optional()
+        .describe(
+          "trueなら、同じ要求の売買の承認・成立・代価・反映先を照合する",
+        ),
     })
     .strict(),
   z
