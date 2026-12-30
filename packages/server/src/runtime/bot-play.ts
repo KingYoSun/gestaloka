@@ -1,6 +1,12 @@
 import { choices, chosenCommand, digest } from "./choices.js";
 import {
+  treatmentChanged,
+  treatmentChoices,
+  treatmentEffects,
   treatmentEnds,
+  treatmentNotes,
+  treatmentSnapshot,
+  treatmentStateOption,
   treatmentResult,
   treatmentUnconfirmed,
   type TreatmentSnapshot,
@@ -31,7 +37,6 @@ import {
   recoveryPortions,
   selfStateTextLimit,
   alreadyLearned,
-  extraTreatmentSlots,
   stageMaterials,
   supplyNotes,
   type ChoiceFacts,
@@ -959,12 +964,6 @@ function oppositionIds(p: OppositionProposal) {
     ...(p.revisions ?? []).map((r) => r.id),
     ...(p.effects ?? []).flatMap((e) => e.endStateIds ?? []),
   ]);
-}
-function treatmentChanged(): never {
-  return reject(
-    "CHOICE_CHANGED",
-    "手当ての対象・傷・根拠が変わりました。現在の候補を確認し、選び直してください。抽選なし・0 SPです。",
-  );
 }
 type OppositionPerception = {
   states: string[];
@@ -27639,73 +27638,23 @@ export class BotPlay {
       ["treat", "replace", "end"].includes(template) &&
       input.picks.target !== actor &&
       z.uuid().safeParse(input.picks.target).data;
-    const treatable =
-      template === "treat" && input.picks.state
-        ? (await this.#physicalStates(ctx, stateOwner || actor, false, actor))
-            .states
-        : [];
     const picked = new Set(Object.values(input.picks));
-    const woundsPicked = (key: string) => {
-      const slot = new RegExp(`^${key}(?:[0-9]+)?$`);
-      return Object.entries(input.picks)
-        .filter(([name]) => slot.test(name))
-        .map(([, id]) => id);
-    };
-    const treatmentPeople =
+    const readStates = async (
+      target: string,
+      select: false | readonly string[],
+    ) => (await this.#physicalStates(ctx, target, select, actor)).states;
+    const treatment =
       template === "treat"
-        ? people.filter(
-            ({ id, instant }) =>
-              instant &&
-              members
-                .find((m) => m.actorId === id)
-                ?.instant?.places.some((place) => locations.includes(place)),
+        ? await treatmentChoices(
+            input.picks,
+            actor,
+            stateOwner,
+            people,
+            members,
+            locations,
+            readStates,
           )
-        : [];
-    const stateOption = ({
-      relationId,
-      text,
-      relation,
-    }: (typeof treatable)[number]) => ({
-      id: relationId,
-      label: text,
-      detail: stateNote(relation),
-    });
-    const editableWound = ({
-      id,
-      text,
-      relation,
-    }: (typeof treatable)[number]) =>
-      editableStatus(relation, { id, kind: "script", text }) &&
-      !notScenery.includes(relation.text ?? "");
-    const additionalTreatments = new Map<
-      string,
-      { options: ChoiceOption[]; sameStates: string[] }
-    >();
-    if (treatmentPeople.some(({ id }) => id === stateOwner))
-      for (const slot of extraTreatmentSlots) {
-        const id = input.picks[slot];
-        if (!id || !treatmentPeople.some((p) => p.id === id)) break;
-        const ids = woundsPicked(slot + "State");
-        const { states } = await this.#physicalStates(ctx, id, ids, actor);
-        const texts = new Set(
-          states.filter((s) => ids.includes(s.relationId)).map((s) => s.text),
-        );
-        const all = texts.size
-          ? (await this.#physicalStates(ctx, id, false, actor)).states
-          : [];
-        additionalTreatments.set(slot, {
-          options: states.map(stateOption),
-          sameStates: all
-            .filter((state) => texts.has(state.text) && editableWound(state))
-            .map((s) => s.relationId),
-        });
-      }
-    const firstWounds = additionalTreatments.size
-      ? new Set(woundsPicked("state"))
-      : picked;
-    const treated = new Set(
-      treatable.filter((s) => firstWounds.has(s.relationId)).map((s) => s.text),
-    );
+        : undefined;
     const unmet =
       template === "travel" &&
       routes.some((r) => r.requires && r.id === input.picks.destination)
@@ -27731,19 +27680,11 @@ export class BotPlay {
     }
     const facts: ChoiceFacts = {
       ...book,
-      treatmentPeople,
-      additionalTreatments,
-      sameStates: treatable
-        .filter(
-          (s) =>
-            treated.has(s.text) &&
-            (!additionalTreatments.size || editableWound(s)),
-        )
-        .map((s) => s.relationId),
+      ...treatment,
       ...(stateOwner && {
-        targetStates: (
-          await this.#physicalStates(ctx, stateOwner, [...picked], actor)
-        ).states.map(stateOption),
+        targetStates: (await readStates(stateOwner, [...picked])).map(
+          treatmentStateOption,
+        ),
       }),
       requestId,
       template,
@@ -27999,52 +27940,13 @@ export class BotPlay {
   ): Promise<TreatmentSnapshot> {
     if (!session) return treatmentChanged();
     const places = await this.#places(context, actor, db);
-    const rows = await Promise.all(
-      effects.map(async ({ targetId, endStateIds = [] }) => {
-        const instant = session.data.members.find(
-          (m) => m.actorId === targetId,
-        )?.instant;
-        if (
-          !instant?.places.some((place) => places.includes(place)) ||
-          !endStateIds.length
-        )
-          return treatmentChanged();
-        const { states } = await this.#physicalStates(
-          context,
-          targetId,
-          endStateIds,
-          actor,
-        );
-        const byId = new Map(states.map((state) => [state.relationId, state]));
-        const wounds = endStateIds.map(
-          (id) => byId.get(id) ?? treatmentChanged(),
-        );
-        return {
-          target: {
-            targetId,
-            label: instant.name,
-            wounds: wounds.map(({ relationId: id, text }) => ({ id, text })),
-          },
-          records: [
-            instant,
-            wounds.map(({ relation, text }) => [relation, text]),
-          ],
-          until: Math.min(
-            ...wounds.map(({ relation }) => relation.period.until ?? Infinity),
-          ),
-        };
-      }),
+    return treatmentSnapshot(
+      session,
+      places,
+      effects,
+      async (targetId, ids) =>
+        (await this.#physicalStates(context, targetId, ids, actor)).states,
     );
-    return {
-      revision: digest([
-        session.id,
-        session.data.number,
-        places,
-        rows.map(({ target, records }) => ({ target, records })),
-      ]),
-      targets: rows.map(({ target }) => target),
-      until: Math.min(...rows.map(({ until }) => until)),
-    };
   }
 
   async #prepareChoice(
@@ -28080,14 +27982,7 @@ export class BotPlay {
         : await this.quote(world, actor, user, command);
     Object.assign(preview, quote);
     const w = await this.world(world);
-    const multi =
-      input.template === "treat" &&
-      command.command === "apply" &&
-      command.action.type === "oppose" &&
-      Array.isArray(command.action.targetId) &&
-      command.action.targetId.length > 1
-        ? command.action.effects
-        : undefined;
+    const multi = treatmentEffects(input.template, command);
     const treatment =
       multi &&
       (await this.#treatmentSnapshot(
@@ -28345,18 +28240,7 @@ export class BotPlay {
       ]);
       preview.notes = [
         ...(preview.notes ?? []),
-        ...(treatment
-          ? [
-              ...treatment.targets.map(
-                ({ label, wounds }) =>
-                  `「${label}」の手当て対象は${wounds.map(({ text }) => `「${text}」`).join("、")}です。`,
-              ),
-              selected.length
-                ? `選んだ根拠は${selected.map(({ label }) => `「${label}」`).join("、")}です。一度で全員に届き、傷ごとに効くかを送信後に照合します。`
-                : "一度で全員に届く手段を示す技能・品・現在の準備を根拠に選んでください。",
-              "対象を増やすほど成功しにくくなります",
-            ]
-          : []),
+        ...(treatment ? treatmentNotes(treatment, selected) : []),
         ...(await this.#submitNotes(
           world,
           this.store.context(w.id),
