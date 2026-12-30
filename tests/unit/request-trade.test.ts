@@ -805,6 +805,182 @@ test("同時刻の別確定、結果の別確定、読取失敗は区別する",
   ).toContainEqual({ item: "trade.payment", reason: "read-failed" });
 });
 
+test.each([
+  ["offer-exchange", "expired"],
+  ["offer-exchange", "cancelled"],
+  ["demand", "cancelled"],
+] as const)(
+  "同席の %s が %s で閉じても、元の要求の確定控えがあれば成立を残す",
+  async (command, outcome) => {
+    const input = {
+      ...conversation,
+      command,
+      outcome,
+      decision: null,
+      received: null,
+      actor: command === "demand" ? buyer : seller,
+    };
+    const committed = moved(seller);
+    const check = (data: TradeRow, control?: Receipt) =>
+      judgeTrade(store(), world, request, data, control, within, false);
+    const result = await check(input, committed);
+    expect(result.trade).toMatchObject({
+      approval: "unknown",
+      settlement: "committed",
+      payment: "unknown",
+      destination: "unknown",
+      basis: ["world-receipt"],
+    });
+    expect(result.missing).toEqual([
+      { item: "trade.approval", reason: "not-recorded" },
+      { item: "trade.payment", reason: "not-recorded" },
+    ]);
+    expect((await check(input)).trade).toMatchObject({
+      settlement: "not-committed",
+      payment: "not-applied",
+    });
+    for (const alternative of [
+      await check(input, { ...committed, commitId: uid(99) }),
+      await check({ ...input, requestCommit: uid(99) }, committed),
+    ])
+      expect(alternative.trade).toMatchObject({
+        settlement: "unknown",
+        payment: "unknown",
+      });
+  },
+);
+
+test.each([
+  { outcome: "rejected", decision: "受領を拒否する" },
+  { command: "say", outcome: "expired" },
+  { sender: seller, applicationState: "expired", outcome: null },
+])(
+  "通常の却下・種類不明・時間差の決着は確定控えから上書きしない %j",
+  async (change) => {
+    const input = {
+      ...conversation,
+      decision: null,
+      received: null,
+      ...change,
+    };
+    const result = await judgeTrade(
+      store(),
+      world,
+      request,
+      input,
+      moved(seller),
+      within,
+      false,
+    );
+    expect(result.trade).toMatchObject({
+      settlement: "unknown",
+      payment: "unknown",
+    });
+    expect(result.trade.basis).not.toContain("world-receipt");
+  },
+);
+
+test("巡回で受領が成立した demand は品の記録がなくても成立を残す", async () => {
+  const input = {
+    ...conversation,
+    command: "demand",
+    actor: buyer,
+    outcome: "accepted",
+    decision: null,
+    received: null,
+  };
+  const committed = moved(seller);
+  const result = await judgeTrade(
+    store(),
+    world,
+    request,
+    input,
+    committed,
+    within,
+    false,
+  );
+  expect(result.trade).toMatchObject({
+    settlement: "committed",
+    payment: "unknown",
+    destination: "unknown",
+  });
+  expect(result.missing).toEqual([
+    { item: "trade.payment", reason: "not-recorded" },
+  ]);
+  const other = await judgeTrade(
+    store(),
+    world,
+    request,
+    {
+      ...input,
+      requestState: "accepted",
+      outcome: null,
+      requestItems: null,
+    },
+    committed,
+    within,
+    false,
+  );
+  expect(other.trade).toMatchObject({
+    settlement: "unknown",
+    payment: "unknown",
+  });
+  expect(other.missing).toContainEqual({
+    item: "trade.kind",
+    reason: "not-recorded",
+  });
+});
+
+test.each([
+  { command: "say", sender: seller, receiving: false, requestState: "pending" },
+  ...["offer-exchange", "demand", "say"].map((command) => ({
+    command,
+    sender: null,
+    receiving: true,
+    requestState: "receiving",
+  })),
+])("控えの読取失敗と、控えがない承認待ちを区別する %j", async (waiting) => {
+  const input = {
+    ...conversation,
+    tradeTerms: saleTerms,
+    buying: false,
+    outcome: null,
+    decision: null,
+    received: null,
+    ...waiting,
+  };
+  const absent = await judgeTrade(
+    store(),
+    world,
+    request,
+    input,
+    undefined,
+    within,
+    false,
+  );
+  expect(absent.trade).toMatchObject({
+    approval: "pending",
+    settlement: "pending",
+  });
+  const failed = await judgeTrade(
+    store(),
+    world,
+    request,
+    input,
+    undefined,
+    within,
+    true,
+  );
+  expect(failed.trade).toMatchObject({
+    approval: "unknown",
+    settlement: "unknown",
+  });
+  expect(failed.missing).toEqual([
+    { item: "trade.approval", reason: "read-failed" },
+    { item: "trade.settlement", reason: "read-failed" },
+  ]);
+});
+
 test("任意指定でだけ記録を照合し、前後で変わった取引は確定しない", async () => {
   const input = {
     operation: "playRequests.read" as const,

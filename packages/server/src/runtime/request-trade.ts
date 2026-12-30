@@ -527,12 +527,21 @@ export async function judgeTrade(
   const outcome = row.applicationState ?? row.outcome;
   const items = savedItems(row);
   const payment = gift ? undefined : paymentOf(row, saved, items);
+  // 同席の期限の巡回や退出は、受領を閉じても世界の確定を取り消さない。
+  const closedInSession =
+    row.sender === null &&
+    ((row.command === "offer-exchange" &&
+      (row.outcome === "expired" || row.outcome === "cancelled")) ||
+      (row.command === "demand" && row.outcome === "cancelled"));
   const known =
     publicExchange ||
     row.command === "offer-exchange" ||
     (saved?.paymentLabel !== undefined && saved.paymentCount !== undefined) ||
     series.safeParse(row.seriesTerms).success ||
     !!payment ||
+    closedInSession ||
+    // 受領を開く demand は売買だけ。巡回で決着すると、受領操作の品の記録はない。
+    (row.command === "demand" && row.outcome === "accepted") ||
     ((row.command === "say" || row.command === null) &&
       row.outcome === "accepted" &&
       reciprocal(row, items));
@@ -564,6 +573,9 @@ export async function judgeTrade(
   );
   const applied = receipt?.commitId === request && sameResult;
   // 確定後に決着の保存が止まっても、残った承認待ちの行から承認の有無は確かめられない。
+  const waiting =
+    !outcome && (row.sender ? row.requestState === "pending" : row.receiving);
+  const pending = waiting && !unavailable && !receipt && sameResult;
   if (
     publicExchange ||
     (row.command === "demand" && row.requestState === "accepted" && !outcome)
@@ -581,7 +593,7 @@ export async function judgeTrade(
             (outcome === "accepted" && applied) ||
             row.approved
           ? "approved"
-          : !outcome && !applied
+          : pending
             ? "pending"
             : "unknown";
     if (trade.approval !== "unknown") trade.basis.push("application-decision");
@@ -594,11 +606,12 @@ export async function judgeTrade(
     trade.approval =
       row.decision === "受領を拒否する" ? "declined" : "approved";
     trade.basis.push("receipt-decision");
-  } else if (row.receiving && !outcome && !applied) {
+  } else if (pending) {
     trade.approval = "pending";
     trade.basis.push("receipt-decision");
   }
-  if (trade.approval === "unknown") lacks("approval");
+  if (trade.approval === "unknown")
+    lacks("approval", waiting && unavailable ? "read-failed" : "not-recorded");
   const rejected = [
     "rejected",
     "changed",
@@ -606,7 +619,7 @@ export async function judgeTrade(
     "cancelled",
     "expired",
   ].includes(outcome ?? "");
-  if (known && applied && !rejected) {
+  if (known && applied && (!rejected || closedInSession)) {
     trade.settlement = "committed";
     trade.basis.push("world-receipt");
     const proof =
