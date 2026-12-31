@@ -1907,6 +1907,17 @@ test("出現設定を名称と直接の配置場所で絞り、返った参照�
     stay = f.script("渡し場にいる");
   f.link(twin, path, "route", "content");
   f.link(path, hut);
+  // 崖下は入る道だけ、古い祠は終わった道だけを持つ。通行の条件にした通行証は場所ではない。
+  const [cliff, shrine, pass] = ["崖下", "古い祠", "通行証"].map(
+      f.existence,
+    ) as [string, string, string],
+    descent = f.script("崖を下りる道"),
+    oldPath = f.script("祠への旧道");
+  f.link(twin, descent, "route", "content");
+  f.link(descent, cliff);
+  f.link(descent, pass, "route-requires");
+  f.link(twin, oldPath, "route", "content");
+  const closed = f.link(oldPath, shrine);
   f.link(f.actor, stay, "location", "content");
   f.link(stay, ferry, "direct-place");
   const formation = "青い灯を持つ。三体が横一列に並ぶ";
@@ -1925,9 +1936,12 @@ test("出現設定を名称と直接の配置場所で絞り、返った参照�
     ]),
     boatman = f.rule("船頭", "竿を持つ", "渡しの番", [[ferry, "spawn-hit"]]),
     lookout = f.rule("物見", "遠眼鏡を持つ", "台の番", [[tower, "spawn-at"]]),
+    climber = f.rule("岩登り", "縄を持つ", "崖下の番", [[cliff, "spawn-hit"]]),
     dweller = f.rule("箱の主", "小さな影", "箱の中", [[box, "spawn-hit"]]),
     guest = f.rule("客人", "番人を訪ねる", "来客", [[keeper, "spawn-hit"]]),
     posted = f.rule("掲示の的", "札に描かれた影", "依頼だけで現れる");
+  f.rule("祠守り", "鈴を持つ", "祠の番", [[shrine, "spawn-hit"]]);
+  f.rule("検め役", "印を持つ", "通行証の番", [[pass, "spawn-hit"]]);
   const gone = f.rule("去った者", "もう来ない", "昔の番"),
     ended = f.link(gone, grove, "spawn-at");
   // 発生済みの個体・出来事・ただの記述は、同じ名称を含んでも返さない。
@@ -1958,7 +1972,7 @@ test("出現設定を名称と直接の配置場所で絞り、返った参照�
     period: { from: f.at },
   });
   await f.commit([], [grove, hut]);
-  await f.commit([ended]);
+  await f.commit([ended, closed]);
   // 許可していない別の世界にも、同名の場所と設定を置く。
   const other = await spawnWorld(),
     otherGrove = other.existence("霧の林");
@@ -1989,6 +2003,10 @@ test("出現設定を名称と直接の配置場所で絞り、返った参照�
     [{ place: "霧の林の小屋" }, [porter]],
     [{ place: "渡し場" }, [boatman]],
     [{ place: "見張り台" }, [lookout]],
+    [{ place: "崖下" }, [climber]],
+    [{ place: cliff }, [climber]],
+    [{ place: "古い祠" }, []],
+    [{ place: "通行証" }, []],
     [{ name: "赤い灯", place: "霧の林" }, [second]],
     [{ name: "荷運び", place: "霧の林" }, []],
     // 物・人物に結んだ設定、掲示だけの設定、結び付きを終えた設定は、名称で探す。

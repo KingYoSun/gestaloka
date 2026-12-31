@@ -168,6 +168,10 @@ export class WorldManagement {
                p.fixedPlace OR EXISTS {
                  MATCH (p)-[route:status {role:'content'}]->() WHERE route.data CONTAINS '"text":"route"'
                } OR EXISTS {
+                 MATCH ()-[route:status {role:'content'}]->()-[way:status {role:'about'}]->(p)
+                 WHERE route.validTo IS NULL AND way.validTo IS NULL AND route.data CONTAINS '"text":"route"'
+                   AND NOT way.data CONTAINS '"text":"route-requires"'
+               } OR EXISTS {
                  MATCH ()-[stay:status {role:'about'}]->(p) WHERE stay.data CONTAINS '"text":"direct-place"'
                })))
          })
