@@ -381,97 +381,118 @@ it("redacts an erased room trade from its approval on another page and leaves gi
   expect(query).toHaveBeenCalledTimes(3);
 });
 
-it("protects an instant offer from an approval-only page, with the buyer proof", async () => {
-  const items = [
-    {
+it.each([
+  ["selling", "consumed"],
+  ["selling", "moved"],
+  ["buying", "consumed"],
+  ["buying", "moved"],
+] as const)(
+  "protects an instant offer (%s, payment %s) from an approval-only page",
+  async (kind, payment) => {
+    const buying = kind === "buying";
+    const goods = {
       label: "青布",
       count: 2,
-      holding: { fromId: null, toId: "buyer" },
-      created: true,
-    },
-    { label: "銀貨", count: 1, consumed: true },
-    { label: "銀貨", count: 3, consumed: true },
-  ];
-  const offer = {
-    actorId: "instant",
-    applicationId: trade,
-    input: "この布を選んでください。\n青布×2を銀貨×4でお譲りします。",
-    result: { applicationId: trade, state: "accepted", items },
-  };
-  expect(recordedInstantTradeRecipient(purchase, [offer])).toBeUndefined();
-  expect(
-    recordedInstantTradeRecipient(trade, [
-      { ...offer, input: "青布×2をお渡しします。" },
-    ]),
-  ).toBeUndefined();
-  expect(
-    recordedInstantTradeRecipient(trade, [
-      { ...offer, input: "青布×2を銀貨×40でお譲りします。" },
-    ]),
-  ).toBeUndefined();
-  expect(
-    recordedInstantTradeRecipient(trade, [
-      {
-        ...offer,
-        input: "銀貨×4を青布×2で買い取ります。",
-        result: {
-          ...offer.result,
-          items: [
-            {
-              ...items[0],
-              holding: { fromId: "instant", toId: "buyer" },
-              created: undefined,
-            },
-            ...items.slice(1),
-          ],
-        },
-      },
-    ]),
-  ).toBe("buyer");
-  const query = vi.fn<
-    (
-      sql: string,
-      args: unknown[],
-    ) => Promise<{ rows: object[]; rowCount?: number }>
-  >(async (sql, args) => {
-    if (sql.includes("AND c.payload->'receiptResult'->>'applicationId'=ANY"))
-      return { rows: [{ id: trade, entries: [offer] }] };
-    if (sql.includes("SELECT first_approval.id"))
-      return { rows: args[2] === "buyer" ? [{ id: "accepted-by" }] : [] };
-    if (sql.includes('AS "userId"'))
-      return { rows: [{ userId: "account", proven: true }] };
-    if (sql.includes("JOIN app_user")) return { rows: [{}], rowCount: 1 };
-    return { rows: [] };
-  });
-  const receipts = vi.fn(async () => [
-    { commitId: trade, committedAt: "2030-01-01T00:00:00Z" },
-  ]);
-  const play = new BotPlay({
-    pool: { query },
-    agent: { store: { receipts } },
-  } as unknown as WorldConstruction);
-  vi.spyOn(play, "world").mockResolvedValue({ id: "graph", at: 0 });
-  const approval = { state: "accepted", applicationId: trade, items };
-  const history = {
-    entries: [
-      { payload: { entries: [{ input: "受領を承認する", result: approval }] } },
-    ],
-  };
-  expect(await play.historyForViewer(gift, "buyer", "account", history)).toBe(
-    history,
-  );
-  for (const [actor, user] of [
-    ["buyer", "successor"],
-    ["witness", "account"],
-    ["buyer", undefined],
-  ] as const) {
-    const view = await play.historyForViewer(gift, actor, user, history);
-    expect(view.entries[0]?.payload.entries[0]?.result).toEqual({
-      state: "accepted",
+      holding: { fromId: buying ? "instant" : null, toId: "buyer" },
+      ...(buying ? {} : { created: true }),
+    };
+    const paid = [1, 3].map((count) => ({
+      label: "銀貨",
+      count,
+      ...(payment === "consumed"
+        ? { consumed: true }
+        : { holding: { fromId: "buyer", toId: "instant" } }),
+    }));
+    const items = [goods, ...paid];
+    const terms = buying
+      ? "銀貨×4を青布×2で買い取ります。"
+      : "青布×2を銀貨×4でお譲りします。";
+    const offer = {
+      actorId: "instant",
       applicationId: trade,
+      input: "この布を選んでください。\n" + terms,
+      result: { applicationId: trade, state: "accepted", items },
+    };
+    expect(recordedInstantTradeRecipient(trade, [offer])).toBe("buyer");
+    expect(recordedInstantTradeRecipient(purchase, [offer])).toBeUndefined();
+    expect(
+      recordedInstantTradeRecipient(trade, [
+        { ...offer, input: "青布×2をお渡しします。" },
+      ]),
+    ).toBeUndefined();
+    expect(
+      recordedInstantTradeRecipient(trade, [
+        { ...offer, input: terms.replace("銀貨×4", "銀貨×40") },
+      ]),
+    ).toBeUndefined();
+    const unrelatedMove = {
+      label: "銀貨",
+      count: 4,
+      holding: { fromId: "buyer", toId: "witness" },
+    };
+    expect(
+      recordedInstantTradeRecipient(trade, [
+        {
+          ...offer,
+          result: { ...offer.result, items: [goods, unrelatedMove] },
+        },
+      ]),
+    ).toBeUndefined();
+    expect(
+      recordedInstantTradeRecipient(trade, [
+        {
+          ...offer,
+          result: { ...offer.result, items: [...items, unrelatedMove] },
+        },
+      ]),
+    ).toBe("buyer");
+    const query = vi.fn<
+      (
+        sql: string,
+        args: unknown[],
+      ) => Promise<{ rows: object[]; rowCount?: number }>
+    >(async (sql, args) => {
+      if (sql.includes("AND c.payload->'receiptResult'->>'applicationId'=ANY"))
+        return { rows: [{ id: trade, entries: [offer] }] };
+      if (sql.includes("SELECT first_approval.id"))
+        return { rows: args[2] === "buyer" ? [{ id: "accepted-by" }] : [] };
+      if (sql.includes('AS "userId"'))
+        return { rows: [{ userId: "account", proven: true }] };
+      if (sql.includes("JOIN app_user")) return { rows: [{}], rowCount: 1 };
+      return { rows: [] };
     });
-  }
-});
+    const receipts = vi.fn(async () => [
+      { commitId: trade, committedAt: "2030-01-01T00:00:00Z" },
+    ]);
+    const play = new BotPlay({
+      pool: { query },
+      agent: { store: { receipts } },
+    } as unknown as WorldConstruction);
+    vi.spyOn(play, "world").mockResolvedValue({ id: "graph", at: 0 });
+    const approval = { state: "accepted", applicationId: trade, items };
+    const history = {
+      entries: [
+        {
+          payload: { entries: [{ input: "受領を承認する", result: approval }] },
+        },
+      ],
+    };
+    expect(await play.historyForViewer(gift, "buyer", "account", history)).toBe(
+      history,
+    );
+    for (const [actor, user] of [
+      ["buyer", "successor"],
+      ["witness", "account"],
+      ["buyer", undefined],
+    ] as const) {
+      const view = await play.historyForViewer(gift, actor, user, history);
+      expect(view.entries[0]?.payload.entries[0]?.result).toEqual({
+        state: "accepted",
+        applicationId: trade,
+      });
+    }
+  },
+);
 
 it("preserves visible negotiation reasons but not the immediate purchase reasons", () => {
   const reasons = {

@@ -111,9 +111,10 @@ function matchesTradeTerms(
         (holding.fromId === null && item?.created === true))
         ? goods
         : item?.consumed === true ||
-            (!instant &&
-              holding?.fromId === actor &&
-              typeof holding.toId === "string")
+            (holding?.fromId === actor &&
+              (instant
+                ? holding.toId === instant
+                : typeof holding.toId === "string"))
           ? price
           : undefined;
     if (amounts) amounts.set(label, (amounts.get(label) ?? 0) + count);
