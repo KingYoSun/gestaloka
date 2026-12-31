@@ -52,7 +52,7 @@ type Npc = {
 };
 type Access = Record<
   string,
-  { user: string; joined: boolean; active?: boolean }[]
+  { user: string; joined: boolean; active?: boolean; subject?: string }[]
 >;
 type PreviousSale = {
   source?: string;
@@ -88,9 +88,15 @@ function fakeDb(
       if (
         first === verified &&
         values[3] === owner &&
-        (!npc || (npc.controller === "bot" && npc.user === owner)) &&
-        active.length > 0 &&
-        active.every((a) => a.user === owner)
+        (npc
+          ? npc.controller === "bot" &&
+            npc.user === owner &&
+            first !== automatic &&
+            active.some(
+              (a) =>
+                a.user === owner && "subject" in a && a.subject === values[4],
+            )
+          : active.length > 0 && active.every((a) => a.user === owner))
       )
         rows = [{}];
     } else if (sql.includes("FROM bot_request")) {
@@ -200,32 +206,80 @@ const bot = (user: string, replaced = false) => ({
 const joined = (...users: string[]) =>
   users.map((user) => ({ user, joined: true }));
 
-test("確認済みの会話の申請者は、復帰後も現在の操作権が本人だけなら成立通知を受け取れる", async () => {
+test("会話売買の印と現担当用の登録があるNPC担当者は旧プレイヤーの登録があっても通知を受け取れる", async () => {
   const r = {
     id: request,
     sender: seller,
     trade: { terms: { paymentLabel: "青石" } },
   };
-  const find = (verified?: string, active = false, current = "本人") =>
+  const assigned = {
+    user: "本人",
+    joined: false,
+    subject: tradeAssignmentSubject(world, seller, "本人"),
+  };
+  const other = { user: "元のプレイヤー", joined: true };
+  const find = ({
+    verified,
+    current = bot("本人", true),
+    access = [assigned, other],
+    automatic,
+  }: {
+    verified?: string;
+    current?: Npc | null;
+    access?: Access[string];
+    automatic?: string;
+  } = {}) =>
     receiptParties(
       fakeDb(
-        { [`${request}:${seller}`]: "本人" },
-        { [seller]: bot(current, true) },
-        {
-          [seller]: [...joined("本人"), { user: "別人", joined: true, active }],
-        },
+        { [request + ":" + seller]: "本人" },
+        current ? { [seller]: current } : {},
+        { [seller]: access },
         undefined,
         verified,
+        automatic,
       ).db,
       world,
       r,
       undefined,
       undefined,
     );
-  expect(await find(request)).toEqual([{ actorId: seller, source: request }]);
+  expect(await find({ verified: request })).toEqual([
+    { actorId: seller, source: request },
+  ]);
   expect(await find()).toEqual([]);
-  expect(await find(request, true)).toEqual([]);
-  expect(await find(request, false, "別人")).toEqual([]);
+  expect(await find({ verified: request, current: bot("別人", true) })).toEqual(
+    [],
+  );
+  expect(
+    await find({
+      verified: request,
+      current: { controller: "server", user: "本人" },
+    }),
+  ).toEqual([]);
+  expect(
+    await find({
+      verified: request,
+      current: { controller: "unknown", user: "本人" },
+    }),
+  ).toEqual([]);
+  expect(await find({ verified: request, automatic: request })).toEqual([]);
+  const joinedAccount = { user: "本人", joined: true };
+  expect(
+    await find({ verified: request, access: [joinedAccount, other] }),
+  ).toEqual([]);
+  expect(
+    await find({
+      verified: request,
+      access: [{ ...assigned, active: false }, joinedAccount, other],
+    }),
+  ).toEqual([]);
+  expect(
+    await find({
+      verified: request,
+      current: null,
+      access: [joinedAccount, other],
+    }),
+  ).toEqual([]);
 });
 
 test("承認で成立する売買は、成立時の本人だと確かめられた側だけに知らせる", async () => {

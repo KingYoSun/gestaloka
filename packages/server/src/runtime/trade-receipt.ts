@@ -18,9 +18,11 @@ import {
 } from "./exchange-notice.js";
 import type { ReceiptTrade } from "./play-applications.js";
 import {
+  readInstantPurchaseSeller,
   tradeAlreadySettled,
   tradeApprovals,
   tradeApprovalRequests,
+  tradeAssignmentSubject,
   tradePartyStanding,
   tradeStanding,
   tradeStandingFor,
@@ -44,6 +46,7 @@ type Row = {
   offer_id: string | null;
   command: string | null;
   actor_id: string;
+  hasInstantPurchaseSeller?: boolean;
   result: {
     state?: string;
     message?: string;
@@ -416,6 +419,7 @@ function checkOffer({ misdirected, offer, offer_id }: Row) {
 }
 
 const settledTradeQuery = `SELECT r.command,r.actor_id,r.result,r.id,a.share,a.result->'items' AS settled,o.offer,o.id AS offer_id,c.message,
+         r.instant_purchase_seller_access_id IS NOT NULL AS "hasInstantPurchaseSeller",
          r.command='exchange' AND NOT pg_input_is_valid(r.result->>'offerId','uuid') AS misdirected,
          c.approval->'result' AS received,c.approval->>'actorId' AS "receivedActor"
        FROM bot_request r
@@ -618,7 +622,7 @@ export async function readSettledTrades(
       `SELECT q.id,
          ((party."userId"=$3 AND (party.proven OR
            (q.applicant AND party."current" AND EXISTS (
-             ${verifiedConversationApplicantQuery("q.id::uuid", "$1", "$2", "$3")}
+             ${verifiedConversationApplicantQuery("q.id::uuid", "$1", "$2", "$3", "$8")}
            )))) OR EXISTS (
              ${notifiedTradePartyQuery("q.notice", "$1", "$2", "q.id::uuid", "$3", direct ? "q.source" : "NULL::uuid")}
            )) AS mine
@@ -633,6 +637,7 @@ export async function readSettledTrades(
         group.map((entry) => (direct ? entry.direct : entry.at)),
         group.map(({ conversationApplicant }) => conversationApplicant),
         group.map(({ id }) => tradeNoticeId(id, actor)),
+        tradeAssignmentSubject(world, actor, user),
       ],
     );
     const approved = new Set(
@@ -667,19 +672,17 @@ export async function readTradeReceipt(
   if (actor !== buyer && actor !== seller) return;
   const receipt = confirmed ?? (await store.receipt(graph, id));
   const { direct, conversationApplicant } = tradeProof(row, id, actor);
-  if (
-    !receipt ||
-    receipt.commitId !== id ||
-    !(await tradeReceiptParty(
-      pool,
-      scope,
-      CommittedAt.parse(receipt.committedAt),
-      direct,
-      conversationApplicant,
-    ))
-  )
+  if (!receipt || receipt.commitId !== id) return;
+  const at = CommittedAt.parse(receipt.committedAt);
+  if (!(
+    (row.command === "demand" &&
+      row.hasInstantPurchaseSeller &&
+      actor === seller &&
+      (await readInstantPurchaseSeller(pool, scope))) ||
+    (await tradeReceiptParty(pool, scope, at, direct, conversationApplicant))
+  ))
     return;
-  const detail = tradeDetail(found, actor, receipt.committedAt);
+  const detail = tradeDetail(found, actor, at);
   const other = actor === buyer ? seller : buyer;
   const name = (await store.context(graph).node(other, receipt.at))?.text;
   // 退会を受け付けてから名前が置き換わるまで、旧名が残る。担当用の登録を除いた本人の登録が

@@ -320,6 +320,7 @@ import {
   exchangeMessage,
   instantPurchaseNoticeId,
   noticeTrade,
+  notifiedTradeParty,
   ownExchangeNotices,
   ownParties,
   receiptParties,
@@ -438,6 +439,7 @@ import {
   historyExchangeHolders,
   historyExchangePairs,
   historyMoveEndpoints,
+  instantTurnRequestId,
   historyPurchasesWithoutRequest,
   historyRoomApproved,
   historyRoomItems,
@@ -451,11 +453,16 @@ import {
 } from "./trade-history.js";
 import {
   automaticTradeStep,
+  firstTradeAssignment,
   isTrade,
+  lockInstantPurchaseSellerAccess,
   lockTradeParty,
+  readInstantPurchaseSeller,
   markConversationApplicant,
   tradeAlreadySettled,
+  tradeApprovals,
   tradeAssignmentSubject,
+  tradePartyStanding,
   tradeResultRequired,
 } from "./trade-party.js";
 import {
@@ -3259,6 +3266,10 @@ export class BotPlay {
       id uuid PRIMARY KEY,actor_id uuid NOT NULL,world_id uuid NOT NULL,hash text NOT NULL,result jsonb,outcome jsonb);
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS prepared_turn text;
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS conversation_applicant_verified boolean;
+      ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS instant_purchase_seller_access_id uuid
+        REFERENCES world_access(id) ON DELETE SET NULL;
+      CREATE INDEX IF NOT EXISTS bot_request_instant_purchase_seller_access
+        ON bot_request(instant_purchase_seller_access_id) WHERE instant_purchase_seller_access_id IS NOT NULL;
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS status_dependencies jsonb, ADD COLUMN IF NOT EXISTS creation_pending jsonb;
       CREATE INDEX IF NOT EXISTS bot_request_pending_creation_turn ON bot_request(world_id,actor_id,prepared_turn) WHERE creation_pending IS NOT NULL;
       CREATE TABLE IF NOT EXISTS player_npc_base_list (
@@ -8264,8 +8275,10 @@ export class BotPlay {
   }
   async #instantTurn(session: Session) {
     const actor = session.data.turn;
-    const request = derivedId(
-      `instant:${session.id}:${actor}:${session.data.number}`,
+    const request = instantTurnRequestId(
+      session.id,
+      actor,
+      session.data.number,
     );
     const w = await this.world(session.world_id);
     if (session.data.instantDemand?.targetId === actor) {
@@ -11389,6 +11402,7 @@ export class BotPlay {
       kind: HistoryTrade;
       direct: boolean;
       applicant: boolean;
+      instantSeller?: boolean;
     }[] = [];
     for (const id of ids) {
       const trade = trades.get(id);
@@ -11419,7 +11433,16 @@ export class BotPlay {
         source === actor &&
         !stored?.recipient &&
         !(trade && demandTradeReceived(trade.row, id));
-      candidates.push({ id, kind, direct, applicant: direct && !purchase });
+      candidates.push({
+        id,
+        kind,
+        direct,
+        applicant: direct && !purchase,
+        instantSeller:
+          purchase &&
+          trade?.seller === actor &&
+          trade.row.hasInstantPurchaseSeller === true,
+      });
     }
 
     if (unresolved.length) {
@@ -11430,15 +11453,25 @@ export class BotPlay {
           actorId?: string;
           applicationId?: string;
           input?: string;
+          instantSceneAtReceipt?: boolean;
+          historySession?: string;
+          historyTurn?: number;
           result?: unknown;
         }[];
       }>(
         `SELECT c.payload->'receiptResult'->>'applicationId' AS id,
            c.payload->'receiptResult'->>'message' AS message,
-           COALESCE(jsonb_agg(evidence.entry) FILTER (WHERE evidence.entry IS NOT NULL),'[]'::jsonb) AS entries
+           COALESCE(jsonb_agg(evidence.entry || jsonb_build_object('instantSceneAtReceipt',
+             appearance.id IS NOT NULL AND CASE
+               WHEN promotion.through IS NOT NULL THEN c.id <= promotion.through
+               ELSE NOT EXISTS (SELECT 1 FROM bot_npc npc
+                 WHERE npc.world_id=s.world_id AND npc.actor_id=appearance.actor_id)
+             END
+           )) FILTER (WHERE evidence.entry IS NOT NULL),'[]'::jsonb) AS entries
          FROM bot_chat c JOIN bot_session s ON s.id=c.session_id
          LEFT JOIN LATERAL (
-           SELECT e.entry FROM bot_chat n
+           SELECT e.entry || jsonb_build_object('historySession', n.session_id, 'historyTurn', n.payload->'turn') AS entry
+           FROM bot_chat n
            CROSS JOIN LATERAL jsonb_array_elements(n.payload->'entries') e(entry)
            WHERE n.session_id=c.session_id
              AND jsonb_path_query_array(n.payload,'$.entries[*].result.applicationId')
@@ -11448,6 +11481,18 @@ export class BotPlay {
            SELECT e.entry FROM jsonb_array_elements(s.data->'entries') e(entry)
            WHERE e.entry#>>'{result,applicationId}'=c.payload->'receiptResult'->>'applicationId'
          ) evidence ON true
+         LEFT JOIN LATERAL (
+           SELECT CASE WHEN evidence.entry->>'applicationId'=c.payload->'receiptResult'->>'applicationId'
+             AND evidence.entry->>'actorId' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+             THEN (evidence.entry->>'actorId')::uuid END AS id
+         ) applicant ON true
+         LEFT JOIN bot_scene appearance ON appearance.world_id=s.world_id
+           AND appearance.id=applicant.id AND appearance.actor_id=applicant.id
+         LEFT JOIN LATERAL (
+           SELECT min(COALESCE(p.profile_chat_id,0)) AS through
+           FROM npc_promotion p WHERE p.world_id=s.world_id AND p.npc_id=appearance.actor_id
+             AND p.state='approved'
+         ) promotion ON appearance.id IS NOT NULL
          WHERE s.world_id=$1 AND c.payload ? 'receiptResult'
            AND c.payload->'receiptResult'->>'applicationId'=ANY($2::text[])
            AND c.payload->'receiptResult'->>'outcome'='accepted'
@@ -11478,6 +11523,10 @@ export class BotPlay {
         const instantRecipient = recordedInstantTradeRecipient(id, entries);
         if (instantRecipient) {
           parties.set(id, { recipient: instantRecipient });
+          continue;
+        }
+        if (recordedInstantTradeRecipient(id, entries, false)) {
+          hidden.set(id, "receipt");
           continue;
         }
         // 要求が消えても、同じ申請の会話に残る成立済みの品を照合する。
@@ -11609,17 +11658,20 @@ export class BotPlay {
         await Promise.all(
           candidates
             .slice(i, i + batchSize)
-            .map(async ({ id, kind, direct, applicant }) => {
+            .map(async ({ id, kind, direct, applicant, instantSeller }) => {
               const committedAt = committed.get(id);
+              const scope = { world, actor, user, id };
               if (
                 committedAt &&
-                (await tradeReceiptParty(
-                  this.pool,
-                  { world, actor, user, id },
-                  committedAt,
-                  direct ? id : undefined,
-                  applicant,
-                ))
+                ((instantSeller &&
+                  (await readInstantPurchaseSeller(this.pool, scope))) ||
+                  (await tradeReceiptParty(
+                    this.pool,
+                    scope,
+                    committedAt,
+                    direct ? id : undefined,
+                    applicant,
+                  )))
               )
                 visible.set(id, kind);
               else hidden.set(id, kind);
@@ -11633,6 +11685,68 @@ export class BotPlay {
       graph && endIds.size
         ? await this.store.edges(graph, [...endIds]).catch(() => undefined)
         : new Map<string, WorldEdge>();
+    let firstAssignment: Promise<boolean> | undefined;
+    const historyExchangeParty = async (
+      id: string,
+      sender: string,
+      opened: Date | null,
+      committedAt: string,
+      user: string,
+    ) => {
+      const direct = actor === sender ? id : undefined;
+      let source = direct;
+      if (!direct) {
+        const approvals = tradeApprovals(
+          "$1",
+          "$2",
+          "$3",
+          "$4",
+          opened ? "$5" : undefined,
+        );
+        // 承認の一致と、別人の結果が未保存かどうかを同じ時点で調べる。
+        const query = `SELECT approval.id, EXISTS (
+               SELECT 1 FROM bot_request pending
+               WHERE pending.world_id=$2 AND pending.actor_id=$3 AND pending.command='receive'
+                 AND pending.received_at BETWEEN
+                   COALESCE($5::timestamptz,$4::timestamptz-interval '1 hour') AND $4::timestamptz
+                 AND pending.user_id IS DISTINCT FROM $6::uuid AND pending.result IS NULL
+             ) AS "pendingOther"
+             FROM (VALUES (1)) AS scope
+             LEFT JOIN LATERAL (${approvals}) approval ON TRUE`;
+        const {
+          rows: [approval],
+        } = await this.pool.query<{
+          id: string | null;
+          pendingOther?: boolean;
+        }>(query, [id, world, actor, committedAt, opened, user]);
+        if (approval?.pendingOther) return false;
+        source = approval?.id ?? undefined;
+      }
+      const party = source
+        ? await tradePartyStanding(this.pool, world, actor, source)
+        : undefined;
+      if (
+        (party?.userId === user && party.proven) ||
+        (await notifiedTradeParty(
+          this.pool,
+          { world, actor, user, id },
+          direct,
+        ))
+      )
+        return true;
+      return !!(
+        (direct || opened) &&
+        party?.userId === user &&
+        party.current &&
+        party.assigned &&
+        (await (firstAssignment ??= firstTradeAssignment(
+          this.pool,
+          world,
+          actor,
+          user,
+        )))
+      );
+    };
     const exchangeView = new Map<
       string,
       {
@@ -11695,13 +11809,12 @@ export class BotPlay {
         receipt &&
         Number.isFinite(Date.parse(receipt.committedAt)) &&
         pairs.some((pair) => pair.parties.includes(actor)) &&
-        (await tradeReceiptParty(
-          this.pool,
-          { world, actor, user, id },
+        (await historyExchangeParty(
+          id,
+          sender,
+          opened,
           receipt.committedAt,
-          actor === sender ? id : undefined,
-          false,
-          opened ?? undefined,
+          user,
         ))
       ) {
         for (const pair of pairs)
@@ -25616,6 +25729,7 @@ export class BotPlay {
     fixed?: string[],
     staying: string[] = [],
     beforeWrite?: () => Promise<void>,
+    write?: CommitWrite,
   ) {
     let scope = plan.directScope;
     const fees = [...(plan.baseFees ?? [])];
@@ -25752,7 +25866,16 @@ export class BotPlay {
       };
       scope = directChangeScope(changes);
     }
-    const receipt = await this.#commit(graph, request, plan, scope, fixed);
+    const receipt = await this.#commit(
+      graph,
+      request,
+      plan,
+      scope,
+      fixed,
+      false,
+      undefined,
+      write,
+    );
     const name = async (id: string) =>
       (await plan.context.node(id))?.text ?? "人物";
     for (const { follower, leader, reason } of followed) {
@@ -32942,6 +33065,23 @@ export class BotPlay {
                   );
                 }
                 worldLockPhase("commit-update-changes");
+                const write = { created: false };
+                const sellerAccess =
+                  !committed &&
+                  input.command === "demand" &&
+                  input.terms.kind === "trade" &&
+                  input.terms.buy &&
+                  plan.items?.some(
+                    ({ holding }) =>
+                      holding?.fromId === actor &&
+                      holding.toId === input.targetId,
+                  )
+                    ? await lockInstantPurchaseSellerAccess(
+                        db,
+                        world,
+                        input.targetId,
+                      )
+                    : undefined;
                 const receipt = await judgmentStage("commit", () =>
                   this.#commitMoves(
                     db,
@@ -32954,8 +33094,17 @@ export class BotPlay {
                     input.command === "explore"
                       ? [derivedId(`${input.requestId}:place`)]
                       : [],
+                    [],
+                    undefined,
+                    write,
                   ),
                 );
+                // 世界の確定を新しく書いた場合だけ、同じ処理で押さえた売り手の権限を残す。
+                if (sellerAccess && write.created)
+                  await db.query(
+                    "UPDATE bot_request SET instant_purchase_seller_access_id=$2 WHERE id=$1 AND result IS NULL AND instant_purchase_seller_access_id IS NULL",
+                    [input.requestId, sellerAccess],
+                  );
                 confirmedChanges = receipt.changes;
                 consumption = creationMessage(
                   plan.outcome,

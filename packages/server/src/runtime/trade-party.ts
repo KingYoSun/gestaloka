@@ -78,24 +78,26 @@ export const verifiedConversationApplicantQuery = (
   world: string,
   actor: string,
   user: string,
+  subject: string,
 ) =>
   `SELECT 1 FROM bot_request r
+     LEFT JOIN bot_npc n ON n.world_id=r.world_id AND n.actor_id=r.actor_id
      WHERE r.id=${request} AND r.world_id=${world} AND r.actor_id=${actor} AND r.user_id=${user}
        AND r.conversation_applicant_verified IS TRUE
-       AND NOT EXISTS (
-         SELECT 1 FROM bot_npc n WHERE n.world_id=r.world_id AND n.actor_id=r.actor_id
-           AND (n.controller='bot' AND n.user_id=r.user_id) IS NOT TRUE
-       )
        AND EXISTS (
          SELECT 1 FROM world_access a JOIN world_subject s ON s.id=a.subject_id
          WHERE a.construction_id=r.world_id AND a.actor_id=r.actor_id AND a.role='player'
            AND s.active AND s.user_id=r.user_id
+           AND (n.actor_id IS NULL OR s.id=${subject})
        )
-       AND NOT EXISTS (
+       AND CASE WHEN n.actor_id IS NULL THEN NOT EXISTS (
          SELECT 1 FROM world_access a JOIN world_subject s ON s.id=a.subject_id
          WHERE a.construction_id=r.world_id AND a.actor_id=r.actor_id AND a.role='player'
            AND s.active AND s.user_id IS DISTINCT FROM r.user_id
-       )`;
+       ) ELSE n.controller='bot' AND n.user_id=r.user_id
+         AND NOT ${tradeStepExists("r.id", "r.world_id", "r.actor_id")}
+         AND EXISTS (SELECT 1 FROM app_user u WHERE u.id=r.user_id AND NOT u.banned)
+       END`;
 
 export async function verifiedConversationApplicant(
   db: Db,
@@ -105,8 +107,8 @@ export async function verifiedConversationApplicant(
   user: string,
 ) {
   const { rowCount } = await db.query(
-    verifiedConversationApplicantQuery("$1", "$2", "$3", "$4"),
-    [request, world, actor, user],
+    verifiedConversationApplicantQuery("$1", "$2", "$3", "$4", "$5"),
+    [request, world, actor, user, tradeAssignmentSubject(world, actor, user)],
   );
   return !!rowCount;
 }
@@ -172,6 +174,106 @@ export const tradeAssignmentSubject = (
   actor: string,
   user: string,
 ) => derivedId(`npc:${world}:${actor}:${user}`);
+
+// 即時購入は売り手の操作を伴わないため、成立時の許可行だけを参照する。
+export async function lockInstantPurchaseSellerAccess(
+  db: Db,
+  world: string,
+  seller: string,
+) {
+  await lockBoardPlayer(db, world, seller, "use");
+  const assignment = (
+    await db.query<{
+      controller: string | null;
+      user_id: string | null;
+      assignment_id: string | null;
+    }>(
+      "SELECT controller,user_id,assignment_id FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
+      [world, seller],
+    )
+  ).rows[0];
+  if (assignment && (assignment.controller !== "bot" || !assignment.user_id))
+    return;
+  const assignedUser = assignment?.user_id ?? null;
+  const assignedSubject = assignedUser
+    ? tradeAssignmentSubject(world, seller, assignedUser)
+    : null;
+  const grants = `SELECT a.id,s.user_id FROM world_access a
+     JOIN world_subject s ON s.id=a.subject_id AND s.active
+     WHERE a.construction_id=$1 AND a.actor_id=$2 AND a.role='player'
+       AND ($3::uuid IS NULL OR (s.user_id=$3 AND s.id=$4))
+     ORDER BY a.id LIMIT 2`;
+  const scope = [world, seller, assignedUser, assignedSubject];
+  const { rows } = await db.query<{ id: string; user_id: string | null }>(
+    grants,
+    scope,
+  );
+  const [grant] = rows;
+  if (rows.length !== 1 || !grant?.user_id) return;
+  // 退会処理と同じく、利用者を押さえてから登録を確かめる。
+  const eligible = await db.query(
+    "SELECT 1 FROM app_user WHERE id=$1 AND NOT banned FOR SHARE",
+    [grant.user_id],
+  );
+  if (!eligible.rowCount) return;
+  const { rows: locked } = await db.query<{
+    id: string;
+    user_id: string | null;
+  }>(`${grants} FOR SHARE OF s FOR KEY SHARE OF a`, scope);
+  if (
+    locked.length !== 1 ||
+    locked[0]?.id !== grant.id ||
+    locked[0].user_id !== grant.user_id
+  )
+    return;
+  if (assignment) {
+    // 担当変更と同じ順序で登録を押さえ、読み始めた時の担当を照合する。
+    const current = await db.query(
+      `SELECT 1 FROM bot_npc WHERE world_id=$1 AND actor_id=$2 AND controller='bot'
+         AND user_id=$3 AND assignment_id IS NOT DISTINCT FROM $4 FOR SHARE`,
+      [world, seller, assignedUser, assignment.assignment_id],
+    );
+    if (!current.rowCount) return;
+  }
+  return grant.id;
+}
+
+// 成立時の登録で本人を確かめ、今の操作権限はその時点の登録で確かめる。
+export async function readInstantPurchaseSeller(
+  db: Db,
+  {
+    world,
+    actor,
+    user,
+    id,
+  }: { world: string; actor: string; user: string; id: string },
+) {
+  const { rowCount } = await db.query(
+    `SELECT 1 FROM bot_request r
+     JOIN world_access a ON a.id=r.instant_purchase_seller_access_id
+       AND a.construction_id=r.world_id AND a.actor_id=$3 AND a.role='player'
+     JOIN world_subject s ON s.id=a.subject_id AND s.user_id=$4
+     JOIN app_user u ON u.id=s.user_id AND NOT u.banned
+     LEFT JOIN bot_npc n ON n.world_id=r.world_id AND n.actor_id=a.actor_id
+     WHERE r.id=$1 AND r.world_id=$2 AND r.command='demand'
+       AND r.actor_id<>a.actor_id
+       AND r.result->>'state'='accepted' AND r.result->>'commitId'=r.id::text
+       AND 1=(
+         SELECT count(*) FROM (
+           SELECT 1 FROM world_access current_grant
+           JOIN world_subject current_subject ON current_subject.id=current_grant.subject_id
+             AND current_subject.user_id=$4 AND current_subject.active
+           WHERE current_grant.construction_id=r.world_id AND current_grant.actor_id=a.actor_id
+             AND current_grant.role='player'
+             AND (n.actor_id IS NULL OR
+               (n.controller='bot' AND n.user_id=$4 AND current_subject.id=$5))
+           LIMIT 2
+         ) grants
+       )`,
+    [id, world, actor, user, tradeAssignmentSubject(world, actor, user)],
+  );
+  return !!rowCount;
+}
 
 // 受付者の最初の権限が現在の割当なら、受付後に別の担当を経て同じ割当に戻ることはできない。
 export const firstTradeAssignmentQuery = (user: string, subject: string) =>
