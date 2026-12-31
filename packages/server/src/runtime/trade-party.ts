@@ -82,23 +82,24 @@ export async function verifiedConversationApplicant(
 ) {
   const { rowCount } = await db.query(
     `SELECT 1 FROM bot_request r
+     LEFT JOIN bot_npc n ON n.world_id=r.world_id AND n.actor_id=r.actor_id
      WHERE r.id=$1 AND r.world_id=$2 AND r.actor_id=$3 AND r.user_id=$4
        AND r.conversation_applicant_verified IS TRUE
-       AND NOT EXISTS (
-         SELECT 1 FROM bot_npc n WHERE n.world_id=r.world_id AND n.actor_id=r.actor_id
-           AND (n.controller='bot' AND n.user_id=r.user_id) IS NOT TRUE
-       )
        AND EXISTS (
          SELECT 1 FROM world_access a JOIN world_subject s ON s.id=a.subject_id
          WHERE a.construction_id=r.world_id AND a.actor_id=r.actor_id AND a.role='player'
            AND s.active AND s.user_id=r.user_id
+           AND (n.actor_id IS NULL OR s.id=$5)
        )
-       AND NOT EXISTS (
+       AND CASE WHEN n.actor_id IS NULL THEN NOT EXISTS (
          SELECT 1 FROM world_access a JOIN world_subject s ON s.id=a.subject_id
          WHERE a.construction_id=r.world_id AND a.actor_id=r.actor_id AND a.role='player'
            AND s.active AND s.user_id IS DISTINCT FROM r.user_id
-       )`,
-    [request, world, actor, user],
+       ) ELSE n.controller='bot' AND n.user_id=r.user_id
+         AND NOT ${tradeStepExists("r.id", "r.world_id", "r.actor_id")}
+         AND EXISTS (SELECT 1 FROM app_user u WHERE u.id=r.user_id AND NOT u.banned)
+       END`,
+    [request, world, actor, user, tradeAssignmentSubject(world, actor, user)],
   );
   return !!rowCount;
 }
