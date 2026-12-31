@@ -781,152 +781,211 @@ it("shows reciprocal direct moves only to the recorded applicant and approving r
   ).toBe(giftHistory);
 });
 
-it("uses one initial assignment check per page and masks both kinds of competing approval", async () => {
-  const ids = [trade, gift];
-  const opened = new Date("2030-01-01T00:00:00Z");
-  const committedAt = "2030-01-01T03:00:00Z";
-  const moves = [
-    { label: "菓子", holding: { fromId: "giver", toId: "receiver" } },
-    { label: "銅貨", holding: { fromId: "receiver", toId: "giver" } },
-  ];
-  const entries = ids.map((applicationId) => ({
-    payload: {
-      entries: [
-        {
-          actorId: "receiver",
-          input: "受領を承認する",
-          result: { applicationId, state: "accepted", items: moves },
+it.each(["moved", "created"] as const)(
+  "checks the initial assignment once and withholds competing approvals for %s goods",
+  async (goods) => {
+    const ids = [trade, gift];
+    let opened: Date | null = new Date("2030-01-01T00:00:00Z");
+    const committedAt = "2030-01-01T03:00:00Z";
+    const moves = [
+      {
+        label: "菓子",
+        holding: {
+          fromId: goods === "created" ? null : "giver",
+          toId: "receiver",
         },
-      ],
-    },
-  }));
-  const archive = { entries, result: { entries } };
-  let initial = true;
-  let established = false;
-  let pendingUser: string | null | undefined;
-  const query = vi.fn(async (sql: string, args: unknown[]) => {
-    if (sql.includes("SELECT c.id,c.actor_id,c.excluded"))
-      return {
-        rows: ids.map((id) => ({
-          id,
-          actor_id: "giver",
-          transferRecipients: ["receiver"],
-          receivedAt: opened,
-        })),
-      };
-    if (sql.includes("AND c.payload->'receiptResult'->>'applicationId'=ANY"))
-      return {
-        rows: ids.map((id, index) => ({
-          id,
-          entries: entries[index]!.payload.entries,
-        })),
-      };
-    if (sql.includes("SELECT first_approval.id")) {
-      expect(sql).toContain("pending.result IS NULL");
-      expect(sql).toContain("pending.user_id IS DISTINCT FROM $6::uuid");
-      expect(sql).toContain(
-        "pending.received_at BETWEEN $5::timestamptz AND $4::timestamptz",
-      );
-      expect(sql).toContain(
-        "pending.world_id=$2 AND pending.actor_id=$3 AND pending.command='receive'",
-      );
-      expect(args.slice(1)).toEqual([
-        "world",
-        "receiver",
-        committedAt,
-        opened,
-        "receiver-account",
-      ]);
-      return {
-        rows: [
-          {
-            id: "approval",
-            pendingOther: pendingUser !== undefined && pendingUser !== args[5],
-          },
-        ],
-      };
-    }
-    if (sql.includes('AS "userId"'))
-      return {
-        rows: [
-          {
-            userId: args[2] === "giver" ? "giver-account" : "receiver-account",
-            proven: established,
-            current: true,
-            assigned: true,
-          },
-        ],
-      };
-    if (sql.includes("JOIN operation_audit a ON a.request_id=n.assignment_id"))
-      return { rows: [], rowCount: initial ? 1 : 0 };
-    if (sql.includes("JOIN app_user")) return { rows: [{}], rowCount: 1 };
-    return { rows: [], rowCount: 0 };
-  });
-  const play = new BotPlay({
-    pool: { query },
-    agent: {
-      store: {
-        receipts: async () =>
-          ids.map((commitId) => ({ commitId, committedAt })),
-        context: () => ({}),
       },
-    },
-  } as unknown as WorldConstruction);
-  vi.spyOn(play, "world").mockResolvedValue({ id: "graph", at: 0 });
-  const initialChecks = () =>
-    query.mock.calls.filter(([sql]) =>
-      sql.includes("JOIN operation_audit a ON a.request_id=n.assignment_id"),
-    );
+      { label: "銅貨", holding: { fromId: "receiver", toId: "giver" } },
+    ];
+    const entries = ids.map((applicationId) => ({
+      payload: {
+        entries: [
+          {
+            actorId: "receiver",
+            input: "受領を承認する",
+            result: { applicationId, state: "accepted", items: moves },
+          },
+        ],
+      },
+    }));
+    const archive = { entries, result: { entries } };
+    let initial = true;
+    let established = false;
+    let pendingUser: string | null | undefined;
+    let pendingAt = Date.parse("2030-01-01T02:30:00Z");
+    const query = vi.fn(async (sql: string, args: unknown[]) => {
+      if (sql.includes("SELECT c.id,c.actor_id,c.excluded"))
+        return {
+          rows: ids.map((id) => ({
+            id,
+            actor_id: "giver",
+            transferRecipients: ["receiver"],
+            receivedAt: opened,
+          })),
+        };
+      if (sql.includes("AND c.payload->'receiptResult'->>'applicationId'=ANY"))
+        return {
+          rows: ids.map((id, index) => ({
+            id,
+            entries: entries[index]!.payload.entries,
+          })),
+        };
+      if (sql.includes("SELECT first_approval.id")) {
+        expect(sql).toContain("pending.result IS NULL");
+        expect(sql).toContain("pending.user_id IS DISTINCT FROM $6::uuid");
+        expect(sql).toContain(
+          "COALESCE($5::timestamptz,$4::timestamptz-interval '1 hour') AND $4::timestamptz",
+        );
+        expect(sql).toContain(
+          "pending.world_id=$2 AND pending.actor_id=$3 AND pending.command='receive'",
+        );
+        expect(args.slice(1)).toEqual([
+          "world",
+          "receiver",
+          committedAt,
+          opened,
+          "receiver-account",
+        ]);
+        return {
+          rows: [
+            {
+              id: "approval",
+              pendingOther:
+                pendingUser !== undefined &&
+                pendingUser !== args[5] &&
+                pendingAt >=
+                  (opened?.getTime() ??
+                    Date.parse(committedAt) - 60 * 60 * 1000) &&
+                pendingAt <= Date.parse(committedAt),
+            },
+          ],
+        };
+      }
+      if (sql.includes('AS "userId"'))
+        return {
+          rows: [
+            {
+              userId:
+                args[2] === "giver" ? "giver-account" : "receiver-account",
+              proven: established,
+              current: true,
+              assigned: true,
+            },
+          ],
+        };
+      if (
+        sql.includes("JOIN operation_audit a ON a.request_id=n.assignment_id")
+      )
+        return { rows: [], rowCount: initial ? 1 : 0 };
+      if (sql.includes("JOIN app_user")) return { rows: [{}], rowCount: 1 };
+      return { rows: [], rowCount: 0 };
+    });
+    const play = new BotPlay({
+      pool: { query },
+      agent: {
+        store: {
+          receipts: async () =>
+            ids.map((commitId) => ({ commitId, committedAt })),
+          context: () => ({}),
+        },
+      },
+    } as unknown as WorldConstruction);
+    vi.spyOn(play, "world").mockResolvedValue({ id: "graph", at: 0 });
+    const initialChecks = () =>
+      query.mock.calls.filter(([sql]) =>
+        sql.includes("JOIN operation_audit a ON a.request_id=n.assignment_id"),
+      );
 
-  // 初めて担当になった人は、申請側と承認側の両方で確認できる。
-  for (const actor of ["giver", "receiver"]) {
+    // 初めて担当になった人は、申請側と承認側の両方で確認できる。
+    for (const actor of ["giver", "receiver"]) {
+      query.mockClear();
+      expect(
+        await play.historyForViewer(
+          "world",
+          actor,
+          actor + "-account",
+          archive,
+        ),
+      ).toBe(archive);
+      expect(initialChecks()).toHaveLength(1);
+    }
+
+    // 元のプレイヤーが先に受け付けられ、初回担当の承認だけが保存された場合。
+    pendingUser = "former-player";
     query.mockClear();
-    expect(
-      await play.historyForViewer("world", actor, actor + "-account", archive),
-    ).toBe(archive);
-    expect(initialChecks()).toHaveLength(1);
-  }
-
-  // 元のプレイヤーが先に受け付けられ、初回担当の承認だけが保存された場合。
-  pendingUser = "former-player";
-  query.mockClear();
-  const racedFirst = await play.historyForViewer(
-    "world",
-    "receiver",
-    "receiver-account",
-    archive,
-  );
-  expect(
-    racedFirst.result.entries[0]?.payload.entries[0]?.result,
-  ).not.toHaveProperty("items");
-  expect(initialChecks()).toHaveLength(0);
-  expect(
-    await play.historyForViewer("world", "giver", "giver-account", archive),
-  ).toBe(archive);
-
-  // サーバーの自動承認が未保存なら、従来の本人確認が通る場合も伏せる。
-  pendingUser = null;
-  established = true;
-  initial = false;
-  const racedServer = await play.historyForViewer(
-    "world",
-    "receiver",
-    "receiver-account",
-    archive,
-  );
-  expect(racedServer.entries[0]?.payload.entries[0]?.result).not.toHaveProperty(
-    "items",
-  );
-  pendingUser = "receiver-account";
-  expect(
-    await play.historyForViewer(
+    const racedFirst = await play.historyForViewer(
       "world",
       "receiver",
       "receiver-account",
       archive,
-    ),
-  ).toBe(archive);
-});
+    );
+    expect(
+      racedFirst.result.entries[0]?.payload.entries[0]?.result,
+    ).not.toHaveProperty("items");
+    expect(initialChecks()).toHaveLength(0);
+    expect(
+      await play.historyForViewer("world", "giver", "giver-account", archive),
+    ).toBe(archive);
+
+    // サーバーの自動承認が未保存なら、従来の本人確認が通る場合も伏せる。
+    pendingUser = null;
+    established = true;
+    initial = false;
+    const racedServer = await play.historyForViewer(
+      "world",
+      "receiver",
+      "receiver-account",
+      archive,
+    );
+    expect(
+      racedServer.entries[0]?.payload.entries[0]?.result,
+    ).not.toHaveProperty("items");
+    pendingUser = "receiver-account";
+    expect(
+      await play.historyForViewer(
+        "world",
+        "receiver",
+        "receiver-account",
+        archive,
+      ),
+    ).toBe(archive);
+
+    // 古い申請で受付時刻がなければ、成立直前の1時間だけを調べる。
+    opened = null;
+    pendingUser = "former-player";
+    const recent = await play.historyForViewer(
+      "world",
+      "receiver",
+      "receiver-account",
+      archive,
+    );
+    expect(recent.entries[0]?.payload.entries[0]?.result).not.toHaveProperty(
+      "items",
+    );
+    pendingAt = Date.parse("2030-01-01T01:30:00Z");
+    expect(
+      await play.historyForViewer(
+        "world",
+        "receiver",
+        "receiver-account",
+        archive,
+      ),
+    ).toBe(archive);
+    query.mockClear();
+    established = false;
+    initial = true;
+    const unknownOpening = await play.historyForViewer(
+      "world",
+      "receiver",
+      "receiver-account",
+      archive,
+    );
+    expect(
+      unknownOpening.entries[0]?.payload.entries[0]?.result,
+    ).not.toHaveProperty("items");
+    expect(initialChecks()).toHaveLength(0);
+  },
+);
 
 it("uses both sides of historical bag holdings without treating storage as a return transfer", async () => {
   const held = (source: string, target: string, from: number, until?: number) =>

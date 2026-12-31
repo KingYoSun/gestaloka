@@ -11703,29 +11703,22 @@ export class BotPlay {
           opened ? "$5" : undefined,
         );
         // 承認の一致と、別人の結果が未保存かどうかを同じ時点で調べる。
-        const query = opened
-          ? `SELECT approval.id, EXISTS (
+        const query = `SELECT approval.id, EXISTS (
                SELECT 1 FROM bot_request pending
                WHERE pending.world_id=$2 AND pending.actor_id=$3 AND pending.command='receive'
-                 AND pending.received_at BETWEEN $5::timestamptz AND $4::timestamptz
+                 AND pending.received_at BETWEEN
+                   COALESCE($5::timestamptz,$4::timestamptz-interval '1 hour') AND $4::timestamptz
                  AND pending.user_id IS DISTINCT FROM $6::uuid AND pending.result IS NULL
              ) AS "pendingOther"
              FROM (VALUES (1)) AS scope
-             LEFT JOIN LATERAL (${approvals}) approval ON TRUE`
-          : approvals;
+             LEFT JOIN LATERAL (${approvals}) approval ON TRUE`;
         const {
           rows: [approval],
         } = await this.pool.query<{
           id: string | null;
           pendingOther?: boolean;
-        }>(query, [
-          id,
-          world,
-          actor,
-          committedAt,
-          ...(opened ? [opened, user] : []),
-        ]);
-        if (approval?.pendingOther) return;
+        }>(query, [id, world, actor, committedAt, opened, user]);
+        if (approval?.pendingOther) return false;
         source = approval?.id ?? undefined;
       }
       const party = source
@@ -11739,8 +11732,8 @@ export class BotPlay {
           direct,
         ))
       )
-        return "recorded";
-      if (
+        return true;
+      return !!(
         (direct || opened) &&
         party?.userId === user &&
         party.current &&
@@ -11751,8 +11744,7 @@ export class BotPlay {
           actor,
           user,
         )))
-      )
-        return "initial";
+      );
     };
     const exchangeView = new Map<
       string,
@@ -11799,8 +11791,7 @@ export class BotPlay {
         createdRecipients ?? recipients,
         holders,
       );
-      const reciprocal = historyExchangePairs(items, holders);
-      const pairs = [...reciprocal, ...created.pairs];
+      const pairs = [...historyExchangePairs(items, holders), ...created.pairs];
       const uncertain = needsHoldings
         ? possibleHistoryExchangeItems(items, holders)
         : new Set<string>();
@@ -11816,30 +11807,18 @@ export class BotPlay {
         sender &&
         receipt &&
         Number.isFinite(Date.parse(receipt.committedAt)) &&
-        pairs.some((pair) => pair.parties.includes(actor))
+        pairs.some((pair) => pair.parties.includes(actor)) &&
+        (await historyExchangeParty(
+          id,
+          sender,
+          opened,
+          receipt.committedAt,
+          user,
+        ))
       ) {
-        const proof = reciprocal.some((pair) => pair.parties.includes(actor))
-          ? await historyExchangeParty(
-              id,
-              sender,
-              opened,
-              receipt.committedAt,
-              user,
-            )
-          : (await tradeReceiptParty(
-                this.pool,
-                { world, actor, user, id },
-                receipt.committedAt,
-                actor === sender ? id : undefined,
-                false,
-                opened ?? undefined,
-              ))
-            ? "recorded"
-            : undefined;
-        if (proof)
-          for (const pair of proof === "initial" ? reciprocal : pairs)
-            if (pair.parties.includes(actor))
-              for (const key of pair.items) allowed.add(key);
+        for (const pair of pairs)
+          if (pair.parties.includes(actor))
+            for (const key of pair.items) allowed.add(key);
       }
       exchangeView.set(id, { items, all, allowed, uncertain });
     }
