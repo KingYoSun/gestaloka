@@ -1578,7 +1578,29 @@ export const WorldGraphQuery = z.discriminatedUnion("kind", [
     })
     .strict(),
   z.object({ kind: z.literal("edge"), id: z.uuid() }).strict(),
-  z.object({ kind: z.literal("nodes"), after: z.uuid().optional() }).strict(),
+  z
+    .object({
+      kind: z.literal("nodes"),
+      after: z.uuid().optional(),
+      spawn: z
+        .strictObject({
+          name: z
+            .string()
+            .trim()
+            .min(1)
+            .optional()
+            .describe("呼称・説明・本文のどれかに含まれる文字列"),
+          place: z
+            .string()
+            .trim()
+            .min(1)
+            .optional()
+            .describe("出現設定を直接結んだ場所のID、または場所の名前の全体"),
+        })
+        .optional()
+        .describe("出現設定（発生用ノード）だけを、指定した条件で絞って読む"),
+    })
+    .strict(),
   z
     .object({ kind: z.literal("node"), id: z.uuid(), at: worldTime.optional() })
     .strict(),

@@ -8,6 +8,9 @@ import { atTime, inGeneration, worldNow } from "../world/model.js";
 import { placeSeriesId } from "../world/place-series.js";
 import { AccessError } from "./access.js";
 import type { WorldPlayers } from "../runtime/players.js";
+import { readWithin } from "../runtime/observation.js";
+// 照会の間はほかの運用操作が待つので、出現設定の検索をこの時間（ミリ秒）で打ち切る。
+const spawnSearchMs = 10000;
 export class WorldManagement {
   readonly store: WorldStore;
   constructor(players: WorldPlayers) {
@@ -81,6 +84,19 @@ export class WorldManagement {
         await session.close();
       }
     }
+    if (q.kind === "nodes" && q.spawn) {
+      const page = await readWithin(
+        this.#spawns(world.id, q.spawn, q.after),
+        spawnSearchMs,
+      );
+      if (!page)
+        throw new AccessError(
+          503,
+          "READ_FAILED",
+          "記録を読み取れませんでした。時間をおいて読み直してください",
+        );
+      return page;
+    }
     if (q.kind === "nodes") {
       const r = await graph.executeQuery(
         "MATCH(n:WorldNode {worldId:$world}) WHERE n.skillSummaryUntil IS NULL AND ($after IS NULL OR n.id>$after) RETURN n.id AS id ORDER BY id LIMIT 51",
@@ -132,6 +148,57 @@ export class WorldManagement {
             ? items[49]!.id
             : { from: items[49]!.period.from, id: items[49]!.id }
           : null,
+    };
+  }
+  /** 出現設定だけを、名称と、直接結んだ場所で絞って読む。 */
+  async #spawns(
+    world: string,
+    { name, place }: { name?: string | undefined; place?: string | undefined },
+    after?: string,
+  ) {
+    // 場所は、固定の場所か、道・滞在・出現の現在地に使われた存在に限る。同じ名前の物や人物は対象にしない。
+    const { records } = await this.store.driver.executeQuery(
+      `MATCH (n:WorldNode) USING TEXT INDEX n:WorldNode(data)
+       WHERE n.data CONTAINS '"spawn":{' AND n.worldId=$world AND n.kind='script'
+         AND ($after IS NULL OR n.id>$after) AND ($name IS NULL OR n.data CONTAINS $name)
+         AND ($place IS NULL OR EXISTS {
+           MATCH (n)-[r:status {role:'about'}]->(p:WorldNode {kind:'existence'})
+           WHERE r.validTo IS NULL AND (p.id=$place OR p.data CONTAINS $label)
+             AND (r.data CONTAINS '"text":"spawn-at"' OR (r.data CONTAINS '"text":"spawn-hit"' AND (
+               p.fixedPlace OR EXISTS {
+                 MATCH (p)-[route:status {role:'content'}]->() WHERE route.data CONTAINS '"text":"route"'
+               } OR EXISTS {
+                 MATCH ()-[stay:status {role:'about'}]->(p) WHERE stay.data CONTAINS '"text":"direct-place"'
+               })))
+         })
+       RETURN n.id AS id,n.data AS data ORDER BY id`,
+      {
+        world,
+        after: after ?? null,
+        name: name ? JSON.stringify(name).slice(1, -1) : null,
+        place: place ?? null,
+        label: '"text":' + JSON.stringify(place ?? ""),
+      },
+      { routing: "READ", transactionConfig: { timeout: spawnSearchMs } },
+    );
+    // 本文の検索は、項目名やほかの値にも当たる。呼称・説明・本文に含むものだけを残す。
+    const ids = records
+      .filter((r) => {
+        const { text, spawn } = JSON.parse(r.get("data"));
+        return (
+          !name ||
+          [text, spawn.species, spawn.description].some((v) => v.includes(name))
+        );
+      })
+      .slice(0, 51)
+      .map((r) => r.get("id") as string);
+    const context = this.store.context(world, [], spawnSearchMs),
+      page = ids.slice(0, 50),
+      nodes = await context.nodes(page);
+    return {
+      items: page.map((id) => nodes.get(id)),
+      dependencies: context.dependencies,
+      next: ids.length > 50 ? page[49]! : null,
     };
   }
   /** 系統に環境のプリセットを適用し、nullで解除する（ADR-172）。 */

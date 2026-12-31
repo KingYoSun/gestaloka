@@ -17996,6 +17996,13 @@ export interface paths {
                                 kind: "nodes";
                                 /** Format: uuid */
                                 after?: string;
+                                /** @description 出現設定（発生用ノード）だけを、指定した条件で絞って読む */
+                                spawn?: {
+                                    /** @description 呼称・説明・本文のどれかに含まれる文字列 */
+                                    name?: string;
+                                    /** @description 出現設定を直接結んだ場所のID、または場所の名前の全体 */
+                                    place?: string;
+                                };
                             } | {
                                 /** @enum {string} */
                                 kind: "node";
