@@ -437,6 +437,7 @@ import {
   historyExchangeHolders,
   historyExchangePairs,
   historyMoveEndpoints,
+  instantTurnRequestId,
   historyPurchasesWithoutRequest,
   historyRoomApproved,
   historyRoomItems,
@@ -8263,8 +8264,10 @@ export class BotPlay {
   }
   async #instantTurn(session: Session) {
     const actor = session.data.turn;
-    const request = derivedId(
-      `instant:${session.id}:${actor}:${session.data.number}`,
+    const request = instantTurnRequestId(
+      session.id,
+      actor,
+      session.data.number,
     );
     const w = await this.world(session.world_id);
     if (session.data.instantDemand?.targetId === actor) {
@@ -11429,15 +11432,25 @@ export class BotPlay {
           actorId?: string;
           applicationId?: string;
           input?: string;
+          instantSceneAtReceipt?: boolean;
+          historySession?: string;
+          historyTurn?: number;
           result?: unknown;
         }[];
       }>(
         `SELECT c.payload->'receiptResult'->>'applicationId' AS id,
            c.payload->'receiptResult'->>'message' AS message,
-           COALESCE(jsonb_agg(evidence.entry) FILTER (WHERE evidence.entry IS NOT NULL),'[]'::jsonb) AS entries
+           COALESCE(jsonb_agg(evidence.entry || jsonb_build_object('instantSceneAtReceipt',
+             appearance.id IS NOT NULL AND CASE
+               WHEN promotion.through IS NOT NULL THEN c.id <= promotion.through
+               ELSE NOT EXISTS (SELECT 1 FROM bot_npc npc
+                 WHERE npc.world_id=s.world_id AND npc.actor_id=appearance.actor_id)
+             END
+           )) FILTER (WHERE evidence.entry IS NOT NULL),'[]'::jsonb) AS entries
          FROM bot_chat c JOIN bot_session s ON s.id=c.session_id
          LEFT JOIN LATERAL (
-           SELECT e.entry FROM bot_chat n
+           SELECT e.entry || jsonb_build_object('historySession', n.session_id, 'historyTurn', n.payload->'turn') AS entry
+           FROM bot_chat n
            CROSS JOIN LATERAL jsonb_array_elements(n.payload->'entries') e(entry)
            WHERE n.session_id=c.session_id
              AND jsonb_path_query_array(n.payload,'$.entries[*].result.applicationId')
@@ -11447,6 +11460,18 @@ export class BotPlay {
            SELECT e.entry FROM jsonb_array_elements(s.data->'entries') e(entry)
            WHERE e.entry#>>'{result,applicationId}'=c.payload->'receiptResult'->>'applicationId'
          ) evidence ON true
+         LEFT JOIN LATERAL (
+           SELECT CASE WHEN evidence.entry->>'applicationId'=c.payload->'receiptResult'->>'applicationId'
+             AND evidence.entry->>'actorId' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+             THEN (evidence.entry->>'actorId')::uuid END AS id
+         ) applicant ON true
+         LEFT JOIN bot_scene appearance ON appearance.world_id=s.world_id
+           AND appearance.id=applicant.id AND appearance.actor_id=applicant.id
+         LEFT JOIN LATERAL (
+           SELECT min(COALESCE(p.profile_chat_id,0)) AS through
+           FROM npc_promotion p WHERE p.world_id=s.world_id AND p.npc_id=appearance.actor_id
+             AND p.state='approved'
+         ) promotion ON appearance.id IS NOT NULL
          WHERE s.world_id=$1 AND c.payload ? 'receiptResult'
            AND c.payload->'receiptResult'->>'applicationId'=ANY($2::text[])
            AND c.payload->'receiptResult'->>'outcome'='accepted'
@@ -11477,6 +11502,10 @@ export class BotPlay {
         const instantRecipient = recordedInstantTradeRecipient(id, entries);
         if (instantRecipient) {
           parties.set(id, { recipient: instantRecipient });
+          continue;
+        }
+        if (recordedInstantTradeRecipient(id, entries, false)) {
+          hidden.set(id, "receipt");
           continue;
         }
         // 要求が消えても、同じ申請の会話に残る成立済みの品を照合する。

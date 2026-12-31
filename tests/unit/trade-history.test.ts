@@ -7,6 +7,7 @@ import {
   historyExchangePairs,
   historyPurchasesWithoutRequest,
   historyTradeIds,
+  instantTurnRequestId,
   recordedInstantTradeRecipient,
   tradeHistoryView,
 } from "../../packages/server/src/runtime/trade-history.js";
@@ -390,6 +391,17 @@ it.each([
   "protects an instant offer (%s, payment %s) from an approval-only page",
   async (kind, payment) => {
     const buying = kind === "buying";
+    const session = "scene-of-instant-offer";
+    const trade = instantTurnRequestId(session, "instant", 4);
+    const opening = {
+      actorId: "instant",
+      applicationId: trade,
+      instantSceneAtReceipt: true,
+      historySession: session,
+      historyTurn: 4,
+      result: { applicationId: trade, state: "receiving" },
+    };
+    let savedOpening = opening;
     const goods = {
       label: "青布",
       count: 2,
@@ -413,15 +425,32 @@ it.each([
       input: "この布を選んでください。\n" + terms,
       result: { applicationId: trade, state: "accepted", items },
     };
-    expect(recordedInstantTradeRecipient(trade, [offer])).toBe("buyer");
-    expect(recordedInstantTradeRecipient(purchase, [offer])).toBeUndefined();
+    expect(recordedInstantTradeRecipient(trade, [opening, offer])).toBe(
+      "buyer",
+    );
+    expect(recordedInstantTradeRecipient(trade, [offer])).toBe(undefined);
+    for (const wrong of [
+      { ...opening, instantSceneAtReceipt: false },
+      { ...opening, historyTurn: 5 },
+      { ...opening, historySession: "another-scene" },
+      offer,
+    ]) {
+      expect(recordedInstantTradeRecipient(trade, [wrong, offer])).toBe(
+        undefined,
+      );
+    }
+    expect(
+      recordedInstantTradeRecipient(purchase, [opening, offer]),
+    ).toBeUndefined();
     expect(
       recordedInstantTradeRecipient(trade, [
+        opening,
         { ...offer, input: "青布×2をお渡しします。" },
       ]),
     ).toBeUndefined();
     expect(
       recordedInstantTradeRecipient(trade, [
+        opening,
         { ...offer, input: terms.replace("銀貨×4", "銀貨×40") },
       ]),
     ).toBeUndefined();
@@ -432,6 +461,7 @@ it.each([
     };
     expect(
       recordedInstantTradeRecipient(trade, [
+        opening,
         {
           ...offer,
           result: { ...offer.result, items: [goods, unrelatedMove] },
@@ -440,6 +470,7 @@ it.each([
     ).toBeUndefined();
     expect(
       recordedInstantTradeRecipient(trade, [
+        opening,
         {
           ...offer,
           result: { ...offer.result, items: [...items, unrelatedMove] },
@@ -453,7 +484,22 @@ it.each([
       ) => Promise<{ rows: object[]; rowCount?: number }>
     >(async (sql, args) => {
       if (sql.includes("AND c.payload->'receiptResult'->>'applicationId'=ANY"))
-        return { rows: [{ id: trade, entries: [offer] }] };
+        return {
+          rows: [
+            {
+              id: trade,
+              entries: [
+                savedOpening,
+                offer,
+                {
+                  actorId: "buyer",
+                  input: "受領を承認する",
+                  result: { applicationId: trade, state: "accepted", items },
+                },
+              ],
+            },
+          ],
+        };
       if (sql.includes("SELECT first_approval.id"))
         return { rows: args[2] === "buyer" ? [{ id: "accepted-by" }] : [] };
       if (sql.includes('AS "userId"'))
@@ -490,6 +536,23 @@ it.each([
         state: "accepted",
         applicationId: trade,
       });
+    }
+    {
+      for (savedOpening of [
+        { ...opening, instantSceneAtReceipt: false },
+        { ...opening, historyTurn: 5 },
+      ]) {
+        const view = await play.historyForViewer(
+          gift,
+          "buyer",
+          "account",
+          history,
+        );
+        expect(view.entries[0]?.payload.entries[0]?.result).toEqual({
+          state: "accepted",
+          applicationId: trade,
+        });
+      }
     }
   },
 );

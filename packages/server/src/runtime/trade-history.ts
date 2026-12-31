@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { WorldEdge } from "@gestaloka/contracts";
+import { derivedId } from "../world/model.js";
 import type { WorldContext } from "../world/store.js";
 
 type Fields = Record<string, unknown>;
@@ -89,6 +90,7 @@ function matchesTradeTerms(
   actor: string,
   message: string,
   instant?: string,
+  instantAtReceipt = false,
 ) {
   const goods = new Map<string, number>();
   const price = new Map<string, number>();
@@ -113,7 +115,7 @@ function matchesTradeTerms(
         : item?.consumed === true ||
             (holding?.fromId === actor &&
               (instant
-                ? holding.toId === instant
+                ? instantAtReceipt && holding.toId === instant
                 : typeof holding.toId === "string"))
           ? price
           : undefined;
@@ -129,7 +131,39 @@ function matchesTradeTerms(
   );
 }
 
-export function recordedInstantTradeRecipient(id: string, entries: unknown[]) {
+export const instantTurnRequestId = (
+  session: string,
+  actor: string,
+  turn: number,
+) => derivedId(["instant", session, actor, turn].join(":"));
+
+export function recordedInstantTradeRecipient(
+  id: string,
+  entries: unknown[],
+  requireInstant = true,
+) {
+  const instantOffers = new Set<string>();
+  for (const value of entries) {
+    const entry = object(value);
+    const result = object(entry?.result);
+    if (
+      entry?.applicationId === id &&
+      result?.applicationId === id &&
+      result.state === "receiving" &&
+      entry.instantSceneAtReceipt === true &&
+      typeof entry.actorId === "string" &&
+      typeof entry.historySession === "string" &&
+      typeof entry.historyTurn === "number" &&
+      Number.isSafeInteger(entry.historyTurn) &&
+      entry.historyTurn >= 0 &&
+      instantTurnRequestId(
+        entry.historySession,
+        entry.actorId,
+        entry.historyTurn,
+      ) === id
+    )
+      instantOffers.add(entry.actorId);
+  }
   for (const value of entries) {
     const entry = object(value);
     const result = object(entry?.result);
@@ -140,6 +174,7 @@ export function recordedInstantTradeRecipient(id: string, entries: unknown[]) {
       typeof entry.actorId !== "string"
     )
       continue;
+    if (requireInstant && !instantOffers.has(entry.actorId)) continue;
     const terms = entry.input.slice(entry.input.lastIndexOf("\n") + 1);
     const items = list(result.items);
     const recipient = items
@@ -153,7 +188,13 @@ export function recordedInstantTradeRecipient(id: string, entries: unknown[]) {
     if (
       typeof recipient === "string" &&
       recipient !== entry.actorId &&
-      matchesTradeTerms(items, recipient, terms, entry.actorId)
+      matchesTradeTerms(
+        items,
+        recipient,
+        terms,
+        entry.actorId,
+        instantOffers.has(entry.actorId),
+      )
     )
       return recipient;
   }
