@@ -1822,6 +1822,7 @@ async function spawnWorld() {
         maxCount: 3,
       },
     });
+    link(actor, id, undefined, "content");
     for (const [target, label] of links) link(id, target, label);
     return id;
   };
