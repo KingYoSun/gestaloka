@@ -425,6 +425,22 @@ export class Withdrawals {
         "DELETE FROM player_notice WHERE actor_id=ANY($1::uuid[])",
         [ids],
       );
+      // 出現個体の購入通知だけ、人物を消す場合にも従来の消去範囲で消す。
+      if (
+        ids.length &&
+        (
+          await db.query(
+            `SELECT to_regclass('exchange_notice') IS NOT NULL AND
+             to_regprocedure('application_notice_id(uuid,text,uuid)') IS NOT NULL AS present`,
+          )
+        ).rows[0].present
+      )
+        await db.query(
+          `DELETE FROM exchange_notice
+           WHERE actor_id=ANY($1::uuid[])
+             AND id=application_notice_id(request_id,'instant-exchange',actor_id)`,
+          [ids],
+        );
       await db.query(
         "DELETE FROM inspection_manifest WHERE actor_id=ANY($1::uuid[])",
         [ids],
