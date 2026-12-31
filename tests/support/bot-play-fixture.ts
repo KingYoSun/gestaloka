@@ -383,9 +383,16 @@ export function setupBotPlayFixture() {
       .fn<LlmClient["decide"]>()
       .mockResolvedValue({ ...craftScores, ...scores });
     // 主照会の回答順や回数を検査する試験に、独立した暗さの照会を混ぜない。
-    vi.spyOn(runtime.agent.model, "decide").mockImplementation((...args) =>
-      args[3].darkness ? lighting(...args) : main(...args),
-    );
+    const spy = vi
+      .spyOn(runtime.agent.model, "decide")
+      .mockImplementation((...args) =>
+        args[3].darkness ? lighting(...args) : main(...args),
+      );
+    const restore = main.mockRestore.bind(main);
+    main.mockRestore = () => {
+      spy.mockRestore();
+      restore();
+    };
     return main;
   }
 
