@@ -29,6 +29,76 @@ export const withdrawPosts = (db, user, erase = false) =>
     [user],
   );
 
+// 本人が送った申請を消す。相手が読む成立済みの売買だけは、当事者と品・代価・日時に絞って残す（ADR-247）。
+// 担当として出した店の出品は、その人物のものなので公開を続ける。
+export async function eraseRequests(db, user, actors) {
+  const pick = (column, ...keys) =>
+    `(SELECT jsonb_object_agg(key,value) FROM jsonb_each(${column}) WHERE key IN ('${keys.join("','")}'))`;
+  // 先に出品を閉じる。購入の途中なら、その確定を待ってから売れたかを調べる。
+  await db.query(
+    `UPDATE play_application a SET result=jsonb_build_object('applicationId',a.id,'state','withdrawn','message','売り手が退会しました')
+     FROM bot_request r WHERE r.id=a.id AND r.user_id=$1 AND a.sender=ANY($2::uuid[]) AND a.offer IS NOT NULL AND a.result IS NULL`,
+    [user, actors],
+  );
+  const kept = (
+    await db.query(
+      `SELECT r.id FROM bot_request r LEFT JOIN play_application a ON a.id=r.id
+       WHERE r.user_id=$1 AND (
+         (r.result->>'state'='accepted' AND (r.command='exchange' OR (r.command='demand' AND
+           jsonb_path_exists(r.result,'$.items[*].holding ? (@.fromId==$payer)',jsonb_build_object('payer',r.actor_id)))))
+         OR (a.result->>'state'='accepted' AND (a.share ? 'seriesExchange' OR a.share#>>'{trade,terms,paymentLabel}' IS NOT NULL))
+         OR (a.offer IS NOT NULL AND (a.result IS NULL OR EXISTS (
+           SELECT 1 FROM bot_request bought WHERE bought.world_id=r.world_id AND bought.command='exchange'
+             AND bought.result->>'state'='accepted' AND bought.result ? 'offerId' AND bought.result->>'offerId'=r.id::text)))
+         OR EXISTS (
+           SELECT 1 FROM bot_chat c WHERE c.payload ? 'receiptResult'
+             AND c.payload->'receiptResult'->>'applicationId'=r.id::text
+             AND c.payload->'receiptResult'->>'outcome'='accepted'
+             AND (c.payload->'receiptResult'->>'message' LIKE '交換が成立しました。「%' OR (r.command<>'update' AND 1<(
+               SELECT count(DISTINCT receiver) FROM jsonb_path_query((SELECT n.payload FROM bot_chat n
+                 WHERE n.session_id=c.session_id AND n.id>c.id ORDER BY n.id LIMIT 1),'$.entries[0].result.items[*].holding.toId') receiver)))))`,
+      [user],
+    )
+  ).rows.map(({ id }) => id);
+  await db.query(
+    `DELETE FROM play_application a USING bot_request r WHERE r.id=a.id AND r.user_id=$1 AND NOT r.id=ANY($2::uuid[])`,
+    [user, kept],
+  );
+  await db.query(
+    "DELETE FROM bot_request WHERE user_id=$1 AND NOT id=ANY($2::uuid[])",
+    [user, kept],
+  );
+  await db.query(
+    `UPDATE play_application SET offer=offer-'text',
+       share=${pick("share", "trade", "seriesExchange", "items")}
+         #-'{trade,terms,text}' #-'{seriesExchange,given,basis}' #-'{seriesExchange,payment,basis}' || '{"text":""}',
+       result=${pick("result", "applicationId", "state", "commitId", "items")} || '{"message":"退会に伴い、申請の文を消しました"}'
+     WHERE id=ANY($1::uuid[]) AND result IS NOT NULL`,
+    [kept],
+  );
+  // 残す列だけを挙げる。復元した旧版のDBにない列も、後から加わる列も、ここでは扱わずに済む。
+  const cleared = (
+    await db.query(
+      `SELECT quote_ident(column_name) AS name FROM information_schema.columns
+       WHERE table_schema=current_schema() AND table_name='bot_request' AND NOT column_name=ANY($1)`,
+      [
+        [
+          ...["id", "world_id", "actor_id", "command", "received_at"],
+          ...["instant_purchase_seller_access_id", "user_id", "hash", "result"],
+        ],
+      ],
+    )
+  ).rows.map(({ name }) => `,${name}=DEFAULT`);
+  // 利用者なしは来歴不明の旧い記録を表すので、誰とも一致しないIDに替える。
+  await db.query(
+    `UPDATE bot_request SET user_id=gen_random_uuid(),hash='',
+       result=CASE command WHEN 'exchange' THEN ${pick("result", "state", "commitId", "offerId", "code", "message")}
+         ELSE ${pick("result", "applicationId", "state", "commitId", "items")} END${cleared.join("")}
+     WHERE user_id=$1`,
+    [user],
+  );
+}
+
 // The control database is outside the three databases replaced by restore.
 export class Withdrawals {
   constructor(engine) {
@@ -425,9 +495,8 @@ export class Withdrawals {
         "DELETE FROM player_notice WHERE actor_id=ANY($1::uuid[])",
         [ids],
       );
-      // 出現個体の購入通知だけ、人物を消す場合にも従来の消去範囲で消す。
+      // 売買の通知は、本人の要求で届いたものと、本人の人物の出現個体からの購入分を消す。
       if (
-        ids.length &&
         (
           await db.query(
             `SELECT to_regclass('exchange_notice') IS NOT NULL AND
@@ -436,10 +505,11 @@ export class Withdrawals {
         ).rows[0].present
       )
         await db.query(
-          `DELETE FROM exchange_notice
-           WHERE actor_id=ANY($1::uuid[])
-             AND id=application_notice_id(request_id,'instant-exchange',actor_id)`,
-          [ids],
+          `DELETE FROM exchange_notice e
+           WHERE (actor_id=ANY($1::uuid[]) AND id=application_notice_id(request_id,'instant-exchange',actor_id))
+             OR EXISTS (SELECT 1 FROM bot_request r
+               WHERE r.id IN (e.source_id,e.offer_id) AND r.user_id=$2 AND r.actor_id=e.actor_id)`,
+          [ids, user],
         );
       await db.query(
         "DELETE FROM inspection_manifest WHERE actor_id=ANY($1::uuid[])",
@@ -492,7 +562,7 @@ export class Withdrawals {
         "UPDATE bot_npc SET controller=NULL,user_id=NULL WHERE user_id=$1",
         [user],
       );
-      await db.query("DELETE FROM bot_request WHERE user_id=$1", [user]);
+      await eraseRequests(db, user, ids);
       await db.query(
         "DELETE FROM world_intent WHERE actor_id=ANY($1::uuid[])",
         [ids],
