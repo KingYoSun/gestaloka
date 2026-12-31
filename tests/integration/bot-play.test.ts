@@ -67719,15 +67719,14 @@ test("手番の終了の精算は、予約に反映しなかった理由を残�
       candidates: [{ reservationId: rebuilt }],
       count: { reservationId: rebuilt },
     });
-    // 退会の処理が使う文で、申請した本人の行だけを消す。
-    const erase = "DELETE FROM bot_request WHERE user_id=$1";
-    expect(await readFile("infra/production/withdrawal.mjs", "utf8")).toContain(
-      `"${erase}"`,
-    );
-    await t.db.query(erase, [t.f.people[0]!.id]);
+    // 退会の処理で、申請した本人の行だけを消す。
+    const { eraseRequests } =
+      // @ts-expect-error 運営用のNodeスクリプトには型宣言がない。
+      await import("../../infra/production/withdrawal.mjs");
+    await eraseRequests(t.db, t.f.people[0]!.id, [t.f.actors[0]]);
     expect(await t.read(rebuilt)).toBeUndefined();
     expect(await t.read(command.requestId)).toEqual(record);
-    await t.db.query(erase, [t.f.people[1]!.id]);
+    await eraseRequests(t.db, t.f.people[1]!.id, [t.f.actors[1]]);
     expect(await t.read(command.requestId)).toBeUndefined();
   }
 }, 90000);

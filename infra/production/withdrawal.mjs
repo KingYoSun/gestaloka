@@ -31,7 +31,7 @@ export const withdrawPosts = (db, user, erase = false) =>
 
 // 本人が送った申請を消す。相手が読む成立済みの売買だけは、当事者と品・代価・日時に絞って残す（ADR-247）。
 // 担当として出した店の出品は、その人物のものなので公開を続ける。
-async function eraseRequests(db, user, actors) {
+export async function eraseRequests(db, user, actors) {
   const pick = (column, ...keys) =>
     `(SELECT jsonb_object_agg(key,value) FROM jsonb_each(${column}) WHERE key IN ('${keys.join("','")}'))`;
   // 先に出品を閉じる。購入の途中なら、その確定を待ってから売れたかを調べる。
