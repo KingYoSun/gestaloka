@@ -14,6 +14,7 @@ import {
   exchangeMessage,
   exchangeNoticeTable,
   exchangeParties,
+  noticeInstantPurchase,
   noticeTrade,
   receiptParties,
   settledBeforeNotices,
@@ -21,6 +22,13 @@ import {
   type TradeParty,
 } from "./exchange-notice.js";
 import { memoKind, type NoticeKind } from "./notice-category.js";
+import { oldTradeNoticeIndexes } from "./old-trade-notice.js";
+import {
+  isTrade,
+  tradeAlreadySettled,
+  tradeResultRequired,
+} from "./trade-party.js";
+import { canReadTradeResponse, recoveredTradeItems } from "./trade-receipt.js";
 import { NpcOrchestrator } from "./npc-orchestrator.js";
 import { japanTime } from "./state-lifetime.js";
 import { changeScope } from "../world/change-scope.js";
@@ -50,6 +58,7 @@ import {
   FixedPlaceMovement,
   ReservedStock,
   type Dependency,
+  type Receipt as WorldReceipt,
   type WorldContext,
   type WorldStore,
 } from "../world/store.js";
@@ -415,7 +424,8 @@ export class PlayApplications {
     CREATE INDEX IF NOT EXISTS play_application_recipients ON play_application USING gin(recipients) WHERE result IS NULL;
     CREATE INDEX IF NOT EXISTS play_application_place ON play_application(world_id,place) WHERE result IS NULL;
     CREATE INDEX IF NOT EXISTS play_application_deadline ON play_application(deadline) WHERE result IS NULL;
-    ${exchangeNoticeTable}`,
+    ${exchangeNoticeTable}
+    ${oldTradeNoticeIndexes}`,
     );
     await startTradeNotices(this.pool);
   }
@@ -595,6 +605,7 @@ export class PlayApplications {
     from?: string,
     // 成立した売買の当事者。申請の結果の文は明細を含み、後任も読めるので、本人と確かめられない側にも送らない。
     traders?: TradeParty[],
+    recovered = false,
   ): Promise<Result> {
     const outcome = { applicationId: row.id, ...result };
     await db.query("UPDATE play_application SET result=$2 WHERE id=$1", [
@@ -627,10 +638,14 @@ export class PlayApplications {
       row.id,
       {
         outcome: result.state,
-        items: result.items,
-        payment: (row.share?.seriesExchange as { payment?: unknown })?.payment,
+        ...(!recovered && {
+          items: result.items,
+          payment: (row.share?.seriesExchange as { payment?: unknown })
+            ?.payment,
+        }),
       },
       [row.sender, ...row.recipients],
+      recovered ? (result.items ?? []) : undefined,
     );
     if (
       row.share &&
@@ -680,23 +695,116 @@ export class PlayApplications {
     );
   }
 
-  async #settled(db: Db, w: World, row: Row) {
+  async #settled(db: Db, w: World, row: Row, receipt?: WorldReceipt | null) {
     if (row.result) return row.result;
     if (!row.share) return;
-    const prior = await this.store.receipt(w.id, row.id);
-    if (prior)
-      return this.#confirmed(
-        db,
-        w,
-        row,
-        prior.commitId,
-        await this.#traders(db, row, undefined, prior),
-      );
+    const prior =
+      receipt === undefined ? await this.store.receipt(w.id, row.id) : receipt;
+    if (prior) return this.#recoverConfirmed(db, w, row, prior);
     if (row.deadline && row.deadline <= this.now())
       return this.#finish(db, row, {
         state: "expired",
         message: "受領期限が過ぎました",
       });
+  }
+
+  // 応答を作り直す要求は承認の根拠にしない。確定時の通知か、単件照会と同じ承認記録を使う。
+  async #readTradeReceipt(graph: string, id: string) {
+    return this.store.receipt(graph, id).catch(() => {
+      const { code, message } = tradeResultRequired;
+      return reject(code, message);
+    });
+  }
+
+  async #settledForPlayer(
+    db: Db,
+    w: World,
+    row: Row,
+    actor: string,
+    user: string | undefined,
+    side: "buyer" | "seller",
+  ) {
+    if (
+      !user ||
+      !row.share ||
+      !isTrade(row.share) ||
+      (row.result && row.result.state !== "accepted")
+    )
+      return this.#settled(db, w, row);
+    const prior = await this.#readTradeReceipt(w.id, row.id);
+    const settled = await this.#settled(db, w, row, prior ?? null);
+    if (settled?.state !== "accepted") return settled;
+    if (!prior)
+      return reject(tradeResultRequired.code, tradeResultRequired.message);
+    const entitled = await canReadTradeResponse(
+      db,
+      { world: row.world_id, actor, user, id: row.id },
+      prior.committedAt,
+      side === "seller",
+    );
+    // 確定を読み直した結果は、後から送った承認の根拠にしない。
+    // 本人の裏付けがなければ、後処理を保存してから断るための結果を返す。
+    return entitled
+      ? { ...settled, state: "confirmed" as const }
+      : { state: "confirmed" as const, ...tradeAlreadySettled };
+  }
+
+  async checkSavedReceipt(
+    db: Db,
+    world: string,
+    actor: string,
+    id: string,
+    user: string,
+    side: "buyer" | "seller",
+  ) {
+    const {
+      rows: [application],
+    } = await db.query<{ graph: string; share: Share | null }>(
+      `SELECT c.world_id AS graph,a.share FROM play_application a
+       JOIN world_construction c ON c.id=a.world_id
+       WHERE a.id=$1 AND a.world_id=$2 AND ${side === "seller" ? "a.sender=$3" : "$3=ANY(a.recipients)"}`,
+      [id, world, actor],
+    );
+    if (!application?.share || !isTrade(application.share)) return;
+    const prior = await this.#readTradeReceipt(application.graph, id);
+    if (!prior)
+      return reject(tradeResultRequired.code, tradeResultRequired.message);
+    if (
+      !(await canReadTradeResponse(
+        db,
+        { world, actor, user, id },
+        prior.committedAt,
+        side === "seller",
+      ))
+    )
+      reject(tradeAlreadySettled.code, tradeAlreadySettled.message);
+    return true;
+  }
+
+  async recoverTradeReceipt(
+    db: Db,
+    world: string,
+    w: World,
+    actor: string,
+    receipt: WorldReceipt,
+  ) {
+    const row = await this.#row(db, world, receipt.commitId);
+    if (!row?.share || !isTrade(row.share) || !row.recipients.includes(actor))
+      return;
+    return row.result ?? this.#recoverConfirmed(db, w, row, receipt);
+  }
+
+  async #recoverConfirmed(db: Db, w: World, row: Row, receipt: WorldReceipt) {
+    const traders = await this.#traders(db, row, undefined, receipt);
+    if (!row.share || !isTrade(row.share))
+      return this.#confirmed(db, w, row, receipt.commitId, traders);
+    const items = await recoveredTradeItems(this.store, w.id, receipt, {
+      sender: row.sender,
+      recipients: row.recipients,
+      trade: row.share.trade,
+      seriesExchange: row.share.seriesExchange,
+    }).catch(() => []);
+    return this.#confirmed(db, w, row, receipt.commitId, traders, items, true);
   }
 
   // 受け渡しは確定時に計画し直すので、物品の行き先はその計画の結果を示す。
@@ -707,6 +815,7 @@ export class PlayApplications {
     commitId: string,
     traders: TradeParty[] | undefined,
     items = row.share?.items,
+    recovered = false,
   ) {
     const context = this.store.context(w.id),
       memo = row.share?.memo;
@@ -716,15 +825,18 @@ export class PlayApplications {
       {
         state: "accepted",
         commitId,
-        ...(items?.length ? { items } : {}),
+        ...(items?.length || recovered ? { items: items ?? [] } : {}),
         message: items?.length
           ? await itemOutcomeMessage(context, items)
-          : memo
-            ? "メモを届けました"
-            : "全員が承認し、申請を確定しました",
+          : recovered
+            ? "この売買はすでに成立しています。現在の所持品などで結果を確認してください"
+            : memo
+              ? "メモを届けました"
+              : "全員が承認し、申請を確定しました",
       },
       memo && ((await context.node(row.sender))?.text ?? "ほかの人物"),
       traders,
+      recovered,
     );
   }
 
@@ -740,9 +852,11 @@ export class PlayApplications {
   ) {
     const row = await this.#row(db, world, id);
     if (!row?.share || !row.recipients.includes(actor)) return;
-    const settled = await this.#settled(db, w, row);
-    if (settled) return settled;
     const share = row.share;
+    const settledResult = () =>
+      this.#settledForPlayer(db, w, row, actor, approval?.user, "buyer");
+    const settled = await settledResult();
+    if (settled) return settled;
     const decision = await receiptDecision(
       { ...share, recipients: row.recipients, decided: row.approved },
       { actor, accept },
@@ -817,7 +931,7 @@ export class PlayApplications {
         break;
       } catch (error) {
         if (replanned && movedSincePlan(error)) {
-          const result = await this.#settled(db, w, row);
+          const result = await settledResult();
           if (result) return result;
           if (attempt === 0) continue;
           reject(
@@ -846,7 +960,14 @@ export class PlayApplications {
     return this.#confirmed(db, w, row, id, traders, items);
   }
 
-  async withdraw(db: Db, world: string, w: World, actor: string, id: string) {
+  async withdraw(
+    db: Db,
+    world: string,
+    w: World,
+    actor: string,
+    id: string,
+    user: string,
+  ) {
     const row = await this.#row(db, world, id);
     if (row?.sender !== actor)
       return reject(
@@ -854,7 +975,7 @@ export class PlayApplications {
         "本人が出した申請を指定してください",
       );
     return (
-      (await this.#settled(db, w, row)) ??
+      (await this.#settledForPlayer(db, w, row, actor, user, "seller")) ??
       this.#finish(db, row, {
         state: "withdrawn",
         message: "申請を取り下げました",
@@ -1045,6 +1166,7 @@ export class PlayApplications {
     paymentItemId: string,
     trade?: z.infer<typeof ExchangeOffer>,
     fit?: MaterialFit,
+    confirmed?: WorldReceipt,
   ) {
     const row = trade ? undefined : await this.#row(db, world, id),
       offer = trade ?? row?.offer;
@@ -1054,9 +1176,8 @@ export class PlayApplications {
         "ここで受領できる交換を指定してください",
       );
     const context = this.store.context(w.id),
-      prior = await this.store.receipt(w.id, request);
-    // 出現個体との交換は単件照会の対象外なので、明細の通知にしない。
-    const earlier = await settledBeforeNotices(db, prior);
+      prior = confirmed ?? (await this.store.receipt(w.id, request));
+    const earlier = !!row && (await settledBeforeNotices(db, prior));
     const own = row
       ? await exchangeParties(
           db,
@@ -1205,9 +1326,13 @@ export class PlayApplications {
     }
     const text = exchangeMessage(offer);
     // 成立時の本人を確かめられない側には知らせない。
-    await noticeTrade(db, world, request, own, this.now(), offer.id);
-    if (!row || earlier)
-      await this.notice(db, world, `${request}:exchange`, [buyer], text);
+    if (row) {
+      await noticeTrade(db, world, request, own, this.now(), offer.id);
+      if (earlier)
+        await this.notice(db, world, `${request}:exchange`, [buyer], text);
+    } else if (!prior && user) {
+      await noticeInstantPurchase(db, world, buyer, request, user, this.now());
+    }
     return {
       sellerId: offer.sellerId,
       result: {

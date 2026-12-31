@@ -72,7 +72,8 @@ export class WorldPlayers {
       CREATE INDEX IF NOT EXISTS world_join_respawn_disabled ON world_join(construction_id, actor_id)
         WHERE respawn_disabled;
       CREATE INDEX IF NOT EXISTS world_join_pending_player ON world_join(subject_id,construction_id)
-        WHERE state IN ('joining','paused');`,
+        WHERE state IN ('joining','paused');
+      CREATE INDEX IF NOT EXISTS world_join_ready_actor ON world_join(construction_id,actor_id) WHERE state='ready';`,
     );
     await this.construction.queue.createQueue(this.queueName, {
       retryLimit: 2,

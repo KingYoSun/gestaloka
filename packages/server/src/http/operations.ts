@@ -296,7 +296,10 @@ export class Operations {
         actor_id uuid REFERENCES app_identity(id),operation text NOT NULL,outcome text NOT NULL,details jsonb NOT NULL,
         created_at timestamptz NOT NULL DEFAULT now());
       CREATE INDEX IF NOT EXISTS operation_audit_request ON operation_audit(request_id,id);
-      CREATE INDEX IF NOT EXISTS operation_audit_npc ON operation_audit((details->>'actorId')) WHERE operation='npcs.put';`,
+      CREATE INDEX IF NOT EXISTS operation_audit_npc ON operation_audit((details->>'actorId')) WHERE operation='npcs.put';
+      CREATE INDEX IF NOT EXISTS operation_audit_npc_owner
+        ON operation_audit((details->>'actorId'),(details->>'userId'),request_id)
+        WHERE operation='npcs.put' AND outcome='accepted';`,
     );
     await this.pool.query(`CREATE TABLE IF NOT EXISTS player_preset (
       id uuid PRIMARY KEY,title text NOT NULL,description text NOT NULL,settings text NOT NULL,
