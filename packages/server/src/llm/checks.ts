@@ -204,8 +204,7 @@ export function reviewLighting(model: string, input: LightingInput) {
 }
 export function canOmitLightingWording(environment?: JudgmentEnvironment) {
   return (
-    !!environment?.placeId &&
-    environment.text === undefined &&
+    (!!environment?.placeId || environment?.text !== undefined) &&
     !selection.getStore()
   );
 }

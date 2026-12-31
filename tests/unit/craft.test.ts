@@ -117,47 +117,72 @@ test.each([
   },
 );
 
-test("製作の必須資料と短文が同時に収まらない時は従来の照会を送る", async () => {
-  const room = {
-    node: { id: "room", text: "地下にある作業台" },
-    states: [{ node: { text: "昼も外光が届かない。" } }],
-  };
-  const plan = (size: number, environment?: { placeId: string }) => ({
-    ...input,
-    facts: [...input.facts, room],
-    rules: { ...input.rules, premise: "町".repeat(size), environment },
-  });
-  const environment = { placeId: "room" };
-  let low = 0;
-  let high = 10_000;
-  while (high - low > 1) {
-    const size = Math.floor((low + high) / 2);
-    if (craftFits("fixture", plan(size))) low = size;
-    else high = size;
-  }
-  expect(craftFits("fixture", plan(low, environment))).toBe(true);
-  expect(
-    craftFits("fixture", plan(low, environment), defaultDice, "preferred"),
-  ).toBe(false);
-  expect(craftFits("fixture", plan(high, environment))).toBe(false);
-  const baseline = model({});
-  const fallback = model({ darkness: 1, adverse: 1 });
-  await judgeCraft(baseline, "baseline", defaultDice, plan(low));
-  const result = await judgeCraft(
-    fallback,
-    "fallback",
-    defaultDice,
-    plan(low, environment),
-  );
-  const primary = (client: ReturnType<typeof model>) =>
-    client.decide.mock.calls
-      .filter((call) => !call[3].darkness)
-      .map(([, , state, questions]) =>
-        decisionRequest("fixture", state, questions),
+test.each([false, true])(
+  "製作の必須資料と暗さの追記が収まらない時は従来の照会を送る（地域の環境=%s）",
+  async (regional) => {
+    const room = {
+      node: { id: "room", text: "地下にある作業台" },
+      states: [{ node: { text: "昼も外光が届かない。" } }],
+    };
+    const place = {
+      name: room.node.text,
+      description: ["昼も外光が届かない。"],
+    };
+    const regionalText = "谷沿いの町。\n冷たい風が吹く。";
+    const environment = {
+      placeId: "room",
+      ...(regional && { text: regionalText, place }),
+    };
+    const plan = (size: number, current = true) => ({
+      ...input,
+      facts: [...input.facts, room],
+      rules: {
+        ...input.rules,
+        premise: "町".repeat(size),
+        environment: current ? environment : undefined,
+      },
+    });
+    let low = 0;
+    let high = 10_000;
+    while (high - low > 1) {
+      const size = Math.floor((low + high) / 2);
+      if (craftFits("fixture", plan(size), defaultDice, "baseline")) low = size;
+      else high = size;
+    }
+    expect(craftFits("fixture", plan(low))).toBe(true);
+    expect(craftFits("fixture", plan(low), defaultDice, "preferred")).toBe(
+      false,
+    );
+    expect(craftFits("fixture", plan(high))).toBe(false);
+    const baseline = model({});
+    const fallback = model({ darkness: 1, adverse: 1 });
+    await judgeCraft(baseline, "baseline", defaultDice, plan(low, false));
+    const result = await judgeCraft(
+      fallback,
+      "fallback",
+      defaultDice,
+      plan(low),
+    );
+    const primary = (client: ReturnType<typeof model>) =>
+      client.decide.mock.calls
+        .filter((call) => !call[3].darkness)
+        .map(([, , state, questions]) =>
+          decisionRequest("fixture", state, questions),
+        );
+    if (regional) {
+      expect(primary(fallback).map(({ questions }) => questions)).toEqual(
+        primary(baseline).map(({ questions }) => questions),
       );
-  expect(primary(fallback)).toEqual(primary(baseline));
-  expect(result).toMatchObject({ successThrough: 9 });
-});
+      expect(primary(fallback)[0]?.state).toMatchObject({
+        rules: { environment: { text: regionalText, place } },
+      });
+    } else expect(primary(fallback)).toEqual(primary(baseline));
+    expect(fallback.decide.mock.calls.some((call) => call[3].darkness)).toBe(
+      true,
+    );
+    expect(result).toMatchObject({ successThrough: 9 });
+  },
+);
 
 test("長い製作でも主照会の資料を保ち、別照会の暗さを不利に反映する", async () => {
   const place = {
