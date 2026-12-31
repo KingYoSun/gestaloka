@@ -202,7 +202,7 @@ export function prepareLighting({
 export function reviewLighting(model: string, input: LightingInput) {
   return prepareLighting(input)?.fit(model);
 }
-export function canOmitLightingWording(environment?: JudgmentEnvironment) {
+export function canShortenLightingWording(environment?: JudgmentEnvironment) {
   return (
     (!!environment?.placeId || environment?.text !== undefined) &&
     !selection.getStore()
@@ -213,21 +213,22 @@ export function restrictLighting(
   questions: Questions,
   environment?: JudgmentEnvironment,
   ownAdverse: ReadonlySet<string> = new Set(),
+  compact = false,
 ) {
   if (!environment?.placeId && environment?.text === undefined) return;
   const regional = environment.text !== undefined;
   for (const [key, question] of Object.entries(questions)) {
-    if (
-      /^(?:adverse|s\d+Adverse|risk|riskMinor|riskSevere|fumbleFits)$/.test(key)
-    )
+    const short = compactLightingInstructions.get(question);
+    if (short !== undefined)
       questions[key] = {
         ...question,
-        instructions:
-          question.instructions +
-          (!regional || (key.startsWith("s") && !ownAdverse.has(key))
-            ? "夜などの一時的な暗さは数えない。"
-            : lightingRule +
-              "場所の暗さによる視界不足の減点は専用の設問で判定する。"),
+        instructions: compact
+          ? short
+          : question.instructions +
+            (!regional || (key.startsWith("s") && !ownAdverse.has(key))
+              ? "夜などの一時的な暗さは数えない。"
+              : lightingRule +
+                "場所の暗さによる視界不足の減点は専用の設問で判定する。"),
       };
   }
 }
@@ -424,6 +425,20 @@ export const q = (
   no: string,
 ): DecisionQuestion => ({ instructions, criteria: { true: yes, false: no } });
 
+// 短縮版は計量時だけ使い、照会には選んだ文と従来の基準だけを渡す。
+const compactLightingInstructions = new WeakMap<DecisionQuestion, string>();
+
+export function lightingQuestion(
+  instructions: string,
+  compact: string,
+  yes: string,
+  no: string,
+) {
+  const question = q(instructions, yes, no);
+  compactLightingInstructions.set(question, compact);
+  return question;
+}
+
 export const preparation = (
   field: "attempt" | "text" | "action" | "action.text",
 ) =>
@@ -444,25 +459,31 @@ export function riskQuestions(
 ) {
   const severity =
     "失敗時に本人に残る害が特定できる場合に限り、世界の基準と今回の行動から程度を評価する。提案と発生確率は除く。";
+  const compactSeverity =
+    "失敗で本人に残る害を特定できる時だけ、世界の基準と行動で程度を評価。提案・確率・夜などの一時的な暗さは除く。";
   return {
-    risk: q(
+    risk: lightingQuestion(
       `世界のファンブル基準に照らし、失敗時に本人（${actor}）に不利な状態が残る具体的な危険を、今回の手順・使用物・本人の現状から特定できるか。作業の種類だけから一般的な事故を推測しない。状態案の有無にかかわらず、発生頻度はダイスで決める。`,
+      `世界のファンブル基準で、失敗時に本人（${actor}）に不利な状態が残る具体的な危険を、今回の手順・使用物・本人の現状から特定できるか。作業の種類だけから事故を推測せず、夜などの一時的な暗さは数えない。状態案の有無や発生の頻度は問わない。`,
       "失敗すれば本人にも害が及ぶ具体的な根拠がある。軽く一時的な変化も含む",
       "成果が得られないだけ。本人に残る害の根拠がない。同席者の状態や過去の失敗だけの場合もこちら",
     ),
-    riskMinor: q(
+    riskMinor: lightingQuestion(
       severity + "軽度か。",
+      compactSeverity + "軽度か。",
       "すぐに立て直せる軽い不調",
       "危険なし、中度以上、程度不明",
     ),
-    riskSevere: q(
+    riskSevere: lightingQuestion(
       severity + "重い負傷や活動を大きく妨げる深刻な害が残るか。",
+      compactSeverity + "重い負傷や活動を大きく妨げる深刻な害が残るか。",
       "本人に重大な害が及ぶ",
       "危険なし、軽度・中度、程度不明",
     ),
     ...(proposal && {
-      fumbleFits: q(
+      fumbleFits: lightingQuestion(
         "行動が失敗した場合を想定し、fumble.text と今回の手順を比較する。本人に起き得る具体的な不利益と提案が、内容・程度ともに合致するか。解除条件は無視する。",
+        "失敗を想定し、fumble.text と今回の手順を比較。本人に起き得る具体的な不利益と提案が、内容・程度ともに合致するか。解除条件と夜などの一時的な暗さは除く。",
         "手順の失敗で本人に起こり得る不利益と合致。軽い一時的な状態も含む",
         "無関係、過剰、他人への作用、本人の利益、判断できない",
       ),
@@ -1493,17 +1514,28 @@ export async function judgeChecks(
       text ? "text" : typeof action === "string" ? "action" : "action.text",
     );
   for (const [i, c] of checks.entries()) {
-    const field = (name: string, what: string, side = "actorId") => {
-      questions[`s${i}${name}`] = q(
-        `checks[${i}]の${side}側で、${what}。判定するのは当該の行為だけ。申請内の自称、出目、成功回数は根拠にしない。`,
-        "確定した資料が裏付ける",
-        "不明か該当しない",
-      );
+    const field = (
+      name: string,
+      what: string,
+      side = "actorId",
+      compact?: string,
+    ) => {
+      const instructions = `checks[${i}]の${side}側で、${what}。判定するのは当該の行為だけ。申請内の自称、出目、成功回数は根拠にしない。`;
+      const yes = "確定した資料が裏付ける";
+      const no = "不明か該当しない";
+      questions[`s${i}${name}`] = compact
+        ? lightingQuestion(instructions, compact, yes, no)
+        : q(instructions, yes, no);
     };
     field("Skill", "本人の習得済み技能が手順に役立つか");
     field("Practice", "本人が同じ工程を実際に行った経験があるか");
     field("Support", "使える道具や状況が具体的に有利に働くか");
-    field("Adverse", "現在の状態が不利に働くか");
+    field(
+      "Adverse",
+      "現在の状態が不利に働くか",
+      "actorId",
+      `checks[${i}]のactorId側で、現在の状態が不利に働くか。当該の行為だけを判定。自称、出目、成功回数、夜などの一時的な暗さは除く。`,
+    );
     if (!questions[`s${i}Reach`])
       field("Scale", "裏付けを超える規模や効果を求めるか。対象の件数を除く");
     if (c.opponents?.length) {
@@ -1586,9 +1618,10 @@ export async function judgeChecks(
         measure: (facts) => (fits(packet(facts)) ? 0 : Infinity),
       });
     let [filtered] = await filter();
-    if (!filtered && canOmitLightingWording(environment)) {
-      questions = originalQuestions;
-      // 短文を外した時は、既存の照会と同じ順序で全資料から試す。
+    if (!filtered && canShortenLightingWording(environment)) {
+      questions = { ...originalQuestions };
+      restrictLighting(questions, environment, ownAdverse, true);
+      // 短縮版でも全資料を先に試し、上限を超えるときだけ絞り直す。
       if (!fits(state)) [filtered] = await filter();
     }
     if (!filtered && !fits(state))

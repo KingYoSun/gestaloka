@@ -118,7 +118,7 @@ test.each([
 );
 
 test.each([false, true])(
-  "製作の必須資料と暗さの追記が収まらない時は従来の照会を送る（地域の環境=%s）",
+  "製作の必須資料と暗さの追記が収まらない時は夜だけの暗さを除く短縮版を送る（地域の環境=%s）",
   async (regional) => {
     const room = {
       node: { id: "room", text: "地下にある作業台" },
@@ -135,6 +135,7 @@ test.each([false, true])(
     };
     const plan = (size: number, current = true) => ({
       ...input,
+      fumble: { text: "手を打つ。" },
       facts: [...input.facts, room],
       rules: {
         ...input.rules,
@@ -146,7 +147,7 @@ test.each([false, true])(
     let high = 10_000;
     while (high - low > 1) {
       const size = Math.floor((low + high) / 2);
-      if (craftFits("fixture", plan(size), defaultDice, "baseline")) low = size;
+      if (craftFits("fixture", plan(size), defaultDice, "compact")) low = size;
       else high = size;
     }
     expect(craftFits("fixture", plan(low))).toBe(true);
@@ -169,14 +170,23 @@ test.each([false, true])(
         .map(([, , state, questions]) =>
           decisionRequest("fixture", state, questions),
         );
-    if (regional) {
-      expect(primary(fallback).map(({ questions }) => questions)).toEqual(
-        primary(baseline).map(({ questions }) => questions),
-      );
-      expect(primary(fallback)[0]?.state).toMatchObject({
+    const expected = primary(baseline)[0]!.questions;
+    const compact = primary(fallback)[0]!;
+    for (const [key, before] of Object.entries(expected)) {
+      const question = compact.questions[key]!;
+      if (/^(adverse|risk|riskMinor|riskSevere|fumbleFits)$/.test(key)) {
+        expect(question.instructions).toContain("夜などの一時的な暗さは");
+        expect(Buffer.byteLength(question.instructions)).toBe(
+          Buffer.byteLength(before.instructions),
+        );
+        expect(question.criteria).toEqual(before.criteria);
+      } else expect(question).toEqual(before);
+    }
+    if (regional)
+      expect(compact.state).toMatchObject({
         rules: { environment: { text: regionalText, place } },
       });
-    } else expect(primary(fallback)).toEqual(primary(baseline));
+    else expect(compact.state).toEqual(primary(baseline)[0]!.state);
     expect(fallback.decide.mock.calls.some((call) => call[3].darkness)).toBe(
       true,
     );

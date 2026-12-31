@@ -11,6 +11,7 @@ import {
   judgeChecks,
   prepareLighting,
   recheckLighting,
+  riskQuestions,
   reservationQuestions,
   withExtension,
   withWorldLaws,
@@ -514,7 +515,7 @@ test("文章の照会を絞り直した後も、名指しした灯りは残り�
   expect(result?.settings.action?.successThrough).toBe(10);
 });
 
-test("必須資料に短文が収まらない時は、従来の設問で選別し直す", async () => {
+test("必須資料に短文が収まらない時は、夜だけの暗さを除く短縮版で選別し直す", async () => {
   const near = "近くにいる人の長い持ち物の説明。".repeat(510);
   const text = "地下室で手元の作業をする。";
   const room = {
@@ -548,7 +549,7 @@ test("必須資料に短文が収まらない時は、従来の設問で選別�
         ...(place && { environment: { placeId: "room" } }),
       },
       checks,
-      {},
+      riskQuestions({ text: "腕を打つ。" }),
       {
         fixed: 1,
         requiredIds: new Set(["room"]),
@@ -571,9 +572,17 @@ test("必須資料に短文が収まらない時は、従来の設問で選別�
     (call) => call[3].s0Adverse,
   )!;
   const [, , lighting] = decide.mock.calls.find((call) => call[3].darkness)!;
-  expect(decisionRequest("fixture", state, questions)).toEqual(
-    decisionRequest("fixture", baseline, baselineQuestions),
+  expect(state).toMatchObject(baseline as object);
+  expect(sizeOf(decisionRequest("fixture", state, questions))).toBe(
+    sizeOf(decisionRequest("fixture", baseline, baselineQuestions)),
   );
+  for (const [key, before] of Object.entries(baselineQuestions)) {
+    const question = questions[key]!;
+    if (/^(s0Adverse|risk|riskMinor|riskSevere|fumbleFits)$/.test(key)) {
+      expect(question.instructions).toContain("夜などの一時的な暗さは");
+      expect(question.criteria).toEqual(before.criteria);
+    } else expect(question).toEqual(before);
+  }
   expect(JSON.stringify(lighting)).not.toContain(near);
 });
 

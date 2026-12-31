@@ -130,7 +130,7 @@ import {
   judgeAdvance,
   judgeChecks as decideChecks,
   prepareLighting,
-  canOmitLightingWording,
+  canShortenLightingWording,
   recheckLighting,
   riskQuestions,
   withWorldLaws,
@@ -17769,7 +17769,7 @@ export class BotPlay {
       );
       // 必須資料と直近の試行が一緒に入らない案だけ、採用する試行を決め直す。
       const omitted = new Map<number, Set<object>>();
-      const baselineCraft = new Set<number>();
+      const compactCraft = new Set<number>();
       const recentAttempts = (
         i: number,
         packet: readonly { node: { id: string } }[],
@@ -18195,14 +18195,14 @@ export class BotPlay {
                   pointed,
                   fits: (rows, i, requiredOnly) => {
                     if (!decision || !direct[fresh[i]!.index]) return true;
-                    const fits = (mode: "preferred" | "baseline") =>
+                    const fits = (mode: "preferred" | "compact") =>
                       craftFits(
                         decision.model,
                         craftInput(i, rows),
                         policy.pool,
                         mode,
                       );
-                    const withHistory = (mode: "preferred" | "baseline") => {
+                    const withHistory = (mode: "preferred" | "compact") => {
                       if (fits(mode)) return true;
                       if (!requiredOnly || !material[i]!.learning) return false;
                       // 明示した要求は残す。その他は新しい順に、収まる試行を丸ごと戻す。
@@ -18225,15 +18225,15 @@ export class BotPlay {
                       }
                       return true;
                     };
-                    if (baselineCraft.has(i)) return withHistory("baseline");
+                    if (compactCraft.has(i)) return withHistory("compact");
                     if (withHistory("preferred")) return true;
                     if (
                       !requiredOnly ||
-                      !canOmitLightingWording(environment) ||
-                      !withHistory("baseline")
+                      !canShortenLightingWording(environment) ||
+                      !withHistory("compact")
                     )
                       return false;
-                    baselineCraft.add(i);
+                    compactCraft.add(i);
                     return true;
                   },
                   action: (index, labels) => {

@@ -23,7 +23,8 @@ import {
   q,
   spentStates,
   restrictLighting,
-  canOmitLightingWording,
+  lightingQuestion,
+  canShortenLightingWording,
   reviewLighting,
   mainEnvironment,
   type JudgmentEnvironment,
@@ -124,8 +125,9 @@ const craftQuestions = (learning: boolean) => ({
     "材料の既知の性質が手掛かりになる",
     "性質が不明または特徴に関係しない",
   ),
-  adverse: q(
+  adverse: lightingQuestion(
     "今の本人や場所や道具に、今回の手順を難しくする状態が記録されているか。一般にありうる障害は数えない。",
+    "今の本人や場所や道具に今回の手順を難しくする記録があるか。一般的な障害や夜などの一時的な暗さは除く。",
     "記録された不利が作用する",
     "不利は確認できない",
   ),
@@ -897,24 +899,32 @@ function craftLightingQuestions(
   state: object,
   questions: Parameters<typeof restrictLighting>[0],
   environment: JudgmentEnvironment | undefined,
-  wording: "preferred" | "baseline" | "fit",
+  wording: "preferred" | "compact" | "fit",
 ) {
-  const mayOmit = canOmitLightingWording(environment);
-  if (mayOmit && wording === "baseline") return questions;
+  const mayShorten = canShortenLightingWording(environment);
   const preferred = { ...questions };
-  restrictLighting(preferred, environment);
-  return mayOmit &&
-    wording === "fit" &&
-    !craftPacketFits(model, state, preferred)
-    ? questions
-    : preferred;
+  restrictLighting(
+    preferred,
+    environment,
+    undefined,
+    wording === "compact" && mayShorten,
+  );
+  if (
+    !mayShorten ||
+    wording !== "fit" ||
+    craftPacketFits(model, state, preferred)
+  )
+    return preferred;
+  const compact = { ...questions };
+  restrictLighting(compact, environment, undefined, true);
+  return compact;
 }
 
 export function craftFits(
   model: string,
   input: CraftInput,
   pool?: WorldDice,
-  wording: "preferred" | "baseline" | "fit" = "fit",
+  wording: "preferred" | "compact" | "fit" = "fit",
 ) {
   if (selection.getStore()) return true; // 選択式は askFixed で分割後の照会を検査する。
   const { state, questions } = prepareCraft(input, pool);
