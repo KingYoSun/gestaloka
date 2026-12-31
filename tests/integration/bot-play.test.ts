@@ -43275,7 +43275,11 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
   for (const accept of [true, false]) {
     const { id, input } = await open(0);
     await stop(true, () => f.send(0, input));
-    const before = await history(buyer, id);
+    const decisions = (rows: HistoryRow[]) =>
+      partsOf(rows, id).filter((text) =>
+        /receiptResult|accepted|確定|受領を承認|受領を拒否/.test(text),
+      );
+    const before = decisions(await history(buyer));
     const receipt = await f.store.receipt(f.graph, id);
     await assign(f, 0, f.people[2]!.id);
     const next = { ...input, requestId: randomUUID(), accept };
@@ -43291,10 +43295,7 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
       state: "confirmed",
       ...deniedResult,
     });
-    for (const text of (await history(buyer, id)).slice(before.length))
-      expect(text).not.toMatch(
-        /receiptResult|accepted|確定|受領を承認|受領を拒否/,
-      );
+    expect(decisions(await history(buyer))).toEqual(before);
     expect(
       (await access.botPlay.current(f.world, seller))?.data.lastReceipt?.result
         .applicationId,
