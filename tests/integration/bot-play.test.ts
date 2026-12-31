@@ -68658,6 +68658,16 @@ test("技能習得で補足を選んでも題材と必須照合は変わらず�
     .map((n) => n.id);
   const packets = await import("../../packages/server/dist/llm/selection.js");
   const measured = vi.spyOn(packets, "measurePacket");
+  const mainMeasurements = () =>
+    measured.mock.calls.filter(
+      ([packet]) =>
+        !(
+          "questions" in packet &&
+          packet.questions !== null &&
+          typeof packet.questions === "object" &&
+          "darkness" in packet.questions
+        ),
+    );
   const decide = mockCraft();
   const preview = (evidence: string[]) =>
     access.botChoices(f.people[0]!.id, f.world, {
@@ -68668,7 +68678,7 @@ test("技能習得で補足を選んでも題材と必須照合は変わらず�
     });
   const base = await preview([]);
   expect(base.ready).toBe(true);
-  const [main, required] = measured.mock.calls[0]!;
+  const [main, required] = mainMeasurements()[0]!;
   expect(required).toHaveLength(1);
   expect(required).toMatchObject([
     { state: { evidence: { kind: "item", label: "平たい砥石" } } },
@@ -68678,8 +68688,8 @@ test("技能習得で補足を選んでも題材と必須照合は変わらず�
   const one = await preview([extras[0]!]);
   expect(one.ready).toBe(true);
   expect(one.usedBytes).toBeGreaterThan(base.usedBytes);
-  expect(measured.mock.calls[1]![0]).toEqual(main);
-  const withExtra = measured.mock.calls[1]![1]!;
+  const [sameMain, withExtra] = mainMeasurements()[1]!;
+  expect(sameMain).toEqual(main);
   expect(withExtra).toHaveLength(2);
   expect(withExtra).toEqual(expect.arrayContaining([...required!]));
   expect(withExtra).toContainEqual(
