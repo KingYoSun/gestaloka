@@ -43253,6 +43253,14 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
   });
   expect(await f.store.receipt(f.graph, id)).toBeUndefined();
   expect(await tradeHoldings()).toEqual(beforeRetry);
+  expect(
+    (
+      await isolated.databases.postgres.query(
+        "SELECT 1 FROM exchange_notice WHERE request_id=$1",
+        [id],
+      )
+    ).rowCount,
+  ).toBe(0);
   for (const by of [0, 2]) expect(await told(2, id, by)).toEqual([]);
   expect(await told(1, id)).toEqual([]);
   // 新しい要求IDで承認すれば、同じ人物を使える人がほかにいても承認した本人だけに知らせる。
