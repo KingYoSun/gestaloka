@@ -43224,7 +43224,7 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
     expect(await told(i, id)).toEqual([]);
   }
 
-  // 同じ人物を使える別の利用者が、先に失敗した承認を同じ要求IDで成立させた。
+  // 同じ人物を使える別の利用者でも、中断した承認を同じ要求IDでは続けられない。
   const subject = randomUUID();
   await isolated.databases.postgres.query(
     "INSERT INTO world_subject(id,user_id) VALUES($1,$2)",
@@ -43235,16 +43235,33 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
     [subject, f.world, other],
   );
   const { id, input } = await open(2);
+  const tradeHoldings = () =>
+    Promise.all(
+      [other, seller].map(
+        async (actor) =>
+          (await readBelongings(f.store.context(f.graph), actor)).items,
+      ),
+    );
+  const beforeRetry = await tradeHoldings();
   await stop(false, () => f.send(2, input));
   expect(await f.store.receipt(f.graph, id)).toBeUndefined();
-  expect(await send(2, 0, input)).toMatchObject({ state: "accepted" });
+  await expect(send(2, 0, input)).rejects.toMatchObject({
+    status: 409,
+    code: "TRADE_REQUEST_RESULT_REQUIRED",
+    message:
+      "取引の結果を確認できません。再申請せず、時間をおいて現在の所持品などで確認してください",
+  });
+  expect(await f.store.receipt(f.graph, id)).toBeUndefined();
+  expect(await tradeHoldings()).toEqual(beforeRetry);
   for (const by of [0, 2]) expect(await told(2, id, by)).toEqual([]);
-  expect(await told(1, id)).toHaveLength(1);
-  // 1回で承認すれば、同じ人物を使える人がほかにいても、承認した本人だけに知らせる。
-  const direct = await open(2);
-  await f.send(2, direct.input);
-  expect(await told(2, direct.id, 0)).toEqual([]);
-  expect(await told(2, direct.id)).toHaveLength(1);
+  expect(await told(1, id)).toEqual([]);
+  // 新しい要求IDで承認すれば、同じ人物を使える人がほかにいても承認した本人だけに知らせる。
+  expect(await f.send(2, { ...input, requestId: randomUUID() })).toMatchObject({
+    state: "accepted",
+  });
+  expect(await f.store.receipt(f.graph, id)).toBeDefined();
+  expect(await told(2, id, 0)).toEqual([]);
+  expect(await told(2, id)).toHaveLength(1);
 
   // 時間差の売買では、別の要求でも前任の承認の明細を返さない。
   const pg = isolated.databases.postgres;
@@ -43665,15 +43682,65 @@ test("売買の単件照会は成立時の当事者にだけ同じ明細を返�
 });
 
 const tradeCases = [
-  { controller: "server", series: true },
-  { controller: "server", series: false },
-  { controller: "bot", series: true },
-  { controller: "bot", series: false },
+  {
+    name: "server true",
+    controller: "server",
+    series: true,
+    joinedSeller: false,
+  },
+  {
+    name: "server false",
+    controller: "server",
+    series: false,
+    joinedSeller: false,
+  },
+  { name: "bot true", controller: "bot", series: true, joinedSeller: true },
+  {
+    name: "bot true 参加記録なし",
+    controller: "bot",
+    series: true,
+    joinedSeller: false,
+  },
+  { name: "bot false", controller: "bot", series: false, joinedSeller: false },
 ] as const;
 
-test.each(tradeCases)("対面交換 $controller $series", async (variant) => {
-  const { controller, series } = variant;
+test.each(tradeCases)("対面交換 $name", async (variant) => {
+  const { controller, series, joinedSeller } = variant;
   const f = await fixture(3);
+  if (joinedSeller) {
+    const db = isolated.databases.postgres;
+    await db.query(
+      "UPDATE world_construction SET published=true,accepting=true,state='finished',free_player_limit=2 WHERE id=$1",
+      [f.world],
+    );
+    const owner = f.people[1]!.id;
+    const join = randomUUID();
+    await auth.operations.execute(
+      owner,
+      join,
+      {
+        operation: "worlds.join",
+        worldId: f.world,
+        name: "架空の売り手",
+        character: "布を商う旅人",
+      },
+      { players: access.players },
+    );
+    await access.players.tick(join);
+    const player = (await access.players.list(owner, f.world, undefined, join))
+      .items[0]!;
+    expect(player).toMatchObject({
+      state: "ready",
+      actorId: expect.any(String),
+    });
+    await db.query(
+      "DELETE FROM world_access WHERE construction_id=$1 AND actor_id=$2",
+      [f.world, f.actors[1]],
+    );
+    f.actors[1] = player.actorId!;
+    await f.move(1, f.place);
+    await f.send(1, { command: "start" });
+  }
   const [buyer, npc] = f.actors as [string, string];
   const price = randomUUID();
   const other = randomUUID();
@@ -43891,7 +43958,11 @@ test.each(tradeCases)("対面交換 $controller $series", async (variant) => {
   // 会話の売買と、それで載った品書きからの購入は別の売買なので、それぞれの申請IDで1件ずつ知らせる。サーバー担当の売り手には知らせない。
   for (const [i, actor] of [buyer, npc].entries()) {
     const ids =
-      actor === buyer || controller === "bot" ? [sold.id, bought] : [];
+      actor === buyer || joinedSeller
+        ? [sold.id, bought]
+        : controller === "bot"
+          ? [sold.id]
+          : [];
     const { rows } = await isolated.databases.postgres.query<{
       id: string;
       count: number;
@@ -43905,8 +43976,10 @@ test.each(tradeCases)("対面交換 $controller $series", async (variant) => {
     if (!ids.length) continue;
     // 人物あての通知と合わせた一覧でも、同じ売買を二度知らせない。
     const { notices } = await access.notices(f.people[i]!.id, f.world, actor);
-    for (const id of ids)
-      expect(notices.filter(({ text }) => text.includes(id))).toHaveLength(1);
+    for (const id of [sold.id, bought])
+      expect(notices.filter(({ text }) => text.includes(id))).toHaveLength(
+        ids.includes(id) ? 1 : 0,
+      );
   }
   if (controller !== "server") return;
   // 「この相手だけの条件」の売買と、手持ちの実物を渡した売買は載らない。
