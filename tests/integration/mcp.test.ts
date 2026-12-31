@@ -1763,3 +1763,416 @@ test("グラフ全体と各関係の履歴はページで辿り、依存版と�
   } while (cursor);
   expect(new Set(all).size).toBe(78);
 });
+
+// 出現設定の照会（#1836）。場所・設定・個体は、どれも架空の例で作る。
+async function spawnWorld() {
+  const world = await create(),
+    row = await runtime.get(world),
+    graph = row.world_id!,
+    actor = row.actor_id!,
+    store = runtime.agent.store,
+    at = Number(row.at);
+  const nodes: unknown[] = [],
+    edges: unknown[] = [];
+  const existence = (text: string) => {
+    const id = randomUUID();
+    nodes.push({ id, kind: "existence", text });
+    return id;
+  };
+  const script = (text: string) => {
+    const id = randomUUID();
+    nodes.push({ id, kind: "script", text });
+    return id;
+  };
+  const link = (
+    source: string,
+    target: string,
+    text?: string,
+    role: "about" | "content" = "about",
+  ) => {
+    const id = randomUUID();
+    edges.push({
+      id,
+      kind: "status",
+      role,
+      source,
+      target,
+      ...(text ? { text } : {}),
+      period: { from: at },
+    });
+    return id;
+  };
+  const rule = (
+    species: string,
+    description: string,
+    text: string,
+    links: [target: string, text: string][] = [],
+  ) => {
+    const id = randomUUID();
+    nodes.push({
+      id,
+      kind: "script",
+      text,
+      spawn: {
+        kind: "instant-npc",
+        species,
+        description,
+        probability: 0.5,
+        minCount: 1,
+        maxCount: 3,
+      },
+    });
+    link(actor, id, undefined, "content");
+    for (const [target, label] of links) link(id, target, label);
+    return id;
+  };
+  const commit = async (
+    endEdges: string[] = [],
+    newFixedPlaces: string[] = [],
+  ) => {
+    const commitId = randomUUID();
+    await store.commit(
+      await store.claim(graph, commitId),
+      store.context(graph),
+      {
+        commitId,
+        at: endEdges.length ? at + 1 : at,
+        changes: {
+          nodes: nodes.splice(0),
+          edges: edges.splice(0),
+          revisions: [],
+          endEdges,
+        },
+        newFixedPlaces,
+      },
+    );
+  };
+  return {
+    world,
+    graph,
+    actor,
+    nodes,
+    edges,
+    at,
+    existence,
+    script,
+    link,
+    rule,
+    commit,
+  };
+}
+type SpawnQuery = { name?: string; place?: string };
+const spawnReader =
+  (world: string, mcp?: McpPrincipal) =>
+  async (spawn?: SpawnQuery, after?: string) =>
+    (await auth.operations.execute(
+      admin,
+      randomUUID(),
+      {
+        operation: "worlds.graph",
+        worldId: world,
+        query: {
+          kind: "nodes",
+          ...(spawn ? { spawn } : {}),
+          ...(after ? { after } : {}),
+        },
+      },
+      { players: access.players, ...(mcp ? { mcp } : {}) },
+    )) as {
+      items: { id: string; spawn?: { species: string } }[];
+      dependencies: { key: string; version: number }[];
+      next: string | null;
+    };
+
+test("出現設定を名称と直接の配置場所で絞り、返った参照を個別照会へ渡せる", async () => {
+  const f = await spawnWorld();
+  const [grove, twin, hut, ferry, tower, box, keeper] = [
+    "霧の林",
+    "霧の林",
+    "霧の林の小屋",
+    "渡し場",
+    "見張り台",
+    "小箱",
+    "番人",
+  ].map(f.existence) as [
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+  ];
+  // 同名の場所の2つ目は道から、渡し場は滞在の記録から、見張り台は出現の現在地から場所と分かる。
+  const path = f.script("林の奥の小道"),
+    stay = f.script("渡し場にいる");
+  f.link(twin, path, "route", "content");
+  f.link(path, hut);
+  // 崖下は入る道だけ、古い祠は終わった道だけを持つ。通行の条件にした通行証は場所ではない。
+  const [cliff, shrine, pass] = ["崖下", "古い祠", "通行証"].map(
+      f.existence,
+    ) as [string, string, string],
+    descent = f.script("崖を下りる道"),
+    oldPath = f.script("祠への旧道");
+  f.link(twin, descent, "route", "content");
+  f.link(descent, cliff);
+  f.link(descent, pass, "route-requires");
+  f.link(twin, oldPath, "route", "content");
+  const closed = f.link(oldPath, shrine);
+  f.link(f.actor, stay, "location", "content");
+  f.link(stay, ferry, "direct-place");
+  const formation = "青い灯を持つ。三体が横一列に並ぶ";
+  const patrol = f.rule("灯守り", formation, "林の見回り", [
+      [grove, "spawn-hit"],
+      [grove, "spawn-at"],
+    ]),
+    second = f.rule("灯守り", "赤い灯を持つ", "奥の見回り", [
+      [twin, "spawn-hit"],
+    ]),
+    porter = f.rule("荷運び", "薪を背負う", "灯守りの交代要員", [
+      [hut, "spawn-hit"],
+    ]),
+    shard = f.rule("石くれ", "灯守りが落とす欠片", "落とし物", [
+      [patrol, "spawn-death"],
+    ]),
+    boatman = f.rule("船頭", "竿を持つ", "渡しの番", [[ferry, "spawn-hit"]]),
+    lookout = f.rule("物見", "遠眼鏡を持つ", "台の番", [[tower, "spawn-at"]]),
+    climber = f.rule("岩登り", "縄を持つ", "崖下の番", [[cliff, "spawn-hit"]]),
+    dweller = f.rule("箱の主", "小さな影", "箱の中", [[box, "spawn-hit"]]),
+    guest = f.rule("客人", "番人を訪ねる", "来客", [[keeper, "spawn-hit"]]),
+    posted = f.rule("掲示の的", "札に描かれた影", "依頼だけで現れる");
+  f.rule("祠守り", "鈴を持つ", "祠の番", [[shrine, "spawn-hit"]]);
+  f.rule("検め役", "印を持つ", "通行証の番", [[pass, "spawn-hit"]]);
+  const gone = f.rule("去った者", "もう来ない", "昔の番"),
+    ended = f.link(gone, grove, "spawn-at");
+  // 発生済みの個体・出来事・ただの記述は、同じ名称を含んでも返さない。
+  const seen = randomUUID(),
+    individual = f.existence("灯守り");
+  f.script("灯守りの噂");
+  f.nodes.push({
+    id: seen,
+    kind: "event",
+    text: "灯守りが現れた",
+    appearances: [
+      {
+        id: individual,
+        kind: "instant-npc",
+        species: "灯守り",
+        description: formation,
+        count: 1,
+        ruleId: patrol,
+      },
+    ],
+    period: { from: f.at },
+  });
+  f.edges.push({
+    id: randomUUID(),
+    kind: "happen",
+    source: f.actor,
+    target: seen,
+    period: { from: f.at },
+  });
+  await f.commit([], [grove, hut]);
+  await f.commit([ended, closed]);
+  // 許可していない別の世界にも、同名の場所と設定を置く。
+  const other = await spawnWorld(),
+    otherGrove = other.existence("霧の林");
+  other.rule("灯守り", formation, "別の世界の見回り", [
+    [otherGrove, "spawn-at"],
+  ]);
+  await other.commit([], [otherGrove]);
+
+  const { principal } = await delegation(
+      ["worlds.graph", "worlds.read"],
+      [f.world],
+    ),
+    read = spawnReader(f.world, principal);
+  const found = async (spawn: SpawnQuery) => {
+    const page = await read(spawn);
+    expect(page.next).toBeNull();
+    return page.items.map((n) => n.id);
+  };
+  const cases: [SpawnQuery, string[]][] = [
+    [{ name: "灯守り" }, [patrol, second, porter, shard]],
+    [{ name: "三体が横一列" }, [patrol]],
+    [{ name: "交代要員" }, [porter]],
+    // 項目名と、呼称・説明・本文ではない値には当てない。
+    [{ name: "probability" }, []],
+    [{ name: "instant-npc" }, []],
+    [{ place: "霧の林" }, [patrol, second]],
+    [{ place: grove }, [patrol]],
+    [{ place: "霧の林の小屋" }, [porter]],
+    [{ place: "渡し場" }, [boatman]],
+    [{ place: "見張り台" }, [lookout]],
+    [{ place: "崖下" }, [climber]],
+    [{ place: cliff }, [climber]],
+    [{ place: "古い祠" }, []],
+    [{ place: "通行証" }, []],
+    [{ name: "赤い灯", place: "霧の林" }, [second]],
+    [{ name: "荷運び", place: "霧の林" }, []],
+    // 物・人物に結んだ設定、掲示だけの設定、結び付きを終えた設定は、名称で探す。
+    [{ place: "小箱" }, []],
+    [{ place: box }, []],
+    [{ place: "番人" }, []],
+    [{ name: "箱の主" }, [dweller]],
+    [{ name: "客人" }, [guest]],
+    [{ name: "掲示の的" }, [posted]],
+    [{ name: "去った者" }, [gone]],
+    [{ name: "記録にない呼び名" }, []],
+  ];
+  for (const [spawn, ids] of cases)
+    expect([spawn, await found(spawn)]).toEqual([spawn, ids.sort()]);
+
+  const page = await read({ name: "三体が横一列" });
+  const graph = (query: Record<string, unknown>, worldId = f.world) =>
+    auth.operations.execute(
+      admin,
+      randomUUID(),
+      Operation.parse({ operation: "worlds.graph", worldId, query }),
+      { players: access.players, mcp: principal },
+    );
+  const single = await graph({ kind: "node", id: page.items[0]!.id });
+  expect(single.node).toEqual(page.items[0]);
+  expect(single.node).toMatchObject({
+    spawn: { species: "灯守り", description: formation, maxCount: 3 },
+  });
+  expect(single.dependencies).toEqual(page.dependencies);
+  expect(single.dependencies).toEqual([
+    { key: `node:${patrol}`, version: expect.any(Number) },
+  ]);
+  const placed = await graph({
+    kind: "relations",
+    id: patrol,
+    relation: "status",
+    direction: "out",
+    at: Number.MAX_SAFE_INTEGER,
+  });
+  expect(
+    (placed.items as { target: string; text: string }[])
+      .map(({ target, text }) => [target, text])
+      .sort(),
+  ).toEqual([
+    [grove, "spawn-at"],
+    [grove, "spawn-hit"],
+  ]);
+  expect(
+    await auth.operations.execute(
+      admin,
+      randomUUID(),
+      { operation: "worlds.read", worldId: f.world },
+      { players: access.players, mcp: principal },
+    ),
+  ).toMatchObject({
+    world: { publication: { instantNpcMultiplier: expect.any(Number) } },
+  });
+
+  await expect(
+    graph({ kind: "nodes", spawn: { name: "灯守り" } }, other.world),
+  ).rejects.toMatchObject({ status: 403, code: "MCP_TARGET_DENIED" });
+  const unscoped = await delegation(["worlds.read"], [f.world]);
+  await expect(
+    spawnReader(f.world, unscoped.principal)({ name: "灯守り" }),
+  ).rejects.toMatchObject({ status: 403, code: "MCP_SCOPE_DENIED" });
+});
+
+test("51件の同名の出現設定を重複も欠落もなく読み、絞り込みのない一覧は変えない", async () => {
+  const f = await spawnWorld(),
+    place = f.existence("水車小屋");
+  const ids = Array.from({ length: 51 }, () =>
+    f.rule("粉ひき", "白い前掛け", "水車の番", [[place, "spawn-at"]]),
+  ).sort();
+  f.rule("川守り", "網を持つ", "川の番", [[place, "spawn-at"]]);
+  await f.commit([], [place]);
+  const read = spawnReader(f.world);
+  for (const spawn of [
+    { name: "粉ひき" },
+    { name: "粉ひき", place: "水車小屋" },
+  ]) {
+    const first = await read(spawn);
+    expect(first.items.map((n) => n.id)).toEqual(ids.slice(0, 50));
+    expect(first.next).toBe(ids[49]);
+    const rest = await read(spawn, first.next!);
+    expect(rest.items.map((n) => n.id)).toEqual(ids.slice(50));
+    expect(rest.next).toBeNull();
+  }
+  expect(await read({ name: "記録にない呼び名" })).toEqual({
+    items: [],
+    dependencies: [],
+    next: null,
+  });
+  const all = (
+    await isolated.databases.graph.executeQuery(
+      "MATCH(n:WorldNode {worldId:$world}) WHERE n.skillSummaryUntil IS NULL RETURN n.id AS id ORDER BY id",
+      { world: f.graph },
+    )
+  ).records.map((r) => r.get("id") as string);
+  const plain = await read();
+  expect(plain.items.map((n) => n.id)).toEqual(all.slice(0, 50));
+  expect(plain.next).toBe(all[49]);
+});
+
+test("遅い出現設定の検索は10秒で打ち切って取得不能を返し、待っていた運用操作が再開する", async () => {
+  const f = await spawnWorld(),
+    rule = f.rule("鐘つき", "木槌を持つ", "鐘の番");
+  await f.commit();
+  const driver = runtime.agent.store.driver,
+    run = driver.executeQuery.bind(driver),
+    stopped = vi.fn();
+  const search = vi
+    .spyOn(driver, "executeQuery")
+    .mockImplementationOnce((_query, _parameters, config) => {
+      const slow = run(
+        "UNWIND range(1,1000000) AS a UNWIND range(1,1000000) AS b RETURN count(*)",
+        {},
+        config,
+      );
+      slow.catch((error) => stopped(error.code));
+      return slow;
+    });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const requestId = randomUUID(),
+    started = Date.now();
+  const send = () =>
+    auth.operations.execute(
+      admin,
+      requestId,
+      {
+        operation: "worlds.graph",
+        worldId: f.world,
+        query: { kind: "nodes", spawn: { name: "鐘つき" } },
+      },
+      { players: access.players },
+    );
+  const failed = send().then(
+    () => undefined,
+    (error) => ({ error, ms: Date.now() - started }),
+  );
+  await vi.waitFor(() => expect(search).toHaveBeenCalled());
+  const resumed = vi.fn();
+  const waiting = auth.operations
+    .execute(admin, randomUUID(), { operation: "worlds.list" })
+    .then((result) => {
+      resumed();
+      return result;
+    });
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  // 検索の間は、ほかの運用操作が待っている。
+  expect(resumed).not.toHaveBeenCalled();
+  const outcome = await failed;
+  expect(outcome).toMatchObject({
+    error: { status: 503, code: "READ_FAILED" },
+  });
+  expect(outcome!.ms).toBeGreaterThan(9000);
+  expect(outcome!.ms).toBeLessThan(13000);
+  expect(await waiting).toMatchObject({ items: [{ id: f.world }] });
+  // グラフ側の問い合わせも残さない。
+  await vi.waitFor(
+    () =>
+      expect(stopped).toHaveBeenCalledWith(
+        expect.stringContaining("TransactionTimedOut"),
+      ),
+    { timeout: 5000 },
+  );
+  // 失敗は確定しないので、同じ要求で読み直せる。
+  expect(await send()).toMatchObject({ items: [{ id: rule }], next: null });
+});
