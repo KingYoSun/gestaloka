@@ -247,7 +247,7 @@ it("does not query failed purchases and batches unresolved application IDs", asy
   );
 });
 
-it("keeps immediate purchase details for the seller only while the recorded registration is active", async () => {
+it("checks both the seller at settlement and their current access before showing purchase history", async () => {
   const message = "青石×1を銅貨×4でお譲りします。";
   const items = [
     { label: "青石", holding: { fromId: "seller", toId: "buyer" } },
@@ -299,6 +299,11 @@ it("keeps immediate purchase details for the seller only while the recorded regi
   expect(
     await play.historyForViewer(trade, "seller", "seller-user", archive),
   ).toBe(archive);
+  expect(
+    query.mock.calls.find(([sql]) =>
+      sql.includes("a.id=r.instant_purchase_seller_access_id"),
+    )?.[0],
+  ).toContain("current_subject.id=$5");
   for (const [user, grant, proof] of [
     ["successor", true, true],
     ["seller-user", false, true],

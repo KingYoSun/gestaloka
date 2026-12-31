@@ -73,7 +73,7 @@ function fixture(...results: { rows: object[]; rowCount?: number }[]) {
   return { query, pool, receipt, store };
 }
 
-test("即時購入の売り手は成立時の登録が今も本人の権限なら明細を読める", async () => {
+test("即時購入は成立時と現在で異なる登録を使う売り手本人も読める", async () => {
   const purchase = {
     command: "demand",
     actor_id: "buyer",
@@ -110,7 +110,14 @@ test("即時購入の売り手は成立時の登録が今も本人の権限な�
   });
   const [sql, params] = allowed.query.mock.calls[1]!;
   expect(sql).toContain("a.id=r.instant_purchase_seller_access_id");
-  expect(sql).toContain("n.user_id=$4");
+  expect(sql).toContain("s.id=a.subject_id AND s.user_id=$4");
+  expect(sql).toContain(
+    "current_subject.user_id=$4 AND current_subject.active",
+  );
+  expect(sql).toContain(
+    "n.controller='bot' AND n.user_id=$4 AND current_subject.id=$5",
+  );
+  expect(sql).not.toContain("AND s.id=$5");
   expect(params).toEqual([
     scope.id,
     scope.world,

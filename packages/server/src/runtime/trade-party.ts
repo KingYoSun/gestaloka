@@ -228,6 +228,7 @@ export async function lockInstantPurchaseSellerAccess(
   return grant.id;
 }
 
+// 成立時の登録で本人を確かめ、今の操作権限はその時点の登録で確かめる。
 export async function readInstantPurchaseSeller(
   db: Db,
   {
@@ -241,13 +242,24 @@ export async function readInstantPurchaseSeller(
     `SELECT 1 FROM bot_request r
      JOIN world_access a ON a.id=r.instant_purchase_seller_access_id
        AND a.construction_id=r.world_id AND a.actor_id=$3 AND a.role='player'
-     JOIN world_subject s ON s.id=a.subject_id AND s.user_id=$4 AND s.active
+     JOIN world_subject s ON s.id=a.subject_id AND s.user_id=$4
      JOIN app_user u ON u.id=s.user_id AND NOT u.banned
      LEFT JOIN bot_npc n ON n.world_id=r.world_id AND n.actor_id=a.actor_id
      WHERE r.id=$1 AND r.world_id=$2 AND r.command='demand'
        AND r.actor_id<>a.actor_id
        AND r.result->>'state'='accepted' AND r.result->>'commitId'=r.id::text
-       AND (n.actor_id IS NULL OR (n.controller='bot' AND n.user_id=$4 AND s.id=$5))`,
+       AND 1=(
+         SELECT count(*) FROM (
+           SELECT 1 FROM world_access current_grant
+           JOIN world_subject current_subject ON current_subject.id=current_grant.subject_id
+             AND current_subject.user_id=$4 AND current_subject.active
+           WHERE current_grant.construction_id=r.world_id AND current_grant.actor_id=a.actor_id
+             AND current_grant.role='player'
+             AND (n.actor_id IS NULL OR
+               (n.controller='bot' AND n.user_id=$4 AND current_subject.id=$5))
+           LIMIT 2
+         ) grants
+       )`,
     [id, world, actor, user, tradeAssignmentSubject(world, actor, user)],
   );
   return !!rowCount;
