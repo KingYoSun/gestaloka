@@ -14,6 +14,7 @@ import {
   type Change,
   type FriendCommand,
   type PlaySelection,
+  type WorldEdge,
 } from "@gestaloka/contracts";
 import { WorldAccess } from "@gestaloka/server/access";
 import { changeBelongings } from "@gestaloka/server/belongings";
@@ -566,8 +567,92 @@ export function setupBotPlayFixture() {
     throw new Error("手番を渡せませんでした");
   }
 
+  // プールの残りを1本にして実行する。世界のロックを持つ取引が別の接続を取ると、完了しない（ADR-096）。
+  async function withOneConnection<T>(work: () => Promise<T>) {
+    const pool = isolated.databases.postgres;
+    const held = await Promise.all(
+      Array.from({ length: pool.options.max - 1 }, () => pool.connect()),
+    );
+    try {
+      return await work();
+    } finally {
+      for (const client of held) client.release();
+    }
+  }
+
+  async function setNpc(
+    f: Awaited<ReturnType<typeof fixture>>,
+    i: number,
+    controller: "bot" | "server",
+  ) {
+    await isolated.databases.postgres.query(
+      "INSERT INTO bot_npc(world_id,actor_id,controller,user_id,assignment_id) VALUES($1,$2,$3,$4,$5)",
+      [f.world, f.actors[i], controller, f.people[i]!.id, randomUUID()],
+    );
+  }
+
+  // 旧APIは元の関係とその版を確定し、参照索引には触れない。
+  async function writeUnindexedObservations(world: string, edges: WorldEdge[]) {
+    await isolated.databases.graph.executeQuery(
+      `UNWIND $observations AS e
+     MATCH (s:WorldNode {worldId:$world,id:e.source}), (t:WorldNode {worldId:$world,id:e.target})
+     CREATE (s)-[:see {worldId:$world,id:e.id,data:e.data,validFrom:e.from,validTo:e.until}]->(t)
+     WITH collect(DISTINCT 'relations:'+e.source+':see:out') +
+          collect(DISTINCT 'relations:'+e.target+':see:in') AS keys
+     UNWIND keys AS key MERGE (g:WorldGuard {worldId:$world,key:key})
+     SET g.version=coalesce(g.version,0)+1`,
+      {
+        world,
+        observations: edges.map((edge) => ({
+          id: edge.id,
+          source: edge.source,
+          target: edge.target,
+          data: JSON.stringify(edge),
+          from: edge.period.from,
+          until: edge.period.until ?? null,
+        })),
+      },
+    );
+  }
+
+  // 人物が保管先として登録した場所（has/use）を作る。
+  const registerStorage = async (
+    f: Awaited<ReturnType<typeof fixture>>,
+    holder: string,
+    place: string,
+  ) => {
+    const commitId = randomUUID();
+    await f.store.commit(
+      await f.store.claim(f.graph, commitId),
+      f.store.context(f.graph),
+      {
+        commitId,
+        at: Date.now(),
+        changes: {
+          nodes: [],
+          revisions: [],
+          endEdges: [],
+          edges: [
+            {
+              id: randomUUID(),
+              kind: "has",
+              role: "use",
+              source: holder,
+              target: place,
+              period: { from: Date.now() },
+            },
+          ],
+        },
+      },
+    );
+  };
+
   return {
     isolated,
+    withOneConnection,
+    setNpc,
+    writeUnindexedObservations,
+    registerStorage,
     get runtime(): FixtureRuntime {
       return runtime;
     },
