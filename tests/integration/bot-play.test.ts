@@ -43644,25 +43644,34 @@ test("売買の単件照会は成立時の当事者にだけ同じ明細を返�
     }
     // 成立時に本人を照合した通知があれば、別の利用者の権限が追加されても買い手は読める。
     expect(await read(0)).toEqual(bought);
-    const { rows: removed } = await db.query<{ notice: object }>(
-      "DELETE FROM exchange_notice WHERE id=$1 AND world_id=$2 AND actor_id=$3 AND request_id=$4 RETURNING to_jsonb(exchange_notice) AS notice",
-      [tradeNoticeId(id, buyer), f.world, buyer, id],
-    );
-    try {
-      expect(removed).toHaveLength(1);
+    const withoutNotice = async (
+      request: string,
+      actor: string,
+      check: (count: number) => Promise<void>,
+    ) => {
+      const { rows: removed } = await db.query<{ notice: object }>(
+        "DELETE FROM exchange_notice WHERE id=$1 AND world_id=$2 AND actor_id=$3 AND request_id=$4 RETURNING to_jsonb(exchange_notice) AS notice",
+        [tradeNoticeId(request, actor), f.world, actor, request],
+      );
+      try {
+        await check(removed.length);
+      } finally {
+        for (const { notice } of removed)
+          await db.query(
+            "INSERT INTO exchange_notice SELECT * FROM jsonb_populate_record(NULL::exchange_notice,$1::jsonb)",
+            [notice],
+          );
+      }
+    };
+    await withoutNotice(id, buyer, async (count) => {
+      expect(count).toBe(1);
       // 通知がなければ、複数利用者の権限だけでは成立時の本人を確定できない。
       expect(await read(0)).toEqual(unknown);
       await db.query("DELETE FROM world_access WHERE subject_id=$1", [
         successor,
       ]);
       expect(await read(0)).toEqual(bought);
-    } finally {
-      for (const { notice } of removed)
-        await db.query(
-          "INSERT INTO exchange_notice SELECT * FROM jsonb_populate_record(NULL::exchange_notice,$1::jsonb)",
-          [notice],
-        );
-    }
+    });
     // 退会の受付（infra/production/withdrawal.mjs の hide）と同じ更新。名前の置き換えは後になる。
     const withdraw = async (i: number, accepted = true) => {
       const user = f.people[i]!.id;
@@ -43698,19 +43707,58 @@ test("売買の単件照会は成立時の当事者にだけ同じ明細を返�
       [f.people[0]!.id],
     );
     expect(await read(1)).toEqual(hidden);
-    // 設定の記録は世界を持たない。同じ人物IDの記録が1件あっても、この世界の今の担当と一致しなければ読めない。
+    const expectSellerProof = async (
+      request: string,
+      expected: Pick<typeof trade, "items" | "payment">,
+      noticeCount: number,
+    ) => {
+      const visible = {
+        status: 200,
+        body: {
+          requestId: request,
+          state: "accepted",
+          trade: {
+            role: "seller",
+            items: expected.items,
+            payment: expected.payment,
+          },
+        },
+      };
+      expect(await read(1, request)).toMatchObject(visible);
+      expect([403, 404]).toContain((await read(2, request, seller)).status);
+      await withoutNotice(request, seller, async (count) => {
+        expect(count).toBe(noticeCount);
+        const params = [request, f.world, seller];
+        const { rowCount } = await db.query(
+          "UPDATE bot_request SET conversation_applicant_verified=NULL WHERE id=$1 AND world_id=$2 AND actor_id=$3 AND conversation_applicant_verified IS TRUE",
+          params,
+        );
+        try {
+          expect(rowCount).toBe(1);
+          expect(await read(1, request)).toEqual(unknown);
+        } finally {
+          if (rowCount)
+            await db.query(
+              "UPDATE bot_request SET conversation_applicant_verified=true WHERE id=$1 AND world_id=$2 AND actor_id=$3",
+              params,
+            );
+        }
+      });
+      expect(await read(1, request)).toMatchObject(visible);
+    };
+    // 今の担当と監査の要求IDが一致しなくても、申し出の印や通知で本人は読める。
     await db.query(
       "UPDATE bot_npc SET assignment_id=$3 WHERE world_id=$1 AND actor_id=$2",
       [f.world, seller, randomUUID()],
     );
-    expect(await read(1)).toEqual(unknown);
-    // 昇格や召喚でついた担当には、設定の記録がない。
+    await expectSellerProof(id, trade, 1);
+    // 監査に人物がなくても、印や通知が残る申し出は本人が読める。
     await db.query(
       "UPDATE operation_audit SET details=details-'actorId' WHERE operation='npcs.put' AND details->>'actorId'=$1",
       [seller],
     );
-    expect(await read(1)).toEqual(unknown);
-    // 担当が替わって戻った人には、間に成立した取引も、その前の取引も見せない。
+    await expectSellerProof(id, trade, 1);
+    // 申し出た本人が担当に戻れば、交代中に成立した取引も、交代前の取引も読める。
     await assign(f, 1, f.admin.id);
     await f.send(2, {
       command: "receive",
@@ -43722,8 +43770,16 @@ test("売買の単件照会は成立時の当事者にだけ同じ明細を返�
       role: "buyer",
       items: [{ label: "布", count: 1 }],
     });
-    expect(await read(1, between)).toEqual(unknown);
-    expect(await read(1)).toEqual(unknown);
+    // 交代中に成立した取引には売り手への通知がなく、申し出の印だけが裏付けになる。
+    await expectSellerProof(
+      between,
+      {
+        items: [{ label: "布", count: 1 }],
+        payment: [{ label: "青石", count: 4 }],
+      },
+      0,
+    );
+    await expectSellerProof(id, trade, 1);
   } finally {
     await app.close();
   }
