@@ -17,6 +17,7 @@ import {
 import {
   tradeApprovals,
   tradeAssignmentSubject,
+  tradeStanding,
   tradeStandingFor,
 } from "../../packages/server/src/runtime/trade-party.js";
 
@@ -73,7 +74,7 @@ function fakeDb(
   const query = async (sql: string, values: unknown[] = []) => {
     const [first, , third] = values as string[];
     let rows: unknown[] = [];
-    if (sql.includes("trade_notice_start"))
+    if (sql.includes("FROM trade_notice_start WHERE"))
       rows = Date.parse(started) > Date.parse(first!) ? [{}] : [];
     else if (
       sql.includes("JOIN operation_audit a ON a.request_id=n.assignment_id")
@@ -196,6 +197,20 @@ test("承認の実行元は同じ世界と人物で候補全体を照合し、�
     "count(*)=1 AND bool_and(decided_by IS NOT NULL AND decided_by<>$3)",
   );
   expect(standing).toContain("j.actor_id=$2 AND j.state='ready'");
+  expect(standing).not.toContain("trade_notice_start");
+});
+
+test("開始後の要求による裏付けでは承認・自動手番を除き、初回割り当ての確認を保つ", () => {
+  const sql = tradeStanding("$1", "$2", "$3");
+  expect(sql).toMatch(
+    /COALESCE\(r\.command<>'receive'\s+AND r\.received_at>=\(SELECT at FROM trade_notice_start\),false\)/,
+  );
+  expect(sql).toContain("AND NOT EXISTS (SELECT 1 FROM npc_task_step");
+  expect(sql).toContain("a.request_id=n.assignment_id");
+  expect(sql).toContain("a.request_id<>n.assignment_id");
+  expect(sql).toContain(
+    'standing."current" AND standing."exclusiveGrant" AND standing."assignmentUnchanged"',
+  );
 });
 
 const bot = (user: string, replaced = false) => ({

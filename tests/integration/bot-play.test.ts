@@ -75,6 +75,7 @@ import {
   instantPurchaseNoticeId,
   tradeNoticeId,
 } from "../../packages/server/src/runtime/exchange-notice.js";
+import { tradePartyStanding } from "../../packages/server/src/runtime/trade-party.js";
 import { NpcOrchestrator } from "../../packages/server/src/runtime/npc-orchestrator.js";
 import { orderStatus } from "../../packages/server/src/runtime/npc-work.js";
 import { unrolledReasons } from "../../packages/server/src/runtime/play-dice-messages.js";
@@ -44062,11 +44063,7 @@ test.each(tradeCases)("対面交換 $name", async (variant) => {
   // 会話の売買と、それで載った品書きからの購入は別の売買なので、それぞれの申請IDで1件ずつ知らせる。サーバー担当の売り手には知らせない。
   for (const [i, actor] of [buyer, npc].entries()) {
     const ids =
-      actor === buyer || joinedSeller
-        ? [sold.id, bought]
-        : controller === "bot"
-          ? [sold.id]
-          : [];
+      actor === buyer || controller === "bot" ? [sold.id, bought] : [];
     const { rows } = await isolated.databases.postgres.query<{
       id: string;
       count: number;
@@ -44084,6 +44081,41 @@ test.each(tradeCases)("対面交換 $name", async (variant) => {
       expect(notices.filter(({ text }) => text.includes(id))).toHaveLength(
         ids.includes(id) ? 1 : 0,
       );
+  }
+  if (controller === "bot" && !joinedSeller) {
+    const db = isolated.databases.postgres;
+    expect(await tradeOf(f, 1, bought)).toMatchObject({
+      role: "seller",
+      items: [{ label: "染め布", count: 1 }],
+      payment: [{ label: paymentLabel, count: 2 }],
+    });
+    const standing = (id: string) => tradePartyStanding(db, f.world, npc, id);
+    expect(await standing(sold.id)).toMatchObject({ proven: true });
+    // 出品の元になった要求を写し、本人確認に使う受付時刻・コマンド・自動手番の記録だけ変える。
+    for (const [reason, command, offset, automatic, proven] of [
+      ["開始時刻と同時の受付", "offer-exchange", "0 seconds", false, true],
+      ["開始時刻より前の受付", "offer-exchange", "-1 second", false, false],
+      ["承認", "receive", "0 seconds", false, false],
+      ["自動手番", "offer-exchange", "0 seconds", true, false],
+    ] as const) {
+      const probe = randomUUID();
+      const { rowCount } = await db.query(
+        `INSERT INTO bot_request(id,world_id,actor_id,hash,user_id,command,received_at)
+         SELECT $1,r.world_id,r.actor_id,r.hash,r.user_id,$3,boundary.at+$4::interval
+         FROM bot_request r CROSS JOIN trade_notice_start boundary WHERE r.id=$2`,
+        [probe, sold.id, command, offset],
+      );
+      expect(rowCount, reason).toBe(1);
+      if (automatic)
+        await db.query(
+          "INSERT INTO npc_task_step(id,world_id,actor_id,input,outcome,at) VALUES($1,$2,$3,$4,$5,now())",
+          [probe, f.world, npc, { command }, { succeeded: true }],
+        );
+      expect((await standing(probe))?.proven ?? false, reason).toBe(proven);
+    }
+    // 同じ本人への再割り当てでも、受付時刻を理由に交代なしとはみなさない。
+    await assign(f, 1);
+    expect(await standing(sold.id)).toMatchObject({ proven: false });
   }
   if (controller !== "server") return;
   // 「この相手だけの条件」の売買と、手持ちの実物を渡した売買は載らない。

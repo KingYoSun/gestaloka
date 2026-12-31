@@ -123,7 +123,12 @@ export async function lockTradeParty(db: Db, world: string, actor: string) {
 }
 
 // 実行者の記録がない場合は、本人だけが操作できたことを別に確かめる。
-export const tradeStandingFor = (world: string, actor: string, user: string) =>
+export const tradeStandingFor = (
+  world: string,
+  actor: string,
+  user: string,
+  manual = "false",
+) =>
   `SELECT standing."current",standing.assigned,
      standing."current" AND standing."exclusiveGrant" AND standing."assignmentUnchanged" AS proven
    FROM (SELECT n.actor_id IS NOT NULL AS assigned,
@@ -137,7 +142,7 @@ export const tradeStandingFor = (world: string, actor: string, user: string) =>
          WHERE a.construction_id=${world} AND a.actor_id=${actor} AND a.role='player'
        ),false) AS "exclusiveGrant",
        (n.actor_id IS NULL OR (
-         ${knownTradeAssignmentOrigin(world, actor, user)}
+         (${manual} OR ${knownTradeAssignmentOrigin(world, actor, user)})
          AND EXISTS (SELECT 1 FROM operation_audit a WHERE a.operation='npcs.put' AND a.outcome='accepted'
            AND a.request_id=n.assignment_id AND a.details->>'actorId'=n.actor_id::text)
          AND NOT EXISTS (SELECT 1 FROM operation_audit a WHERE a.operation='npcs.put' AND a.outcome='accepted'
@@ -146,11 +151,16 @@ export const tradeStandingFor = (world: string, actor: string, user: string) =>
      FROM (VALUES (1)) scope
      LEFT JOIN bot_npc n ON n.world_id=${world} AND n.actor_id=${actor}) standing`;
 
+// 明細の通知を始めた後の要求は、自動手番なら必ず手順の行が残る。行のない要求は、来歴が不明な担当でも本人の操作と分かる。
+// 承認は、確定の後に別の担当が送り直した旧版の結果と区別できないので含めない。
+const recordedManualRequest = `COALESCE(r.command<>'receive'
+  AND r.received_at>=(SELECT at FROM trade_notice_start),false)`;
+
 // 要求の利用者は受付者。
 export const tradeStanding = (source: string, world: string, actor: string) =>
   `SELECT r.user_id AS "userId",party.*
    FROM bot_request r
-   CROSS JOIN LATERAL (${tradeStandingFor("r.world_id", "r.actor_id", "r.user_id")}) party
+   CROSS JOIN LATERAL (${tradeStandingFor("r.world_id", "r.actor_id", "r.user_id", recordedManualRequest)}) party
    WHERE r.id=${source} AND r.world_id=${world} AND r.actor_id=${actor} AND r.user_id IS NOT NULL
      AND NOT ${tradeStepExists("r.id", "r.world_id", "r.actor_id")}`;
 
