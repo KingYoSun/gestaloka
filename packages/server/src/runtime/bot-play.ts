@@ -129,11 +129,16 @@ import {
   failureProposal,
   judgeAdvance,
   judgeChecks as decideChecks,
+  prepareLighting,
+  canShortenLightingWording,
+  recheckLighting,
   riskQuestions,
   withWorldLaws,
   withExtension,
   q,
   reservationQuestions,
+  type LightingFact,
+  type JudgmentEnvironment,
   type ReservationCheck,
 } from "../llm/checks.js";
 import { createHash, randomInt, randomUUID } from "node:crypto";
@@ -1282,7 +1287,7 @@ type Plan = {
   boardings?: Boarding[];
   baseFees?: BaseFee[];
 };
-type CreationHistoryWrite = CreationAttempt & {
+type CreationHistoryWrite = Omit<CreationAttempt, "judgmentLighting"> & {
   key: string;
   roll: CreationRoll;
   factors: Partial<Pick<CreationRoll, FactorField>> | null;
@@ -2651,9 +2656,12 @@ const itemGeneration = (operations: BelongingOp[] | undefined) =>
 type CreationAttempt = {
   scope: string;
   text: string;
-  facts: unknown[];
+  facts: [Record<string, unknown>, ...unknown[]];
+  judgmentLighting?: string | undefined;
 };
 type FailedCreation = Pick<CreationRoll, "setting" | "roll"> & {
+  textKey: string;
+  recordedAt: string;
   text: string;
   factors: Partial<Pick<CreationRoll, FactorField>> | null;
   facts: unknown[];
@@ -12012,7 +12020,7 @@ export class BotPlay {
     const [place, neighbors, environment] = await Promise.all([
       places[0] && context.node(places[0]).then((node) => node?.text),
       this.#routes(context, places),
-      this.#environment(context, actor),
+      this.#environment(context, actor).then((found) => found?.environment),
     ]);
     return {
       place,
@@ -13402,7 +13410,13 @@ export class BotPlay {
     people: string[],
     places: string[],
     checks: { key: string; actorId: string }[],
-    ended: readonly string[] = [],
+    {
+      ended = [],
+      companions,
+    }: {
+      ended?: readonly string[];
+      companions?: readonly string[] | undefined;
+    } = {},
   ) {
     if (!checks.length) return {};
     const { pool } = await readDicePolicy(this.pool, world);
@@ -13538,7 +13552,7 @@ export class BotPlay {
           action,
           places,
           materials: stripJudgmentPreview(evidence.rows),
-          environment,
+          environment: environment && { ...environment, companions },
           criteria:
             "actionは物品の移転、departure・arrival・attemptは出発・到着・試みの目撃、seekは捜索。各判定は独立。本人の経験は本人の行為にのみ使う。",
         },
@@ -13653,6 +13667,7 @@ export class BotPlay {
       [actor, ...(op.type === "move" ? [op.item] : [])],
       [...source, ...(destination ? [destination] : [])],
       checks,
+      { companions: source.length === 1 ? atSource : undefined },
     );
     // 目撃者がいない移動はJevを通らない。見積もりでは結果の保存へ進まない。
     if (measuring()) throw new Measured();
@@ -13752,7 +13767,7 @@ export class BotPlay {
         [actor],
         [place],
         remaining,
-        ended,
+        { ended, companions: remaining.map(({ actorId }) => actorId) },
       );
     let settings = await judge(checks);
     const results: SeekResult[] = [];
@@ -14533,25 +14548,31 @@ export class BotPlay {
   async #environment(context: WorldContext, actor: string, db: Db = this.pool) {
     const reader = this.store.context(context.worldId);
     const [place] = await this.#places(reader, actor, db);
+    if (!place) return;
     const environment = await placeEnvironment(
       db,
       reader,
       place,
       this.now().getTime(),
     );
-    return environment && { ...environment, placeId: place!, reader };
+    return { environment, placeId: place, reader };
   }
-  // 判定に渡す環境。屋内かどうかをGMが読めるよう、現在地の名前と説明を600字まで添える。
-  async #judgmentEnvironment(context: WorldContext, actor: unknown) {
+  // プリセットがない現在地でも、場所に固有の明るさを判断できるようにする。
+  async #judgmentEnvironment(
+    context: WorldContext,
+    actor: unknown,
+  ): Promise<JudgmentEnvironment | undefined> {
     const found =
       typeof actor === "string"
         ? await this.#environment(context, actor)
         : undefined;
     if (!found) return;
-    const { placeId, reader, ...environment } = found;
+    const { placeId, reader, environment } = found;
+    if (!environment) return { placeId };
     let room = 600;
     return {
       ...environment,
+      placeId,
       place: {
         name: (await reader.node(placeId))?.text,
         description: (
@@ -15214,7 +15235,8 @@ export class BotPlay {
             )
           : [],
       );
-      const environment = await this.#environment(context, actor, db);
+      const environment = (await this.#environment(context, actor, db))
+        ?.environment;
       const reachable = await this.#placesOf(
         context,
         contacts.flatMap((r) => (r.user_id === null ? [] : [r.actor_id])),
@@ -16718,15 +16740,18 @@ export class BotPlay {
     requestId: string,
     attempt: CreationAttempt,
     factorField: FactorField,
-  ): Promise<CreationRoll | undefined> {
-    const { scope, text, facts } = attempt;
+    reservedCalls: number,
+    checkLighting: () => Promise<number | null | undefined>,
+  ): Promise<CreationRoll | null | undefined> {
+    const { scope, text, facts, judgmentLighting } = attempt;
     const key = createHash("sha256").update(text).digest("hex");
     const values = [world, actor, scope];
     const model = this.construction.agent.model;
     const find = async (key: string) =>
       (
         await this.pool.query<FailedCreation>(
-          `SELECT text,facts,setting,roll,factors FROM bot_creation_failure
+          `SELECT text,facts,setting,roll,factors,text_key AS "textKey",
+                  recorded_at::text AS "recordedAt" FROM bot_creation_failure
            WHERE world_id=$1 AND actor_id=$2 AND scope=$3 AND text_key=$4`,
           [...values, key],
         )
@@ -16735,15 +16760,20 @@ export class BotPlay {
     let after: Set<string> | undefined;
     const matchesFacts = (failure: Pick<FailedCreation, "facts">) => {
       // 旧形式の抽選IDは比較しない。失敗や出目を含む旧資料なら判定をやり直す。
-      const before = new Set(
-        failure.facts.map((fact) =>
+      const before = new Set<string>();
+      const [contextFact, ...otherFacts] = failure.facts;
+      const comparable = { ...(contextFact as Record<string, unknown>) };
+      delete comparable.judgmentLighting;
+      before.add(canonical(comparable));
+      for (const fact of otherFacts) {
+        before.add(
           canonical(
             fact && typeof fact === "object" && "recentAttempts" in fact
               ? { recentAttempts: fact.recentAttempts }
               : fact,
           ),
-        ),
-      );
+        );
+      }
       after ??= new Set(facts.map(canonical));
       return (
         before.size === after.size &&
@@ -16763,24 +16793,51 @@ export class BotPlay {
       );
       // 候補が残るときは全件を元の順で照合し、モデルが最初に選んだ失敗を再確認する。
       if (!rows.some(matchesFacts)) return;
-      const index = await this.#sameAttempt(
-        requestId,
-        "world-creation-repeat",
-        rows.map(
-          ({ text, setting: { thresholdBasis, fumble, observation } }) => ({
-            text,
-            judgment: [
-              thresholdBasis,
-              fumble?.thresholdBasis,
-              observation,
-            ].filter((basis): basis is string => !!basis),
-          }),
+      const index = await ExecutionBudget.withCallReserve(reservedCalls, () =>
+        this.#sameAttempt(
+          requestId,
+          "world-creation-repeat",
+          rows.map(
+            ({ text, setting: { thresholdBasis, fumble, observation } }) => ({
+              text,
+              judgment: [
+                thresholdBasis,
+                fumble?.thresholdBasis,
+                observation,
+              ].filter((basis): basis is string => !!basis),
+            }),
+          ),
+          text,
         ),
-        text,
       );
       if (index !== undefined) previous = await find(rows[index]!.text_key);
     }
     if (!previous || !matchesFacts(previous)) return;
+    const saved = previous.facts[0] as { judgmentLighting?: unknown };
+    if (
+      judgmentLighting !== undefined &&
+      typeof saved?.judgmentLighting === "string" &&
+      saved.judgmentLighting !== judgmentLighting
+    ) {
+      const score = await checkLighting();
+      if (score === undefined) return null;
+      if (score !== null) {
+        if (score < 0.8) return;
+        await this.pool.query(
+          `UPDATE bot_creation_failure
+           SET facts=jsonb_set(facts,'{0,judgmentLighting}',to_jsonb($5::text),false)
+           WHERE world_id=$1 AND actor_id=$2 AND scope=$3 AND text_key=$4
+             AND facts->0->>'judgmentLighting'=$6 AND recorded_at=$7::timestamptz`,
+          [
+            ...values,
+            previous.textKey,
+            judgmentLighting,
+            saved.judgmentLighting,
+            previous.recordedAt,
+          ],
+        );
+      }
+    }
     const factors = previous.factors?.[factorField];
     return {
       setting: previous.setting,
@@ -17307,6 +17364,7 @@ export class BotPlay {
       }),
     );
     const attempts = new Map<number, CreationAttempt>();
+    const darkAttempts = new Set<number>();
     const fresh = proposals.flatMap((p, i) =>
       repeated[i] ? [] : [{ ...p, index: i }],
     );
@@ -17711,6 +17769,7 @@ export class BotPlay {
       );
       // 必須資料と直近の試行が一緒に入らない案だけ、採用する試行を決め直す。
       const omitted = new Map<number, Set<object>>();
+      const compactCraft = new Set<number>();
       const recentAttempts = (
         i: number,
         packet: readonly { node: { id: string } }[],
@@ -18136,29 +18195,45 @@ export class BotPlay {
                   pointed,
                   fits: (rows, i, requiredOnly) => {
                     if (!decision || !direct[fresh[i]!.index]) return true;
-                    const fits = () =>
+                    const fits = (mode: "preferred" | "compact") =>
                       craftFits(
                         decision.model,
                         craftInput(i, rows),
                         policy.pool,
+                        mode,
                       );
-                    if (fits()) return true;
-                    if (!requiredOnly || !material[i]!.learning) return false;
-                    // 明示した要求は残す。その他は新しい順に、収まる試行を丸ごと戻す。
-                    const cited = new Set(pointed?.requests[i]);
-                    const optional = learnersOf([material[i]!]).flatMap(
-                      (person) =>
-                        (experience.get(person) ?? []).filter(
-                          (a) => !a.commitId || !cited.has(a.commitId),
-                        ),
-                    );
-                    const skip = new Set<object>(optional);
-                    omitted.set(i, skip);
-                    if (!fits()) return false;
-                    for (const attempt of optional) {
-                      skip.delete(attempt);
-                      if (!fits()) skip.add(attempt);
-                    }
+                    const withHistory = (mode: "preferred" | "compact") => {
+                      if (fits(mode)) return true;
+                      if (!requiredOnly || !material[i]!.learning) return false;
+                      // 明示した要求は残す。その他は新しい順に、収まる試行を丸ごと戻す。
+                      const cited = new Set(pointed?.requests[i]);
+                      const optional = learnersOf([material[i]!]).flatMap(
+                        (person) =>
+                          (experience.get(person) ?? []).filter(
+                            (a) => !a.commitId || !cited.has(a.commitId),
+                          ),
+                      );
+                      const skip = new Set<object>(optional);
+                      omitted.set(i, skip);
+                      if (!fits(mode)) {
+                        omitted.delete(i);
+                        return false;
+                      }
+                      for (const attempt of optional) {
+                        skip.delete(attempt);
+                        if (!fits(mode)) skip.add(attempt);
+                      }
+                      return true;
+                    };
+                    if (compactCraft.has(i)) return withHistory("compact");
+                    if (withHistory("preferred")) return true;
+                    if (
+                      !requiredOnly ||
+                      !canShortenLightingWording(environment) ||
+                      !withHistory("compact")
+                    )
+                      return false;
+                    compactCraft.add(i);
                     return true;
                   },
                   action: (index, labels) => {
@@ -18199,6 +18274,86 @@ export class BotPlay {
         (direct.some(Boolean) ||
           packets.some((p) => p && stateRelations(p.rows, [actor]).length));
       const groups: { i: number; nodes: typeof nodes }[] = [];
+      const reviewedDarkness = new Map<
+        number,
+        { key: string; score: number }
+      >();
+      const repeat = async (
+        i: number,
+        facts: LightingFact[],
+        pendingCount = fresh.length,
+      ) => {
+        const proposal = fresh[i]!;
+        const attempt = attempts.get(proposal.index)!;
+        const checkKey = appearances
+          ? "appearance"
+          : decidingRequest.getStore()?.extension?.law.effects
+            ? "law"
+            : exploration
+              ? "explore"
+              : stateProposal
+                ? "state"
+                : direct[proposal.index]
+                  ? undefined
+                  : "action";
+        const lighting =
+          decision &&
+          environment &&
+          prepareLighting({
+            environment,
+            actor,
+            attempt:
+              exploration?.input.text ??
+              (!checkKey || appearances ? proposal.text : material[i]!.text),
+            facts: citedFacts<LightingFact>(
+              i,
+              checkKey ? (stripJudgmentPreview(facts) as typeof nodes) : facts,
+            ),
+            ...(checkKey && { checks: [{ key: checkKey, actorId: actor }] }),
+          });
+        const key = lighting ? digest(lighting.material) : undefined;
+        attempt.judgmentLighting = key;
+        const prior = reviewedDarkness.get(proposal.index);
+        if (prior?.key !== key) reviewedDarkness.delete(proposal.index);
+        const requestKey = keys[proposal.index]!;
+        const reservedCalls = pendingCount * (environment ? 2 : 1);
+        const result = await this.#repeatedCreation(
+          world,
+          actor,
+          requestKey,
+          attempt,
+          factorField(proposal.operations),
+          reservedCalls,
+          async () => {
+            if (!lighting || !key) return null;
+            if (prior?.key === key) return prior.score;
+            // 視界が改善した場合は同じ回答を新しい判定にも使う。
+            const score = await ExecutionBudget.withCallReserve(
+              reservedCalls - 1,
+              () =>
+                judgmentStage("jev", () =>
+                  recheckLighting(
+                    this.construction.agent.model,
+                    requestKey,
+                    lighting,
+                  ),
+                ),
+            );
+            if (score != null)
+              reviewedDarkness.set(proposal.index, { key, score });
+            return score;
+          },
+        );
+        if (result === null) {
+          refusals.set(proposal.index, {
+            success: false,
+            reason: "JUDGMENT_UNAVAILABLE",
+            message: unavailableReview + "抽選せずSPは消費していません。",
+          });
+          return;
+        }
+        return result;
+      };
 
       const supplyRequired = {
         success: false,
@@ -18228,7 +18383,7 @@ export class BotPlay {
           continue;
         }
         const created = new Set(proposal.changes.nodes.map(({ id }) => id));
-        const attempt = {
+        const attempt: CreationAttempt = {
           text: proposal.text.normalize("NFKC").trim(),
           scope: createHash("sha256")
             .update(
@@ -18280,7 +18435,7 @@ export class BotPlay {
               ? [geography, { geography: exploration?.input.geography }]
               : []),
             // 環境が切り替われば、同じ文の申請でも新しい試みになる。
-            ...(environment ? [{ environment: environment.text }] : []),
+            ...(environment?.text ? [{ environment: environment.text }] : []),
             ...(material[i]!.learning
               ? [
                   {
@@ -18294,15 +18449,8 @@ export class BotPlay {
         const prior =
           independent || firstDescription || measuring()
             ? undefined
-            : await ExecutionBudget.withCallReserve(fresh.length, () =>
-                this.#repeatedCreation(
-                  world,
-                  actor,
-                  keys[proposal.index]!,
-                  attempt,
-                  factorField(proposal.operations),
-                ),
-              );
+            : await repeat(i, packet);
+        if (refusals.has(proposal.index)) continue;
         if (prior) {
           repeated[proposal.index] = prior;
           if (!sequential) continue;
@@ -18329,7 +18477,7 @@ export class BotPlay {
         reason: "ITEM_POLICY_REJECTED",
         message: "代価の支払いに使える現物と数量を確認できません。",
       } as const;
-      for (const group of groups) {
+      for (const [groupIndex, group] of groups.entries()) {
         const { i } = group;
         if (sequential) await drawThrough(fresh[i]!.index - 1);
         const selectedNodes = group.nodes.map((fact) => {
@@ -18355,13 +18503,12 @@ export class BotPlay {
             group.nodes.length,
             ...stripJudgmentPreview(selectedNodes),
           );
-          repeated[fresh[i]!.index] = await this.#repeatedCreation(
-            world,
-            actor,
-            keys[fresh[i]!.index]!,
-            attempt,
-            factorField(fresh[i]!.operations),
+          repeated[fresh[i]!.index] = await repeat(
+            i,
+            selectedNodes,
+            groups.length - groupIndex,
           );
+          if (refusals.has(fresh[i]!.index)) continue;
           if (!repeated[fresh[i]!.index] && !reserved.includes(fresh[i]!)) {
             reserved.push(fresh[i]!);
             await reserve(reserved);
@@ -18453,12 +18600,12 @@ export class BotPlay {
         const declared = selectedMaterial.declaredMaterials;
         const visibleFacts = () =>
           citedFacts(i, stripJudgmentPreview(selectedNodes));
-        const check = (
+        const check = async (
           input: object,
           checks: Parameters<typeof judgeChecks>[4],
           extra: Parameters<typeof judgeChecks>[5],
-        ) =>
-          judgeChecks(
+        ) => {
+          const result = await judgeChecks(
             this.construction.agent.model,
             requestId,
             pool,
@@ -18466,7 +18613,15 @@ export class BotPlay {
             checks,
             extra,
             packets[i]?.selection,
+            reviewedDarkness.get(proposal.index)?.score,
+            () => {
+              attempts.get(proposal.index)!.judgmentLighting = undefined;
+            },
           );
+          if (result?.verdicts.darkness === true)
+            darkAttempts.add(proposal.index);
+          return result;
+        };
         if (appearances) {
           const residents = unspecified
             ? []
@@ -19114,7 +19269,12 @@ export class BotPlay {
             keys[proposal.index]!,
             pool,
             craftInput(i, selectedNodes),
-            traceMatch,
+            (decision) => {
+              if (decision.verdicts.darkness === true)
+                darkAttempts.add(proposal.index);
+              traceMatch?.(decision);
+            },
+            reviewedDarkness.get(proposal.index)?.score,
           );
           if (assessed.reason) {
             if (assessed.reason === "PERSON_REFERENCE_REQUIRED")
@@ -19501,9 +19661,16 @@ export class BotPlay {
         const rolled = await this.#fumble(db, id, result);
         rolls[i] = rolled;
         if (repeated[i] || independent) continue;
-        const attempt = attempts.get(i)!;
+        const { judgmentLighting, ...attempt } = attempts.get(i)!;
+        const [contextFact, ...otherFacts] = attempt.facts;
         history.push({
           ...attempt,
+          facts:
+            !rolled.success &&
+            darkAttempts.has(i) &&
+            judgmentLighting !== undefined
+              ? [{ ...contextFact, judgmentLighting }, ...otherFacts]
+              : attempt.facts,
           key: createHash("sha256").update(attempt.text).digest("hex"),
           roll: rolled,
           factors: null,

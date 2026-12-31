@@ -141,6 +141,7 @@ import { vehicleOperator } from "../../packages/server/src/runtime/vehicles.js";
 
 import * as diceRuntime from "../../packages/server/dist/runtime/dice.js";
 import * as drawRuntime from "../../packages/server/dist/runtime/draw.js";
+import * as lightingRuntime from "../../packages/server/dist/llm/checks.js";
 
 const botPlay = setupBotPlayFixture();
 const {
@@ -19473,9 +19474,10 @@ test("同じ手番で失敗した申請の出し直しは、判断モデルが�
     });
   const compare = model.decide.bind(model);
   const judge = vi.fn(async () => craftScores);
-  vi.spyOn(model, "decide").mockImplementation((...args) =>
-    args[1] === "world-dice-fields" ? judge() : compare(...args),
-  );
+  vi.spyOn(model, "decide").mockImplementation(async (...args) => {
+    if (args[3].darkness) return { darkness: 0 };
+    return args[1] === "world-dice-fields" ? judge() : compare(...args);
+  });
   vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(9).mockReturnValue(18);
   const attempt = async (text: string) => {
     const requestId = randomUUID();
@@ -53318,14 +53320,28 @@ test("環境のプリセットを系統へ適用すると、周囲の確認と�
         }[];
       }
     ).items;
-  const checks = mockCraft().mockImplementation(async (_id, _role, input) => {
-    const key = (input as { checks?: { key: string }[] }).checks?.[0]?.key;
-    return {
-      ...craftScores,
-      demandConflict: 0,
-      s0Scale: key === "state" ? 1 : 0,
-    };
-  });
+  const lamp = "足元を照らす壁灯が取り付けられている。";
+  const lighting = vi
+    .fn<typeof runtime.agent.model.decide>()
+    .mockImplementation(async (_id, _role, input) => {
+      const { checks } = input as { checks?: { key: string }[] };
+      return {
+        darkness:
+          checks?.[0]?.key === "state" && !JSON.stringify(input).includes(lamp)
+            ? 1
+            : 0,
+      };
+    });
+  const checks = mockCraft({}, lighting).mockImplementation(
+    async (_id, _role, input) => {
+      const key = (input as { checks?: { key: string }[] }).checks?.[0]?.key;
+      return {
+        ...craftScores,
+        demandConflict: 0,
+        s0Scale: key === "state" ? 1 : 0,
+      };
+    },
+  );
   const inputs = (key: string) =>
     checks.mock.calls
       .map(
@@ -53353,6 +53369,9 @@ test("環境のプリセットを系統へ適用すると、周囲の確認と�
   const square = await explore("谷の広場", f.place, { series });
   for (const i of [0, 1]) await f.move(i, square);
   expect(inputs("explore")[0]!.environment).toBeUndefined();
+  expect(lighting.mock.calls[0]![2]).toMatchObject({
+    environment: { place: { name: "広場" } },
+  });
   expect(await surroundings()).toBeUndefined();
 
   // 既定のプリセットは一覧にあり、運営は自分の環境を保存できる。
@@ -53481,6 +53500,19 @@ test("環境のプリセットを系統へ適用すると、周囲の確認と�
 
   // 現在地の説明は、合わせて600字に収まる分だけを添える。
   const context = f.store.context(f.graph);
+  const savedPlace = async () =>
+    (
+      await isolated.databases.postgres.query<{ facts: object[] }>(
+        `SELECT facts FROM bot_creation_failure
+       WHERE world_id=$1 AND actor_id=$2 AND text=$3`,
+        [f.world, actor, "靴の泥を落とす"],
+      )
+    ).rows[0]!.facts[0];
+  expect(await savedPlace()).toMatchObject({
+    judgmentLighting: expect.stringMatching(/^[a-f0-9]{64}$/),
+  });
+  expect(await savedPlace()).not.toHaveProperty("judgmentPlace");
+
   const notes = [randomUUID(), randomUUID()];
   await f.store.commit(await f.store.claim(f.graph, randomUUID()), context, {
     commitId: randomUUID(),
@@ -53489,7 +53521,7 @@ test("環境のプリセットを系統へ適用すると、周囲の確認と�
       nodes: notes.map((id) => ({
         id,
         kind: "script" as const,
-        text: "石".repeat(400),
+        text: lamp + "石".repeat(400 - lamp.length),
       })),
       edges: notes.map((id) => ({
         id: randomUUID(),
@@ -53520,9 +53552,30 @@ test("環境のプリセットを系統へ適用すると、周囲の確認と�
     environment: { place: { description: string[] } };
   };
   expect(opposed.environment).toMatchObject(cleared);
+  expect(lighting.mock.calls.at(-1)![2]).toMatchObject({
+    environment: {
+      summary: "切り立った谷の底。",
+      place: opposed.environment.place,
+    },
+  });
   const described = opposed.environment.place.description;
   expect(described.length).toBeGreaterThan(0);
   expect(described.join("").length).toBeLessThanOrEqual(600);
+
+  // プリセットはそのままで、場所を照らす設備を加えたら同じ失敗を使い回さない。
+  await giveTurn(f, 0);
+  const beforeLight = lighting.mock.calls.length;
+  await expect(dry()).resolves.toMatchObject({ outcome: { success: false } });
+  expect(lighting).toHaveBeenCalledTimes(beforeLight + 1);
+  expect(inputs("state")).toHaveLength(3);
+  const afterLight = inputs("state")[2]!;
+  expect(afterLight.environment).toMatchObject(cleared);
+  expect(
+    (
+      afterLight.environment as { place: { description: string[] } }
+    ).place.description.join(""),
+  ).toContain(lamp);
+  expect(await savedPlace()).not.toHaveProperty("judgmentLighting");
 
   // 隠密と要求の判定にも渡る。
   await f.apply([
@@ -53600,8 +53653,11 @@ test("環境のプリセットを系統へ適用すると、周囲の確認と�
   f.calls.mockReset();
   expect(await surroundings()).toBeUndefined();
   await dry("靴の紐を結び直す");
-  expect(inputs("state")).toHaveLength(3);
+  expect(inputs("state")).toHaveLength(4);
   expect(inputs("state").at(-1)!.environment).toBeUndefined();
+  expect(lighting.mock.calls.at(-1)![2]).toMatchObject({
+    environment: { place: { name: "谷の広場" } },
+  });
 
   // 運営が直した既定のプリセットは、起動時の登録で元に戻らない。
   const forest = listed.find((item) => item.name === "森林")!;
@@ -60056,15 +60112,15 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
     };
     const send = () => f.send(0, request);
     const model = runtime.agent.model;
+    const decide = mockCraft().mockResolvedValue({
+      ...scores,
+      materialConflict: 0.05,
+    });
     const config = vi
       .spyOn(model, "decision", "get")
       .mockReturnValue(
         decisionSettings({ LLM_DECISION_MODEL: "fixture/decision" }),
       );
-    const decide = vi.spyOn(model, "decide").mockResolvedValue({
-      ...scores,
-      materialConflict: 0.05,
-    });
     const savedFumble = async (text: string) => {
       const { changes } = (await f.store.receipt(f.graph, request.requestId))!;
       const node = changes.nodes.find((n) => n.text === text)!;
@@ -68602,6 +68658,16 @@ test("技能習得で補足を選んでも題材と必須照合は変わらず�
     .map((n) => n.id);
   const packets = await import("../../packages/server/dist/llm/selection.js");
   const measured = vi.spyOn(packets, "measurePacket");
+  const mainMeasurements = () =>
+    measured.mock.calls.filter(
+      ([packet]) =>
+        !(
+          "questions" in packet &&
+          packet.questions !== null &&
+          typeof packet.questions === "object" &&
+          "darkness" in packet.questions
+        ),
+    );
   const decide = mockCraft();
   const preview = (evidence: string[]) =>
     access.botChoices(f.people[0]!.id, f.world, {
@@ -68612,7 +68678,7 @@ test("技能習得で補足を選んでも題材と必須照合は変わらず�
     });
   const base = await preview([]);
   expect(base.ready).toBe(true);
-  const [main, required] = measured.mock.calls[0]!;
+  const [main, required] = mainMeasurements()[0]!;
   expect(required).toHaveLength(1);
   expect(required).toMatchObject([
     { state: { evidence: { kind: "item", label: "平たい砥石" } } },
@@ -68622,8 +68688,8 @@ test("技能習得で補足を選んでも題材と必須照合は変わらず�
   const one = await preview([extras[0]!]);
   expect(one.ready).toBe(true);
   expect(one.usedBytes).toBeGreaterThan(base.usedBytes);
-  expect(measured.mock.calls[1]![0]).toEqual(main);
-  const withExtra = measured.mock.calls[1]![1]!;
+  const [sameMain, withExtra] = mainMeasurements()[1]!;
+  expect(sameMain).toEqual(main);
   expect(withExtra).toHaveLength(2);
   expect(withExtra).toEqual(expect.arrayContaining([...required!]));
   expect(withExtra).toContainEqual(
@@ -69408,6 +69474,381 @@ test("製作の失敗後は任意の根拠を替えても再抽選せず、材�
   expect(await f.store.context(f.graph).node(material)).toMatchObject({
     count: 5,
   });
+});
+
+test.each([
+  ["暗い場所で篝火を置くと視界不足のまま判定し直す", "placed"],
+  ["暗い場所で置いた篝火台に火を付けても失敗を再利用する", "lit"],
+  ["明るい場所で品を置いて現在地の記録が変わると判定し直す", "bright"],
+  ["明るい場所の説明が変わると判定し直す", "brightNote"],
+  ["暗い場所で小石を置いて現在地の記録が変わると暗いまま判定し直す", "stone"],
+  ["暗い場所の小石を別の場所に動かすと暗いまま判定し直す", "moved"],
+  ["暗い場所の説明が変わると暗いまま判定し直す", "note"],
+  [
+    "明るい場所の置き品に無関係な状態を足しても失敗を再利用する",
+    "brightItemNote",
+  ],
+  ["暗い場所で無関係な根拠を選んだ結果を再確認後も再利用する", "darkItemNote"],
+  ["暗い場所で無関係な根拠を選んでも失敗を再利用する", "evidence"],
+  ["暗い場所で照明の説明を足すと判定し直す", "lampNote"],
+  ["暗い場所で灯りを根拠に選ぶと判定し直す", "lampEvidence"],
+  ["暗さの資料が収まらなければ失敗を再利用する", "overflow"],
+  ["暗さの再確認が無回答なら抽選前に止める", "unanswered"],
+] as const)("選択式の製作で%s", async (_title, scene) => {
+  const { f, item } = await needFixture({}, 2);
+  const actor = f.actors[0]!;
+  const material = await item("木の板", 5);
+  const user = f.people[0]!.id;
+  const context = f.store.context(f.graph);
+  const empty = (): Change => ({
+    nodes: [],
+    edges: [],
+    revisions: [],
+    endEdges: [],
+  });
+  const commit = async (changes: Change) =>
+    f.store.commit(await f.store.claim(f.graph, randomUUID()), context, {
+      commitId: randomUUID(),
+      at: 0,
+      changes,
+    });
+  const bright =
+    scene === "bright" || scene === "brightNote" || scene === "brightItemNote";
+  const roomChanges =
+    scene === "bright" ||
+    scene === "brightNote" ||
+    scene === "stone" ||
+    scene === "moved" ||
+    scene === "note" ||
+    scene === "placed";
+  const description = empty();
+  mark(
+    description,
+    f.place,
+    bright
+      ? "昼の光が作業台を照らす明るい広場。"
+      : "外光の届かない地下の作業場。",
+  );
+  await commit(description);
+  const kindle = async (text: string, viewers?: string[]) => {
+    const id = randomUUID();
+    const changes: Change = {
+      nodes: [{ id, kind: "existence", text, ...(viewers && { viewers }) }],
+      edges: [],
+      revisions: [],
+      endEdges: [],
+    };
+    mark(changes, f.place, "ground", [{ id, text: "ground-item" }]);
+    await commit(changes);
+    return { id, placement: changes.edges.map((edge) => edge.id) };
+  };
+  const light = "燃える篝火が作業台を照らしている。";
+  const hidden = "奥に隠された明るいランタン。";
+  await kindle(hidden, [f.actors[1]!]);
+  const brazier = scene === "lit" ? (await kindle("篝火台")).id : undefined;
+  const itemWithNote =
+    scene === "brightItemNote" ? (await kindle("石の台座")).id : undefined;
+  const moved =
+    scene === "moved" ? await kindle("置かれた白い小石") : undefined;
+  const carried =
+    scene === "lampEvidence"
+      ? await item(light, 1)
+      : ["evidence", "darkItemNote", "overflow", "unanswered"].includes(scene)
+        ? await item("色の付いた布", 1)
+        : undefined;
+  const lighting = vi
+    .fn<typeof runtime.agent.model.decide>()
+    .mockImplementation(async (_id, _role, state) => {
+      const packet = JSON.stringify(state);
+      const selected = (state as { selected?: { id: string }[] }).selected;
+      return {
+        darkness:
+          bright ||
+          (scene === "lampEvidence"
+            ? selected?.some(({ id }) => id === carried)
+            : packet.includes(light))
+            ? 0
+            : 1,
+      };
+    });
+  const main = mockCraft({}, lighting);
+  const dice = vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(18);
+  const submit = async (evidence: string[] = []) =>
+    access.botCommand(
+      user,
+      f.world,
+      await chosen(f, 0, {
+        template: "craft",
+        requestId: randomUUID(),
+        picks: {
+          method: "process",
+          material,
+          quantity: "1",
+          product: "part",
+          plan: "now",
+        },
+        evidence,
+      }),
+    );
+  const before = await submit();
+  const recordedFailure = async () => {
+    const { rows } = await isolated.databases.postgres.query<{
+      facts: [Record<string, unknown>, ...unknown[]];
+      recordedAt: string;
+      roll: number;
+      setting: unknown;
+    }>(
+      `SELECT facts,recorded_at::text AS "recordedAt",roll,setting
+       FROM bot_creation_failure WHERE world_id=$1 AND actor_id=$2`,
+      [f.world, actor],
+    );
+    return rows[0]!;
+  };
+  expect(before).toMatchObject({
+    spentSp: 1,
+    outcome: {
+      success: false,
+      setting: { successThrough: bright ? 10 : 9 },
+    },
+  });
+  expect(
+    lighting.mock.calls.some((call) =>
+      JSON.stringify(call[2]).includes(hidden),
+    ),
+  ).toBe(false);
+  const saved = await recordedFailure();
+  if (bright) expect(saved.facts[0]).not.toHaveProperty("judgmentLighting");
+  else
+    expect(saved.facts[0]).toMatchObject({
+      judgmentLighting: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+  const lightingCalls = lighting.mock.calls.length;
+  const untouched = bright || scene === "lit";
+  const mainCalls = () =>
+    main.mock.calls.filter((call) => call[3].adverse).length;
+  const beforeMain = mainCalls();
+  const beforeAll = main.mock.calls.length;
+  const sp = await access.botPlay.dailySp(f.world, actor);
+  if (brazier) {
+    const changes = empty();
+    mark(changes, brazier, light);
+    mark(changes, brazier, "本人に見えない篝火台の記録");
+    const { id, text } = changes.nodes[1]!;
+    changes.nodes[1] = { id, text, kind: "script", viewers: [f.actors[1]!] };
+    mark(changes, brazier, "終わった篝火台の記録");
+    changes.edges[2]!.period.until = 1;
+    await commit(changes);
+  } else if (itemWithNote) {
+    const changes = empty();
+    mark(changes, itemWithNote, "台座の側面に小さな傷がある。");
+    await commit(changes);
+  } else if (scene === "placed") {
+    await kindle(light);
+  } else if (moved) {
+    const changes = empty();
+    changes.endEdges.push(...moved.placement);
+    mark(changes, f.far, "ground", [{ id: moved.id, text: "ground-item" }]);
+    await commit(changes);
+  } else if (
+    scene === "note" ||
+    scene === "brightNote" ||
+    scene === "lampNote"
+  ) {
+    const changes = empty();
+    mark(
+      changes,
+      f.place,
+      scene === "lampNote" ? light : "壁に青い模様がある。",
+    );
+    await commit(changes);
+  } else if (!carried) {
+    await kindle("置かれた白い小石");
+  }
+  const evidence = carried ? [carried] : [];
+  if (scene === "unanswered") {
+    lighting.mockResolvedValue({});
+    await expect(submit(evidence)).resolves.toMatchObject({
+      spentSp: 0,
+      outcome: { success: false, reason: "JUDGMENT_UNAVAILABLE" },
+    });
+    expect(dice).toHaveBeenCalledTimes(1);
+    expect(mainCalls()).toBe(beforeMain);
+    expect(main).toHaveBeenCalledTimes(beforeAll);
+    expect(lighting).toHaveBeenCalledTimes(lightingCalls + 1);
+    expect((await access.botPlay.dailySp(f.world, actor)).remaining).toBe(
+      sp.remaining,
+    );
+    expect(await recordedFailure()).toEqual(saved);
+    return;
+  }
+  const unfit =
+    scene === "overflow"
+      ? vi.spyOn(lightingRuntime, "recheckLighting").mockResolvedValue(null)
+      : undefined;
+  const after = await submit(evidence).finally(() => {
+    if (unfit) {
+      const count = unfit.mock.calls.length;
+      unfit.mockRestore();
+      expect(count).toBe(1);
+    }
+  });
+  expect(lighting).toHaveBeenCalledTimes(
+    lightingCalls +
+      (scene === "brightItemNote" || scene === "lit" || unfit ? 0 : 1),
+  );
+  if (scene !== "lampNote" && scene !== "lampEvidence" && !roomChanges) {
+    const reused = {
+      spentSp: 0,
+      outcome: {
+        success: false,
+        repeated: true,
+        roll: 18,
+        setting: { successThrough: bright ? 10 : 9 },
+      },
+    };
+    expect(after).toMatchObject(reused);
+    const current = await recordedFailure();
+    if (untouched || unfit) expect(current).toEqual(saved);
+    else {
+      const [context, ...otherFacts] = current.facts;
+      expect(context.judgmentLighting).toMatch(/^[a-f0-9]{64}$/);
+      expect(context.judgmentLighting).not.toBe(
+        saved.facts[0].judgmentLighting,
+      );
+      expect({
+        ...current,
+        facts: [
+          { ...context, judgmentLighting: saved.facts[0].judgmentLighting },
+          ...otherFacts,
+        ],
+      }).toEqual(saved);
+    }
+    if (scene === "darkItemNote" || scene === "lit") {
+      expect(await submit(evidence)).toMatchObject(reused);
+      expect(lighting).toHaveBeenCalledTimes(
+        lightingCalls + (scene === "lit" ? 0 : 1),
+      );
+      expect(await recordedFailure()).toEqual(current);
+    }
+    expect(dice).toHaveBeenCalledTimes(1);
+    expect(mainCalls()).toBe(beforeMain);
+    expect(main).toHaveBeenCalledTimes(beforeAll);
+    expect((await access.botPlay.dailySp(f.world, actor)).remaining).toBe(
+      sp.remaining,
+    );
+    return;
+  }
+  expect(after).toMatchObject({
+    spentSp: 1,
+    outcome: {
+      success: false,
+      setting: { successThrough: roomChanges && !bright ? 9 : 10 },
+    },
+  });
+  expect(after.outcome).not.toHaveProperty("repeated");
+  expect(dice).toHaveBeenCalledTimes(2);
+  expect(mainCalls()).toBe(beforeMain + 1);
+  expect((await access.botPlay.dailySp(f.world, actor)).remaining).toBe(
+    sp.remaining - 1,
+  );
+  if (scene === "placed") {
+    expect(JSON.stringify(lighting.mock.calls.at(-1)![2])).not.toContain(light);
+    expect(
+      main.mock.calls.some((call) => JSON.stringify(call[2]).includes(light)),
+    ).toBe(false);
+  }
+  const current = (await recordedFailure()).facts[0];
+  if (roomChanges && !bright) {
+    expect(current.judgmentLighting).toMatch(/^[a-f0-9]{64}$/);
+    expect(current.judgmentLighting).not.toBe(saved.facts[0].judgmentLighting);
+  } else expect(current).not.toHaveProperty("judgmentLighting");
+});
+
+test("複数案の製作で暗さの再確認が無回答なら、その案だけ抽選しない", async () => {
+  const { f, actor, item } = await needFixture();
+  const material = await item("木の板", 5);
+  const proposal = (label: string) => ({
+    text: `木の板から${label}を削り出す`,
+    materials: [{ id: material, count: 1 }],
+    operations: [
+      { type: "create", holder: actor, label, basis: "木の板を加工" },
+    ],
+  });
+  const first = proposal("木の留め具");
+  const second = proposal("木の取っ手");
+  const submit = (...proposals: ReturnType<typeof proposal>[]) =>
+    f.send(0, { command: "create-batch", proposals, dependencies: [] });
+  let retry = false;
+  const lighting = vi
+    .fn<typeof runtime.agent.model.decide>()
+    .mockImplementation(async (_id, _role, input) => {
+      if (!retry) return { darkness: 1 };
+      return (input as { attempt?: string }).attempt === first.text
+        ? {}
+        : { darkness: 0 };
+    });
+  const main = mockCraft({}, lighting);
+  const dice = vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(18);
+  expect(await submit(first)).toMatchObject({
+    spentSp: 1,
+    outcome: { proposals: [{ success: false, roll: 18 }] },
+  });
+  const saved = async () =>
+    (
+      await isolated.databases.postgres.query(
+        `SELECT facts,roll,recorded_at::text FROM bot_creation_failure
+         WHERE world_id=$1 AND actor_id=$2 AND text=$3`,
+        [f.world, actor, first.text],
+      )
+    ).rows[0];
+  const prior = await saved();
+  expect(prior).toMatchObject({
+    facts: expect.arrayContaining([
+      expect.objectContaining({
+        judgmentLighting: expect.stringMatching(/^[a-f0-9]{64}$/),
+      }),
+    ]),
+  });
+  const mainCalls = () =>
+    main.mock.calls.filter((call) => call[3].adverse).length;
+  const beforeMain = mainCalls();
+  const prepare = lightingRuntime.prepareLighting;
+  // 主照会の資料を動かさず、同じ申請の暗さの資料だけを変える。
+  const scopedLighting = vi
+    .spyOn(lightingRuntime, "prepareLighting")
+    .mockImplementation((input) => {
+      const lighting = prepare(input);
+      return (
+        lighting && {
+          ...lighting,
+          material: {
+            ...lighting.material,
+            environment: {
+              ...lighting.material.environment,
+              summary: "再確認用の照合値",
+            },
+          },
+        }
+      );
+    });
+  retry = true;
+  dice.mockReturnValue(1);
+  const result = await submit(first, second).finally(() =>
+    scopedLighting.mockRestore(),
+  );
+  expect(result).toMatchObject({
+    spentSp: 1,
+    outcome: {
+      proposals: [
+        { success: false, reason: "JUDGMENT_UNAVAILABLE" },
+        { success: true, roll: 1 },
+      ],
+    },
+  });
+  expect(mainCalls()).toBe(beforeMain + 1);
+  expect(dice).toHaveBeenCalledTimes(2);
+  expect(lighting).toHaveBeenCalledTimes(3);
+  expect(await saved()).toEqual(prior);
 });
 
 // 実演の読み取りだけを止める。ほかの記録の読み取りには触れない。
