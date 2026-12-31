@@ -2661,7 +2661,7 @@ test.each([
 ] as const)(
   "要求で売買を裁定し、%s を既存の確定経路で処理する",
   async (mode) => {
-    const f = await fixture(2);
+    const f = await fixture(mode === "buy" ? 3 : 2);
     const [buyer, seller] = f.actors as [string, string];
     await isolated.databases.postgres.query(
       "UPDATE world_construction SET non_combat_areas=$2 WHERE id=$1",
@@ -2819,8 +2819,26 @@ test.each([
           unitPrice: "銀貨×9",
         });
       else expect(trade).toBeUndefined();
-      // 要求された売り手には、本人が応じた要求の記録がない。
-      expect(await tradeOf(f, 1, input.requestId)).toBeUndefined();
+      // 即時購入では成立時の売り手本人を記録する。提示を開く要求には売り手の操作記録がない。
+      const sellerTrade = await tradeOf(f, 1, input.requestId);
+      if (mode === "buy") {
+        expect(sellerTrade).toMatchObject({
+          role: "seller",
+          items: [{ label: "染め布", count: 3 }],
+          payment: [{ label: "銀貨", count: 27 }],
+        });
+        expect(await tradeOf(f, 2, input.requestId)).toBeUndefined();
+        const successor = f.people[2]!.id;
+        await assign(f, 1, successor);
+        expect(
+          await access.tradeReceipt(
+            successor,
+            f.world,
+            input.requestId,
+            seller,
+          ),
+        ).toBeUndefined();
+      } else expect(sellerTrade).toBeUndefined();
     }
     expect(f.calls).toHaveBeenCalledTimes(callsBefore);
     expect(decide).toHaveBeenCalledTimes(mode === "missing-price" ? 0 : 1);
@@ -43278,18 +43296,21 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
     message:
       "この要求は処理済みです。再申請せず、現在の所持品などで取引の結果を確認してください",
   };
-  const expectDenied = async (attempt: Promise<unknown>) => {
+  const expectDenied = async (
+    attempt: Promise<unknown>,
+    denial = deniedResult,
+  ) => {
     const { error } = await attempt.then(
       () => ({ error: undefined }),
       (error: unknown) => ({ error }),
     );
     expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toBe(deniedResult.message);
+    expect((error as Error).message).toBe(denial.message);
     const { callsUsed, ...response } = JSON.parse(JSON.stringify(error));
     if (callsUsed !== undefined) expect(callsUsed).toEqual(expect.any(Number));
     expect(response).toEqual({
       status: 409,
-      code: deniedResult.code,
+      code: denial.code,
     });
   };
   const savedResult = async (requestId: string) =>
@@ -43310,8 +43331,13 @@ test("確定直後に止まった会話の売買は、どの経路でも成立�
     const next = { ...input, requestId: randomUUID(), accept };
     const write = vi.spyOn(f.store, "commit");
     try {
-      for (const request of [next, next, input])
+      for (const request of [next, next])
         await expectDenied(send(0, 2, request));
+      await expectDenied(send(0, 2, input), {
+        code: "TRADE_REQUEST_RESULT_REQUIRED",
+        message:
+          "取引の結果を確認できません。再申請せず、時間をおいて現在の所持品などで確認してください",
+      });
       expect(write).not.toHaveBeenCalled();
     } finally {
       write.mockRestore();
