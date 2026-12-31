@@ -63,6 +63,7 @@ export const craftScores = {
   fumbleFits: 1,
   skillConflict: 0,
   aidConflict: 0,
+  darkness: 0,
   excess: 0,
   personEffect: 0,
 };
@@ -369,13 +370,23 @@ export function setupBotPlayFixture() {
     return { f, actor, needId, self, item, consume, endTurn };
   }
 
-  function mockCraft(scores: Record<string, number> = {}): DecisionCalls {
+  function mockCraft(
+    scores: Record<string, number> = {},
+    lighting: LlmClient["decide"] = async () => ({
+      darkness: scores.darkness ?? 0,
+    }),
+  ): DecisionCalls {
     vi.spyOn(runtime.agent.model, "decision", "get").mockReturnValue(
       decisionSettings({ LLM_DECISION_MODEL: "fixture/decision" }),
     );
-    return vi
-      .spyOn(runtime.agent.model, "decide")
+    const main = vi
+      .fn<LlmClient["decide"]>()
       .mockResolvedValue({ ...craftScores, ...scores });
+    // 主照会の回答順や回数を検査する試験に、独立した暗さの照会を混ぜない。
+    vi.spyOn(runtime.agent.model, "decide").mockImplementation((...args) =>
+      args[3].darkness ? lighting(...args) : main(...args),
+    );
+    return main;
   }
 
   // 接続を借りた処理が、指定した文で始まるSQLを送る直前に、before を挟む。

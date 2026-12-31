@@ -306,6 +306,7 @@ export async function placeEnvironment(
       return (
         environment && {
           series: series.text,
+          summary: environment.summary,
           text: currentEnvironment(environment, series.id, at),
         }
       );

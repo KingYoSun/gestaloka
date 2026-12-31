@@ -597,7 +597,15 @@ export async function observationAppearances(
   }
 }
 // 期限のある発見物は、期限の前だけその場にある物として読む。
-export async function groundItems(ctx: WorldContext, place: string) {
+export async function groundItems(
+  ctx: WorldContext,
+  place: string,
+  limit?: number,
+) {
+  if (limit !== undefined)
+    return new Set(
+      await ctx.groundMaterialIds(place, undefined, Date.now(), limit),
+    );
   const placements = (
     await ctx.relations(place, "status", "out", latest)
   ).filter((edge) => edge.role === "content" && edge.text === "ground");

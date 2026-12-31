@@ -9,6 +9,8 @@ import {
   serverReviews,
   q,
   judgeChecks,
+  prepareLighting,
+  recheckLighting,
   reservationQuestions,
   withExtension,
   withWorldLaws,
@@ -79,6 +81,303 @@ test("本人の状態と相手の抵抗は分割しても全件を照合し、�
 
 const decision = decisionSettings({ LLM_DECISION_MODEL: "fixture" });
 const confirm = q("条件を満たすか。", "成立", "不成立");
+
+test.each([
+  ["夜の広場", "屋外。昼は日が差す。", false, 0, 0, 10, "基本の難易度"],
+  ["夜の広場", "屋外。昼は日が差す。", true, 0, 0, 10, "基本の難易度"],
+  ["夜の工房", "天井の灯りで作業台が明るい。", false, 0, 0, 10, "基本の難易度"],
+  ["夜の工房", "天井の灯りで作業台が明るい。", true, 0, 0, 10, "基本の難易度"],
+  [
+    "地下室",
+    "出入口を閉じると昼でも外光が届かない。",
+    false,
+    1,
+    0,
+    9,
+    "常に暗い場所での視界不足-1",
+  ],
+  [
+    "地下室",
+    "出入口を閉じると昼でも外光が届かない。",
+    true,
+    0,
+    0,
+    10,
+    "基本の難易度",
+  ],
+  ["夜の堤防", "屋外。遮る物がない。", true, 0, 1, 9, "不利な状態-1"],
+  [
+    "地下室",
+    "昼でも暗く、風が吹き込む。",
+    false,
+    1,
+    1,
+    9,
+    "不利な状態・常に暗い場所での視界不足-1",
+  ],
+  ["夜の物置", "明るさの記録はない。", false, 0.7, 0, 10, "基本の難易度"],
+])(
+  "%s の細かな目印を探す（%s、灯り=%s）",
+  async (name, description, lantern, darkness, adverse, through, basis) => {
+    const environment =
+      name === "地下室"
+        ? { place: { name, description: [description] } }
+        : {
+            summary: "川沿いの町。",
+            text: "川沿いの町。\n夜。灯りのない所では足元も見えない。\n夜だけ強い風が吹く。",
+            place: { name, description: [description] },
+          };
+    const text = (lantern ? "灯りをともして、" : "") + "細かな目印を探す";
+    const decide = vi
+      .fn<Parameters<typeof judgeChecks>[0]["decide"]>()
+      .mockResolvedValue({ s0Adverse: adverse, darkness });
+    const result = await judgeChecks(
+      { decision, decide },
+      "request",
+      defaultDice,
+      {
+        actor: "a",
+        text,
+        environment,
+        ...(lantern && {
+          nodes: [
+            {
+              node: { id: "a" },
+              belongings: { items: [{ id: "lamp", label: "手提げ灯" }] },
+            },
+          ],
+        }),
+      },
+      [{ key: "action", actorId: "a" }],
+    );
+    expect(result?.settings.action).toMatchObject({
+      successThrough: through,
+      thresholdBasis: basis,
+    });
+    expect(decide).toHaveBeenCalledTimes(2);
+    const [, , main, questions] = decide.mock.calls.find(
+      (call) => call[3].s0Adverse,
+    )!;
+    const [, , state, lighting] = decide.mock.calls.find(
+      (call) => call[3].darkness,
+    )!;
+    expect(state).toMatchObject({
+      attempt: text,
+      environment: { place: environment.place },
+    });
+    expect(state).not.toHaveProperty("environment.text");
+    expect(main).not.toHaveProperty("environment.summary");
+    if (environment.text)
+      expect(questions.s0Adverse?.instructions).toContain(
+        "霧などが視界を物理的に遮る作用",
+      );
+    else expect(main).not.toHaveProperty("environment", expect.anything());
+    expect(lighting.darkness?.instructions).toContain(
+      "summary に明記された常時の暗さは現在地にも当てはまる",
+    );
+  },
+);
+
+test("場所の明るさを照合しても、加点と相手側の設問は同じ文を使う", async () => {
+  const decide = vi
+    .fn<Parameters<typeof judgeChecks>[0]["decide"]>()
+    .mockResolvedValue({ darkness: 0 });
+  const actor = "a";
+  const check = {
+    key: "action",
+    actorId: actor,
+    strikes: 2,
+    opponents: ["b"],
+    opposingStates: ["足をくじいている"],
+  };
+  for (const environment of [
+    undefined,
+    { place: { name: "地下室", description: ["昼でも外光が届かない。"] } },
+  ]) {
+    await judgeChecks(
+      { decision, decide },
+      "request",
+      defaultDice,
+      {
+        actor,
+        text: "手提げ灯を使い、足元を確かめて二度切りかかる",
+        environment,
+      },
+      [check],
+    );
+  }
+  const main = decide.mock.calls[0]![3];
+  const current = decide.mock.calls[1]![3];
+  const packet = (call: (typeof decide.mock.calls)[number]) =>
+    JSON.stringify(decisionRequest("fixture", call[2], call[3]));
+  expect(packet(decide.mock.calls[0]!)).toBe(packet(decide.mock.calls[1]!));
+  for (const key of [
+    "preparation",
+    "s0Support",
+    "s0Series",
+    "s0OpposingSupport",
+    "s0OpposingAdverse0",
+  ]) {
+    expect(main[key]).toBeDefined();
+    expect(current[key]).toEqual(main[key]);
+  }
+});
+
+test("現在地の暗さは本人の判定だけに適用し、到着地の目撃者を含めない", async () => {
+  const decide = vi
+    .fn<Parameters<typeof judgeChecks>[0]["decide"]>()
+    .mockImplementation(async (_id, _role, _state, questions) =>
+      questions.darkness ? { darkness: 1 } : {},
+    );
+  const result = await judgeChecks(
+    { decision, decide },
+    "request",
+    defaultDice,
+    {
+      action: { actor: "actor", text: "目印に沿って広場へ向かう" },
+      environment: {
+        text: "山地。",
+        place: { name: "光の届かない地下洞窟", description: [] },
+      },
+    },
+    [
+      { key: "search1", actorId: "actor" },
+      { key: "arrival:observer", actorId: "observer" },
+      { key: "search2", actorId: "actor" },
+    ],
+  );
+  const [, , state, questions] = decide.mock.calls.find(
+    (call) => call[3].darkness,
+  )!;
+  expect(Object.keys(questions)).toEqual(["darkness"]);
+  expect(state).toMatchObject({
+    checks: [
+      { key: "search1", actorId: "actor" },
+      { key: "search2", actorId: "actor" },
+    ],
+  });
+  const main = decide.mock.calls.find((call) => call[3].s1Adverse)![3];
+  expect(main.s1Adverse?.instructions).toContain(
+    "夜などの一時的な暗さは数えない。",
+  );
+  expect(main.s1Adverse?.instructions).not.toContain("専用の設問");
+  expect(result?.settings.search1).toMatchObject({ successThrough: 9 });
+  expect(result?.settings.search2).toMatchObject({ successThrough: 9 });
+  expect(result?.settings["arrival:observer"]).toMatchObject({
+    successThrough: 10,
+  });
+});
+
+test("暗さの照会は選んだ灯り、暗視、現在地に置いた篝火をまとめて読む", async () => {
+  const decide = vi
+    .fn<Parameters<typeof judgeChecks>[0]["decide"]>()
+    .mockImplementation(async (_id, _role, _state, questions) =>
+      Object.fromEntries(Object.keys(questions).map((key) => [key, 0])),
+    );
+  const actor = "actor";
+  const evidence = { id: "lamp", kind: "item" as const, label: "手提げ灯" };
+  const result = await selection.run(
+    {
+      actor,
+      picks: { tool: "lamp" },
+      evidence: [evidence],
+      sources: new Map([
+        [
+          "lamp",
+          {
+            kind: "item",
+            subjectId: "lamp",
+            text: "着火済みの手提げ灯。",
+            at: 0,
+          },
+        ],
+      ]),
+    },
+    () =>
+      judgeChecks(
+        { decision, decide },
+        "request",
+        defaultDice,
+        {
+          actor,
+          text: "小石の模様を調べる",
+          criteria: "基準".repeat(5500),
+          environment: {
+            placeId: "cave",
+            place: { name: "洞窟", description: ["昼も暗い。"] },
+          },
+          nodes: [
+            {
+              node: { id: actor },
+              states: [{ node: { text: "暗視が使える。" } }],
+            },
+            {
+              node: { id: "cave" },
+              belongings: { items: [{ label: "燃えている篝火" }] },
+            },
+          ],
+        },
+        [{ key: "action", actorId: actor }],
+      ),
+  );
+  const packets = decide.mock.calls.filter((call) => call[3].darkness);
+  expect(packets).toHaveLength(1);
+  expect(packets[0]![2]).toMatchObject({
+    environment: { place: { name: "洞窟" } },
+    self: { states: [{ node: { text: "暗視が使える。" } }] },
+    selected: [{ label: "手提げ灯", text: "着火済みの手提げ灯。" }],
+    room: { items: [{ label: "燃えている篝火" }] },
+  });
+  expect(result?.settings.action).toMatchObject({ successThrough: 10 });
+});
+
+test("暗さの照会が無回答なら判定を止め、現在地が不明なら主照会だけを使う", async () => {
+  const decide = vi
+    .fn<Parameters<typeof judgeChecks>[0]["decide"]>()
+    .mockImplementation(async (_id, _role, _state, questions) =>
+      questions.darkness ? undefined : {},
+    );
+  const run = (environment?: {
+    place: { name: string; description: string[] };
+  }) =>
+    judgeChecks(
+      { decision, decide },
+      "request",
+      defaultDice,
+      { actor: "a", text: "糸の色を調べる", environment },
+      [{ key: "action", actorId: "a" }],
+    );
+  await expect(run()).resolves.toMatchObject({
+    settings: { action: { successThrough: 10 } },
+  });
+  expect(decide).toHaveBeenCalledTimes(1);
+  await expect(
+    run({ place: { name: "地下室", description: [] } }),
+  ).resolves.toBeUndefined();
+  expect(decide.mock.calls.filter((call) => call[3].darkness)).toHaveLength(1);
+});
+
+test("収まらない暗さの資料の再確認は送らず、照合には省略前の資料を使う", async () => {
+  const decide = vi.fn<Parameters<typeof judgeChecks>[0]["decide"]>();
+  const text = "長い状態の記録".repeat(3000);
+  const input = {
+    environment: { place: { name: "地下室", description: [] } },
+    actor: "a",
+    facts: [{ node: { id: "a" }, states: [{ node: { text } }] }],
+  };
+  const large = prepareLighting({ ...input, attempt: "糸の色を調べる" })!;
+  const other = prepareLighting({
+    ...input,
+    attempt: "布の色を調べる",
+    checks: [{ key: "action", actorId: "a" }],
+  })!;
+  expect(large.material).toEqual(other.material);
+  expect(large.material.self?.states).toEqual([{ node: { text } }]);
+  await expect(
+    recheckLighting({ decision, decide }, "request", large),
+  ).resolves.toBeNull();
+  expect(decide).not.toHaveBeenCalled();
+});
 
 test("複数の手当ての主照会は全員分を一度に送り、根拠の補正は別に照会する", async () => {
   const questions = {

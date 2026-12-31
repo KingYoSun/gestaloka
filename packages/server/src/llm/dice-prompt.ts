@@ -5,8 +5,13 @@ import type { PreparedPrompt } from "./prompt.js";
 
 type Belongings = Awaited<ReturnType<typeof readBelongings>>;
 const environmentFields =
-  "environmentは申請者のいる地域の今の環境。seriesは地域の名前、textは変わらない地勢と今の天候・明るさを1行ずつ、placeは申請者の現在地の名前と説明。";
-const useEnvironment = "行動の成否や残る状態を判断する資料として使う。";
+  "environmentは現在地の資料。placeは現在地の名前と説明。地域の環境が設定されている場合、seriesは地域の名前、summaryは変わらない環境、textはそれと今の天候・明るさを行ごとに並べた文。";
+export const lightingRule =
+  "夜や夕暮れなどによる一時的な光量不足は不利に数えない。雨・風や、霧などが視界を物理的に遮る作用は引き続き考慮する。";
+const useEnvironment =
+  "行動の成否や残る状態を判断する資料として使う。" +
+  lightingRule +
+  "場所の暗さによる不利は、時刻を問わず暗い場所で、使える灯りなどがあっても行為に必要な視界が足りないときだけ考慮する。";
 export const environmentPrompt = environmentFields + useEnvironment;
 type Item = Belongings["items"][number] & {
   ground?: boolean;

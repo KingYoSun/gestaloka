@@ -362,7 +362,9 @@ test("世界を限定したMCPでNPC昇格を許可し、報告を読み、対�
   );
   const decide = vi
     .spyOn(runtime.agent.model, "decide")
-    .mockResolvedValue({ appearanceConflict: 0 });
+    .mockImplementation(async (_id, _role, _state, questions) =>
+      questions.darkness ? { darkness: 0 } : { appearanceConflict: 0 },
+    );
   vi.spyOn(diceRuntime, "rollDice").mockReturnValue(9);
   await access.botCommand(
     admin,
@@ -375,7 +377,9 @@ test("世界を限定したMCPでNPC昇格を許可し、報告を読み、対�
     },
     actor,
   );
-  expect(decide.mock.calls.at(-1)?.[3]).toHaveProperty("appearanceConflict");
+  expect(decide.mock.calls.some((call) => call[3].appearanceConflict)).toBe(
+    true,
+  );
   const promotion = await access.botCommand(
     admin,
     world,

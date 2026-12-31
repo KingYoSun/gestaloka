@@ -37,9 +37,198 @@ import { canonical } from "./prompt.js";
 import { bounded, unresolved, type Review } from "./review-packets.js";
 import type { SavedOp } from "../runtime/gm-ops.js";
 import { eligibility } from "./eligibility.js";
+import { lightingRule } from "./dice-prompt.js";
 
 type Judge = Pick<LlmClient, "decision" | "decide">;
 type Questions = Record<string, DecisionQuestion>;
+export type JudgmentEnvironment = {
+  placeId?: string;
+  companions?: readonly string[] | undefined;
+  placed?:
+    | readonly {
+        id: string;
+        text: string;
+        states?: readonly { node: { id: string; text: string } }[];
+      }[]
+    | undefined;
+  series?: string;
+  text?: string;
+  summary?: string;
+  place?: { name?: string | undefined; description: readonly string[] };
+};
+
+export function mainEnvironment(environment?: JudgmentEnvironment) {
+  if (environment?.text === undefined) return;
+  const { series, text, place } = environment;
+  return { series, text, place };
+}
+
+export type LightingFact = {
+  node?: { id: string } | undefined;
+  states?: readonly unknown[] | undefined;
+  held?: { by: string };
+  belongings?:
+    | {
+        skills?: readonly unknown[];
+        items?: readonly unknown[];
+      }
+    | readonly { role?: string; node?: unknown }[]
+    | undefined;
+};
+
+function withoutProvenance(item: unknown) {
+  if (!item || typeof item !== "object") return item;
+  const record = { ...(item as Row) };
+  delete record.origin;
+  if (record.basis !== record.definition) delete record.basis;
+  return record;
+}
+
+type LightingInput = {
+  environment: JudgmentEnvironment;
+  facts?: readonly LightingFact[] | undefined;
+  actor: string;
+  attempt: unknown;
+  checks?: readonly object[];
+};
+
+export function prepareLighting({
+  environment,
+  facts,
+  ...context
+}: LightingInput) {
+  const { placeId, place, summary } = environment;
+  if (!place) return;
+  const own = facts?.find((fact) => fact.node?.id === context.actor);
+  const held = (fact: LightingFact | undefined) => {
+    const belongings = fact?.belongings;
+    if (Array.isArray(belongings)) {
+      const rows = belongings as { role?: string; node?: unknown }[];
+      return {
+        skills: rows
+          .filter((row) => row.role === "skill")
+          .map((row) => row.node),
+        items: rows.filter((row) => !row.role).map((row) => row.node),
+      };
+    }
+    return belongings as
+      { skills?: readonly unknown[]; items?: readonly unknown[] } | undefined;
+  };
+  const room = placeId
+    ? facts?.find(({ node }) => node?.id === placeId)
+    : undefined;
+  const placed = placeId
+    ? facts
+        ?.filter((fact) => fact.held?.by === placeId)
+        .map(({ node, states }) => ({ node, states }))
+    : undefined;
+  const companions = placeId
+    ? facts?.flatMap((fact) =>
+        fact !== own &&
+        fact !== room &&
+        (environment.companions?.includes(fact.node?.id ?? "") ||
+          fact.states?.some((state) => {
+            const location = state as {
+              location?: boolean;
+              about?: readonly string[];
+            };
+            return location?.location && location.about?.includes(placeId);
+          }))
+          ? [{ node: fact.node, states: fact.states, items: held(fact)?.items }]
+          : [],
+      )
+    : undefined;
+  const scope = selection.getStore();
+  const selected =
+    scope?.actor === context.actor
+      ? scope.evidence.map(({ id, kind, label, detail }) => {
+          const source = scope.sources?.get(id);
+          return {
+            id,
+            kind: source?.kind ?? kind,
+            label,
+            text: source?.text ?? detail,
+          };
+        })
+      : undefined;
+  const darkness = q(
+    "environment.place の現在地の名前と説明、environment.summary の変わらない環境から、そこで本人が今回の行為 attempt に必要な視界が、時刻を問わず暗い場所で足りないか。現在地の照明や、本人が今回実際に使える灯り・暗視などの対策も確認する。現在地に十分な照明がある、または外光が届く記録があれば、その記録を地域の概要より優先する。そのような記録がなければ、現在地の説明が空か明るさに触れていない場合も、environment.summary に明記された常時の暗さは現在地にも当てはまる。申請中の自称は確定した備えとして扱わない。",
+    "現在地が昼でも暗いことを確かめられ、使える対策を考えても、視界不足が今回の行為を妨げる",
+    "暗さの根拠が屋外の夜だけ、現在地の記録と地域の概要のどちらにも常時の暗さの根拠がない、今回の行為に視界が不要、または照明・外光・使える灯りや、本人の状態 self.states・技能 skills に記録された暗視などの能力によって、今回の行為に必要なものが十分に見える",
+  );
+  const review = (
+    localPeople: typeof companions,
+    trim = false,
+    extraPlaced = environment.placed,
+  ) => ({
+    state: {
+      environment: { place, summary },
+      ...context,
+      self: own && { node: own.node, states: own.states },
+      skills: held(own)?.skills,
+      items: trim ? held(own)?.items?.map(withoutProvenance) : held(own)?.items,
+      selected: trim
+        ? selected?.filter(({ kind }) => kind !== "origin")
+        : selected,
+      room: room && {
+        states: room.states,
+        items: trim
+          ? held(room)?.items?.map(withoutProvenance)
+          : held(room)?.items,
+      },
+      placed: extraPlaced?.length
+        ? [...(placed ?? []), ...extraPlaced]
+        : placed,
+      companions: localPeople?.length ? localPeople : undefined,
+    },
+    questions: { darkness },
+  });
+  const full = review(companions);
+  const { attempt, checks, ...material } = full.state;
+  void attempt;
+  void checks;
+  return {
+    material,
+    fit(model: string): Review | undefined {
+      const fits = (packet: Review) =>
+        withinDecisionLimit(
+          decisionRequest(model, packet.state, packet.questions),
+        );
+      if (fits(full)) return full;
+      const noCompanions = review(undefined);
+      if (fits(noCompanions)) return noCompanions;
+      const shorter = review(undefined, true);
+      if (fits(shorter)) return shorter;
+      if (environment.placed?.length) {
+        const noExtraPlaced = review(undefined, true, []);
+        if (fits(noExtraPlaced)) return noExtraPlaced;
+      }
+    },
+  };
+}
+
+export function reviewLighting(model: string, input: LightingInput) {
+  return prepareLighting(input)?.fit(model);
+}
+export function restrictLighting(
+  questions: Questions,
+  ownAdverse: ReadonlySet<string> = new Set(),
+) {
+  for (const [key, question] of Object.entries(questions)) {
+    if (
+      /^(?:adverse|s\d+Adverse|risk|riskMinor|riskSevere|fumbleFits)$/.test(key)
+    )
+      questions[key] = {
+        ...question,
+        instructions:
+          question.instructions +
+          (key.startsWith("s") && !ownAdverse.has(key)
+            ? "夜などの一時的な暗さは数えない。"
+            : lightingRule +
+              "場所の暗さによる視界不足の減点は専用の設問で判定する。"),
+      };
+  }
+}
 type Part = {
   state: { attempt: unknown; evidence: Selected[number] };
   questions: Questions;
@@ -752,6 +941,30 @@ export async function askFixed(
   }
 }
 
+export async function askLighting(
+  model: Judge,
+  requestId: string,
+  review?: Review,
+) {
+  if (!review) return 0;
+  const answers = await askFixed(
+    model,
+    requestId,
+    review.state,
+    review.questions,
+  );
+  return Number.isFinite(answers?.darkness) ? answers!.darkness : undefined;
+}
+
+export async function recheckLighting(
+  model: Judge,
+  requestId: string,
+  lighting: NonNullable<ReturnType<typeof prepareLighting>>,
+) {
+  const review = model.decision && lighting.fit(model.decision.model);
+  return review ? askLighting(model, requestId, review) : null;
+}
+
 // 提供品と要件の適合、過去の申請との比較にも同じ分割と計量を適用する。
 export function askBounded(
   model: Judge,
@@ -967,6 +1180,7 @@ export function lawUnavailable(message = unavailableReview): never {
 type Evidence = {
   nodes?: {
     node?: { id: string };
+    states?: unknown[];
     belongings?: {
       skills?: unknown[];
       items?: { id: string; count?: number }[];
@@ -1111,9 +1325,12 @@ export async function evaluate(
     | { craft: object },
   evidence?: { skill: boolean; material: boolean },
   bonuses: readonly Part[] = [],
+  darkness: ReadonlySet<string> = new Set(),
 ) {
   const policy = pool[worldPolicy];
   const extension = policy?.extension;
+  const scores = { ...answers };
+  for (const key of darkness) scores[key] = Math.max(answers[key] ?? 0, 0.8);
   const result = await lean<Decision>({
     kind: "judge",
     pool,
@@ -1129,7 +1346,7 @@ export async function evaluate(
       }),
     },
     questions: Object.keys(questions),
-    answers,
+    answers: scores,
     ...input,
   });
   if (result.issue === "lawUnknown" || result.issue === "lawUnmet") {
@@ -1168,6 +1385,12 @@ export async function evaluate(
       const question = craft
         ? key
         : `s${i}${key[0]!.toUpperCase()}${key.slice(1)}`;
+      if (key === "adverse" && darkness.has(craft ? "adverse" : `s${i}Adverse`))
+        return (
+          ((answers[question] ?? 0) >= 0.8 ? "不利な状態・" : "") +
+          "常に暗い場所での視界不足" +
+          n
+        );
       // 選んだ状態の有利は、道具や状況（製作では材料の性質）に数える。
       const aid = key === "support" || key === "property";
       const rows = asked.filter(({ scores }) =>
@@ -1217,6 +1440,7 @@ export async function judgeChecks(
   }[],
   extras: Record<string, DecisionQuestion> = {},
   materialSelection?: JudgmentSelection,
+  reviewedDarkness?: number,
 ) {
   const review = extensionReview(
     pool,
@@ -1228,12 +1452,28 @@ export async function judgeChecks(
   };
   // 同席者の目撃や抽選器の候補文は、試みる本人が提示した工夫には数えない。
   const first = checks[0]?.key;
-  const { text, action, changes, appearances } = input as {
+  const {
+    actor: acting,
+    text,
+    action,
+    changes,
+    appearances,
+    environment,
+  } = input as {
+    actor?: string;
     text?: string;
     changes?: object;
-    action?: string | { text?: string };
+    action?: string | { actor?: string; text?: string };
     appearances?: readonly { name: string }[];
-  };
+    environment?: JudgmentEnvironment;
+  } & Evidence;
+  const locationActor =
+    acting ?? (typeof action === "object" ? action.actor : undefined);
+  const ownAdverse = new Set(
+    checks.flatMap((check, i) =>
+      check.actorId === locationActor ? [`s${i}Adverse`] : [],
+    ),
+  );
   const attempt = text ?? (typeof action === "string" ? action : action?.text);
   if (
     attempt &&
@@ -1289,20 +1529,35 @@ export async function judgeChecks(
       : (attempt ?? action ?? first),
     checks,
   );
+  const primaryEnvironment = mainEnvironment(environment);
+  if (primaryEnvironment) restrictLighting(questions, ownAdverse);
+  const visibleChecks = checks.map((check) => {
+    const visible = { ...check };
+    delete visible.adjustment;
+    delete visible.opposingSkills;
+    return visible;
+  });
   // 資料枠の計量後に加わった品の状態・環境・全質問も含めて照合する。
   let state: object = {
     ...input,
+    ...(environment && { environment: primaryEnvironment }),
     // 補正の値は計算だけに使い、技能は別に尋ねるので、この照合には渡さない。
-    checks: checks.map((c) =>
-      Object.fromEntries(
-        Object.entries(c).filter(
-          ([key]) => !["adjustment", "opposingSkills"].includes(key),
-        ),
-      ),
-    ),
+    checks: visibleChecks,
     ...review?.state,
   };
   const name = model.decision?.model;
+  const lighting =
+    name && environment && locationActor && ownAdverse.size
+      ? reviewLighting(name, {
+          environment,
+          actor: locationActor,
+          attempt: action ?? text,
+          checks: visibleChecks.filter(
+            (check) => check.actorId === locationActor,
+          ),
+          facts: (input as Evidence).nodes ?? (input as Evidence).materials,
+        })
+      : undefined;
   const fits = (packet: object) =>
     !name || withinDecisionLimit(decisionRequest(name, packet, questions));
   if (!selection.getStore() && !fits(state)) {
@@ -1339,23 +1594,32 @@ export async function judgeChecks(
     skills: c.opposingSkills ?? [],
     scores: {} as Record<string, number>,
   }));
-  const answers = await askFixed(
-    model,
-    requestId,
-    state,
-    questions,
-    bonuses,
-    undefined,
-    resisting.flatMap(({ skills, scores }) =>
-      skills.length
-        ? resistances(name ?? "", { attempt, changes }, skills).map((part) => ({
-            ...part,
-            scores,
-          }))
-        : [],
+  const [answers, darkness] = await Promise.all([
+    askFixed(
+      model,
+      requestId,
+      state,
+      questions,
+      bonuses,
+      undefined,
+      resisting.flatMap(({ skills, scores }) =>
+        skills.length
+          ? resistances(name ?? "", { attempt, changes }, skills).map(
+              (part) => ({
+                ...part,
+                scores,
+              }),
+            )
+          : [],
+      ),
     ),
-  );
-  if (!answers || (questions.risk && !Number.isFinite(answers.risk)))
+    reviewedDarkness ?? askLighting(model, requestId, lighting),
+  ]);
+  if (
+    !answers ||
+    darkness === undefined ||
+    (questions.risk && !Number.isFinite(answers.risk))
+  )
     return review
       ? lawUnavailable(
           model.decision ? undefined : "運営者にJevの設定を依頼してください。",
@@ -1394,8 +1658,8 @@ export async function judgeChecks(
   );
   const decision = await evaluate(
     pool,
-    questions,
-    answers,
+    lighting ? { ...questions, ...lighting.questions } : questions,
+    lighting ? { ...answers, darkness } : answers,
     {
       checks: checks.map((c) => ({
         actor: c.actorId,
@@ -1406,6 +1670,7 @@ export async function judgeChecks(
     },
     evidence,
     bonuses,
+    darkness >= 0.8 ? ownAdverse : undefined,
   );
   const settings = Object.fromEntries(
     checks.map((c, i) => [
