@@ -23,6 +23,7 @@ import {
   q,
   spentStates,
   restrictLighting,
+  canOmitLightingWording,
   reviewLighting,
   mainEnvironment,
   type JudgmentEnvironment,
@@ -700,7 +701,6 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       : undefined;
   const bonuses = bonusParts(questions, text, [{ actorId: actor }], true, work);
   const environment = mainEnvironment(rules.environment);
-  if (environment) restrictLighting(questions);
   if (workCheck) {
     // 技術と状態の加点では選んだ工程を明示し、使う技能の名前や説明を作業側に重ねない。
     const attempt = {
@@ -884,10 +884,51 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     checkMethod,
   };
 }
-export function craftFits(model: string, input: CraftInput, pool?: WorldDice) {
+function craftPacketFits(
+  model: string,
+  state: object,
+  questions: Parameters<typeof restrictLighting>[0],
+) {
+  return withinDecisionLimit(decisionRequest(model, state, questions));
+}
+
+function craftLightingQuestions(
+  model: string,
+  state: object,
+  questions: Parameters<typeof restrictLighting>[0],
+  environment: JudgmentEnvironment | undefined,
+  wording: "preferred" | "baseline" | "fit",
+) {
+  const mayOmit = canOmitLightingWording(environment);
+  if (mayOmit && wording === "baseline") return questions;
+  const preferred = { ...questions };
+  restrictLighting(preferred, environment);
+  return mayOmit &&
+    wording === "fit" &&
+    !craftPacketFits(model, state, preferred)
+    ? questions
+    : preferred;
+}
+
+export function craftFits(
+  model: string,
+  input: CraftInput,
+  pool?: WorldDice,
+  wording: "preferred" | "baseline" | "fit" = "fit",
+) {
   if (selection.getStore()) return true; // 選択式は askFixed で分割後の照会を検査する。
   const { state, questions } = prepareCraft(input, pool);
-  return withinDecisionLimit(decisionRequest(model, state, questions));
+  return craftPacketFits(
+    model,
+    state,
+    craftLightingQuestions(
+      model,
+      state,
+      questions,
+      input.rules.environment,
+      wording,
+    ),
+  );
 }
 
 export async function judgeCraft(
@@ -908,7 +949,7 @@ export async function judgeCraft(
     materialNote,
     bonuses,
     workCheck,
-    questions,
+    questions: originalQuestions,
     learning,
     action,
     refuse,
@@ -925,6 +966,13 @@ export async function judgeCraft(
     return unavailable(
       `${action}に必要な判断モデルが未設定です。運営者にJevの設定を依頼してください。`,
     );
+  const questions = craftLightingQuestions(
+    model.decision.model,
+    state,
+    originalQuestions,
+    input.rules.environment,
+    "fit",
+  );
   const scope = selection.getStore();
   const records = registration && scope ? selectedFacts(scope) : [];
   const lighting = input.rules.environment

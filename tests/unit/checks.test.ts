@@ -28,6 +28,7 @@ import {
 } from "../../packages/server/src/llm/selection.js";
 import {
   decisionRequest,
+  decisionState,
   withinDecisionLimit,
 } from "../../packages/server/src/llm/decision-request.js";
 
@@ -121,7 +122,7 @@ test.each([
   async (name, description, lantern, darkness, adverse, through, basis) => {
     const environment =
       name === "地下室"
-        ? { place: { name, description: [description] } }
+        ? { placeId: "room" }
         : {
             summary: "川沿いの町。",
             text: "川沿いの町。\n夜。灯りのない所では足元も見えない。\n夜だけ強い風が吹く。",
@@ -139,14 +140,20 @@ test.each([
         actor: "a",
         text,
         environment,
-        ...(lantern && {
-          nodes: [
-            {
-              node: { id: "a" },
-              belongings: { items: [{ id: "lamp", label: "手提げ灯" }] },
-            },
-          ],
-        }),
+        nodes: [
+          {
+            node: { id: "room", text: name },
+            states: [{ node: { text: description } }],
+          },
+          ...(lantern
+            ? [
+                {
+                  node: { id: "a" },
+                  belongings: { items: [{ id: "lamp", label: "手提げ灯" }] },
+                },
+              ]
+            : []),
+        ],
       },
       [{ key: "action", actorId: "a" }],
     );
@@ -163,7 +170,7 @@ test.each([
     )!;
     expect(state).toMatchObject({
       attempt: text,
-      environment: { place: environment.place },
+      environment: { place: { name, description: [description] } },
     });
     expect(state).not.toHaveProperty("environment.text");
     expect(main).not.toHaveProperty("environment.summary");
@@ -304,7 +311,6 @@ test("暗さの照会は選んだ灯り、暗視、現在地に置いた篝火�
           criteria: "基準".repeat(5500),
           environment: {
             placeId: "cave",
-            place: { name: "洞窟", description: ["昼も暗い。"] },
           },
           nodes: [
             {
@@ -312,7 +318,8 @@ test("暗さの照会は選んだ灯り、暗視、現在地に置いた篝火�
               states: [{ node: { text: "暗視が使える。" } }],
             },
             {
-              node: { id: "cave" },
+              node: { id: "cave", text: "洞窟" },
+              states: [{ node: { text: "昼も暗い。" } }],
               belongings: { items: [{ label: "燃えている篝火" }] },
             },
           ],
@@ -331,29 +338,275 @@ test("暗さの照会は選んだ灯り、暗視、現在地に置いた篝火�
   expect(result?.settings.action).toMatchObject({ successThrough: 10 });
 });
 
+test.each([
+  ["文章・地域の環境なし", false, false],
+  ["文章・地域の環境あり", false, true],
+  ["選択式・地域の環境なし", true, false],
+  ["選択式・地域の環境あり", true, true],
+] as const)(
+  "%sの暗さには元の照会の文章だけを添える",
+  async (_name, chosen, regional) => {
+    const location = "地下の観測室";
+    const description = "昼も外光のない地下にある。";
+    const omitted = "場所の別読みでしか知れない文字列";
+    const selectedLight = "真鍮の手提げ灯が燃えている。";
+    const groundLight = "床に降ろした別の灯火。";
+    const decide = vi
+      .fn<Parameters<typeof judgeChecks>[0]["decide"]>()
+      .mockImplementation(async (_id, _role, _state, questions) =>
+        Object.fromEntries(Object.keys(questions).map((key) => [key, 0])),
+      );
+    const run = () =>
+      judgeChecks(
+        { decision, decide },
+        "request",
+        defaultDice,
+        {
+          actor: "a",
+          text: "目印を読む。",
+          environment: {
+            placeId: "room",
+            ...(regional
+              ? {
+                  text: "地下の区画。\n今は弱い風。",
+                  summary: "地下の区画。",
+                  place: { name: location, description: [description] },
+                }
+              : { place: { name: location, description: [omitted] } }),
+          },
+          nodes: [
+            {
+              node: { id: "a", text: "観測者" },
+              states: [{ node: { text: "色彩の暗視を持つ。" } }],
+            },
+            {
+              node: { id: "room", text: location },
+              states: [{ node: { text: description } }],
+            },
+            ...(!chosen
+              ? [
+                  {
+                    node: { id: "fire", text: groundLight },
+                    held: { by: "room" },
+                  },
+                ]
+              : []),
+          ],
+        },
+        [{ key: "action", actorId: "a" }],
+      );
+    if (chosen)
+      await selection.run(
+        {
+          actor: "a",
+          picks: {},
+          evidence: [{ id: "lamp", kind: "item", label: "真鍮の灯り" }],
+          sources: new Map([
+            [
+              "lamp",
+              { kind: "item", subjectId: "lamp", text: selectedLight, at: 0 },
+            ],
+          ]),
+        },
+        run,
+      );
+    else await run();
+    const main = decide.mock.calls
+      .filter(([, , , questions]) => !questions.darkness)
+      .map(([, , state, questions]) => decisionState(state, questions));
+    const lights = decide.mock.calls.filter(
+      ([, , , questions]) => questions.darkness,
+    );
+    expect(lights).toHaveLength(1);
+    const [, , state, questions] = lights[0]!;
+    // 参照の短縮番号と種類名は照会ごとに付く。既存の記録本文を照合する。
+    const texts = (value: unknown): string[] => {
+      if (typeof value === "string") return /^@\d+$/.test(value) ? [] : [value];
+      if (!value || typeof value !== "object") return [];
+      return Object.entries(value).flatMap(([key, item]) =>
+        ["id", "kind", "by", "actor", "actorId"].includes(key)
+          ? []
+          : texts(item),
+      );
+    };
+    const corpus = main.flatMap(texts);
+    const lighting = texts(decisionState(state, questions));
+    expect(
+      lighting.filter(
+        (text) => !corpus.some((source) => source.includes(text)),
+      ),
+    ).toEqual([]);
+    expect(lighting).not.toContain(omitted);
+    expect(lighting).toContain(chosen ? selectedLight : groundLight);
+  },
+);
+
+test("文章の照会を絞り直した後も、名指しした灯りは残り、省いた文章は暗さへ渡さない", async () => {
+  const omitted = "見物人の持ち物には古い銅貨がある。".repeat(600);
+  const text = "手提げ灯で印を照らして読む。";
+  const decide = vi
+    .fn<Parameters<typeof judgeChecks>[0]["decide"]>()
+    .mockImplementation(async (_id, _role, _state, questions) =>
+      Object.fromEntries(Object.keys(questions).map((key) => [key, 0])),
+    );
+  const reduced = vi.fn();
+  const result = await judgeChecks(
+    { decision, decide },
+    "request",
+    defaultDice,
+    {
+      actor: "a",
+      text,
+      criteria: "基準の文。".repeat(850),
+      environment: { placeId: "room" },
+      nodes: [
+        {
+          node: { id: "a", text: "観測者" },
+          belongings: {
+            items: [
+              { id: "lamp", label: "手提げ灯", basis: "燃料を満たした記録。" },
+            ],
+          },
+        },
+        {
+          node: { id: "room", text: "窓のない地下室" },
+          states: [{ node: { text: "外光は届かない。" } }],
+        },
+        {
+          node: { id: "lamp", text: "手提げ灯" },
+          held: { by: "a" },
+          states: [{ node: { text: "火がともっている。" } }],
+        },
+        {
+          node: { id: "b", text: "同席者" },
+          states: [
+            {
+              node: { text: "現在地にいる。" },
+              location: true,
+              about: ["room"],
+            },
+          ],
+          belongings: { items: [{ label: "古い銅貨", basis: omitted }] },
+        },
+      ],
+    },
+    [{ key: "action", actorId: "a" }],
+    {},
+    {
+      fixed: 0,
+      requiredIds: new Set(["a", "room"]),
+      request: { text, subjects: ["a"], targets: ["lamp"] },
+    },
+    1,
+    reduced,
+  );
+  expect(reduced).toHaveBeenCalledTimes(1);
+  const [, , main] = decide.mock.calls.find((call) => call[3].s0Adverse)!;
+  const [, , darkness] = decide.mock.calls.find((call) => call[3].darkness)!;
+  expect(JSON.stringify(main)).toContain("火がともっている。");
+  expect(JSON.stringify(main)).not.toContain(omitted);
+  expect(JSON.stringify(darkness)).not.toContain(omitted);
+  expect(JSON.stringify(darkness)).toContain("燃料を満たした記録。");
+  expect(
+    decide.mock.calls.find((call) => call[3].s0Adverse)![3].s0Adverse
+      ?.instructions,
+  ).toContain("夜などの一時的な暗さは数えない。");
+  expect(result?.settings.action?.successThrough).toBe(10);
+});
+
+test("必須資料に短文が収まらない時は、従来の設問で選別し直す", async () => {
+  const near = "近くにいる人の長い持ち物の説明。".repeat(510);
+  const text = "地下室で手元の作業をする。";
+  const room = {
+    node: { id: "room", text: "地下室" },
+    states: [{ node: { text: "外光は届かない。" } }],
+  };
+  const optional = {
+    node: { id: "b", text: "見物人" },
+    states: [
+      { node: { text: "同じ場所にいる。" }, location: true, about: ["room"] },
+    ],
+    belongings: { items: [{ label: "古い工具", basis: near }] },
+  };
+  const decide = vi
+    .fn<Parameters<typeof judgeChecks>[0]["decide"]>()
+    .mockImplementation(async (_id, _role, _state, questions) =>
+      Object.fromEntries(Object.keys(questions).map((key) => [key, 0])),
+    );
+  const reduced = vi.fn();
+  const checks = [{ key: "action", actorId: "a" }];
+  const run = (criteria: string, place: boolean) =>
+    judgeChecks(
+      { decision, decide },
+      "request",
+      defaultDice,
+      {
+        actor: "a",
+        text,
+        criteria,
+        nodes: place ? [room, optional] : [room],
+        ...(place && { environment: { placeId: "room" } }),
+      },
+      checks,
+      {},
+      {
+        fixed: 1,
+        requiredIds: new Set(["room"]),
+        request: { text, subjects: ["a"] },
+      },
+      undefined,
+      reduced,
+    );
+  await run("", false);
+  const [, , small, baseQuestions] = decide.mock.calls[0]!;
+  const size = sizeOf(decisionRequest("fixture", small, baseQuestions));
+  const criteria = "x".repeat(packetLimit - size);
+  decide.mockClear();
+  await run(criteria, false);
+  const [, , baseline, baselineQuestions] = decide.mock.calls[0]!;
+  decide.mockClear();
+  await run(criteria, true);
+  expect(reduced).toHaveBeenCalledTimes(1);
+  const [, , state, questions] = decide.mock.calls.find(
+    (call) => call[3].s0Adverse,
+  )!;
+  const [, , lighting] = decide.mock.calls.find((call) => call[3].darkness)!;
+  expect(decisionRequest("fixture", state, questions)).toEqual(
+    decisionRequest("fixture", baseline, baselineQuestions),
+  );
+  expect(JSON.stringify(lighting)).not.toContain(near);
+});
+
 test("暗さの照会が無回答なら判定を止め、現在地が不明なら主照会だけを使う", async () => {
   const decide = vi
     .fn<Parameters<typeof judgeChecks>[0]["decide"]>()
     .mockImplementation(async (_id, _role, _state, questions) =>
       questions.darkness ? undefined : {},
     );
-  const run = (environment?: {
-    place: { name: string; description: string[] };
-  }) =>
+  const run = (placeId?: string, withRoom = true) =>
     judgeChecks(
       { decision, decide },
       "request",
       defaultDice,
-      { actor: "a", text: "糸の色を調べる", environment },
+      {
+        actor: "a",
+        text: "糸の色を調べる",
+        environment: placeId ? { placeId } : undefined,
+        nodes:
+          withRoom && placeId
+            ? [{ node: { id: placeId, text: "地下室" } }]
+            : [],
+      },
       [{ key: "action", actorId: "a" }],
     );
   await expect(run()).resolves.toMatchObject({
     settings: { action: { successThrough: 10 } },
   });
   expect(decide).toHaveBeenCalledTimes(1);
-  await expect(
-    run({ place: { name: "地下室", description: [] } }),
-  ).resolves.toBeUndefined();
+  await expect(run("room", false)).resolves.toMatchObject({
+    settings: { action: { successThrough: 10 } },
+  });
+  await expect(run("room")).resolves.toBeUndefined();
   expect(decide.mock.calls.filter((call) => call[3].darkness)).toHaveLength(1);
 });
 
@@ -361,9 +614,12 @@ test("収まらない暗さの資料の再確認は送らず、照合には省�
   const decide = vi.fn<Parameters<typeof judgeChecks>[0]["decide"]>();
   const text = "長い状態の記録".repeat(3000);
   const input = {
-    environment: { place: { name: "地下室", description: [] } },
+    environment: { placeId: "room" },
     actor: "a",
-    facts: [{ node: { id: "a" }, states: [{ node: { text } }] }],
+    facts: [
+      { node: { id: "a" }, states: [{ node: { text } }] },
+      { node: { id: "room", text: "地下室" } },
+    ],
   };
   const large = prepareLighting({ ...input, attempt: "糸の色を調べる" })!;
   const other = prepareLighting({

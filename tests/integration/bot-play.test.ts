@@ -69467,8 +69467,8 @@ test("製作の失敗後は任意の根拠を替えても再抽選せず、材�
 });
 
 test.each([
-  ["暗い場所で篝火を置くと判定し直す", "placed"],
-  ["暗い場所で篝火台に火を付けると判定し直す", "lit"],
+  ["暗い場所で篝火を置くと視界不足のまま判定し直す", "placed"],
+  ["暗い場所で置いた篝火台に火を付けても失敗を再利用する", "lit"],
   ["明るい場所で品を置いて現在地の記録が変わると判定し直す", "bright"],
   ["明るい場所の説明が変わると判定し直す", "brightNote"],
   ["暗い場所で小石を置いて現在地の記録が変わると暗いまま判定し直す", "stone"],
@@ -69478,7 +69478,7 @@ test.each([
     "明るい場所の置き品に無関係な状態を足しても失敗を再利用する",
     "brightItemNote",
   ],
-  ["暗い場所の置き品に無関係な状態を足しても失敗を再利用する", "darkItemNote"],
+  ["暗い場所で無関係な根拠を選んだ結果を再確認後も再利用する", "darkItemNote"],
   ["暗い場所で無関係な根拠を選んでも失敗を再利用する", "evidence"],
   ["暗い場所で照明の説明を足すと判定し直す", "lampNote"],
   ["暗い場所で灯りを根拠に選ぶと判定し直す", "lampEvidence"],
@@ -69509,7 +69509,8 @@ test.each([
     scene === "brightNote" ||
     scene === "stone" ||
     scene === "moved" ||
-    scene === "note";
+    scene === "note" ||
+    scene === "placed";
   const description = empty();
   mark(
     description,
@@ -69536,18 +69537,13 @@ test.each([
   await kindle(hidden, [f.actors[1]!]);
   const brazier = scene === "lit" ? (await kindle("篝火台")).id : undefined;
   const itemWithNote =
-    scene === "brightItemNote" ||
-    scene === "darkItemNote" ||
-    scene === "overflow" ||
-    scene === "unanswered"
-      ? (await kindle("石の台座")).id
-      : undefined;
+    scene === "brightItemNote" ? (await kindle("石の台座")).id : undefined;
   const moved =
     scene === "moved" ? await kindle("置かれた白い小石") : undefined;
   const carried =
     scene === "lampEvidence"
       ? await item(light, 1)
-      : scene === "evidence"
+      : ["evidence", "darkItemNote", "overflow", "unanswered"].includes(scene)
         ? await item("色の付いた布", 1)
         : undefined;
   const lighting = vi
@@ -69617,6 +69613,7 @@ test.each([
       judgmentLighting: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
   const lightingCalls = lighting.mock.calls.length;
+  const untouched = bright || scene === "lit";
   const mainCalls = () =>
     main.mock.calls.filter((call) => call[3].adverse).length;
   const beforeMain = mainCalls();
@@ -69686,15 +69683,10 @@ test.each([
     }
   });
   expect(lighting).toHaveBeenCalledTimes(
-    lightingCalls + (scene === "brightItemNote" || unfit ? 0 : 1),
+    lightingCalls +
+      (scene === "brightItemNote" || scene === "lit" || unfit ? 0 : 1),
   );
-  if (
-    scene !== "placed" &&
-    scene !== "lit" &&
-    scene !== "lampNote" &&
-    scene !== "lampEvidence" &&
-    !roomChanges
-  ) {
+  if (scene !== "lampNote" && scene !== "lampEvidence" && !roomChanges) {
     const reused = {
       spentSp: 0,
       outcome: {
@@ -69706,7 +69698,7 @@ test.each([
     };
     expect(after).toMatchObject(reused);
     const current = await recordedFailure();
-    if (bright || unfit) expect(current).toEqual(saved);
+    if (untouched || unfit) expect(current).toEqual(saved);
     else {
       const [context, ...otherFacts] = current.facts;
       expect(context.judgmentLighting).toMatch(/^[a-f0-9]{64}$/);
@@ -69721,9 +69713,11 @@ test.each([
         ],
       }).toEqual(saved);
     }
-    if (scene === "darkItemNote") {
+    if (scene === "darkItemNote" || scene === "lit") {
       expect(await submit(evidence)).toMatchObject(reused);
-      expect(lighting).toHaveBeenCalledTimes(lightingCalls + 1);
+      expect(lighting).toHaveBeenCalledTimes(
+        lightingCalls + (scene === "lit" ? 0 : 1),
+      );
       expect(await recordedFailure()).toEqual(current);
     }
     expect(dice).toHaveBeenCalledTimes(1);
@@ -69747,14 +69741,8 @@ test.each([
   expect((await access.botPlay.dailySp(f.world, actor)).remaining).toBe(
     sp.remaining - 1,
   );
-  if (scene === "placed" || scene === "lit") {
-    expect(lighting.mock.calls.at(-1)![2]).toMatchObject({
-      placed: [
-        brazier
-          ? { id: brazier, states: [{ node: { text: light } }] }
-          : { text: light },
-      ],
-    });
+  if (scene === "placed") {
+    expect(JSON.stringify(lighting.mock.calls.at(-1)![2])).not.toContain(light);
     expect(
       main.mock.calls.some((call) => JSON.stringify(call[2]).includes(light)),
     ).toBe(false);
@@ -69818,15 +69806,21 @@ test("複数案の製作で暗さの再確認が無回答なら、その案だ�
   // 主照会の資料を動かさず、同じ申請の暗さの資料だけを変える。
   const scopedLighting = vi
     .spyOn(lightingRuntime, "prepareLighting")
-    .mockImplementation((input) =>
-      prepare({
-        ...input,
-        environment: {
-          ...input.environment,
-          summary: "床に白い小石が落ちている。",
-        },
-      }),
-    );
+    .mockImplementation((input) => {
+      const lighting = prepare(input);
+      return (
+        lighting && {
+          ...lighting,
+          material: {
+            ...lighting.material,
+            environment: {
+              ...lighting.material.environment,
+              summary: "再確認用の照合値",
+            },
+          },
+        }
+      );
+    });
   retry = true;
   dice.mockReturnValue(1);
   const result = await submit(first, second).finally(() =>

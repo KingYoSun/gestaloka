@@ -130,6 +130,7 @@ import {
   judgeAdvance,
   judgeChecks as decideChecks,
   prepareLighting,
+  canOmitLightingWording,
   recheckLighting,
   riskQuestions,
   withWorldLaws,
@@ -137,6 +138,7 @@ import {
   q,
   reservationQuestions,
   type LightingFact,
+  type JudgmentEnvironment,
   type ReservationCheck,
 } from "../llm/checks.js";
 import { createHash, randomInt, randomUUID } from "node:crypto";
@@ -14556,22 +14558,21 @@ export class BotPlay {
     return { environment, placeId: place, reader };
   }
   // プリセットがない現在地でも、場所に固有の明るさを判断できるようにする。
-  async #judgmentEnvironment(context: WorldContext, actor: unknown) {
+  async #judgmentEnvironment(
+    context: WorldContext,
+    actor: unknown,
+  ): Promise<JudgmentEnvironment | undefined> {
     const found =
       typeof actor === "string"
         ? await this.#environment(context, actor)
         : undefined;
     if (!found) return;
     const { placeId, reader, environment } = found;
-    const placed =
-      selection.getStore()?.actor === actor && typeof actor === "string"
-        ? await this.#lightingItems(reader, placeId, actor)
-        : undefined;
+    if (!environment) return { placeId };
     let room = 600;
     return {
       ...environment,
       placeId,
-      ...(placed?.length && { placed }),
       place: {
         name: (await reader.node(placeId))?.text,
         description: (
@@ -14579,64 +14580,6 @@ export class BotPlay {
         ).flatMap(({ text }) => ((room -= text.length) < 0 ? [] : [text])),
       },
     };
-  }
-  async #lightingItems(reader: WorldContext, place: string, actor: string) {
-    const limit = 16;
-    const [ground, held] = await Promise.all([
-      groundItems(reader, place, limit),
-      reader.relations(place, "has", "out", latest, latest, { limit }),
-    ]);
-    const ids = [
-      ...new Set([
-        ...ground,
-        ...held.flatMap((edge) => (edge.role ? [] : [edge.target])),
-      ]),
-    ].sort();
-    const nodes = await reader.nodes(ids);
-    const items = ids.flatMap((id) => {
-      const node = nodes.get(id);
-      return node?.kind === "existence" && visibleTo(node, actor, true)
-        ? [{ id, text: node.text }]
-        : [];
-    });
-    const at = this.now().getTime();
-    const states = await reader.outgoingRelations(
-      items.map(({ id }) => id),
-      "status",
-      at,
-      at,
-      false,
-      "out",
-      {
-        limit: 4,
-        role: "content",
-        withoutTexts: [...notScenery, "location", "operator", "place-series"],
-      },
-    );
-    const descriptions = await reader.nodes(
-      [...states.values()].flatMap((edges) =>
-        edges.map(({ target }) => target),
-      ),
-      true,
-    );
-    let room = 4096;
-    return items.map((item) => {
-      const shown = (states.get(item.id) ?? []).flatMap((edge) => {
-        const node = descriptions.get(edge.target);
-        if (
-          !node ||
-          !editableStatus(edge, node) ||
-          !visibleTo(node, actor, true)
-        )
-          return [];
-        const state = { node: { id: node.id, text: node.text } };
-        const bytes = Buffer.byteLength(JSON.stringify(state)) + 2;
-        if (bytes > room) return [];
-        room -= bytes;
-        return [state];
-      });
-      return shown.length ? { ...item, states: shown } : item;
-    });
   }
   async #exploreGeography(
     context: WorldContext,
@@ -17826,6 +17769,7 @@ export class BotPlay {
       );
       // 必須資料と直近の試行が一緒に入らない案だけ、採用する試行を決め直す。
       const omitted = new Map<number, Set<object>>();
+      const baselineCraft = new Set<number>();
       const recentAttempts = (
         i: number,
         packet: readonly { node: { id: string } }[],
@@ -18251,29 +18195,45 @@ export class BotPlay {
                   pointed,
                   fits: (rows, i, requiredOnly) => {
                     if (!decision || !direct[fresh[i]!.index]) return true;
-                    const fits = () =>
+                    const fits = (mode: "preferred" | "baseline") =>
                       craftFits(
                         decision.model,
                         craftInput(i, rows),
                         policy.pool,
+                        mode,
                       );
-                    if (fits()) return true;
-                    if (!requiredOnly || !material[i]!.learning) return false;
-                    // 明示した要求は残す。その他は新しい順に、収まる試行を丸ごと戻す。
-                    const cited = new Set(pointed?.requests[i]);
-                    const optional = learnersOf([material[i]!]).flatMap(
-                      (person) =>
-                        (experience.get(person) ?? []).filter(
-                          (a) => !a.commitId || !cited.has(a.commitId),
-                        ),
-                    );
-                    const skip = new Set<object>(optional);
-                    omitted.set(i, skip);
-                    if (!fits()) return false;
-                    for (const attempt of optional) {
-                      skip.delete(attempt);
-                      if (!fits()) skip.add(attempt);
-                    }
+                    const withHistory = (mode: "preferred" | "baseline") => {
+                      if (fits(mode)) return true;
+                      if (!requiredOnly || !material[i]!.learning) return false;
+                      // 明示した要求は残す。その他は新しい順に、収まる試行を丸ごと戻す。
+                      const cited = new Set(pointed?.requests[i]);
+                      const optional = learnersOf([material[i]!]).flatMap(
+                        (person) =>
+                          (experience.get(person) ?? []).filter(
+                            (a) => !a.commitId || !cited.has(a.commitId),
+                          ),
+                      );
+                      const skip = new Set<object>(optional);
+                      omitted.set(i, skip);
+                      if (!fits(mode)) {
+                        omitted.delete(i);
+                        return false;
+                      }
+                      for (const attempt of optional) {
+                        skip.delete(attempt);
+                        if (!fits(mode)) skip.add(attempt);
+                      }
+                      return true;
+                    };
+                    if (baselineCraft.has(i)) return withHistory("baseline");
+                    if (withHistory("preferred")) return true;
+                    if (
+                      !requiredOnly ||
+                      !canOmitLightingWording(environment) ||
+                      !withHistory("baseline")
+                    )
+                      return false;
+                    baselineCraft.add(i);
                     return true;
                   },
                   action: (index, labels) => {
@@ -18654,6 +18614,9 @@ export class BotPlay {
             extra,
             packets[i]?.selection,
             reviewedDarkness.get(proposal.index)?.score,
+            () => {
+              attempts.get(proposal.index)!.judgmentLighting = undefined;
+            },
           );
           if (result?.verdicts.darkness === true)
             darkAttempts.add(proposal.index);

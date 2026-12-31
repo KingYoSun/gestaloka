@@ -70,23 +70,29 @@ test.each([
   "製作でも、場所の説明と使う灯りで視界不足を照合する（%s、灯り=%s）",
   async (description, lantern, darkness, through, basis) => {
     const m = model({ darkness });
-    const environment = {
-      place: { name: "地下の作業台", description: [description] },
+    const place = { name: "地下の作業台", description: [description] };
+    const environment = { placeId: "room" };
+    const room = {
+      node: { id: "room", text: place.name },
+      states: [{ node: { text: description } }],
     };
     const result = await judgeCraft(m, "request", defaultDice, {
       ...input,
       text: (lantern ? "手提げ灯に火をともして、" : "") + input.text,
-      facts: lantern
-        ? [
-            {
-              ...input.facts[0]!,
-              belongings: {
-                items: [item, { id: "lamp", label: "手提げ灯" }],
-                skills: [],
+      facts: [
+        room,
+        ...(lantern
+          ? [
+              {
+                ...input.facts[0]!,
+                belongings: {
+                  items: [item, { id: "lamp", label: "手提げ灯" }],
+                  skills: [],
+                },
               },
-            },
-          ]
-        : input.facts,
+            ]
+          : input.facts),
+      ],
       rules: { ...input.rules, environment },
     });
     expect(result).toMatchObject({
@@ -100,7 +106,7 @@ test.each([
       (call) => call[3].darkness,
     )!;
     expect(state).not.toHaveProperty("rules.environment", expect.anything());
-    expect(lightingState).toMatchObject({ environment });
+    expect(lightingState).toMatchObject({ environment: { place } });
     const comparison = model({});
     await judgeCraft(comparison, "comparison", defaultDice, input);
     const baseline = comparison.decide.mock.calls[0]![3];
@@ -111,9 +117,62 @@ test.each([
   },
 );
 
+test("製作の必須資料と短文が同時に収まらない時は従来の照会を送る", async () => {
+  const room = {
+    node: { id: "room", text: "地下にある作業台" },
+    states: [{ node: { text: "昼も外光が届かない。" } }],
+  };
+  const plan = (size: number, environment?: { placeId: string }) => ({
+    ...input,
+    facts: [...input.facts, room],
+    rules: { ...input.rules, premise: "町".repeat(size), environment },
+  });
+  const environment = { placeId: "room" };
+  let low = 0;
+  let high = 10_000;
+  while (high - low > 1) {
+    const size = Math.floor((low + high) / 2);
+    if (craftFits("fixture", plan(size))) low = size;
+    else high = size;
+  }
+  expect(craftFits("fixture", plan(low, environment))).toBe(true);
+  expect(
+    craftFits("fixture", plan(low, environment), defaultDice, "preferred"),
+  ).toBe(false);
+  expect(craftFits("fixture", plan(high, environment))).toBe(false);
+  const baseline = model({});
+  const fallback = model({ darkness: 1, adverse: 1 });
+  await judgeCraft(baseline, "baseline", defaultDice, plan(low));
+  const result = await judgeCraft(
+    fallback,
+    "fallback",
+    defaultDice,
+    plan(low, environment),
+  );
+  const primary = (client: ReturnType<typeof model>) =>
+    client.decide.mock.calls
+      .filter((call) => !call[3].darkness)
+      .map(([, , state, questions]) =>
+        decisionRequest("fixture", state, questions),
+      );
+  expect(primary(fallback)).toEqual(primary(baseline));
+  expect(result).toMatchObject({ successThrough: 9 });
+});
+
 test("長い製作でも主照会の資料を保ち、別照会の暗さを不利に反映する", async () => {
+  const place = {
+    name: "窓のない地下室",
+    description: ["昼でも外光が届かない。"],
+  };
   const plan = {
     ...input,
+    facts: [
+      ...input.facts,
+      {
+        node: { id: "room", text: place.name },
+        states: place.description.map((text) => ({ node: { text } })),
+      },
+    ],
     rules: {
       ...input.rules,
       premise: "山の麓に町がある。".repeat(700),
@@ -123,12 +182,7 @@ test("長い製作でも主照会の資料を保ち、別照会の暗さを不�
     ...plan,
     rules: {
       ...plan.rules,
-      environment: {
-        place: {
-          name: "窓のない地下室",
-          description: ["昼でも外光が届かない。"],
-        },
-      },
+      environment: { placeId: "room" },
     },
   };
   expect(craftFits("fixture", plan)).toBe(true);
@@ -141,14 +195,19 @@ test("長い製作でも主照会の資料を保ち、別照会の暗さを不�
     const [, , state, questions] = client.decide.mock.calls.find(
       (call) => call[3].adverse,
     )!;
-    return JSON.stringify(decisionRequest("fixture", state, questions));
+    return decisionRequest("fixture", state, questions);
   };
-  expect(primary(after)).toBe(primary(base));
+  expect(
+    JSON.stringify(primary(after)).replaceAll(
+      "夜などの一時的な暗さは数えない。",
+      "",
+    ),
+  ).toBe(JSON.stringify(primary(base)));
   const [, , lighting] = after.decide.mock.calls.find(
     (call) => call[3].darkness,
   )!;
   expect(lighting).toMatchObject({
-    environment: dark.rules.environment,
+    environment: { place },
     items: [expect.objectContaining({ label: item.label })],
   });
   expect(lighting).not.toHaveProperty("premise");

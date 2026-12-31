@@ -947,11 +947,6 @@ export class WorldContext {
     through: number = at,
     preview = false,
     direction: Direction = "out",
-    page?: {
-      limit: number;
-      role: WorldEdge["role"];
-      withoutTexts: readonly string[];
-    },
   ) {
     const bySubject = new Map<string, JudgmentPreview<WorldEdge>[]>(
       [...ids].map((id) => [id, []]),
@@ -961,27 +956,16 @@ export class WorldContext {
     const subjects = [...bySubject.keys()];
     const accepts = (edge: WorldEdge) =>
       edge.period.from <= through &&
-      (edge.period.until === undefined || at < edge.period.until) &&
-      (!page ||
-        (edge.role === page.role &&
-          !page.withoutTexts.includes(edge.text ?? "")));
+      (edge.period.until === undefined || at < edge.period.until);
     await this.#readMany(
       subjects.map((id) => relationKey(id, kind, direction)),
       async (tx) => {
         const pattern =
           direction === "out" ? `(n)-[r:${kind}]->()` : `(n)<-[r:${kind}]-()`;
-        const match = `MATCH ${pattern} WHERE r.worldId=$worldId AND r.validFrom<=$through
-          AND (r.validTo IS NULL OR $at<r.validTo)`;
         const { records } = await tx.run(
           `UNWIND $subjects AS id MATCH (n:WorldNode {worldId:$worldId,id:id})
-           ${
-             page
-               ? `CALL (n) {
-             ${match} AND r.role=$role AND NONE(x IN $withoutTexts WHERE r.data CONTAINS x)
-             RETURN r ORDER BY r.id LIMIT $limit
-           }`
-               : match
-           }
+           MATCH ${pattern} WHERE r.worldId=$worldId AND r.validFrom<=$through
+           AND (r.validTo IS NULL OR $at<r.validTo)
            WITH id,r.data AS data ${preview && kind === "has" ? judgmentProjection : "RETURN id,data"}`,
           {
             worldId: this.worldId,
@@ -989,13 +973,6 @@ export class WorldContext {
             at,
             through,
             textKey: judgmentTextKey,
-            ...(page && {
-              role: page.role,
-              withoutTexts: page.withoutTexts.map(
-                (text) => '"text":' + JSON.stringify(text),
-              ),
-              limit: int(page.limit),
-            }),
           },
         );
         for (const row of records)
@@ -1007,14 +984,8 @@ export class WorldContext {
     for (const [id, edges] of bySubject)
       bySubject.set(
         id,
-        this.#merge(
-          edges,
-          id,
-          kind,
-          direction,
-          accepts,
-          (a, b) => a.id.localeCompare(b.id),
-          page?.limit,
+        this.#merge(edges, id, kind, direction, accepts, (a, b) =>
+          a.id.localeCompare(b.id),
         ),
       );
     return bySubject;
@@ -1920,29 +1891,17 @@ export class WorldContext {
     });
   }
   // 発見物は「呼称：説明」で記録される。候補が複数なら先頭を自動で選ばない。
-  async groundMaterialIds(
-    place: string,
-    label: string | undefined,
-    at: number,
-    limit = 2,
-  ) {
+  async groundMaterialIds(place: string, label: string, at: number) {
     return this.#read(relationKey(place, "status", "out"), async (tx) => {
-      const text = label === undefined ? "" : '"text":' + JSON.stringify(label);
-      const ground =
-        "MATCH (:WorldNode {worldId:$world,id:$place})-[c:status {role:'content'}]->()-[a:status {role:'about'}]->(n)";
+      const text = '"text":' + JSON.stringify(label);
       const { records } = await tx.run(
-        `${
-          label === undefined
-            ? ground
-            : `MATCH (n:WorldNode) USING TEXT INDEX n:WorldNode(data)
-             WHERE n.worldId=$world AND n.kind='existence' AND n.data CONTAINS $prefix
-               AND (n.data CONTAINS $text OR n.data CONTAINS $described)
-             ${ground}`
-        }
+        `MATCH (n:WorldNode) USING TEXT INDEX n:WorldNode(data)
+         WHERE n.worldId=$world AND n.kind='existence' AND n.data CONTAINS $prefix
+           AND (n.data CONTAINS $text OR n.data CONTAINS $described)
+         MATCH (:WorldNode {worldId:$world,id:$place})-[c:status {role:'content'}]->()-[a:status {role:'about'}]->(n)
          WHERE c.data CONTAINS '"text":"ground"' AND a.data CONTAINS '"text":"ground-item"'
            AND c.validTo IS NULL AND a.validFrom <= $at AND (a.validTo IS NULL OR a.validTo > $at)
-            ${label === undefined ? "AND n:WorldNode AND n.worldId=$world AND n.kind='existence'" : ""}
-          RETURN DISTINCT n.id AS id ${label === undefined ? "ORDER BY id" : ""} LIMIT $limit`,
+         RETURN DISTINCT n.id AS id LIMIT 2`,
         {
           world: this.worldId,
           place,
@@ -1950,7 +1909,6 @@ export class WorldContext {
           text,
           prefix: text.slice(0, -1),
           described: text.slice(0, -1) + "：",
-          limit: int(limit),
         },
       );
       return records.map((row) => row.get("id") as string);
