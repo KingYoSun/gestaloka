@@ -377,21 +377,28 @@ test("公開交換は、成立時の本人を確認できた側に知らせる",
       settled,
       access,
       previous,
+      marked,
+      automatic,
+      stock = true,
     }: {
       user?: string;
       settled?: typeof after;
       access?: Access;
       previous?: PreviousSale;
+      marked?: string;
+      automatic?: string;
+      stock?: boolean;
     },
   ) =>
     (
       await exchangeParties(
-        fakeDb(users, npcs, access, previous).db,
+        fakeDb(users, npcs, access, previous, marked, automatic).db,
         world,
         from,
         { ...to, user },
         settled,
         settled === before,
+        stock,
       )
     ).map(({ actorId, plain }) => [actorId, !!plain]);
   const shared = {
@@ -430,6 +437,37 @@ test("公開交換は、成立時の本人を確認できた側に知らせる",
   expect(await find(returned, { settled: after, previous })).toEqual([
     [buyer, false],
   ]);
+  // 出品の印は、在庫の出品が新しく成立する時に、出品した本人が現担当である場合だけ使う。
+  const own = {
+    user: "s",
+    joined: false,
+    subject: tradeAssignmentSubject(world, seller, "s"),
+  };
+  const live = {
+    user: "b",
+    marked: offer,
+    access: { [seller]: [own, { user: "元のプレイヤー", joined: true }] },
+  };
+  expect(await find(returned, live)).toEqual([
+    [seller, false],
+    [buyer, false],
+  ]);
+  for (const [npcs, how] of [
+    [returned, { ...live, marked: request }],
+    [returned, { ...live, stock: false }],
+    [returned, { ...live, automatic: offer }],
+    [returned, { ...live, access: { [seller]: [{ ...own, active: false }] } }],
+    [{ [seller]: bot("後任", true) }, live],
+    [{ [seller]: { controller: "server", user: "s" } }, live],
+  ] as const)
+    expect(
+      await find(npcs, how as unknown as Parameters<typeof find>[1]),
+    ).toEqual([[buyer, false]]);
+  // 確定した後の再送と、明細の通知を始める前に確定していた交換では使わない。
+  expect(await find(returned, { ...live, settled: after })).toEqual([
+    [buyer, false],
+  ]);
+  expect(await find(returned, { ...live, settled: before })).toEqual([]);
   for (const [npcs, how, expected] of [
     [
       {},

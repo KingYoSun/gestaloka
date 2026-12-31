@@ -54,7 +54,7 @@ const knownTradeAssignmentOrigin = (
         WHERE p.world_id=${world} AND p.npc_id=${actor} AND p.state='approved' LIMIT 2) promotion
     )`;
 
-// 会話の申し出が開いた取引の中でだけ、元の要求に実行者との一致を残す。
+// 会話の申し出か公開交換の出品を実行した取引の中でだけ、元の要求に実行者との一致を残す。
 export async function markConversationApplicant(
   db: Db,
   world: string,

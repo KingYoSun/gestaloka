@@ -3155,9 +3155,9 @@ function stateRelations(
     );
 }
 /** Bots select their own material; only completed public actions enter the chat. */
-// 旧い申し出は利用者の発言ではなく、受領画面にシステムが追記した条件で判別する。
+// 旧い申し出は利用者の発言ではなく、受領画面にシステムが追記した条件で判別する。公開交換の出品の印は、会話売買の申請を示さない。
 const storedTradeApplicantPredicate = `(
-         r.conversation_applicant_verified IS TRUE
+         (r.conversation_applicant_verified IS TRUE AND r.command IS DISTINCT FROM 'offer')
          OR a.share ? 'seriesExchange' OR a.share#>>'{trade,terms,paymentLabel}' IS NOT NULL
          OR (r.command='offer-exchange' AND r.result->>'applicationId'=r.id::text
            AND r.result->>'state' IN ('receiving','pending'))
@@ -32317,6 +32317,14 @@ export class BotPlay {
                 input.requestId,
                 ExchangeTerms.strip().parse(input),
               );
+              if (!choice?.orchestration)
+                await markConversationApplicant(
+                  db,
+                  world,
+                  actor,
+                  input.requestId,
+                  user,
+                );
               result = { state: "offered", offer };
             } else if (input.command === "exchange") {
               result = await this.#exchange(

@@ -6779,21 +6779,24 @@ async function sellerNoticeShops() {
       PlayCommand.parse({ requestId: randomUUID(), ...input }),
       f.actors[i],
     );
-  const offer = async (i: number, by = i) => {
-    const requestId = randomUUID();
+  const listing = (i: number) => ({
+    command: "offer",
+    requestId: randomUUID(),
+    storageId: shelf(i),
+    itemId: made(stock.changes.nodes, `店${i}の菓子`),
+    count: 1,
+    paymentLabel: "木の実",
+    paymentCount: 1,
+    text: "菓子1個を木の実1個で売ります",
+  });
+  const offer = async (i: number, by = i, input = listing(i)) => {
     await as(i, by, { command: "start" });
-    await as(i, by, {
-      command: "offer",
-      requestId,
-      storageId: shelf(i),
-      itemId: made(stock.changes.nodes, `店${i}の菓子`),
-      count: 1,
-      paymentLabel: "木の実",
-      paymentCount: 1,
-      text: "菓子1個を木の実1個で売ります",
-    });
-    await as(i, by, { command: "finish" });
-    return requestId;
+    try {
+      await as(i, by, input);
+    } finally {
+      await as(i, by, { command: "finish" });
+    }
+    return input.requestId;
   };
   const order = (offerId: string) => ({
     command: "exchange",
@@ -6870,6 +6873,7 @@ async function sellerNoticeShops() {
   return {
     ...f,
     db,
+    listing,
     offer,
     order,
     buy,
@@ -7190,7 +7194,8 @@ test("成立の通知がある公開交換は、担当の交代を経ても出�
     const inherited = await s.buy(ownOffer);
     await readable(sold, 0);
     await readable(returned, 0);
-    const inheritedRead = await look(inherited, 0);
+    // 復帰した後に本人が新しく出品した取引も、出品の印と成立時の担当で読める。
+    await readable(inherited, 0);
     await hidden(between, 0);
     // 担当を外れた人は、自分が売った取引も読めない。戻れば読める。
     for (const id of [sold, successors]) await hidden(id, 2);
@@ -7259,11 +7264,183 @@ test("成立の通知がある公開交換は、担当の交代を経ても出�
     const refused = await look(sold, 0);
     expect(refused.status).not.toBe(200);
     expect(refused).toEqual(await look(randomUUID(), 0));
-    // 復帰後に本人が新規出品した取引も読めることが目標だが、現在は既知の未達で404になる。
-    expect(inheritedRead.status).toBe(404);
   } finally {
     await app.close();
   }
+}, 120000);
+
+test("担当に復帰した本人の新しい出品は本人だけに知らせ、印のない出品・自動手番・交代中の成立・別人の再送では知らせない", async () => {
+  const s = await sellerNoticeShops();
+  const actor = s.actors[0]!;
+  const mark = async (id: string) =>
+    (
+      await s.db.query<{ mark: boolean | null }>(
+        "SELECT conversation_applicant_verified AS mark FROM bot_request WHERE id=$1",
+        [id],
+      )
+    ).rows[0]!.mark;
+  const unmark = (id: string) =>
+    s.db.query(
+      "UPDATE bot_request SET conversation_applicant_verified=NULL WHERE id=$1",
+      [id],
+    );
+  // by が0番の店の側から見て、通知と単件照会に出るか。買い手には必ず届く。
+  const expectSeller = async (id: string, by: number, shown: boolean) => {
+    expect(await s.trade(1, id)).toMatchObject({ role: "buyer" });
+    const text = await s.detail(0, id, "seller");
+    expect((await s.read(0, by)).filter((n) => n.text === text)).toHaveLength(
+      shown ? 1 : 0,
+    );
+    const trade = await s.trade(0, id, by);
+    if (shown) expect(trade).toMatchObject({ role: "seller" });
+    else expect(trade).toBeUndefined();
+  };
+  const hasNotice = async (id: string) =>
+    (await s.saved(0)).some((notice) => notice.id === id);
+  await s.assign(0, 2);
+  await s.assign(0, 0);
+
+  const offerId = await s.offer(0);
+  expect(await mark(offerId)).toBe(true);
+  const sold = await s.buy(offerId);
+  await expectSeller(sold, 0, true);
+
+  // 旧版が実行した出品には印がない。
+  const unmarked = await s.offer(0);
+  await unmark(unmarked);
+  const old = await s.buy(unmarked);
+  expect(await hasNotice(old)).toBe(false);
+  await expectSeller(old, 0, false);
+
+  // 印があっても、自動手番の記録と一致する出品は本人のものとみなさない。
+  const automatic = await s.offer(0);
+  await s.db.query(
+    "INSERT INTO npc_task_step(id,world_id,actor_id,input,outcome,at) VALUES($1,$2,$3,$4,$5,now())",
+    [automatic, s.world, actor, { command: "offer" }, { succeeded: true }],
+  );
+  const stepped = await s.buy(automatic);
+  expect(await hasNotice(stepped)).toBe(false);
+  await expectSeller(stepped, 0, false);
+
+  // 印のある出品でも、交代中に成立した分は、後任にも復帰した本人にも出さない。復帰した後に成立した分だけが出る。
+  const kept = await s.offer(0);
+  await s.assign(0, 2);
+  const away = await s.buy(kept);
+  expect(await hasNotice(away)).toBe(false);
+  for (const id of [sold, away]) await expectSeller(id, 2, false);
+  await s.assign(0, 0);
+  await expectSeller(away, 0, false);
+  const again = await s.buy(kept);
+  await expectSeller(again, 0, true);
+  await expectSeller(away, 0, false);
+
+  // 受付だけで止まった出品は、別の担当が同じ要求を送っても実行されず、印も付かない。
+  const stopped = s.listing(0);
+  vi.spyOn(access.botPlay.applications, "offer").mockRejectedValueOnce(
+    new Error("出品の前に中断"),
+  );
+  await expect(s.offer(0, 0, stopped)).rejects.toThrow("出品の前に中断");
+  await s.assign(0, 2);
+  await expect(s.offer(0, 2, stopped)).rejects.toMatchObject({
+    code: "TRADE_REQUEST_OWNER_REQUIRED",
+  });
+  expect(await mark(stopped.requestId)).toBeNull();
+  expect(
+    (
+      await s.db.query("SELECT 1 FROM play_application WHERE id=$1", [
+        stopped.requestId,
+      ])
+    ).rowCount,
+  ).toBe(0);
+}, 240000);
+
+test("公開交換の出品は、印があっても会話売買の申請とみなさず、履歴・再送・結果照会を変えない", async () => {
+  const s = await sellerNoticeShops();
+  const actor = s.actors[0]!,
+    user = s.people[0]!.id;
+  const input = s.listing(0);
+  const id = await s.offer(0, 0, input);
+  const failure = async (work: Promise<unknown>) => {
+    const error = await work.then(
+      () => undefined,
+      (error: { code?: string; message?: string }) => error,
+    );
+    expect(error).toBeDefined();
+    return { code: error!.code, message: error!.message };
+  };
+  // 出品のIDを成立した申請として含む記録でも、伏せる対象にならない。
+  const archive = {
+    entries: [
+      {
+        id: "1",
+        payload: {
+          receiptResult: {
+            applicationId: id,
+            outcome: "accepted",
+            turn: 1,
+            at: "架空の時刻",
+            message: "架空の成立文",
+          },
+        },
+      },
+    ],
+  };
+  const viewers = [
+    [actor, user],
+    [s.actors[1]!, s.people[1]!.id],
+    [actor, undefined],
+  ] as const;
+  const expectUnhidden = async () => {
+    for (const [viewer, by] of viewers)
+      expect(
+        await access.botPlay.historyForViewer(s.world, viewer, by, archive),
+      ).toEqual(archive);
+  };
+  const seen = async () => {
+    await expectUnhidden();
+    const views = [];
+    for (const [viewer, by] of viewers)
+      views.push(
+        await access.botPlay.historyForViewer(
+          s.world,
+          viewer,
+          by,
+          await access.botPlay.history(s.world, viewer),
+        ),
+      );
+    const resent = await access.botPlay.submit(
+      s.world,
+      actor,
+      PlayCommand.parse(input),
+      user,
+    );
+    expect(resent).toMatchObject({ state: "offered", offer: { id } });
+    return {
+      views,
+      resent,
+      result: await access.botPlay.requestResult(s.world, actor, user, id),
+      trade: await s.trade(0, id),
+      received: await failure(
+        s.send(1, { command: "receive", applicationId: id, accept: true }),
+      ),
+    };
+  };
+  const marked = await seen();
+  const mark = async (from: true | null, to: true | null) =>
+    expect(
+      (
+        await s.db.query(
+          "UPDATE bot_request SET conversation_applicant_verified=$2 WHERE id=$1 AND conversation_applicant_verified IS NOT DISTINCT FROM $3",
+          [id, to, from],
+        )
+      ).rowCount,
+    ).toBe(1);
+  await mark(true, null);
+  expect(await seen()).toEqual(marked);
+  // 出品の行が消えて要求の印だけが残っても、会話売買とはみなさない。
+  await mark(null, true);
+  await s.db.query("DELETE FROM play_application WHERE id=$1", [id]);
+  await expectUnhidden();
 }, 120000);
 
 test("公開交換の再送は売り手へ二重に知らせず、停止中に担当が付いた売り手には知らせない", async () => {

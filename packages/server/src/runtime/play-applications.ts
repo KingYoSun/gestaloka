@@ -1186,6 +1186,7 @@ export class PlayApplications {
           { actorId: buyer, source: request, user: prior ? undefined : user },
           prior,
           earlier,
+          "itemId" in offer,
         )
       : [];
     if (!prior) {

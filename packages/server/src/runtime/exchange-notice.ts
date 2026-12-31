@@ -255,6 +255,7 @@ export async function ownParties(
 
 /**
  * 公開交換の当事者。明細通知の導入前に確定していた交換（earlier）は、担当の登録がなく本人が確認できる売り手に従来の文を知らせる。
+ * stock は在庫の出品。新しく成立させる時だけ、出品に残した実行者の印と今の担当で売り手を確かめる。品書きの元になった会話の印は使わない。
  */
 export async function exchangeParties(
   db: Db,
@@ -263,8 +264,10 @@ export async function exchangeParties(
   buyer: TradeParty,
   settled: Settled,
   earlier: boolean,
+  stock = false,
 ) {
-  const found = await standing(db, world, seller, !earlier && !settled);
+  const live = !earlier && !settled;
+  const found = await standing(db, world, seller, live, live && stock);
   if (earlier)
     return found?.proven && !found.assigned ? [{ ...seller, plain: true }] : [];
 
