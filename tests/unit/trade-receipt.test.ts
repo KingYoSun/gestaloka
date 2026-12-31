@@ -5,7 +5,11 @@ import {
   recoveredTradeItems,
   settledTrade,
 } from "../../packages/server/src/runtime/trade-receipt.js";
-import { tradeAlreadySettled } from "../../packages/server/src/runtime/trade-party.js";
+import {
+  lockInstantPurchaseSellerAccess,
+  tradeAlreadySettled,
+  tradeAssignmentSubject,
+} from "../../packages/server/src/runtime/trade-party.js";
 import { exchangeMessage } from "../../packages/server/src/runtime/exchange-notice.js";
 import { derivedId } from "../../packages/server/src/world/model.js";
 import type {
@@ -68,6 +72,154 @@ function fixture(...results: { rows: object[]; rowCount?: number }[]) {
   const store = { receipt, context: () => ({ node }) } as unknown as WorldStore;
   return { query, pool, receipt, store };
 }
+
+test("即時購入の売り手は成立時の登録が今も本人の権限なら明細を読める", async () => {
+  const purchase = {
+    command: "demand",
+    actor_id: "buyer",
+    hasInstantPurchaseSeller: true,
+    result: {
+      state: "accepted",
+      commitId: scope.id,
+      items: [
+        {
+          label: "青布",
+          count: 2,
+          holding: { fromId: "seller", toId: "buyer" },
+        },
+        {
+          label: "銀貨",
+          count: 6,
+          holding: { fromId: "buyer", toId: "seller" },
+        },
+      ],
+    },
+  };
+  const seller = { ...scope, actor: "seller" };
+  const allowed = fixture(
+    { rows: [purchase] },
+    { rows: [{}], rowCount: 1 },
+    { rows: [{ active: true }] },
+  );
+  expect(
+    await readTradeReceipt(allowed.pool, allowed.store, seller),
+  ).toMatchObject({
+    role: "seller",
+    items: [{ label: "青布", count: 2 }],
+    payment: [{ label: "銀貨", count: 6 }],
+  });
+  const [sql, params] = allowed.query.mock.calls[1]!;
+  expect(sql).toContain("a.id=r.instant_purchase_seller_access_id");
+  expect(sql).toContain("n.user_id=$4");
+  expect(params).toEqual([
+    scope.id,
+    scope.world,
+    "seller",
+    scope.user,
+    tradeAssignmentSubject(scope.world, "seller", scope.user),
+  ]);
+
+  const changed = fixture(
+    { rows: [purchase] },
+    { rows: [], rowCount: 0 },
+    { rows: [] },
+    { rows: [], rowCount: 0 },
+  );
+  expect(
+    await readTradeReceipt(changed.pool, changed.store, {
+      ...seller,
+      user: "successor",
+    }),
+  ).toBeUndefined();
+
+  const old = fixture(
+    { rows: [{ ...purchase, hasInstantPurchaseSeller: false }] },
+    { rows: [] },
+    { rows: [], rowCount: 0 },
+  );
+  expect(await readTradeReceipt(old.pool, old.store, seller)).toBeUndefined();
+  expect(
+    old.query.mock.calls.some(([statement]) =>
+      statement.includes("a.id=r.instant_purchase_seller_access_id"),
+    ),
+  ).toBe(false);
+});
+
+test("即時購入の参照には一意の操作権限と現在の担当が必要", async () => {
+  const registration = { id: "access", user_id: scope.user };
+  const eligible = { rows: [{}], rowCount: 1 };
+  const regular = fixture(
+    { rows: [] },
+    { rows: [] },
+    { rows: [registration] },
+    eligible,
+    { rows: [registration] },
+  );
+  expect(
+    await lockInstantPurchaseSellerAccess(regular.pool, scope.world, "seller"),
+  ).toBe("access");
+  expect(regular.query.mock.calls[4]?.[0]).toContain("FOR KEY SHARE OF a");
+
+  const external = {
+    controller: "bot",
+    user_id: scope.user,
+    assignment_id: "assignment",
+  };
+  for (const rowCount of [0, 1]) {
+    const assigned = fixture(
+      { rows: [] },
+      { rows: [external] },
+      { rows: [registration] },
+      eligible,
+      { rows: [registration] },
+      { rows: [], rowCount },
+    );
+    expect(
+      await lockInstantPurchaseSellerAccess(
+        assigned.pool,
+        scope.world,
+        "seller",
+      ),
+    ).toBe(rowCount ? "access" : undefined);
+    expect(assigned.query.mock.calls[2]?.[1]).toEqual([
+      scope.world,
+      "seller",
+      scope.user,
+      tradeAssignmentSubject(scope.world, "seller", scope.user),
+    ]);
+    expect(assigned.query.mock.calls[5]?.[1]).toEqual([
+      scope.world,
+      "seller",
+      scope.user,
+      external.assignment_id,
+    ]);
+  }
+  const server = fixture(
+    { rows: [] },
+    { rows: [{ ...external, controller: "server" }] },
+  );
+  expect(
+    await lockInstantPurchaseSellerAccess(server.pool, scope.world, "seller"),
+  ).toBeUndefined();
+
+  for (const registrations of [
+    [{ ...registration, user_id: null }],
+    [registration, { id: "other", user_id: null }],
+  ]) {
+    const unproven = fixture(
+      { rows: [] },
+      { rows: [] },
+      { rows: registrations },
+    );
+    expect(
+      await lockInstantPurchaseSellerAccess(
+        unproven.pool,
+        scope.world,
+        "seller",
+      ),
+    ).toBeUndefined();
+  }
+});
 
 test.each(["buyer", "seller"] as const)(
   "公開交換の%sは同じ品と代価を確認できる",

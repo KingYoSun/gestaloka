@@ -247,6 +247,73 @@ it("does not query failed purchases and batches unresolved application IDs", asy
   );
 });
 
+it("keeps immediate purchase details for the seller only while the recorded registration is active", async () => {
+  const message = "青石×1を銅貨×4でお譲りします。";
+  const items = [
+    { label: "青石", holding: { fromId: "seller", toId: "buyer" } },
+    { label: "銅貨", count: 4, holding: { fromId: "buyer", toId: "seller" } },
+  ];
+  const entry = {
+    input: "買いたい\n" + message,
+    result: {
+      state: "accepted",
+      action: { message },
+      items,
+      commitId: purchase,
+    },
+  };
+  const entries = [{ payload: { entries: [entry] } }];
+  const archive = { entries, result: { entries } };
+  let reference = true;
+  let active = true;
+  const query = vi.fn(async (sql: string, params: unknown[]) => {
+    if (sql.includes("SELECT r.command"))
+      return {
+        rows: [
+          {
+            id: purchase,
+            command: "demand",
+            actor_id: "buyer",
+            result: entry.result,
+            hasInstantPurchaseSeller: reference,
+          },
+        ],
+      };
+    if (sql.includes("a.id=r.instant_purchase_seller_access_id"))
+      return {
+        rows: [],
+        rowCount: active && params[3] === "seller-user" ? 1 : 0,
+      };
+    if (sql.includes("JOIN app_user")) return { rows: [{}], rowCount: 1 };
+    return { rows: [], rowCount: 0 };
+  });
+  const receipts = vi.fn(async () => [
+    { commitId: purchase, committedAt: "2030-01-01T00:00:00Z" },
+  ]);
+  const play = new BotPlay({
+    pool: { query },
+    agent: { store: { receipts } },
+  } as unknown as WorldConstruction);
+  vi.spyOn(play, "world").mockResolvedValue({ id: "graph", at: 0 });
+
+  expect(
+    await play.historyForViewer(trade, "seller", "seller-user", archive),
+  ).toBe(archive);
+  for (const [user, grant, proof] of [
+    ["successor", true, true],
+    ["seller-user", false, true],
+    ["seller-user", true, false],
+  ] as const) {
+    active = grant;
+    reference = proof;
+    const view = await play.historyForViewer(trade, "seller", user, archive);
+    expect(view.entries[0]?.payload.entries[0]?.input).toBe("買いたい");
+    expect(
+      view.result.entries[0]?.payload.entries[0]?.result,
+    ).not.toHaveProperty("items");
+  }
+});
+
 it("loads history confirmations once and assigns them by commit ID", async () => {
   const ids = [trade, gift, purchase];
   const query = vi.fn(async (sql: string) => {

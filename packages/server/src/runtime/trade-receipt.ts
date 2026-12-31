@@ -11,6 +11,7 @@ import type { Receipt, WorldStore } from "../world/store.js";
 import { exchangeMessage, notifiedTradeParty } from "./exchange-notice.js";
 import type { ReceiptTrade } from "./play-applications.js";
 import {
+  readInstantPurchaseSeller,
   tradeAlreadySettled,
   tradeApprovals,
   tradeApprovalRequests,
@@ -32,6 +33,7 @@ type Line = {
 type Row = {
   command: string | null;
   actor_id: string;
+  hasInstantPurchaseSeller?: boolean;
   result: {
     state?: string;
     message?: string;
@@ -388,7 +390,8 @@ function unitPrice(
     : `${paid.label}×${paid.count / item.count}`;
 }
 
-const settledTradeQuery = `SELECT r.command,r.actor_id,r.result,r.id,a.share,a.result->'items' AS settled,o.offer,c.message,
+const settledTradeQuery = `SELECT r.command,r.actor_id,r.result,r.id,
+         r.instant_purchase_seller_access_id IS NOT NULL AS "hasInstantPurchaseSeller",a.share,a.result->'items' AS settled,o.offer,c.message,
          c.approval->'result' AS received,c.approval->>'actorId' AS "receivedActor"
        FROM bot_request r
        LEFT JOIN play_application a ON a.id=r.id AND a.world_id=r.world_id
@@ -503,16 +506,22 @@ export async function readTradeReceipt(
         : undefined;
   if (
     !receipt ||
-    !(await tradeReceiptParty(
-      pool,
-      scope,
-      receipt.committedAt,
-      direct,
-      direct === id &&
-        (row.command === "offer-exchange" ||
-          row.command === "say" ||
-          row.command === "update"),
-    ))
+    !(
+      (row.command === "demand" &&
+        row.hasInstantPurchaseSeller &&
+        actor === seller &&
+        (await readInstantPurchaseSeller(pool, scope))) ||
+      (await tradeReceiptParty(
+        pool,
+        scope,
+        receipt.committedAt,
+        direct,
+        direct === id &&
+          (row.command === "offer-exchange" ||
+            row.command === "say" ||
+            row.command === "update"),
+      ))
+    )
   )
     return;
   const other = actor === buyer ? seller : buyer;

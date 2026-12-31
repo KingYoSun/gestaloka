@@ -452,7 +452,9 @@ import {
 import {
   automaticTradeStep,
   isTrade,
+  lockInstantPurchaseSellerAccess,
   lockTradeParty,
+  readInstantPurchaseSeller,
   markConversationApplicant,
   tradeAlreadySettled,
   tradeAssignmentSubject,
@@ -3259,6 +3261,10 @@ export class BotPlay {
       id uuid PRIMARY KEY,actor_id uuid NOT NULL,world_id uuid NOT NULL,hash text NOT NULL,result jsonb,outcome jsonb);
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS prepared_turn text;
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS conversation_applicant_verified boolean;
+      ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS instant_purchase_seller_access_id uuid
+        REFERENCES world_access(id) ON DELETE SET NULL;
+      CREATE INDEX IF NOT EXISTS bot_request_instant_purchase_seller_access
+        ON bot_request(instant_purchase_seller_access_id) WHERE instant_purchase_seller_access_id IS NOT NULL;
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS status_dependencies jsonb, ADD COLUMN IF NOT EXISTS creation_pending jsonb;
       CREATE INDEX IF NOT EXISTS bot_request_pending_creation_turn ON bot_request(world_id,actor_id,prepared_turn) WHERE creation_pending IS NOT NULL;
       CREATE TABLE IF NOT EXISTS player_npc_base_list (
@@ -11391,6 +11397,7 @@ export class BotPlay {
       kind: HistoryTrade;
       direct: boolean;
       applicant: boolean;
+      instantSeller?: boolean;
     }[] = [];
     for (const id of ids) {
       const trade = trades.get(id);
@@ -11421,7 +11428,16 @@ export class BotPlay {
         source === actor &&
         !stored?.recipient &&
         !(trade && demandTradeReceived(trade.row, id));
-      candidates.push({ id, kind, direct, applicant: direct && !purchase });
+      candidates.push({
+        id,
+        kind,
+        direct,
+        applicant: direct && !purchase,
+        instantSeller:
+          purchase &&
+          trade?.seller === actor &&
+          trade.row.hasInstantPurchaseSeller === true,
+      });
     }
 
     if (unresolved.length) {
@@ -11637,17 +11653,20 @@ export class BotPlay {
         await Promise.all(
           candidates
             .slice(i, i + batchSize)
-            .map(async ({ id, kind, direct, applicant }) => {
+            .map(async ({ id, kind, direct, applicant, instantSeller }) => {
               const committedAt = committed.get(id);
+              const scope = { world, actor, user, id };
               if (
                 committedAt &&
-                (await tradeReceiptParty(
-                  this.pool,
-                  { world, actor, user, id },
-                  committedAt,
-                  direct ? id : undefined,
-                  applicant,
-                ))
+                ((instantSeller &&
+                  (await readInstantPurchaseSeller(this.pool, scope))) ||
+                  (await tradeReceiptParty(
+                    this.pool,
+                    scope,
+                    committedAt,
+                    direct ? id : undefined,
+                    applicant,
+                  )))
               )
                 visible.set(id, kind);
               else hidden.set(id, kind);
@@ -25625,6 +25644,7 @@ export class BotPlay {
     fixed?: string[],
     staying: string[] = [],
     beforeWrite?: () => Promise<void>,
+    write?: CommitWrite,
   ) {
     let scope = plan.directScope;
     const fees = [...(plan.baseFees ?? [])];
@@ -25761,7 +25781,16 @@ export class BotPlay {
       };
       scope = directChangeScope(changes);
     }
-    const receipt = await this.#commit(graph, request, plan, scope, fixed);
+    const receipt = await this.#commit(
+      graph,
+      request,
+      plan,
+      scope,
+      fixed,
+      false,
+      undefined,
+      write,
+    );
     const name = async (id: string) =>
       (await plan.context.node(id))?.text ?? "人物";
     for (const { follower, leader, reason } of followed) {
@@ -32934,6 +32963,23 @@ export class BotPlay {
                   );
                 }
                 worldLockPhase("commit-update-changes");
+                const write = { created: false };
+                const sellerAccess =
+                  !committed &&
+                  input.command === "demand" &&
+                  input.terms.kind === "trade" &&
+                  input.terms.buy &&
+                  plan.items?.some(
+                    ({ holding }) =>
+                      holding?.fromId === actor &&
+                      holding.toId === input.targetId,
+                  )
+                    ? await lockInstantPurchaseSellerAccess(
+                        db,
+                        world,
+                        input.targetId,
+                      )
+                    : undefined;
                 const receipt = await judgmentStage("commit", () =>
                   this.#commitMoves(
                     db,
@@ -32946,8 +32992,17 @@ export class BotPlay {
                     input.command === "explore"
                       ? [derivedId(`${input.requestId}:place`)]
                       : [],
+                    [],
+                    undefined,
+                    write,
                   ),
                 );
+                // 世界の確定を新しく書いた場合だけ、同じ処理で押さえた売り手の権限を残す。
+                if (sellerAccess && write.created)
+                  await db.query(
+                    "UPDATE bot_request SET instant_purchase_seller_access_id=$2 WHERE id=$1 AND result IS NULL AND instant_purchase_seller_access_id IS NULL",
+                    [input.requestId, sellerAccess],
+                  );
                 confirmedChanges = receipt.changes;
                 consumption = creationMessage(
                   plan.outcome,
