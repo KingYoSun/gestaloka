@@ -99,6 +99,52 @@ export async function eraseRequests(db, user, actors) {
   );
 }
 
+// 会話の記録と、閉じた場面に残る写しの名前を「退会済み」に変える。発言と出来事は変えない。
+async function hideNames(db, actors) {
+  const names = (
+    await db.query(
+      `SELECT DISTINCT payload#>>'{transition,name}' AS name FROM bot_chat
+       WHERE payload#>>'{transition,actorId}'=ANY($1::text[])`,
+      [actors],
+    )
+  ).rows.map(({ name }) => name.replace(/[^\p{L}\p{N}]/gu, "\\$&"));
+  const params = [actors, names.join("|") || null];
+  // 入退場や手番の知らせは、本人のものと、本人へ手番を回したものに名前が入る。
+  const hidden = (p) => `${p}
+    || CASE WHEN jsonb_path_query_array(${p},'$.entries[*].actorId') ?| $1::text[] THEN jsonb_build_object('entries',
+      (SELECT jsonb_agg(CASE WHEN e->>'actorId'=ANY($1::text[]) THEN e||'{"label":"退会済み"}' ELSE e END ORDER BY n)
+       FROM jsonb_array_elements(${p}->'entries') WITH ORDINALITY AS items(e,n))) ELSE '{}' END
+    || CASE WHEN $1::text[] && ARRAY[${p}#>>'{transition,actorId}',${p}#>>'{transition,passedTo}'] THEN jsonb_build_object('transition',
+      ${p}->'transition'||jsonb_build_object('message',
+        coalesce(regexp_replace(${p}#>>'{transition,message}',$2::text,'退会済み','g'),${p}#>>'{transition,message}'))
+      || CASE WHEN ${p}#>>'{transition,actorId}'=ANY($1::text[]) THEN '{"name":"退会済み"}'::jsonb ELSE '{}' END) ELSE '{}' END`;
+  const chats = (
+    await db.query(
+      `UPDATE bot_chat SET payload=${hidden("payload")}
+       WHERE jsonb_path_query_array(payload,'$.entries[*].actorId') ?| $1::text[]
+         OR $1::text[] && ARRAY[payload#>>'{transition,actorId}',payload#>>'{transition,passedTo}'] RETURNING id`,
+      params,
+    )
+  ).rows.map(({ id }) => id);
+  // 写しは場面の行と、プレイを終えた要求の応答にある。
+  for (const [table, path, same] of [
+    ["bot_scene", "{entries}", "s.id=seen.scene_id"],
+    [
+      "bot_request",
+      "{result,entries}",
+      "s.command='finish' AND s.result->>'sceneId'=seen.scene_id::text",
+    ],
+  ])
+    await db.query(
+      `UPDATE ${table} s SET result=jsonb_set(s.result,'${path}',
+         (SELECT jsonb_agg(x||jsonb_build_object('payload',${hidden("(x->'payload')")}) ORDER BY i)
+          FROM jsonb_array_elements(s.result#>'${path}') WITH ORDINALITY AS copies(x,i)))
+       FROM (SELECT DISTINCT scene_id,actor_id FROM bot_record WHERE chat_id=ANY($3::bigint[])) seen
+       WHERE s.actor_id=seen.actor_id AND ${same} AND s.result#>'${path}'<>'[]'`,
+      [...params, chats],
+    );
+}
+
 // The control database is outside the three databases replaced by restore.
 export class Withdrawals {
   constructor(engine) {
@@ -486,15 +532,18 @@ export class Withdrawals {
         "DELETE FROM player_friend WHERE proposer=ANY($1::uuid[]) OR recipient=ANY($1::uuid[])",
         [ids],
       );
-      await db.query(
-        "DELETE FROM player_appointment WHERE actor_id=ANY($1::uuid[])",
-        [ids],
-      );
+      for (const table of [
+        "player_appointment",
+        "player_notice",
+        "player_initial_presentation",
+        "inspection_manifest",
+        "world_intent",
+        "bot_creation_failure",
+      ])
+        await db.query(`DELETE FROM ${table} WHERE actor_id=ANY($1::uuid[])`, [
+          ids,
+        ]);
       await withdrawPosts(db, user, true);
-      await db.query(
-        "DELETE FROM player_notice WHERE actor_id=ANY($1::uuid[])",
-        [ids],
-      );
       // 売買の通知は、本人の要求で届いたものと、本人の人物の出現個体からの購入分を消す。
       if (
         (
@@ -511,14 +560,6 @@ export class Withdrawals {
                WHERE r.id IN (e.source_id,e.offer_id) AND r.user_id=$2 AND r.actor_id=e.actor_id)`,
           [ids, user],
         );
-      await db.query(
-        "DELETE FROM inspection_manifest WHERE actor_id=ANY($1::uuid[])",
-        [ids],
-      );
-      await db.query(
-        "DELETE FROM player_initial_presentation WHERE actor_id=ANY($1::uuid[])",
-        [ids],
-      );
       await db.query("UPDATE world_scene SET user_id=NULL WHERE user_id=$1", [
         user,
       ]);
@@ -563,18 +604,8 @@ export class Withdrawals {
         [user],
       );
       await eraseRequests(db, user, ids);
-      await db.query(
-        "DELETE FROM world_intent WHERE actor_id=ANY($1::uuid[])",
-        [ids],
-      );
       if (ids.length) {
-        await db.query(
-          `UPDATE bot_chat SET payload=jsonb_set(payload,'{entries}',
-          (SELECT jsonb_agg(CASE WHEN e->>'actorId'=ANY($1::text[]) THEN e||'{"label":"退会済み"}'::jsonb ELSE e END ORDER BY ord)
-            FROM jsonb_array_elements(payload->'entries') WITH ORDINALITY AS items(e,ord)))
-          WHERE jsonb_path_query_array(payload,'$.entries[*].actorId') ?| $1::text[]`,
-          [ids],
-        );
+        await hideNames(db, ids);
         const driver = neo4j.driver(
           "bolt://neo4j:7687",
           neo4j.auth.basic("neo4j", this.engine.env.NEO4J_PASSWORD),
@@ -583,14 +614,30 @@ export class Withdrawals {
           const session = driver.session();
           try {
             await session.executeWrite(async (tx) => {
+              const targets = await tx.run(
+                `UNWIND $actors AS actor MATCH (n:WorldNode {worldId:actor.graph,id:actor.actor})
+            RETURN actor.graph AS graph,n.id AS actor,[(n)-[r:status {role:'content'}]->(m) | [m.id,r.data]] AS states`,
+                { actors },
+              );
               const found = await tx.run(
-                `UNWIND $actors AS actor
-            CALL (actor) {
-              MATCH (n:WorldNode {worldId:actor.graph,id:actor.actor}) RETURN n
-              UNION ALL MATCH (n:WorldRevision {worldId:actor.graph,nodeId:actor.actor}) RETURN n
+                `UNWIND $targets AS target
+            CALL (target) {
+              MATCH (n:WorldNode {worldId:target.graph,id:target.id}) RETURN n
+              UNION ALL MATCH (n:WorldRevision {worldId:target.graph,nodeId:target.id}) RETURN n
             }
             RETURN elementId(n) AS key,n.data AS data`,
-                { actors },
+                {
+                  // 呼び名も由来もない状態は、本人が登録した人物設定（npc-input.tsのisProfile）。
+                  targets: targets.records.flatMap((r) =>
+                    [
+                      r.get("actor"),
+                      ...r.get("states").flatMap(([id, data]) => {
+                        const { text, stateOrigin } = JSON.parse(data);
+                        return text || stateOrigin ? [] : [id];
+                      }),
+                    ].map((id) => ({ graph: r.get("graph"), id })),
+                  ),
+                },
               );
               await tx.run(
                 `UNWIND $rows AS row MATCH (n) WHERE elementId(n)=row.key

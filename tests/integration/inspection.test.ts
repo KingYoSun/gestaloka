@@ -865,7 +865,7 @@ test("定期集計は再開で重複せず、重複窓の入力と費用を水�
     query: {
       worldId: selection.worldId,
       from: "2026-01-01T00:00:00Z",
-      to: "2027-01-01T00:00:00Z",
+      to: new Date(Date.now() + 86400000).toISOString(),
     },
   });
   const summaries = history.summary as {
