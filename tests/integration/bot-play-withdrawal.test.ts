@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { expect, test, vi } from "vitest";
 import { AppointmentCommand, PlayCommand } from "@gestaloka/contracts";
+import type { McpPrincipal } from "@gestaloka/server/mcp";
 import { createApp } from "../../apps/api/src/app.js";
 import { answer, setupBotPlayFixture } from "../support/bot-play-fixture.js";
 
@@ -1290,6 +1292,692 @@ test.each(["相手の再送", "期限の巡回"])(
   },
   90000,
 );
+
+// 退会の処理より後に残った出品を、運営の操作で閉じる試験（#1852）。0番が退会する人、1番が別の売り手、2番が買い手、3番が退会後も担当NPCとして続く人物。
+async function leftovers() {
+  const f = await fixture(4);
+  const db = isolated.databases.postgres;
+  const [leaver, keeper, buyer, npc] = f.actors as [
+    string,
+    string,
+    string,
+    string,
+  ];
+  const shelves = [leaver, keeper].map((holder, i) => ({
+    holder,
+    label: `棚${i}`,
+  }));
+  const seed = await f.apply([
+    ...shelves.map((shelf) => ({ type: "create", ...shelf, basis: "店" })),
+    {
+      type: "create",
+      holder: buyer,
+      label: "木の実",
+      count: 40,
+      basis: "代価",
+    },
+  ]);
+  const made = (label: string, commit = seed) =>
+    commit.changes.nodes.find(({ text }) => text === label)!.id;
+  const nuts = made("木の実");
+  const offers: string[] = [];
+  for (const [i, { holder, label }] of shelves.entries()) {
+    const storageId = made(label);
+    const stock = await f.apply([
+      {
+        type: "locate",
+        subjectId: storageId,
+        text: "広場",
+        aboutIds: [f.place],
+      },
+      {
+        type: "create",
+        holder: storageId,
+        label: "菓子",
+        count: 20,
+        basis: "在庫",
+      },
+      { type: "grant", person: holder, storage: storageId, basis: "店" },
+    ]);
+    // 退会する人は、条件がまったく同じ2件を出す。
+    for (let n = i; n < 2; n++) {
+      const requestId = randomUUID();
+      await f.send(i, {
+        command: "offer",
+        requestId,
+        storageId,
+        itemId: made("菓子", stock),
+        count: 1,
+        paymentLabel: "木の実",
+        paymentCount: 2,
+        text: "木の実二つで",
+      });
+      offers.push(requestId);
+    }
+  }
+  await f.move(2, f.place);
+  const execute = (
+    user: string,
+    command: object,
+    id: string = randomUUID(),
+    mcp?: McpPrincipal,
+  ) =>
+    botPlay.auth.operations.execute(
+      user,
+      id,
+      command as Parameters<typeof botPlay.auth.operations.execute>[2],
+      { players: botPlay.access.players, ...(mcp && { mcp }) },
+    );
+  const assign = (on: boolean) =>
+    execute(f.admin.id, {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: npc,
+      controller: on ? "bot" : null,
+      ...(on && { userId: f.people[1]!.id }),
+      reason: "試験用の担当",
+    });
+  await assign(true);
+  await db.query(
+    `UPDATE bot_npc SET memory='{"note":"人物0の店で菓子を見た"}' WHERE actor_id=$1`,
+    [npc],
+  );
+  const rows = (
+    await db.query(
+      "SELECT to_jsonb(a) AS row FROM play_application a WHERE id=ANY($1::uuid[])",
+      [offers],
+    )
+  ).rows.map(({ row }) => row);
+  // 開店時の出品と同じく利用者の記録がない出品を、未成立で置く。
+  const open = async (id: string, sender?: string) => {
+    const row = rows.find((r) => r.id === id) ?? { ...rows[0], id, sender };
+    await db.query(
+      "INSERT INTO bot_request(id,actor_id,world_id,hash) VALUES($1,$2,$3,'') ON CONFLICT DO NOTHING",
+      [id, row.sender, f.world],
+    );
+    await db.query(
+      `INSERT INTO play_application SELECT (jsonb_populate_record(NULL::play_application,$1)).*
+       ON CONFLICT(id) DO UPDATE SET result=NULL`,
+      [{ ...row, offer: { ...row.offer, id, sellerId: row.sender } }],
+    );
+    return id;
+  };
+  const leave = (i: number, erased: boolean) =>
+    withWithdrawals(f, async (hide, erase) => {
+      await hide(i);
+      if (erased) await erase(i);
+    });
+  const close = (input: object = {}, id?: string) =>
+    execute(
+      f.admin.id,
+      {
+        operation: "offers.close",
+        worldId: f.world,
+        offerId: offers[0],
+        sellerId: leaver,
+        reason: "inspection",
+        ...input,
+      },
+      id,
+    );
+  const reopen = (closeRequestId: string, id?: string) =>
+    execute(
+      f.admin.id,
+      {
+        operation: "offers.reopen",
+        worldId: f.world,
+        closeRequestId,
+        reason: "mistake",
+      },
+      id,
+    );
+  // 管理操作の記録を除く全部の表と、世界の記録。
+  const state = async () => {
+    const { rows: tables } = await db.query<{ name: string }>(
+      `SELECT quote_ident(table_name) AS name FROM information_schema.tables
+       WHERE table_schema=current_schema() AND table_type='BASE TABLE' AND table_name NOT LIKE 'operation\\_%' ORDER BY 1`,
+    );
+    const seen: Record<string, string> = {};
+    for (const { name } of tables)
+      seen[name] = (
+        await db.query(
+          `SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text),'[]')::text AS rows FROM ${name} t`,
+        )
+      ).rows[0].rows;
+    const { records } = await f.store.driver.executeQuery(
+      `MATCH (n {worldId:$graph}) RETURN elementId(n) AS id,properties(n) AS data ORDER BY id
+       UNION ALL MATCH ({worldId:$graph})-[r]->() RETURN elementId(r) AS id,properties(r) AS data ORDER BY id`,
+      { graph: f.graph },
+    );
+    return { ...seen, 世界: JSON.stringify(records.map((r) => r.toObject())) };
+  };
+  const listed = async () =>
+    (
+      await botPlay.access.botPlay.screen(f.world, buyer, [])
+    ).exchangeOffers.map(({ id }) => id);
+  const exchange = (offerId = offers[0]) => ({
+    command: "exchange",
+    requestId: randomUUID(),
+    offerId,
+    paymentItemId: nuts,
+  });
+  return {
+    ...f,
+    db,
+    leaver,
+    keeper,
+    buyer,
+    npc,
+    offers: offers as [string, string, string],
+    execute,
+    assign,
+    open,
+    leave,
+    close,
+    reopen,
+    state,
+    listed,
+    exchange,
+  };
+}
+const changedParts = (
+  before: Record<string, string>,
+  after: Record<string, string>,
+) => Object.keys(after).filter((name) => before[name] !== after[name]);
+const settledAs = (work: Promise<unknown>) =>
+  work.then(
+    (value) => value,
+    ({ status, code, message }) => ({ status, code, message }),
+  );
+const noOffer = {
+  status: 404,
+  code: "OFFER_NOT_FOUND",
+  message: "この世界の出品を確認できません",
+};
+
+test.each([
+  ["受付だけの人", false],
+  ["消去まで済んだ人", true],
+])(
+  "%sに残った出品を1件だけ閉じ、閉じた操作のIDで元に戻せる（#1852）",
+  async (_, erased) => {
+    const t = await leftovers();
+    const [target, same, other] = t.offers;
+    await t.leave(0, erased);
+    await t.open(target);
+    await t.open(same);
+    expect(await t.listed()).toEqual([target, same, other].sort());
+    const before = await t.state();
+
+    const first = randomUUID();
+    const closed = await t.close({}, first);
+    expect(closed).toMatchObject({
+      offerId: target,
+      sellerId: t.leaver,
+      before: "open",
+      after: "closed",
+    });
+    const after = await t.state();
+    expect(changedParts(before, after)).toEqual(["play_application"]);
+    const rows = (s: Record<string, string>) =>
+      (JSON.parse(s.play_application!) as { id: string; result: unknown }[])
+        .map((row) => (row.id === target ? { ...row, result: null } : row))
+        .sort((a, b) => a.id.localeCompare(b.id));
+    expect(rows(after)).toEqual(rows(before));
+    expect(await t.listed()).toEqual([same, other].sort());
+
+    // 再送、同じ要求IDの別内容、別の要求ID。
+    expect(await t.close({}, first)).toEqual(closed);
+    expect(await settledAs(t.close({ offerId: same }, first))).toMatchObject({
+      status: 409,
+      code: "REQUEST_CONFLICT",
+    });
+    expect(await settledAs(t.close())).toMatchObject({
+      status: 409,
+      code: "OFFER_CLOSED",
+    });
+    expect(await t.state()).toEqual(after);
+
+    // 戻すと、閉じる前と全部同じになる。
+    const back = randomUUID();
+    const reopened = await t.reopen(first, back);
+    expect(reopened).toMatchObject({
+      offerId: target,
+      before: "closed",
+      after: "open",
+    });
+    expect(await t.reopen(first, back)).toEqual(reopened);
+    expect(await settledAs(t.reopen(first))).toMatchObject({
+      status: 409,
+      code: "OFFER_CHANGED",
+    });
+    expect(await t.close({}, first)).toEqual(closed);
+    expect(await t.state()).toEqual(before);
+    expect(await t.listed()).toEqual([target, same, other].sort());
+
+    // 別の操作で閉じた出品と、閉じた後に状態が変わった出品は戻さない。
+    const second = randomUUID();
+    await t.close({ reason: "report" }, second);
+    const refuseReopen = async (id: string) => {
+      const now = await t.state();
+      expect(await settledAs(t.reopen(id))).toMatchObject({
+        status: 409,
+        code: "OFFER_CHANGED",
+      });
+      expect(await t.state()).toEqual(now);
+    };
+    await refuseReopen(first);
+    const edit = (sql: string, ...values: unknown[]) =>
+      t.db.query(`UPDATE play_application SET ${sql} WHERE id=$1`, [
+        target,
+        ...values,
+      ]);
+    await edit("place=$2", t.far);
+    await refuseReopen(second);
+    await edit("place=$2,result=result-'closedBy'", t.place);
+    await refuseReopen(second);
+    await expect(t.send(2, t.exchange())).rejects.toMatchObject({
+      code: "EXCHANGE_NOT_AVAILABLE",
+    });
+    await expect(t.send(2, t.exchange(same))).resolves.toMatchObject({
+      state: "accepted",
+    });
+
+    // 監査には、成功と拒否の両方で、人・時刻・対象・理由・前後の状態が残る。
+    const { items } = (await t.execute(t.admin.id, {
+      operation: "audit.list",
+    })) as { items: Record<string, unknown>[] };
+    const audited = items
+      .filter(
+        ({ operation, details }) =>
+          String(operation).startsWith("offers.") &&
+          (details as { worldId: string }).worldId === t.world,
+      )
+      .reverse();
+    const target1 = {
+        worldId: t.world,
+        offerId: target,
+        sellerId: t.leaver,
+        reason: "inspection",
+      },
+      target2 = { worldId: t.world, closeRequestId: first, reason: "mistake" };
+    expect(audited.slice(0, 7)).toMatchObject([
+      {
+        outcome: "accepted",
+        details: { ...target1, before: "open", after: "closed" },
+      },
+      { outcome: "replayed", details: target1 },
+      { outcome: "conflict", details: { ...target1, offerId: same } },
+      {
+        outcome: "denied",
+        details: {
+          ...target1,
+          code: "OFFER_CLOSED",
+          before: "closed",
+          after: "closed",
+        },
+      },
+      {
+        outcome: "accepted",
+        details: {
+          ...target2,
+          offerId: target,
+          before: "closed",
+          after: "open",
+        },
+      },
+      { outcome: "replayed", details: target2 },
+      {
+        outcome: "denied",
+        details: {
+          ...target2,
+          code: "OFFER_CHANGED",
+          before: "open",
+          after: "open",
+        },
+      },
+    ]);
+    for (const row of audited)
+      expect(row).toMatchObject({
+        actor_id: t.admin.id,
+        created_at: expect.any(Date),
+      });
+    expect(JSON.stringify(audited)).not.toMatch(/人物|菓子|木の実|棚|退会済み/);
+  },
+  120000,
+);
+
+test("対象が一致しない出品と、退会済みだと確かめられない売り手の出品は、変更なしで断る（#1852）", async () => {
+  const t = await leftovers();
+  const elsewhere = await fixture(1);
+  // 3番は本人が退会しても1番が担当するNPC。
+  await t.leave(3, false);
+  const stranger = (
+    await t.apply([
+      { type: "create", holder: t.place, label: "旅人", basis: "登場" },
+    ])
+  ).changes.nodes[0]!.id;
+  const byNpc = await t.open(randomUUID(), t.npc),
+    byStranger = await t.open(randomUUID(), stranger);
+  const refuse = async (input: object, code: string) => {
+    const before = await t.state();
+    expect(await settledAs(t.close(input)), code).toMatchObject({ code });
+    expect(await t.state()).toEqual(before);
+  };
+  const unknown = "OFFER_SELLER_NOT_WITHDRAWN";
+  await refuse({}, unknown);
+  await refuse({ offerId: byNpc, sellerId: t.npc }, unknown);
+  await refuse({ offerId: byStranger, sellerId: stranger }, unknown);
+  // 担当を外すと有効な参加はなくなるが、NPCとしての登録は残る。
+  await t.assign(false);
+  await refuse({ offerId: byNpc, sellerId: t.npc }, unknown);
+  await t.assign(true);
+  await t.leave(3, true);
+  await t.open(byNpc, t.npc);
+  await refuse({ offerId: byNpc, sellerId: t.npc }, unknown);
+  // 1番は利用停止だけ。
+  await t.execute(t.admin.id, {
+    operation: "users.ban",
+    userId: t.people[1]!.id,
+    banned: true,
+    reason: "試験",
+  });
+  await refuse({ offerId: t.offers[2], sellerId: t.keeper }, unknown);
+  await t.leave(0, false);
+  await t.open(t.offers[0]);
+  await refuse({ worldId: elsewhere.world }, "OFFER_NOT_FOUND");
+  await refuse({ sellerId: t.keeper }, "OFFER_SELLER_MISMATCH");
+  await refuse({ offerId: randomUUID() }, "OFFER_NOT_FOUND");
+}, 120000);
+
+test("閉じる操作と購入は一方だけが成り立ち、成立した購入のある出品は変えない（#1852）", async () => {
+  const t = await leftovers();
+  const [target, same] = t.offers;
+  await t.leave(0, true);
+  await t.open(target);
+  await t.open(same);
+  const refuse = async (code: string) => {
+    const before = await t.state();
+    expect(await settledAs(t.close())).toMatchObject({ status: 409, code });
+    expect(await t.state()).toEqual(before);
+  };
+  const held = <K extends "commit" | "receipts">(method: K) => {
+    const real = (
+      t.store[method] as (...args: unknown[]) => Promise<unknown>
+    ).bind(t.store);
+    let reach = () => {},
+      release = () => {};
+    const reached = new Promise<void>((done) => (reach = done)),
+      gate = new Promise<void>((done) => (release = done));
+    vi.spyOn(t.store, method as "commit").mockImplementationOnce((async (
+      ...args: unknown[]
+    ) => {
+      reach();
+      await gate;
+      return real(...args);
+    }) as never);
+    return { reached, release };
+  };
+
+  // 閉じる操作が先。購入は出品の行を待ち、閉じた後に断られる。
+  const closing = held("receipts");
+  const id = randomUUID();
+  const closed = t.close({}, id);
+  await closing.reached;
+  const late = settledAs(t.send(2, t.exchange()));
+  await vi.waitFor(
+    async () =>
+      expect(
+        (
+          await t.db.query(
+            "SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%play_application%FOR UPDATE%'",
+          )
+        ).rowCount,
+      ).toBe(1),
+    { timeout: 20000, interval: 50 },
+  );
+  closing.release();
+  expect(await closed).toMatchObject({ after: "closed" });
+  expect(await late).toMatchObject({ code: "EXCHANGE_NOT_AVAILABLE" });
+  await t.reopen(id);
+
+  // 別の要求IDで同時に2回。閉じるのも戻すのも1回だけ。
+  const ids = [randomUUID(), randomUUID()];
+  const twice = await Promise.all(ids.map((n) => settledAs(t.close({}, n))));
+  const won = twice.findIndex((r) => (r as { after?: string }).after);
+  expect(twice[won]).toMatchObject({ after: "closed" });
+  expect(twice[1 - won]).toMatchObject({ code: "OFFER_CLOSED" });
+  const undone = await Promise.all(
+    [0, 1].map(() => settledAs(t.reopen(ids[won]!))),
+  );
+  expect(undone).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ after: "open" }),
+      expect.objectContaining({ code: "OFFER_CHANGED" }),
+    ]),
+  );
+
+  // 復元情報を保存できなければ、出品も変えない。
+  await t.db
+    .query(`CREATE FUNCTION refuse_save() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '保存できない'; END $$;
+    CREATE TRIGGER refuse_save BEFORE UPDATE ON operation_request FOR EACH ROW WHEN (NEW.result->>'after'='closed') EXECUTE FUNCTION refuse_save()`);
+  const before = await t.state();
+  await expect(t.close()).rejects.toThrow("保存できない");
+  expect(await t.state()).toEqual(before);
+  await t.db.query("DROP FUNCTION refuse_save CASCADE");
+
+  // 世界の確定記録を読めなければ、購入の有無を確かめられないので断る。
+  vi.spyOn(t.store, "receipts").mockRejectedValueOnce(new Error("切断"));
+  expect(await settledAs(t.close())).toMatchObject({
+    status: 503,
+    code: "OFFER_TRADES_UNREADABLE",
+  });
+  expect(await t.state()).toEqual(before);
+
+  // 世界で成立した直後に止まった購入。条件が同じ別の出品は閉じられる。
+  const commit = t.store.commit.bind(t.store);
+  vi.spyOn(t.store, "commit").mockImplementationOnce(async (...args) => {
+    await commit(...args);
+    throw new Error("ここで切断");
+  });
+  const cut = t.exchange();
+  await expect(t.send(2, cut)).rejects.toThrow("ここで切断");
+  await refuse("OFFER_TRADE_UNSAVED");
+  const spare = randomUUID();
+  await t.close({ offerId: same }, spare);
+  await t.reopen(spare);
+  expect(await t.send(2, cut)).toMatchObject({
+    state: "accepted",
+    offerId: target,
+  });
+  await refuse("OFFER_SOLD");
+
+  // 購入が先。確定を待つ間は、待たずに処理中として断る。
+  const buying = held("commit");
+  const bought = t.send(2, t.exchange(same));
+  await buying.reached;
+  const during = await t.state();
+  expect(await settledAs(t.close({ offerId: same }))).toMatchObject({
+    status: 409,
+    code: "OFFER_TRADING",
+  });
+  expect(await t.state()).toEqual(during);
+  buying.release();
+  expect(await bought).toMatchObject({ state: "accepted", offerId: same });
+}, 120000);
+
+// 合否に使わない参考。買った出品を示す申請が買い手の消去で残らないので、未保存の購入があったことは見分けられない。
+test("参考: 結果が未保存の買い手も消去された出品は閉じられ、世界の品と代価は変わらない（#1852）", async () => {
+  const t = await leftovers();
+  await t.leave(0, true);
+  await t.open(t.offers[0]);
+  const commit = t.store.commit.bind(t.store);
+  vi.spyOn(t.store, "commit").mockImplementationOnce(async (...args) => {
+    await commit(...args);
+    throw new Error("ここで切断");
+  });
+  const cut = t.exchange();
+  await expect(t.send(2, cut)).rejects.toThrow("ここで切断");
+  expect(await settledAs(t.close())).toMatchObject({
+    code: "OFFER_TRADE_UNSAVED",
+  });
+  await t.leave(2, true);
+  // 世界では成立したままで、申請だけがない。
+  expect(await t.store.receipts(t.graph, [cut.requestId])).toHaveLength(1);
+  expect(
+    (await t.db.query("SELECT 1 FROM bot_request WHERE id=$1", [cut.requestId]))
+      .rowCount,
+  ).toBe(0);
+  const before = await t.state();
+  expect(await t.close()).toMatchObject({ after: "closed" });
+  expect(changedParts(before, await t.state())).toEqual(["play_application"]);
+}, 120000);
+
+test("出品を閉じる・戻す操作は、権限がない相手に出品の有無を示さず、ほかの接続に足されない（#1852）", async () => {
+  const t = await leftovers();
+  const { auth, access } = botPlay;
+  await t.leave(0, false);
+  await t.open(t.offers[0]);
+  const closed = randomUUID();
+  await t.close({}, closed);
+  const commands = (offerId: string, closeRequestId: string) => [
+    {
+      operation: "offers.close",
+      worldId: t.world,
+      offerId,
+      sellerId: t.leaver,
+      reason: "inspection",
+    },
+    {
+      operation: "offers.reopen",
+      worldId: t.world,
+      closeRequestId,
+      reason: "mistake",
+    },
+  ];
+  const asked = [
+    ...commands(t.offers[0], closed),
+    ...commands(randomUUID(), randomUUID()),
+  ];
+  const connect = async (scopes: string[], worldIds: string[]) => {
+    const clientId = randomUUID(),
+      grantId = randomUUID(),
+      granted = ["mcp.connect", ...scopes];
+    await t.execute(t.admin.id, {
+      operation: "mcp.clients.put",
+      clientId,
+      configuration: {
+        name: "試験の接続",
+        enabled: true,
+        redirectUris: ["http://127.0.0.1:18981/callback"],
+        scopes,
+        worldIds,
+      },
+      expectedVersion: 0,
+      reason: "試験",
+    });
+    await t.db.query(
+      "INSERT INTO mcp_grant(id,client_id,user_id,scopes,world_ids,consent_hash) VALUES($1,$2,$3,$4,$5,$6)",
+      [grantId, clientId, t.admin.id, granted, worldIds, randomUUID()],
+    );
+    return {
+      grantId,
+      clientId,
+      userId: t.admin.id,
+      scopes: granted,
+      worldIds,
+      scope: "mcp.connect",
+    } satisfies McpPrincipal;
+  };
+  vi.spyOn(auth.operations.mcp, "hydra").mockResolvedValue({});
+  const narrow = await connect(
+      ["offers.close", "offers.reopen"],
+      [randomUUID()],
+    ),
+    usual = await connect(["boards.remove"], [t.world]);
+  const before = await t.state();
+  // 権限のある管理者が、存在しない出品を指定した時の返答。
+  for (const command of asked.slice(2))
+    expect(await settledAs(t.execute(t.admin.id, command))).toEqual(noOffer);
+  for (const command of asked) {
+    expect(await settledAs(t.execute(t.people[1]!.id, command))).toEqual(
+      noOffer,
+    );
+    expect(
+      await settledAs(t.execute(t.admin.id, command, undefined, narrow)),
+    ).toEqual(noOffer);
+  }
+  const codes = (
+    await t.db.query(
+      "SELECT DISTINCT details->>'code' AS code FROM operation_audit WHERE operation LIKE 'offers.%' AND outcome='denied' AND details->>'worldId'=$1 ORDER BY 1",
+      [t.world],
+    )
+  ).rows.map(({ code }) => code);
+  expect(codes).toEqual([
+    "ADMIN_REQUIRED",
+    "MCP_TARGET_DENIED",
+    "OFFER_NOT_FOUND",
+  ]);
+
+  // この操作の許可がない接続は、出品の有無によらず同じ認可の返答になる。
+  const { resource } = auth.operations.mcp;
+  vi.spyOn(auth.operations.mcp, "hydra").mockResolvedValue({
+    active: true,
+    client_id: usual.clientId,
+    sub: usual.userId,
+    aud: [resource],
+    scope: usual.scopes.join(" "),
+    exp: Math.ceil(Date.now() / 1000) + 3600,
+    ext: { gestaloka_grant: usual.grantId },
+  });
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  const replies = [];
+  for (const { operation, ...args } of asked) {
+    const { statusCode, body, headers } = await app.inject({
+      method: "POST",
+      url: "/mcp",
+      headers: {
+        host: new URL(resource).host,
+        authorization: "Bearer test",
+        accept: "application/json, text/event-stream",
+      },
+      payload: {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: operation.replace(".", "_"),
+          arguments: { ...args, requestId: randomUUID() },
+        },
+      },
+    });
+    replies.push([statusCode, body, headers["www-authenticate"]]);
+  }
+  await app.close();
+  expect(replies[0]).toMatchObject([
+    403,
+    expect.stringContaining("MCP_SCOPE_DENIED"),
+    expect.any(String),
+  ]);
+  expect(replies.slice(2)).toEqual(replies.slice(0, 2));
+  // 接続と許可の記録は、試験で足したもの以外変わらない。運営AIの接続の一覧にも足さない。
+  expect(await t.state()).toEqual(before);
+  expect(
+    (
+      await t.db.query("SELECT scopes FROM mcp_grant WHERE id=$1", [
+        usual.grantId,
+      ])
+    ).rows,
+  ).toEqual([{ scopes: ["mcp.connect", "boards.remove"] }]);
+  expect(
+    await readFile("infra/production/openclaw/operations.mjs", "utf8"),
+  ).not.toContain("offers.");
+}, 120000);
 
 test("世界で確定した直後に止まった伝言は、退会の消去の後に再試行しても、退会した人にだけ通知を作らない（#1843）", async () => {
   const f = await fixture(3);

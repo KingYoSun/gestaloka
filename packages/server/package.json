@@ -16,6 +16,7 @@
     "./scene": "./dist/runtime/scene.js",
     "./players": "./dist/runtime/players.js",
     "./images": "./dist/runtime/images.js",
+    "./withdrawn-offer": "./dist/runtime/withdrawn-offer.js",
     "./identity": "./dist/http/identity.js",
     "./legal": "./dist/http/legal.js",
     "./billing": "./dist/http/billing.js",
