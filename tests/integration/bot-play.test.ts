@@ -113,7 +113,7 @@ import {
   respawnHomePlace,
 } from "../../packages/server/dist/runtime/death-policy.js";
 import { BotPlay } from "@gestaloka/server/play";
-import { RuntimeControl } from "@gestaloka/server";
+import { RuntimeControl, RuntimeExecutions } from "@gestaloka/server";
 import { createApp } from "../../apps/api/src/app.js";
 import { cliVersionHeader, playerCli } from "../support/player-cli.js";
 import { localTime } from "../../packages/player-cli/src/references.js";
@@ -49423,13 +49423,67 @@ test("セッションを離れたサーバーNPCも時間差の受領を判断�
   });
 });
 
-test.each([
+const receiptFormatFailures = [
   "形式の不正",
   "形式の不正と指針の変更",
   "呼び出しを記録する前の失敗",
-] as const)(
-  "担当NPCの時間差の受領判断が%sで決まらないとき、形式の不正だけを未決で残し、後の依頼と通常の手番へ進む（#1743）",
-  async (failure) => {
+] as const;
+const receiptTransportFailures = [
+  {
+    name: "受信途中の通信断",
+    pending: true,
+    response: () =>
+      new Response(
+        new ReadableStream({
+          start(stream) {
+            stream.enqueue(new TextEncoder().encode('{"choices":'));
+          },
+          pull(stream) {
+            stream.error(new Error("応答の受信中に切断"));
+          },
+        }),
+      ),
+  },
+  {
+    name: "本文なしの503",
+    pending: true,
+    response: () => new Response(null, { status: 503 }),
+  },
+  {
+    name: "過負荷拒否の503",
+    pending: false,
+    response: () =>
+      Response.json(
+        {
+          error: {
+            code: "server_is_overloaded",
+            type: "service_unavailable_error",
+          },
+        },
+        { status: 503 },
+      ),
+  },
+] as const;
+
+test.each([
+  ...receiptFormatFailures.map((failure) => ({
+    name: `#1743 ${failure}後のNPCの受領判断と通常手番`,
+    failure,
+    transport: undefined,
+  })),
+  ...receiptTransportFailures.flatMap((failure) =>
+    (["その場", "精算前の再開", "精算後の再開"] as const)
+      .filter((resume) => failure.pending || resume !== "精算前の再開")
+      .map((resume) => ({
+        name: `#1778 ${failure.name}・${resume}で後続の受領と手番が進む`,
+        failure: undefined,
+        transport: { failure, resume },
+      })),
+  ),
+])(
+  "$name",
+  // 形式と通信の失敗を、同じ申請と手番の条件で比べる。
+  async ({ failure, transport }) => {
     const f = await serverNpcScene();
     const db = isolated.databases.postgres;
     // 送信した入力を、受領の判断は品の名前、通常の手番は「手番」として残す。
@@ -49458,6 +49512,7 @@ test.each([
             /availableOperations|workJson|argsJson/,
           );
         await answered();
+        if (text === "赤い札" && transport) return transport.failure.response();
         return Response.json({
           id: randomUUID(),
           model,
@@ -49560,6 +49615,98 @@ test.each([
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     sent.length = 0;
     f.calls.mockClear();
+    if (transport) {
+      const call = async () => {
+        const { rows } = await db.query<{
+          state: string;
+          delivery: string;
+          rejection: unknown;
+          charged: string | null;
+          reserved: string;
+        }>(
+          `SELECT state,delivery,response->'rejection' AS rejection,
+                  charged_nano AS charged,reserved_nano AS reserved
+           FROM llm_call WHERE budget_id=$1
+             AND (request->'sourceMessages'->1->>'content')::jsonb->'application'->>'id'=$2`,
+          [model.ledger.budgetId, ids[0]],
+        );
+        expect(rows).toHaveLength(1);
+        return rows[0]!;
+      };
+      const settle = async () => {
+        await db.query(
+          "UPDATE llm_call SET created_at=now()-interval '31 minutes' WHERE budget_id=$1 AND state='pending'",
+          [model.ledger.budgetId],
+        );
+        await RuntimeExecutions.reconcile(db);
+        const recorded = await call();
+        expect(recorded).toMatchObject(
+          transport.failure.pending
+            ? {
+                state: "complete",
+                rejection: "settlement-limit",
+                charged: recorded.reserved,
+              }
+            : { state: "complete", charged: "0" },
+        );
+      };
+      // 旧版と同じく、送信した呼び出しだけが保存された状態からも再開する。
+      const mark =
+        transport.resume === "その場"
+          ? undefined
+          : vi
+              .spyOn(access.botPlay.applications, "leaveUndecided")
+              .mockRejectedValueOnce(new Error("未決の記録前に中断"));
+      try {
+        await access.botPlay.tickNpcs(f.world);
+      } finally {
+        mark?.mockRestore();
+      }
+      expect(await call()).toMatchObject(
+        transport.failure.pending
+          ? { state: "pending", delivery: "unknown", charged: null }
+          : {
+              state: "complete",
+              charged: "0",
+              rejection: { error: { code: "server_is_overloaded" } },
+            },
+      );
+      if (mark) {
+        expect(await undecided()).toEqual({});
+        expect(sent).toEqual(["赤い札"]);
+        if (transport.resume === "精算後の再開") await settle();
+        await access.botPlay.tickNpcs(f.world);
+      }
+      expect(sent).toEqual(["赤い札", "手番"]);
+      expect((await f.status(0)).actorId).toBe(f.peer);
+      expect(await applications()).toEqual([
+        open,
+        { ...open, deadline: new Date(until + 1000) },
+      ]);
+      for (let i = 0; i < 3; i++) await access.botPlay.tickNpcs(f.world);
+      expect(sent).toEqual(["赤い札", "手番", "青い札"]);
+      expect(await held()).toEqual(["青い札"]);
+      expect(await applications()).toMatchObject([open, { state: "accepted" }]);
+      const asked = f.calls.mock.calls.length;
+      if (transport.resume !== "精算後の再開") await settle();
+      for (let i = 0; i < 3; i++) await access.botPlay.tickNpcs(f.world);
+      expect(f.calls.mock.calls).toHaveLength(asked);
+      expect(await held()).toEqual(["青い札"]);
+      expect(await applications()).toMatchObject([open, { state: "accepted" }]);
+      if (transport.resume === "精算後の再開") {
+        await new BotPlay(runtime, () => new Date(until)).expire(f.world);
+        expect(await applications()).toMatchObject([
+          { ...open, state: "expired" },
+          { state: "accepted" },
+        ]);
+      } else {
+        await expect(
+          f.send(0, { command: "withdraw", applicationId: ids[0] }),
+        ).resolves.toMatchObject({ state: "withdrawn" });
+      }
+      expect(await held()).toEqual(["青い札"]);
+      return;
+    }
     if (failure === "呼び出しを記録する前の失敗") {
       f.calls.mockRejectedValueOnce(new Error("記録前の失敗"));
       accept = { accept: true };
