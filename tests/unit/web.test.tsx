@@ -735,6 +735,62 @@ test.each([false, true])(
   },
 );
 
+test("参加の登録前に始めた照会が登録の後に届いても、準備できた人物で始められる", async () => {
+  let release = () => {};
+  const early = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let joined = false,
+    reads = 0;
+  server.use(
+    http.get("*/api/catalog/worlds/:id", () =>
+      json({ id: W, canJoin: true, combatMode: "pve" }),
+    ),
+    http.get("*/api/catalog/presets", () => json({ items: [], next: null })),
+    http.get("*/api/worlds/:id/players", () => {
+      // 登録後の一覧の読み直しは、画面が登録の応答を受け取った合図になる。
+      if (joined) setTimeout(release, 50);
+      return json({ items: [], next: null });
+    }),
+    http.get("*/api/worlds/:id/players/:playerId", async ({ params }) => {
+      if (++reads === 1) {
+        await early;
+        return json({ player: null });
+      }
+      return json({
+        player: {
+          id: params.playerId,
+          actorId: V,
+          state: "ready",
+          at: 0,
+          name: "ミラ",
+          icon: null,
+        },
+      });
+    }),
+    http.post("*/api/operations", async () => {
+      await waitFor(() => expect(reads).toBe(1));
+      joined = true;
+      return json({ result: { state: "joining" } });
+    }),
+  );
+  render(
+    <App
+      navigation={createAppRouter(
+        createMemoryHistory({ initialEntries: [`/worlds/${W}`] }),
+      )}
+    />,
+  );
+  fireEvent.change(await screen.findByLabelText("名前"), {
+    target: { value: "ミラ" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "この設定で参加する" }));
+  await early;
+  expect(
+    await screen.findByRole("link", { name: "この人物で始める →" }),
+  ).toBeTruthy();
+});
+
 test("初期入力を改変せず受付し、同じ世界の管理画面へ進む", async () => {
   render(
     <App
