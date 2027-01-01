@@ -3,16 +3,23 @@ import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { PlayerPlayCommand } from "@gestaloka/contracts";
 import { readBelongings } from "@gestaloka/server/belongings";
+import { WorldConflict } from "@gestaloka/server/world";
 import { createApp } from "../../apps/api/src/app.js";
+import { decisionSettings } from "../../packages/server/src/llm/config.js";
 import { broken, setupBotPlayFixture } from "../support/bot-play-fixture.js";
 import { playerCli } from "../support/player-cli.js";
+import { withdrawals } from "../support/withdrawals.js";
 
 const botPlay = setupBotPlayFixture();
+const withWithdrawals = withdrawals(botPlay.isolated);
 type Reply = Record<string, unknown>;
-type Form = "画面" | "CLI";
+// 担当NPCは、自動手番と同じく内容を直接送る。1番が担当する。
+type Form = "画面" | "CLI" | "担当NPC";
+// 品書きは品のない出品、別の呼び名は代価の品の名前が条件と違う出品。
+type Goods = "在庫" | "品書き" | "別の呼び名";
 
-// 0番が売り手、1番は売買に加わらない人、2番が買い手。出品は在庫か、品のない品書き。
-async function shop(menu = false) {
+// 0番が売り手、1番は売買に加わらない人、2番が買い手。同じ条件の出品を2つ並べる（品書きは別の品）。
+async function shop(goods: Goods = "在庫") {
   const { access, auth, isolated } = botPlay;
   const f = await botPlay.fixture(3),
     db = isolated.databases.postgres;
@@ -31,8 +38,22 @@ async function shop(menu = false) {
   );
   const offers: string[] = [randomUUID(), randomUUID()];
   let nuts: string = randomUUID(),
-    shelf = seller;
-  if (menu) {
+    shelf = seller,
+    stock: string | undefined;
+  const offer = async (requestId: string, count = 1) => {
+    await f.send(0, {
+      command: "offer",
+      requestId,
+      storageId: shelf,
+      itemId: stock,
+      count,
+      paymentLabel: "木の実",
+      paymentCount: 2,
+      text: "木の実二つで",
+    });
+    return requestId;
+  };
+  if (goods === "品書き") {
     const commitId = randomUUID(),
       seriesId = randomUUID();
     await f.store.commit(await f.store.claim(f.graph, commitId), context(), {
@@ -88,28 +109,38 @@ async function shop(menu = false) {
     });
     const made = (receipt: Awaited<ReturnType<typeof f.apply>>, text: string) =>
       receipt.changes.nodes.find((n) => n.text === text)!.id;
+    const payment = goods === "在庫" ? "木の実" : "団栗";
     const seed = await f.apply([
       create(seller, "棚"),
-      create(buyer, "木の実", 9),
+      create(buyer, payment, 9),
     ]);
-    nuts = made(seed, "木の実");
+    nuts = made(seed, payment);
     shelf = made(seed, "棚");
-    const stock = await f.apply([
+    const stocked = await f.apply([
       { type: "locate", subjectId: shelf, text: "広場", aboutIds: [f.place] },
       create(shelf, "菓子", 9),
       { type: "grant", person: seller, storage: shelf, basis: "店" },
     ]);
-    for (const requestId of offers)
-      await f.send(0, {
-        command: "offer",
-        requestId,
-        storageId: shelf,
-        itemId: made(stock, "菓子"),
-        count: 1,
-        paymentLabel: "木の実",
-        paymentCount: 2,
-        text: "木の実二つで",
-      });
+    stock = made(stocked, "菓子");
+    for (const requestId of offers) await offer(requestId);
+  }
+  if (goods === "別の呼び名") {
+    // 判断モデルは、どの代価も条件に合うと答える。
+    const { model } = botPlay.runtime.agent;
+    vi.spyOn(model, "decision", "get").mockReturnValue(
+      decisionSettings({ LLM_DECISION_MODEL: "fixture/decide" }),
+    );
+    vi.spyOn(model, "apiKey").mockResolvedValue("unused");
+    vi.spyOn(model, "transport").mockImplementation((async (
+      _url: unknown,
+      { body }: { body: string },
+    ) =>
+      Response.json({
+        id: "decision",
+        model: (JSON.parse(body) as { model: string }).model,
+        answers: { fits: { noul: 0.95 } },
+        usage: { input_tokens: 1, output_tokens: 1, cost: 0.00001 },
+      })) as never);
   }
   await f.move(2, f.place);
 
@@ -127,6 +158,13 @@ async function shop(menu = false) {
       payload,
     });
     return { http: response.statusCode, ...response.json<Reply>() };
+  };
+  const get = async (path: string, user: { cookie: string }) => {
+    const response = await app.inject({
+      url: `/api/worlds/${f.world}${path}`,
+      headers: { cookie: user.cookie },
+    });
+    return { http: response.statusCode, body: response.json<unknown>() };
   };
   const cli = await playerCli(app),
     profile = join(cli.directory, "buyer.json");
@@ -165,65 +203,101 @@ async function shop(menu = false) {
     ),
   });
 
-  // 画面とCLIが送る形で買い、世界で成立する直前か直後に止める。
-  const interrupted = async (
-    form: Form = "画面",
-    settled = true,
-    offerId = offers[0]!,
-  ) => {
-    let requestId: string = randomUUID();
-    let body: Reply = {},
-      query = "";
-    let buy: () => Promise<Reply>, resend: () => Promise<Reply>;
-    if (form === "画面") {
-      const selection = {
-        template: "direct",
-        requestId,
-        evidence: [],
-        picks: {},
-        direct: PlayerPlayCommand.parse({
-          command: "exchange",
-          requestId,
-          offerId,
-          paymentItemId: nuts,
-        }),
-      };
-      const preview: Reply = await post(
-        `/choices?actorId=${buyer}&experiences=partial`,
-        selection,
-      );
-      expect(preview).toMatchObject({ http: 200, ready: true });
-      body = { ...selection, command: "choose", revision: preview.revision };
-      query = `&expectedSp=${Number(preview.expectedSp ?? 0)}`;
-      buy = resend = () => post(`?actorId=${buyer}${query}`, body);
-    } else {
-      buy = () =>
-        cli.run(
-          profile,
-          ...["exchange", "--offer", offerId, "--payment", nuts, "--full-ids"],
-        );
-      resend = () =>
-        cli.run(profile, "recover", "--request", requestId, "--full-ids");
+  // 結果がまだない購入に置いた出品のID。列のない版でも読める。
+  const placed = async (id: string) =>
+    (
+      await one(
+        "SELECT to_jsonb(r)->>'exchange_offer_id' AS id FROM bot_request r WHERE id=$1",
+        [id],
+      )
+    )?.id;
+  // 画面・CLI・担当NPCが送る形の購入。CLIの要求IDは、送って初めて決まる。
+  const purchase = async (form: Form, offerId = offers[0]!) => {
+    const bought = { requestId: randomUUID() as string, offerId };
+    const direct = {
+      command: "exchange" as const,
+      requestId: bought.requestId,
+      offerId,
+      paymentItemId: nuts,
+    };
+    if (form === "CLI")
+      return Object.assign(bought, {
+        body: {} as Reply,
+        query: "",
+        buy: () =>
+          cli.run(
+            profile,
+            ...["exchange", "--offer", offerId, "--payment", nuts],
+            "--full-ids",
+          ),
+        resend: () =>
+          cli.run(
+            profile,
+            ...["recover", "--request", bought.requestId, "--full-ids"],
+          ),
+      });
+    if (form === "担当NPC") {
+      const send = () =>
+        access
+          .botCommand(f.people[1]!.id, f.world, direct, buyer)
+          .catch((error: { code?: string; message: string }) => ({
+            code: error.code ?? error.message,
+          })) as Promise<Reply>;
+      return Object.assign(bought, {
+        body: direct as Reply,
+        query: "",
+        buy: send,
+        resend: send,
+      });
     }
+    const selection = {
+      template: "direct",
+      requestId: bought.requestId,
+      evidence: [],
+      picks: {},
+      direct: PlayerPlayCommand.parse(direct),
+    };
+    const preview: Reply = await post(
+      `/choices?actorId=${buyer}&experiences=partial`,
+      selection,
+    );
+    expect(preview).toMatchObject({ http: 200, ready: true });
+    const body: Reply = {
+      ...selection,
+      command: "choose",
+      revision: preview.revision,
+    };
+    const query = `&expectedSp=${Number(preview.expectedSp ?? 0)}`;
+    const send = () => post(`?actorId=${buyer}${query}`, body);
+    return Object.assign(bought, { body, query, buy: send, resend: send });
+  };
+  type Purchase = Awaited<ReturnType<typeof purchase>>;
+  // 世界で成立する直前か直後に止める。
+  const cut = async (p: Purchase, settled = true) => {
     const commit = f.store.commit.bind(f.store);
     const stop = vi
       .spyOn(f.store, "commit")
       .mockImplementationOnce(async (...args) => {
-        requestId = args[2].commitId;
+        p.requestId = args[2].commitId;
         if (settled) await commit(...args);
         return broken();
       });
     const before = await state();
-    await buy();
+    await p.buy();
     expect(stop).toHaveBeenCalledTimes(1);
     stop.mockRestore();
-    expect(!!(await f.store.receipt(f.graph, requestId))).toBe(settled);
-    expect(await result(requestId)).toBeNull();
+    expect(!!(await f.store.receipt(f.graph, p.requestId))).toBe(settled);
+    expect(await result(p.requestId)).toBeNull();
     const after = await state();
     if (settled) expect(after.buyer).not.toEqual(before.buyer);
     else expect(after).toEqual(before);
-    return { requestId, offerId, resend, body, query };
+    return p;
   };
+  const interrupted = async (
+    form: Form = "画面",
+    settled = true,
+    offerId = offers[0]!,
+  ) => cut(await purchase(form, offerId), settled);
   return {
     ...f,
     db,
@@ -231,11 +305,16 @@ async function shop(menu = false) {
     other,
     buyer,
     offers,
+    offer,
     post,
+    get,
     state,
     scene,
     result,
     notices,
+    placed,
+    purchase,
+    cut,
     interrupted,
     connect: async () => {
       const linked = await cli.run(
@@ -266,8 +345,8 @@ async function shop(menu = false) {
 }
 type Shop = Awaited<ReturnType<typeof shop>>;
 
-async function withShop(run: (s: Shop) => Promise<void>, menu = false) {
-  const s = await shop(menu);
+async function withShop(run: (s: Shop) => Promise<void>, goods?: Goods) {
+  const s = await shop(goods);
   try {
     await run(s);
   } finally {
@@ -292,12 +371,16 @@ const leave = async (s: Shop) => {
 const changes: [
   name: string,
   change: (s: Shop, offerId: string) => Promise<unknown>,
-  options?: { form?: Form; menu?: boolean; together?: boolean },
+  options?: { form?: Form; goods?: Goods; together?: boolean },
 ][] = [
   ["手番が進んだ後", (s) => s.nextTurn()],
   ["手番が進んだ後（CLI）", (s) => s.nextTurn(), { form: "CLI" }],
   ["手番が進んだ後（同時に2回）", (s) => s.nextTurn(), { together: true }],
-  ["手番が進んだ後（品のない品書き）", (s) => s.nextTurn(), { menu: true }],
+  [
+    "手番が進んだ後（品のない品書き）",
+    (s) => s.nextTurn(),
+    { goods: "品書き" },
+  ],
   ["場面を抜けた後", leave],
   [
     "別の場面へ移った後",
@@ -325,7 +408,7 @@ const changes: [
 
 test.each(changes)(
   "世界で成立した購入は、%sに再送しても、同じ手番での再送と同じ結果を一度だけ保存する（#1853、ADR-242）",
-  async (_name, change, { form = "画面", menu, together } = {}) =>
+  async (_name, change, { form = "画面", goods, together } = {}) =>
     withShop(async (s) => {
       if (form === "CLI") await s.connect();
       // 比べる元。同じ手番のうちに再送する。
@@ -343,18 +426,19 @@ test.each(changes)(
       for (const reply of replies)
         expect(same(reply, requestId)).toEqual(expected);
       expect(await s.result(requestId)).toMatchObject({ state: "accepted" });
+      expect(await s.placed(requestId)).toBeNull();
       expect(await s.state()).toEqual(before);
       // 売り手と買い手に1件ずつ。
       expect(await s.notices()).toEqual([...known, requestId, requestId]);
-    }, menu),
+    }, goods),
   90000,
 );
 
 test(
-  "成立して未保存の購入と同じ要求IDでも、出品・人物・利用者のどれかが違えば断り、何も保存しない（#1853）",
+  "成立して未保存の購入と同じ要求IDでも、出品・人物・利用者のどれかが違えば断り、何も保存せず、出品のIDも消さない（#1853、#1854）",
   async () =>
     withShop(async (s) => {
-      const { requestId, resend, body, query } = await s.interrupted();
+      const { requestId, offerId, resend, body, query } = await s.interrupted();
       await s.nextTurn();
       // 買い手は別の人物も、別の利用者は買い手の人物も操作できるようにし、照合だけで断ることを確かめる。
       for (const [user, actor] of [
@@ -378,15 +462,30 @@ test(
       ])
         expect(reply).toMatchObject({ http: 409, code: "REQUEST_CONFLICT" });
       expect(await s.result(requestId)).toBeNull();
+      expect(await s.placed(requestId)).toBe(offerId);
       expect(await s.state()).toEqual(before);
       expect(await s.notices()).toEqual(known);
       expect(await resend()).toMatchObject({ state: "accepted" });
+      expect(await s.placed(requestId)).toBeNull();
+
+      // 成立していない購入でも、別の内容と別の利用者では消さない。
+      const open = await s.interrupted("画面", false);
+      const url = `?actorId=${s.buyer}${open.query}`;
+      for (const reply of [
+        await s.post(url, {
+          ...open.body,
+          direct: { ...(open.body.direct as Reply), offerId: s.offers[1] },
+        }),
+        await s.post(url, open.body, s.people[1]),
+      ])
+        expect(reply).toMatchObject({ http: 409, code: "REQUEST_CONFLICT" });
+      expect(await s.placed(open.requestId)).toBe(open.offerId);
     }),
   90000,
 );
 
 test(
-  "世界で成立していない購入の再送は見積もり直し、手番が進めば断り、同じ手番なら一度だけ成立する（#1853）",
+  "世界で成立していない購入の再送は見積もり直し、手番が進めば断って出品のIDを消し、同じ手番なら一度だけ成立する（#1853、#1854）",
   async () =>
     withShop(async (s) => {
       const same = await s.interrupted("画面", false);
@@ -397,6 +496,7 @@ test(
       expect(await s.state()).toEqual(bought);
 
       const later = await s.interrupted("画面", false);
+      expect(await s.placed(later.requestId)).toBe(later.offerId);
       await s.nextTurn();
       const before = await s.state();
       expect(await later.resend()).toMatchObject({
@@ -404,6 +504,7 @@ test(
         code: "CHOICE_CHANGED",
       });
       expect(await s.result(later.requestId)).toBeNull();
+      expect(await s.placed(later.requestId)).toBeNull();
       expect(await s.store.receipt(s.graph, later.requestId)).toBeUndefined();
       expect(await s.state()).toEqual(before);
     }),
@@ -414,7 +515,7 @@ test(
   "世界の記録を読めない間は、成立した購入の再送を断って何も変えず、読めるようになれば同じ再送で保存する（#1853）",
   async () =>
     withShop(async (s) => {
-      const { requestId, resend } = await s.interrupted();
+      const { requestId, offerId, resend } = await s.interrupted();
       await s.nextTurn();
       const before = await s.state(),
         known = await s.notices();
@@ -427,11 +528,629 @@ test(
       expect(unread).toHaveBeenCalled();
       unread.mockRestore();
       expect(await s.result(requestId)).toBeNull();
+      expect(await s.placed(requestId)).toBe(offerId);
       expect(await s.state()).toEqual(before);
       expect(await s.notices()).toEqual(known);
       expect(await resend()).toMatchObject({ state: "accepted" });
       expect(commit).not.toHaveBeenCalled();
+      expect(await s.placed(requestId)).toBeNull();
       expect(await s.state()).toEqual(before);
     }),
   90000,
 );
+
+// ここから、売り手の退会の消去と重なる購入（#1854、ADR-247）。
+const offerRows = async (s: Shop) =>
+  (
+    await s.db.query<{ id: string; offer: Reply; share: unknown }>(
+      "SELECT id,offer,share FROM play_application WHERE world_id=$1 AND offer IS NOT NULL ORDER BY id",
+      [s.world],
+    )
+  ).rows;
+// 退会の受付と消去。消去は続けて2回流し、2回目で何も変わらないことを確かめる。
+type Erase = (i: number) => Promise<void>;
+const withErasure = (s: Shop, run: (leave: Erase, erase: Erase) => unknown) =>
+  withWithdrawals(s, async (hide, erase) => {
+    await run(async (i) => {
+      await hide(i);
+      await erase(i);
+      const rows = () =>
+        s.db.query(
+          `SELECT to_jsonb(r)-'user_id' AS request,to_jsonb(a) AS application FROM bot_request r
+           LEFT JOIN play_application a ON a.id=r.id WHERE r.world_id=$1 ORDER BY r.id`,
+          [s.world],
+        );
+      const first = (await rows()).rows;
+      await erase(i);
+      expect((await rows()).rows).toEqual(first);
+    }, erase);
+  });
+// 2番の人物を担当NPCにし、1番に担当させる。
+const appoint = (s: Shop) =>
+  botPlay.auth.operations.execute(
+    s.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: s.world,
+      actorId: s.buyer,
+      controller: "bot",
+      userId: s.people[1]!.id,
+      reason: "担当の試験",
+    },
+    { players: botPlay.access.players },
+  );
+
+test.each<
+  [name: string, options: { form?: Form; goods?: Goods; later?: boolean }]
+>([
+  ["画面", {}],
+  ["CLI", { form: "CLI" }],
+  ["画面で手番が進んだ後", { later: true }],
+  ["CLIで品のない品書き", { form: "CLI", goods: "品書き" }],
+  ["担当NPC", { form: "担当NPC" }],
+])(
+  "世界で成立した購入は、売り手が消去された後も、%sの再送で一度だけ保存し、買った出品だけを残す（#1854）",
+  async (_name, { form = "画面", goods, later }) =>
+    withShop(async (s) => {
+      if (form === "CLI") await s.connect();
+      if (form === "担当NPC") await appoint(s);
+      if (goods !== "品書き") await s.offer(randomUUID(), 2);
+      expect(await offerRows(s)).toHaveLength(goods === "品書き" ? 2 : 3);
+      // 比べる元。消去の前に、別の出品を買って2回再送する。通知は売り手の1件だけで、担当NPCには作らない。
+      let usual: unknown;
+      const sold: string[] = [];
+      if (form === "担当NPC") {
+        sold.push(randomUUID());
+        await s.offer(sold[0]!, 2);
+        const first = await s.interrupted(form, true, sold[0]);
+        expect(await first.resend()).toMatchObject({ state: "accepted" });
+        usual = same(await first.resend(), first.requestId);
+        expect(await s.notices()).toEqual([first.requestId]);
+      }
+      const { requestId, offerId, resend } = await s.interrupted(form);
+      if (later) await s.nextTurn();
+      await withErasure(s, async (leave) => {
+        await leave(0);
+        const before = await s.state(),
+          known = await s.notices();
+        const replies = [await resend(), await resend()];
+        for (const reply of form === "担当NPC" ? replies.slice(0, 1) : replies)
+          expect(reply.result ?? reply).toMatchObject({
+            state: "accepted",
+            commitId: requestId,
+            offerId,
+          });
+        // 担当NPCの保存済みの結果は、消去がない時も返さない。
+        expect(same(replies[1]!, requestId)).toEqual(
+          form === "担当NPC" ? usual : same(replies[0]!, requestId),
+        );
+        expect(await s.result(requestId)).toMatchObject({
+          state: "accepted",
+          offerId,
+        });
+        expect(await s.state()).toEqual(before);
+        // 売り手には通知を作らない。
+        expect(await s.notices()).toEqual(
+          form === "担当NPC" ? known : [...known, requestId],
+        );
+        expect(await s.placed(requestId)).toBeNull();
+        const rows = await offerRows(s);
+        expect(rows.map(({ id }) => id)).toEqual([...sold, offerId].sort());
+        expect(JSON.stringify(rows)).not.toContain("木の実二つで");
+      });
+    }, goods),
+  90000,
+);
+
+test(
+  "判断モデルが代価を合うと答えた購入は、売り手が消去された後の再送でも今までと同じ結果を保存し、取り消した時も出品のIDを消す（#1854）",
+  async () =>
+    withShop(async (s) => {
+      // 比べる元。消去の前に再送する。
+      const first = await s.interrupted();
+      const expected = same(await first.resend(), first.requestId);
+      expect(expected).toMatchObject({ state: "accepted", commitId: "要求" });
+      expect(expected).not.toHaveProperty("offerId");
+
+      const open = await s.interrupted("画面", false);
+      expect(await s.placed(open.requestId)).toBe(open.offerId);
+      expect(await open.resend()).toMatchObject({ state: "cancelled" });
+      expect(await s.placed(open.requestId)).toBeNull();
+
+      const { requestId, offerId, resend } = await s.interrupted();
+      expect(await s.placed(requestId)).toBe(offerId);
+      await withErasure(s, async (leave) => {
+        await leave(0);
+        expect((await offerRows(s)).map(({ id }) => id)).toEqual([offerId]);
+        const before = await s.state();
+        for (let i = 0; i < 2; i++)
+          expect(same(await resend(), requestId)).toEqual(expected);
+        expect(await s.state()).toEqual(before);
+        expect(await s.placed(requestId)).toBeNull();
+      });
+    }, "別の呼び名"),
+  90000,
+);
+
+test(
+  "購入の申請には、結果がない間だけ出品のIDを置き、断れば消し、同じ要求で買い直せば置き直す（#1854）",
+  async () =>
+    withShop(async (s) => {
+      const bought = await s.purchase("画面");
+      let pending: unknown;
+      const commit = s.store.commit.bind(s.store);
+      const stop = vi.spyOn(s.store, "commit");
+      stop.mockImplementationOnce(async (...args) => {
+        pending = await s.placed(bought.requestId);
+        return commit(...args);
+      });
+      expect(await bought.buy()).toMatchObject({ state: "accepted" });
+      expect(pending).toBe(bought.offerId);
+      expect(await s.placed(bought.requestId)).toBeNull();
+
+      const again = await s.purchase("画面");
+      const before = await s.state();
+      stop.mockImplementationOnce(async () => {
+        pending = await s.placed(again.requestId);
+        throw new WorldConflict("在庫が変わった");
+      });
+      expect(await again.buy()).toMatchObject({
+        http: 409,
+        code: "EXCHANGE_CHANGED",
+      });
+      expect(pending).toBe(again.offerId);
+      expect(await s.result(again.requestId)).toBeNull();
+      expect(await s.placed(again.requestId)).toBeNull();
+      expect(await s.state()).toEqual(before);
+      stop.mockRestore();
+
+      await s.cut(again);
+      expect(await s.placed(again.requestId)).toBe(again.offerId);
+      await withErasure(s, async (leave) => {
+        await leave(0);
+        expect(await again.resend()).toMatchObject({ state: "accepted" });
+        expect(await s.placed(again.requestId)).toBeNull();
+      });
+    }),
+  90000,
+);
+
+test(
+  "処理中の購入、読めない世界の記録、運用の停止では、同じ購入の再送を断っても出品のIDを消さない（#1854）",
+  async () =>
+    withShop(async (s) => {
+      // 世界で成立した購入の担当NPCの再送は、記録を読めなければ4xxで断る。
+      await appoint(s);
+      const npc = await s.interrupted("担当NPC");
+      const unread = vi
+        .spyOn(s.store, "receipts")
+        .mockRejectedValue(new Error("世界の記録を読めない"));
+      expect(await npc.resend()).toMatchObject({
+        code: "TRADE_REQUEST_RESULT_REQUIRED",
+      });
+      unread.mockRestore();
+      expect(await s.placed(npc.requestId)).toBe(npc.offerId);
+
+      const open = await s.interrupted("担当NPC", false);
+      const paused = (value: boolean) =>
+        s.db.query(
+          "UPDATE runtime_control SET configuration=jsonb_set(configuration,'{paused}',to_jsonb($1::boolean))",
+          [value],
+        );
+      await paused(true);
+      try {
+        expect(await open.resend()).toMatchObject({ code: "MAINTENANCE" });
+      } finally {
+        await paused(false);
+      }
+      expect(await s.placed(open.requestId)).toBe(open.offerId);
+
+      // 世界の確定の直前で待たせ、その間に同じ内容の別の送信を断る。
+      const commit = s.store.commit.bind(s.store);
+      let reached = () => {},
+        go = () => {};
+      const waiting = new Promise<void>((done) => (reached = done)),
+        gate = new Promise<void>((done) => (go = done));
+      vi.spyOn(s.store, "commit").mockImplementationOnce(async (...args) => {
+        reached();
+        await gate;
+        await commit(...args);
+        return broken();
+      });
+      const first = open.resend();
+      await waiting;
+      const refused = botPlay.access
+        .botCommand(
+          s.people[1]!.id,
+          s.world,
+          open.body as never,
+          s.buyer,
+          undefined,
+          -1,
+        )
+        .catch((error: { code: string }) => error.code);
+      // 断る側は、処理中の購入が終わるまで待つ。
+      expect(
+        await Promise.race([
+          refused,
+          new Promise((done) => setTimeout(() => done("待機"), 500)),
+        ]),
+      ).toBe("待機");
+      go();
+      expect(await first).toMatchObject({ code: "ここで切断" });
+      expect(await refused).toBe("SP_QUOTE_CHANGED");
+      expect(await s.placed(open.requestId)).toBe(open.offerId);
+      expect(await open.resend()).toMatchObject({ state: "accepted" });
+      expect(await s.placed(open.requestId)).toBeNull();
+    }),
+  90000,
+);
+
+test(
+  "確定の直前に、同じ購入の別の再送が断られて出品のIDが消えていれば、成立させずにもう一度の再送を求める（#1854）",
+  async () =>
+    withShop(async (s) => {
+      const p = await s.purchase("画面");
+      const before = await s.state();
+      const reply = await botPlay.beforeQuery(
+        "SELECT result,exchange_offer_id",
+        () =>
+          s.db.query(
+            "UPDATE bot_request SET exchange_offer_id=NULL WHERE id=$1",
+            [p.requestId],
+          ),
+        p.buy,
+      );
+      expect(reply).toMatchObject({ http: 409, code: "REQUEST_IN_PROGRESS" });
+      expect(await s.state()).toEqual(before);
+      expect(await p.resend()).toMatchObject({ state: "accepted" });
+    }),
+  90000,
+);
+
+test(
+  "買い手の消去では申請と出品のIDを消し、残した出品の項目は、双方が消去された成立済みの売買を超えない（#1854）",
+  async () =>
+    withShop(async (s) => {
+      const settled = await s.purchase("画面", s.offers[1]);
+      expect(await settled.buy()).toMatchObject({ state: "accepted" });
+      const pending = await s.interrupted();
+      expect(await s.placed(pending.requestId)).toBe(pending.offerId);
+      await withErasure(s, async (leave) => {
+        await leave(0);
+        await leave(2);
+      });
+      expect(await s.result(pending.requestId)).toBeUndefined();
+      expect(await s.result(settled.requestId)).toMatchObject({
+        state: "accepted",
+      });
+      expect(await s.placed(settled.requestId)).toBeNull();
+      const { rows } = await s.db.query<{ id: string; kept: Reply }>(
+        `SELECT a.id,jsonb_build_object('application',to_jsonb(a),'request',to_jsonb(r)) AS kept
+         FROM play_application a JOIN bot_request r ON r.id=a.id WHERE a.world_id=$1`,
+        [s.world],
+      );
+      // 条件が同じ2つの出品なので、出品自身のIDと日時と、置き換えた利用者のIDのほかは全部同じになる。
+      const kept = (id: string) => {
+        const text = JSON.stringify(rows.find((row) => row.id === id)!.kept);
+        for (const hidden of [
+          "木の実二つで",
+          "人物0",
+          "人物2",
+          s.people[0]!.id,
+          s.people[2]!.id,
+          '"exchange_offer_id":"',
+        ])
+          expect(text).not.toContain(hidden);
+        const row = JSON.parse(text.replaceAll(id, "出品")) as {
+          application: Reply;
+          request: Reply;
+        };
+        for (const key of ["user_id", "received_at"]) {
+          expect(row.request[key]).toEqual(expect.any(String));
+          delete row.request[key];
+        }
+        for (const key of ["deadline", "at", "created_at"])
+          if (key in row.application)
+            row.application[key] = typeof row.application[key];
+        return row;
+      };
+      expect(rows.map(({ id }) => id).sort()).toEqual([...s.offers].sort());
+      expect(kept(pending.offerId)).toEqual(kept(settled.offerId));
+      // 残った出品からは、だれも明細を読めない。
+      for (const id of [pending.requestId, pending.offerId])
+        for (const [user, actor] of [
+          [1, s.other],
+          [1, s.buyer],
+          [1, s.seller],
+        ] as const)
+          expect(
+            await botPlay.access
+              .tradeReceipt(s.people[user]!.id, s.world, id, actor)
+              .catch(() => undefined),
+          ).toBeUndefined();
+    }),
+  90000,
+);
+
+test(
+  "世界で成立していない購入は、売り手の消去で出品が消えれば出品のIDも消し、再送しても成立しない（#1854）",
+  async () =>
+    withShop(async (s) => {
+      const p = await s.interrupted("画面", false);
+      expect(await s.placed(p.requestId)).toBe(p.offerId);
+      await withErasure(s, async (leave) => {
+        await leave(0);
+        expect(await offerRows(s)).toEqual([]);
+        expect(await s.placed(p.requestId)).toBeNull();
+        expect(await s.result(p.requestId)).toBeNull();
+        const before = await s.state();
+        expect(await p.resend()).toMatchObject({ http: 409 });
+        expect(await s.state()).toEqual(before);
+      });
+    }),
+  90000,
+);
+
+test(
+  "途中で止まった購入に置いた出品のIDは、応答・照会・監査・ログのどれにも出さない（#1854）",
+  async () =>
+    withShop(async (s) => {
+      const logged: string[] = [];
+      for (const stream of [process.stdout, process.stderr]) {
+        const write = stream.write.bind(stream);
+        vi.spyOn(stream, "write").mockImplementation(((
+          chunk: string | Uint8Array,
+          ...rest: never[]
+        ) => {
+          logged.push(Buffer.from(chunk as string).toString());
+          return write(chunk, ...rest);
+        }) as never);
+      }
+      for (const level of ["log", "info", "warn", "error"] as const)
+        vi.spyOn(console, level).mockImplementation((...args) => {
+          logged.push(JSON.stringify(args));
+        });
+      const p = await s.interrupted();
+      expect(await s.placed(p.requestId)).toBe(p.offerId);
+      const at = Date.now();
+      const query = {
+        worldId: s.world,
+        from: new Date(at - 82_800_000).toISOString(),
+        to: new Date(at + 600_000).toISOString(),
+      };
+      const operate = (input: Reply) =>
+        botPlay.auth.operations.execute(
+          s.admin.id,
+          randomUUID(),
+          input as never,
+          { players: botPlay.access.players, access: botPlay.access } as never,
+        );
+      const read = async () => {
+        const replies: Record<string, unknown> = {};
+        for (const [i, actor] of [
+          [0, s.seller],
+          [2, s.buyer],
+        ] as const)
+          for (const path of [
+            "session",
+            `session/requests/${p.requestId}`,
+            `session/requests/${p.offerId}`,
+            "play",
+            "scene",
+            "scene/records",
+            "book",
+            "notices",
+            "belongings",
+            "place/people",
+          ])
+            replies[`${i} ${path}`] = await s.get(
+              `/${path}?actorId=${actor}`,
+              s.people[i]!,
+            );
+        for (const id of [p.requestId, p.offerId])
+          replies[`playRequests ${id}`] = await operate({
+            operation: "playRequests.read",
+            worldId: s.world,
+            id,
+          });
+        for (const actorId of [s.seller, s.buyer])
+          replies[`playActivity ${actorId}`] = await operate({
+            operation: "playActivity.read",
+            query: { ...query, actorId },
+          });
+        return replies;
+      };
+      // 出品のIDを置いた申請と、置かない旧版の形の申請で、応答が同じ。
+      const shown = await read();
+      const audit = JSON.stringify(await operate({ operation: "audit.list" }));
+      await s.db.query(
+        "UPDATE bot_request SET exchange_offer_id=NULL WHERE id=$1",
+        [p.requestId],
+      );
+      const plain = await read();
+      const steady = (replies: unknown) =>
+        JSON.parse(
+          JSON.stringify(replies, (key, value: unknown) =>
+            /(^|[a-z])(at|At|now|remainingMs|expiresAt|lastSeen|requestId)$/.test(
+              key,
+            )
+              ? undefined
+              : value,
+          ),
+        ) as unknown;
+      expect(steady(shown)).toEqual(steady(plain));
+      expect(JSON.stringify(shown)).toContain(p.requestId);
+      expect(logged.join("")).not.toBe("");
+      for (const text of [JSON.stringify(shown), audit, logged.join("")])
+        expect(text).not.toMatch(/exchange_?offer_?id"/i);
+    }),
+  90000,
+);
+
+test(
+  "売り手の消去は処理中の購入の確定を待ち、消去の途中に始まった購入は出品がないと断って出品のIDを消す（#1854）",
+  async () =>
+    withShop(async (s) => {
+      const commit = s.store.commit.bind(s.store);
+      let reached = () => {},
+        go = () => {};
+      const arm = () => {
+        const waiting = new Promise<void>((done) => (reached = done)),
+          gate = new Promise<void>((done) => (go = done));
+        return { waiting, gate };
+      };
+      const first = await s.purchase("画面"),
+        late = await s.purchase("画面", s.offers[1]);
+      const held = arm();
+      vi.spyOn(s.store, "commit").mockImplementationOnce(async (...args) => {
+        reached();
+        await held.gate;
+        return commit(...args);
+      });
+      await withWithdrawals(s, async (hide, erase) => {
+        const buying = first.buy();
+        await held.waiting;
+        const erasing = hide(0).then(() => "消去");
+        expect(
+          await Promise.race([
+            erasing,
+            new Promise((done) => setTimeout(() => done("待機"), 500)),
+          ]),
+        ).toBe("待機");
+        go();
+        expect(await buying).toMatchObject({ state: "accepted" });
+        await erasing;
+        await erase(0);
+        expect((await offerRows(s)).map(({ id }) => id)).toEqual([
+          first.offerId,
+        ]);
+        expect(await s.placed(first.requestId)).toBeNull();
+        expect(await late.buy()).toMatchObject({ http: 409 });
+        expect(await s.placed(late.requestId)).toBeFalsy();
+      });
+    }),
+  90000,
+);
+
+test(
+  "消去が出品を閉じた後、確定する前に始まった購入は、消去と待ち合って止まらず、断って出品のIDを消す（#1854）",
+  async () =>
+    withShop(async (s) => {
+      // 世界の記録を読む段で消去を止めるために、止まった購入を1つ用意する。
+      const kept = await s.interrupted();
+      const late = await s.purchase("画面", s.offers[1]);
+      await withWithdrawals(s, async (_hide, erase) => {
+        let reached = () => {},
+          go = () => {};
+        const waiting = new Promise<void>((done) => (reached = done)),
+          gate = new Promise<void>((done) => (go = done));
+        const session = s.store.driver.session.bind(s.store.driver);
+        vi.spyOn(s.store.driver, "session").mockImplementationOnce(
+          (...args) => {
+            const opened = session(...args);
+            const write = opened.executeWrite.bind(opened);
+            opened.executeWrite = (async (...work: [never]) => {
+              reached();
+              await gate;
+              return write(...work);
+            }) as never;
+            return opened;
+          },
+        );
+        const erasing = erase(0);
+        await waiting;
+        const buying = late.buy();
+        // 購入は申請の行を押さえ、消去が押さえた出品の行を待つ。
+        await vi.waitFor(async () => {
+          const { rows } = await s.db.query(
+            `SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'
+             AND query LIKE 'SELECT * FROM play_application%'`,
+          );
+          expect(rows).toHaveLength(1);
+        }, 10000);
+        go();
+        await erasing;
+        expect(await buying).toMatchObject({ http: 409 });
+        expect(await s.placed(late.requestId)).toBeNull();
+        expect(await s.result(late.requestId)).toBeNull();
+        expect((await offerRows(s)).map(({ id }) => id)).toEqual([
+          kept.offerId,
+        ]);
+        expect(await kept.resend()).toMatchObject({ state: "accepted" });
+      });
+    }),
+  90000,
+);
+
+test(
+  "世界の記録を読めない間は売り手の消去が失敗して何も変えず、読めるようになれば完了する（#1854）",
+  async () =>
+    withShop(async (s) => {
+      const p = await s.interrupted();
+      await withWithdrawals(s, async (hide, erase) => {
+        await hide(0);
+        const rows = async () =>
+          (
+            await s.db.query(
+              "SELECT to_jsonb(r) AS r,to_jsonb(a) AS a FROM bot_request r LEFT JOIN play_application a ON a.id=r.id WHERE r.world_id=$1 ORDER BY r.id",
+              [s.world],
+            )
+          ).rows;
+        const before = await rows();
+        const unread = vi
+          .spyOn(s.store.driver, "session")
+          .mockImplementation(() => {
+            throw new Error("世界の記録を読めない");
+          });
+        await expect(erase(0)).rejects.toThrow("世界の記録を読めない");
+        unread.mockRestore();
+        expect(await rows()).toEqual(before);
+        expect(await s.placed(p.requestId)).toBe(p.offerId);
+        await erase(0);
+        expect((await offerRows(s)).map(({ id }) => id)).toEqual([p.offerId]);
+        expect(await p.resend()).toMatchObject({ state: "accepted" });
+      });
+    }),
+  90000,
+);
+
+test("出品のIDを置いていない旧版の購入があっても、列がない復元データでも、売り手の消去は完了する（#1854）", async () => {
+  const forget = (s: Shop, id: string) =>
+    s.db.query("UPDATE bot_request SET exchange_offer_id=NULL WHERE id=$1", [
+      id,
+    ]);
+  // 担当NPCの購入は、要求のハッシュで今までどおり見分け、再送で保存する。
+  await withShop(async (s) => {
+    await appoint(s);
+    const p = await s.interrupted("担当NPC");
+    await forget(s, p.requestId);
+    await withErasure(s, async (leave) => {
+      await leave(0);
+      expect((await offerRows(s)).map(({ id }) => id)).toEqual([p.offerId]);
+      expect(await p.resend()).toMatchObject({
+        state: "accepted",
+        offerId: p.offerId,
+      });
+    });
+  });
+  await withShop(async (s) => {
+    const p = await s.interrupted();
+    await forget(s, p.requestId);
+    await withErasure(s, (leave) => leave(0));
+    expect(await s.result(p.requestId)).toBeNull();
+  });
+  await withShop(async (s) => {
+    await s.interrupted();
+    await s.db.query("ALTER TABLE bot_request DROP COLUMN exchange_offer_id");
+    try {
+      await withErasure(s, (leave) => leave(0));
+    } finally {
+      await s.db.query(
+        `ALTER TABLE bot_request ADD COLUMN exchange_offer_id uuid;
+           CREATE INDEX bot_request_exchange_offer ON bot_request(exchange_offer_id) WHERE exchange_offer_id IS NOT NULL`,
+      );
+    }
+  });
+}, 180000);

@@ -73,20 +73,23 @@ async function leaveWorld(db, actors, receipts) {
 }
 
 // 世界で成立した直後に止まった購入には結果がなく、買った出品も書かれていない。
-// 要求のハッシュは出品と代価の品のIDから決まるので、世界の確定記録にある品を当てはめて、買われた出品を確かめる。
+// 買おうとした出品のIDが申請にあれば、世界の確定記録があることだけを確かめる。列のない復元データでも読めるようにする。
+// IDのない旧版の申請は、要求のハッシュが出品と代価の品のIDから決まるので、世界の確定記録にある品を当てはめて確かめる。
 async function soldOffers(db, user, receipts) {
   const { rows } = await db.query(
-    `SELECT r.id,r.hash,c.world_id AS graph,array_agg(a.id::text) AS offers FROM play_application a
+    `SELECT r.id,r.hash,to_jsonb(r)->>'exchange_offer_id' AS bought,c.world_id AS graph,array_agg(a.id::text) AS offers FROM play_application a
      JOIN bot_request own ON own.id=a.id AND own.user_id=$1
      JOIN world_construction c ON c.id=a.world_id
      JOIN bot_request r ON r.world_id=a.world_id AND r.command='exchange' AND r.result IS NULL AND r.user_id<>$1
+       AND coalesce(to_jsonb(r)->>'exchange_offer_id',a.id::text)=a.id::text
      WHERE a.offer IS NOT NULL GROUP BY r.id,c.world_id`,
     [user],
   );
   if (!rows.length) return [];
   const pending = new Map(rows.map((row) => [row.id, row]));
   return (await receipts(rows)).flatMap(({ id: requestId, data }) => {
-    const { hash, offers } = pending.get(requestId);
+    const { hash, bought, offers } = pending.get(requestId);
+    if (bought) return [bought];
     const items = [
       ...new Set(data.match(/[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}/g)),
     ];
@@ -174,6 +177,12 @@ export async function eraseRequests(db, user, receipts) {
       ],
     )
   ).rows.map(({ name }) => `,${name}=DEFAULT`);
+  // 成立していない購入は、出品が消えればIDも残さない。処理中の購入は、出品がないと断る時に自分で消すので、待ち合わない。
+  if (cleared.includes(",exchange_offer_id=DEFAULT"))
+    await db.query(
+      `UPDATE bot_request SET exchange_offer_id=NULL WHERE id IN (SELECT r.id FROM bot_request r WHERE r.exchange_offer_id IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM play_application a WHERE a.id=r.exchange_offer_id) FOR UPDATE SKIP LOCKED)`,
+    );
   // 利用者なしは来歴不明の旧い記録を表すので、誰とも一致しないIDに替える。
   await db.query(
     `UPDATE bot_request SET user_id=gen_random_uuid(),hash='',
