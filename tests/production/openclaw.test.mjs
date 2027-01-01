@@ -31,13 +31,7 @@ test("関数の定義と呼び出し元を特定し、文字列中の呼び出�
   assert.equal(hit.hits[0].scope, "#test");
 });
 
-test("運営だけが指定Projectの下書きを現行版から編集し、読戻しまで確認する", async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "project-edit-"));
-  const prepare = t.mock.method(DatabaseSync.prototype, "prepare");
-  t.after(() => {
-    prepare.mock.calls[0]?.this.close();
-    return rm(dir, { recursive: true, force: true });
-  });
+async function projectTool(dir) {
   await mkdir(join(dir, "keys"));
   await writeFile(join(dir, "keys", "github"), "test");
   let factory;
@@ -56,10 +50,166 @@ test("運営だけが指定Projectの下書きを現行版から編集し、読�
     },
   );
   assert.equal(factory.create({ agentId: "resident" }), null);
-  const tool = factory.create({
-    agentId: "main",
-    assertInvocationCurrent() {},
+  return factory.create({ agentId: "main", assertInvocationCurrent() {} });
+}
+
+test("Projectの全件を本文なしで小分けに返し、欠落・重複・変化を全件に見せない", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "project-list-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const tool = await projectTool(dir);
+  const url = "https://github.com/users/owner/projects/2";
+  const types = ["DRAFT_ISSUE", "ISSUE", "PULL_REQUEST", "REDACTED"];
+  const states = ["Todo", "Done", "In Progress", null, "Done"];
+  let nodes = Array.from({ length: 230 }, (_, i) => ({
+    id: "item" + i,
+    fullDatabaseId: String(1000 + i),
+    type: types[i % 4],
+    content: [{}, { url: "issue/" + i }, { url: "pull/" + i }, null][i % 4],
+    status: states[i % 5] && { name: states[i % 5] },
+    handling: i % 7 ? { name: '"'.repeat(i % 3 ? 5 : 9000) } : null,
+  }));
+  const hidden = nodes[201];
+  hidden.content = null;
+  let fault = () => {};
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (target, { body }) => {
+    const { query, variables } = JSON.parse(body);
+    sent.push({ target, query, variables });
+    const from = Number(variables.after ?? 0);
+    const size = Number(/items\(first:(\d+)/.exec(query)[1]);
+    const result = {
+      data: {
+        user: {
+          projectV2: {
+            id: "project",
+            public: false,
+            url,
+            items: {
+              totalCount: nodes.length,
+              pageInfo: {
+                hasNextPage: from + size < nodes.length,
+                endCursor: String(from + size),
+              },
+              nodes: nodes.slice(from, from + size),
+            },
+          },
+        },
+      },
+    };
+    const at = nodes.indexOf(hidden) - from;
+    if (at >= 0 && at < size)
+      result.errors = [
+        {
+          type: "FORBIDDEN",
+          message: "forbidden",
+          path: ["user", "projectV2", "items", "nodes", at, "content"],
+        },
+      ];
+    return fault(from, result) ?? Response.json(result);
   });
+  const call = async (args) => {
+    const { content, details } = await tool.execute("call", {
+      action: "projectItems",
+      ...args,
+    });
+    if (!args.after) assert.ok(content[0].text.length <= 8000);
+    return details;
+  };
+  for (const activeOnly of [false, true]) {
+    const first = await call({ page: 1, activeOnly });
+    const pages = [first];
+    while (pages.length < first.pages)
+      pages.push(
+        await call({
+          page: pages.length + 1,
+          activeOnly,
+          expectedRevision: first.revision,
+        }),
+      );
+    const items = pages.flatMap((v) => v.items);
+    const expected = nodes
+      .map((v, i) => ({ ...v, n: i + 1 }))
+      .filter((v) => !activeOnly || v.status?.name !== "Done");
+    assert.deepEqual(
+      items.map((v) => [v.n, v.id, v.type]),
+      expected.map((v) => [v.n, v.id, v.type]),
+    );
+    assert.deepEqual(
+      [first.total, first.projectTotal],
+      [expected.length, nodes.length],
+    );
+    for (const key of ["ref", "status", "handling"])
+      assert.equal(
+        first.unverified[key],
+        items.filter((v) => v[key] === "未確認").length,
+      );
+    assert.equal(
+      first.unverified.ref,
+      expected.filter((v) => !v.content).length,
+    );
+    assert.equal(
+      first.unverified.handling,
+      expected.filter((v) => !v.handling).length,
+    );
+  }
+  const before = await call({ page: 2 });
+  const { revision } = before;
+  assert.deepEqual(
+    (await call({ page: 1 })).items.slice(0, 3).map((v) => v.ref),
+    [url + "?pane=issue&itemId=1000", "issue/1", "pull/2"],
+  );
+  const faults = {
+    "GitHub HTTP 502": (from) =>
+      from === 100 ? new Response("", { status: 502 }) : undefined,
+    途中で失敗: (from, r) => {
+      if (from === 100)
+        r.errors = [{ message: "途中で失敗", path: ["nodes", 0, "content"] }];
+    },
+    総数と一致しません: (from, r) => {
+      if (from === 200) r.data.user.projectV2.items.nodes.pop();
+    },
+    読取中に一覧が変わりました: (from, r) => {
+      if (from === 100) r.data.user.projectV2.items.nodes[0] = nodes[99];
+    },
+    照合できません: (from, r) => {
+      if (from === 100) r.data.user.projectV2.public = true;
+    },
+  };
+  for (const [message, f] of Object.entries(faults)) {
+    fault = f;
+    await assert.rejects(call({ page: 2 }), new RegExp(message));
+  }
+  fault = () => {};
+  assert.deepEqual(await call({ page: 2, expectedRevision: revision }), before);
+  await assert.rejects(call({ page: before.pages + 1 }), /ページは1から/);
+  nodes = [nodes[1], nodes[0], ...nodes.slice(2)];
+  assert.notEqual((await call({ page: 2 })).revision, revision);
+  await assert.rejects(
+    call({ page: 2, expectedRevision: revision }),
+    /一覧が変わりました/,
+  );
+  assert.ok(
+    sent.every(
+      (v) =>
+        v.target === "https://api.github.com/graphql" &&
+        v.query.startsWith("query(") &&
+        v.variables.n === 2 &&
+        v.variables.filter === null,
+    ),
+  );
+  const current = await call({ after: "30", page: 2, activeOnly: true });
+  assert.deepEqual(current.items.nodes, nodes.slice(30, 60));
+  assert.equal(sent.at(-1).variables.filter, 'status:Todo,"In Progress"');
+});
+
+test("運営だけが指定Projectの下書きを現行版から編集し、読戻しまで確認する", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "project-edit-"));
+  const prepare = t.mock.method(DatabaseSync.prototype, "prepare");
+  t.after(() => {
+    prepare.mock.calls[0]?.this.close();
+    return rm(dir, { recursive: true, force: true });
+  });
+  const tool = await projectTool(dir);
   const item = {
     id: "item",
     project: { id: "project", public: false },
