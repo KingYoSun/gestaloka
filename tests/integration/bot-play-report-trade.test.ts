@@ -115,13 +115,15 @@ async function trades() {
       actor = f.actors[i]! as string | null,
       world = f.world,
       before = false,
+      // 紐づけの根拠になる本文。指定しなければ、その取引の申請IDを書く。
+      text = trade,
     } = {},
   ) => {
     const id = randomUUID();
     await db.query(
       `INSERT INTO player_report(id,world_id,user_id,actor_id,text,created_at)
        SELECT $1,$2,$3,$4,$5,CASE WHEN $6 THEN (SELECT received_at-interval '1 millisecond' FROM bot_request WHERE id=$7) ELSE now() END`,
-      [id, world, user, actor, `秘密の申告 ${trade}`, before, trade],
+      [id, world, user, actor, `秘密の申告「${text}」`, before, trade],
     );
     return id;
   };
@@ -256,6 +258,9 @@ test("報告に紐づく取引は、当事者の報告からだけ要求IDの照
   );
   const mine = await t.report(0, t.exchange),
     stranger = await t.report(3, t.exchange);
+  // 同じ本人でも、本文の申請IDを省いた報告と、ほかのIDだけの報告は対象にしない。
+  const written = (i: number, id: string, text: string) =>
+    t.report(i, id, { text });
   const successor = { user: t.people[3]!.id };
   const denied: [string, string, string][] = [
     ["第三者", stranger, t.exchange],
@@ -290,12 +295,45 @@ test("報告に紐づく取引は、当事者の報告からだけ要求IDの照
     ],
     ["相手側から見た承認待ち", await t.report(2, t.pending), t.pending],
     ["相手側から見た不成立", await t.report(2, t.refused), t.refused],
+    [
+      "申請IDのない本人の報告",
+      await written(0, t.exchange, "菓子"),
+      t.exchange,
+    ],
+    [
+      "申請IDを途中までしか書かない本人の報告",
+      await written(0, t.exchange, t.exchange.slice(0, 35)),
+      t.exchange,
+    ],
+    [
+      "別の取引のIDだけの本人の報告",
+      await written(0, t.exchange, t.agreed),
+      t.exchange,
+    ],
+    [
+      "出品のIDだけの買い手の報告",
+      await written(0, t.exchange, t.offerId),
+      t.exchange,
+    ],
+    [
+      "出品のIDだけの売り手の報告",
+      await written(1, t.exchange, t.offerId),
+      t.exchange,
+    ],
   ];
   const refusals = async () => {
     for (const [name, reportId, id] of denied)
       expect(await t.refusal(t.read(reportId, id)), name).toEqual(notFound);
   };
   await refusals();
+  // 大文字で書いた申請IDや、ほかのIDと並んだ申請IDも読める。
+  for (const text of [
+    t.exchange.toUpperCase(),
+    `${t.offerId}、${t.agreed}、${t.exchange}`,
+  ])
+    await expect(
+      t.read(await written(0, t.exchange, text), t.exchange),
+    ).resolves.toHaveProperty("trade");
   // 受付時刻の記録がない申請は、本人の報告でも対象にしない。
   await t.db.query("UPDATE bot_request SET received_at=NULL WHERE id=$1", [
     t.refused,

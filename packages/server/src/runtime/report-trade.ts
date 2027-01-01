@@ -37,6 +37,7 @@ export async function readReportTrade(
       : await source.within((config) =>
           store.receipts(graph, [tradeId], config),
         );
+  // 報告がどの取引のことかを直接示す記録は、本文に書かれた申請IDだけ。
   const party = await readSnapshot(pool, async (db) => {
     const { rows } = await db.query<{
       actor: string;
@@ -48,6 +49,7 @@ export async function readReportTrade(
            AND NOT ${tradeStepExists("r.id", "r.world_id", "r.actor_id")} AS own
        FROM player_report p
        JOIN bot_request r ON r.world_id=p.world_id AND r.id=$3 AND r.received_at<=p.created_at
+         AND strpos(lower(p.text),r.id::text)>0
        WHERE p.world_id=$1 AND p.id=$2 AND p.actor_id IS NOT NULL`,
       [worldId, reportId, tradeId],
     );
