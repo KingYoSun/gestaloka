@@ -37,14 +37,16 @@ async function trades() {
     ...(count && { count }),
     basis: "初期設定",
   });
+  // 払った束が後から動くと反映先を確かめられないので、公開交換の代価は別の品にする。
   const seed = await f.apply([
     create(seller, "棚"),
     create(seller, "布", 20),
     create(buyer, "青石", 40),
+    create(buyer, "赤石", 5),
     create(away, "青石", 40),
   ]);
   const shelf = seed.changes.nodes.find(({ text }) => text === "棚")!.id,
-    stones = seed.changes.nodes.find(({ text }) => text === "青石")!.id;
+    stones = seed.changes.nodes.find(({ text }) => text === "赤石")!.id;
   const stock = await f.apply([
     { type: "locate", subjectId: shelf, text: "広場", aboutIds: [f.place] },
     create(shelf, "菓子", 20),
@@ -58,9 +60,9 @@ async function trades() {
     storageId: shelf,
     itemId: stock.changes.nodes.find(({ text }) => text === "菓子")!.id,
     count: 1,
-    paymentLabel: "青石",
+    paymentLabel: "赤石",
     paymentCount: 1,
-    text: "菓子1個を青石1個で売ります",
+    text: "菓子1個を赤石1個で売ります",
   });
   expect(
     await f.send(0, {
@@ -455,7 +457,7 @@ test("報告に紐づく取引は、当事者の報告からだけ要求IDの照
   const before = await t.original(t.exchange),
     id = randomUUID();
   const first = await t.read(mine, t.exchange, { id });
-  expect(JSON.stringify(first)).not.toMatch(/秘密|菓子|青石/);
+  expect(JSON.stringify(first)).not.toMatch(/秘密|菓子|[青赤]石/);
   await t.db.query("DELETE FROM player_report WHERE id=$1", [mine]);
   expect(await t.refusal(t.read(mine, t.exchange, { id }))).toEqual(notFound);
   const { rows: saved } = await t.db.query(
