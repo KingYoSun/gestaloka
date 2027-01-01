@@ -8,7 +8,7 @@ import type { Receipt, WorldStore } from "../world/store.js";
 type Db = Pick<pg.Pool, "query">;
 type Scope = { db: Db; store: WorldStore; graph: string; requestId: string };
 type Offer = z.infer<typeof ExchangeOffer>;
-type OfferState = "open" | "trading" | "sold" | "unsaved" | "closed";
+type OfferState = "open" | "trading" | "unsaved" | "closed";
 
 /** 変更せずに断った時の、出品の状態を監査へ渡す。 */
 export class OfferRefused extends AccessError {
@@ -79,23 +79,18 @@ async function lockOffer(db: Db, world: string, id: string) {
   return rows[0];
 }
 
-// 出品の行には購入が残らないので、買い手の要求と世界の確定記録から調べる。申請の種類を記録する前の要求は、種類が空のまま残る。
-async function refuseTraded(
+// 結果が未保存の購入は、買い手の要求と世界の確定記録から調べる。買い手の消去で要求が消えたものは見分けられない。
+// 種類（command）と受付時刻が両方ない要求は、どちらも記録していなかった頃のもので、購入かもしれない。種類だけがないのは、NPCのホームの申請など。
+async function refuseUnsaved(
   { db, store, graph }: Scope,
   world: string,
-  offer: { id: string; offer: Offer },
+  offer: Offer,
 ) {
-  const { rows } = await db.query<{ id: string; sold: boolean }>(
-    `SELECT id::text,result IS NOT NULL AS sold FROM bot_request
-     WHERE world_id=$1 AND ((result IS NULL AND coalesce(command,'exchange')='exchange') OR (result->>'state'='accepted' AND lower(result->>'offerId')=$2))`,
-    [world, offer.id],
+  const { rows } = await db.query<{ id: string }>(
+    `SELECT id::text FROM bot_request WHERE world_id=$1 AND result IS NULL
+     AND (command='exchange' OR (command IS NULL AND received_at IS NULL))`,
+    [world],
   );
-  if (rows.some(({ sold }) => sold))
-    throw new OfferRefused(
-      "OFFER_SOLD",
-      "この出品には成立した購入があります",
-      "sold",
-    );
   const receipts = await store
     .receipts(
       graph,
@@ -108,7 +103,7 @@ async function refuseTraded(
         "購入の記録を読み取れないため、出品を変えていません。時間をおいて確かめ直してください",
       );
     });
-  if (receipts.some((receipt) => mayHaveBought(receipt, offer.offer)))
+  if (receipts.some((receipt) => mayHaveBought(receipt, offer)))
     throw new OfferRefused(
       "OFFER_TRADE_UNSAVED",
       "世界で成立し、結果が未保存の購入があります",
@@ -145,7 +140,7 @@ async function withdrawn(
   );
 }
 
-/** 退会した人物の未成立の出品を1件だけ閉じる。戻すための状態は、応答として要求の記録に残る。 */
+/** 退会した人物の受付中の出品を1件だけ閉じる。過去に売れたことは問わない。戻すための状態は、応答として要求の記録に残る。 */
 export async function closeOffer(
   scope: Scope,
   input: { worldId: string; offerId: string; sellerId: string },
@@ -161,7 +156,7 @@ export async function closeOffer(
       "この出品はすでに閉じています",
       "closed",
     );
-  await refuseTraded(scope, worldId, offer);
+  await refuseUnsaved(scope, worldId, offer.offer);
   if (offer.sender !== sellerId)
     throw new OfferRefused(
       "OFFER_SELLER_MISMATCH",
@@ -207,7 +202,7 @@ export async function reopenOffer(
   const offer = closed && (await lockOffer(db, worldId, closed.result.offerId));
   if (!offer) throw offerNotFound();
   const { offerId, sellerId, snapshot } = closed.result;
-  await refuseTraded(scope, worldId, offer);
+  await refuseUnsaved(scope, worldId, offer.offer);
   if (offer.result?.closedBy !== closed.id || offer.snapshot !== snapshot)
     throw new OfferRefused(
       "OFFER_CHANGED",

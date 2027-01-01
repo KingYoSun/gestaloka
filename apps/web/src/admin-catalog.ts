@@ -93,7 +93,7 @@ export const operations = {
   offers: [
     "退会した人の出品",
     {
-      "offers.close": "退会した人の未成立の出品を1件閉じる",
+      "offers.close": "退会した人の受付中の出品を1件閉じる",
       "offers.reopen": "閉じた出品を元の状態に戻す",
     },
   ],

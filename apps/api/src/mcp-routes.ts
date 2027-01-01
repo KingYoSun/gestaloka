@@ -38,7 +38,7 @@ const descriptions: Record<string, string> = {
   "boards.remove":
     "残っている共有伝言を撤去する。本文は誰にも見えなくなり、撤去の記録だけがその場所の一覧に残る。投稿者に通知が届く。取り消せない。理由は監査記録だけに残り、投稿者には届かない。",
   "offers.close":
-    "退会した人の未成立の出品を1件だけ閉じる。世界・出品・売り手の人物が一致し、売り手が退会済みで、購入がない時だけ変える。品・代価・NPCの記憶は変えない。断った時は何も変えず、OFFER_TRADING（購入の処理中）・OFFER_SOLD（成立済み）・OFFER_TRADE_UNSAVED（世界では成立し結果が未保存）・OFFER_CLOSED（すでに閉じた）・OFFER_SELLER_MISMATCH（売り手違い）・OFFER_SELLER_NOT_WITHDRAWN（在籍中・担当NPC・見分けられない）・OFFER_NOT_FOUND（出品がないか権限がない）のどれかを返す。同じrequestIdの再送は同じ結果を返すので、確かめ直すときは新しいrequestIdを使う。",
+    "退会した人の受付中の出品を1件だけ閉じる。世界・出品・売り手の人物が一致し、売り手が退会済みで、処理中の購入も結果が未保存の購入もない時だけ変える。過去に売れた出品も閉じられる。過去の取引・品・代価・NPCの記憶は変えない。断った時は何も変えず、OFFER_TRADING（購入の処理中）・OFFER_TRADE_UNSAVED（世界では成立し結果が未保存）・OFFER_CLOSED（すでに閉じた）・OFFER_SELLER_MISMATCH（売り手違い）・OFFER_SELLER_NOT_WITHDRAWN（在籍中・担当NPC・見分けられない）・OFFER_NOT_FOUND（出品がないか権限がない）のどれかを返す。同じrequestIdの再送は同じ結果を返すので、確かめ直すときは新しいrequestIdを使う。",
   "offers.reopen":
     "offers.close で閉じた出品を、閉じる前の状態に戻す。closeRequestIdに閉じた時のrequestIdを渡す。その操作で閉じたままの出品だけを戻し、後から変わっていればOFFER_CHANGEDで断る。",
   "notices.send":
