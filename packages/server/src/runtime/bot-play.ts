@@ -14180,12 +14180,17 @@ export class BotPlay {
           basis: r.text,
         });
         // 個数つきの品は、束に重なるかと1枠に入る個数が画面から分からない。
+        // 同席の譲渡は残り1個の束の個数を出さないので、個数つきかどうかも分からない。
+        const unmarked =
+          r === live && !r.trade && !("created" in line && line.created);
         if (
-          line.count &&
-          (line.count > 1 ||
+          (line.count || unmarked) &&
+          ((line.count ?? 1) > 1 ||
             lines.some(
               (other) =>
-                other !== line && other.count && other.label === line.label,
+                other !== line &&
+                (other.count || !line.count) &&
+                other.label === line.label,
             ) ||
             (await context.materialIds(line.toId!, line.label, 1, [], true))
               .length)

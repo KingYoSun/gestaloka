@@ -336,6 +336,36 @@ describe.each(ways)("%s", (way) => {
     },
   );
 
+  // 同席では残り1個の束に個数が出ないので、一点物と見分けない。後からの受領では個数が出る。
+  test.each<[string, Item[], [number | null, string], [number | null, string]]>(
+    [
+      ["手持ちと同じ薬草1個", [herb(1)], [null, "成立"], [null, "成立"]],
+      [
+        "手持ちと同じ名前の一点物",
+        [{ text: "薬草" }],
+        [null, "枠不足"],
+        [1, "枠不足"],
+      ],
+      [
+        "同じ名前の一点物を2つ",
+        [{ text: "銀の鍵" }, { text: "銀の鍵" }],
+        [null, "枠不足"],
+        [2, "枠不足"],
+      ],
+    ],
+  )("例25: 個数を書かずに%s", async (_, arrive, live, later) => {
+    const s = await stage(way);
+    await s.fill(27);
+    await s.commit(s.viewer, [herb(20)]);
+    const items = await s.commit(s.sender, arrive);
+    const application = await s.give(
+      ...items.map((id): Move => [id, s.sender, s.viewer]),
+    );
+    await s.fill(2);
+    const [needed, result] = way === "同席" ? live : later;
+    await check(s, application, shown(0, needed), result);
+  });
+
   test.each([
     ["7: 一点物どうしの交換", 30, 0, "成立"],
     ["9: 超過中の人の一点物どうしの交換", 31, 0, "成立"],
@@ -352,8 +382,12 @@ describe.each(ways)("%s", (way) => {
 
   test("例7: 会話の売買でも、本人が払う一点物の枠を数える", async () => {
     const s = await stage(way);
-    await s.fill(29);
-    await s.commit(s.viewer, [{ text: "古い地図" }]);
+    await s.fill(28);
+    // 売買は束なら必ず個数を出すので、個数のない品は同じ名前の束があっても一点物。
+    await s.commit(s.viewer, [
+      { text: "古い地図" },
+      { text: "銀の鍵", count: 5 },
+    ]);
     await s.commit(s.sender, [{ text: "銀の鍵" }]);
     await botPlay.auth.operations.execute(
       s.admin.id,
@@ -605,4 +639,26 @@ describe.each(ways)("%s", (way) => {
     const application = await s.give([key!, s.sender, s.viewer]);
     await check(s, application, nothing, "成立");
   });
+});
+
+test("同席で作って渡す品は束なら必ず個数が出るので、個数がなければ一点物と数える", async () => {
+  const s = await stage("同席");
+  botPlay.mockCraft();
+  await s.fill(28);
+  await s.commit(s.viewer, [herb(20)]);
+  const application = await s.request({
+    command: "update",
+    text: "薬草の標本を作って渡す",
+    operations: [
+      {
+        type: "create",
+        label: "薬草",
+        holder: s.viewer,
+        basis: "作って渡す",
+      },
+    ],
+    dependencies: [],
+  });
+  await s.fill(1);
+  await check(s, application, shown(0, 1), "枠不足");
 });
