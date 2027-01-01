@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { expect, test, vi } from "vitest";
 import { AppointmentCommand, PlayCommand } from "@gestaloka/contracts";
 import type { McpPrincipal } from "@gestaloka/server/mcp";
 import { createApp } from "../../apps/api/src/app.js";
 import { answer, setupBotPlayFixture } from "../support/bot-play-fixture.js";
+import { playerCli } from "../support/player-cli.js";
 
 const botPlay = setupBotPlayFixture();
 const { isolated, fixture, giveTurn } = botPlay;
@@ -1389,7 +1390,7 @@ async function leftovers() {
     )
   ).rows.map(({ row }) => row);
   // 開店時の出品と同じく利用者の記録がない出品を、未成立で置く。
-  const open = async (id: string, sender?: string) => {
+  const open = async (id: string, sender?: string, terms: object = {}) => {
     const row = rows.find((r) => r.id === id) ?? { ...rows[0], id, sender };
     await db.query(
       "INSERT INTO bot_request(id,actor_id,world_id,hash) VALUES($1,$2,$3,'') ON CONFLICT DO NOTHING",
@@ -1398,7 +1399,7 @@ async function leftovers() {
     await db.query(
       `INSERT INTO play_application SELECT (jsonb_populate_record(NULL::play_application,$1)).*
        ON CONFLICT(id) DO UPDATE SET result=NULL`,
-      [{ ...row, offer: { ...row.offer, id, sellerId: row.sender } }],
+      [{ ...row, offer: { ...row.offer, id, sellerId: row.sender, ...terms } }],
     );
     return id;
   };
@@ -1774,7 +1775,7 @@ test("閉じる操作と購入は一方だけが成り立ち、成立した購�
   });
   expect(await t.state()).toEqual(before);
 
-  // 世界で成立した直後に止まった購入。条件が同じ別の出品は閉じられる。
+  // 世界で成立した直後に止まった購入。
   const commit = t.store.commit.bind(t.store);
   vi.spyOn(t.store, "commit").mockImplementationOnce(async (...args) => {
     await commit(...args);
@@ -1783,9 +1784,6 @@ test("閉じる操作と購入は一方だけが成り立ち、成立した購�
   const cut = t.exchange();
   await expect(t.send(2, cut)).rejects.toThrow("ここで切断");
   await refuse("OFFER_TRADE_UNSAVED");
-  const spare = randomUUID();
-  await t.close({ offerId: same }, spare);
-  await t.reopen(spare);
   expect(await t.send(2, cut)).toMatchObject({
     state: "accepted",
     offerId: target,
@@ -1805,6 +1803,164 @@ test("閉じる操作と購入は一方だけが成り立ち、成立した購�
   buying.release();
   expect(await bought).toMatchObject({ state: "accepted", offerId: same });
 }, 120000);
+
+// 公開の画面とCLIは、購入を選択の申請（choose）で送る。世界で成立した後に結果の保存だけが失敗する状態を、DBで作る。
+test.each(["画面", "CLI"])(
+  "%sからの購入の結果が未保存の出品は、閉じるのも戻すのも断り、同じ申請の再送で成立を残す（#1852）",
+  async (client) => {
+    const t = await leftovers();
+    const { auth, access } = botPlay;
+    await t.leave(0, true);
+    const [stock, same] = t.offers;
+    await t.open(stock);
+    await t.open(same);
+    const menu = await t.open(randomUUID(), t.leaver, {
+      createsItem: true,
+      itemId: undefined,
+      itemLabel: "焼き菓子",
+      storageId: t.leaver,
+    });
+    const dearer = await t.open(randomUUID(), t.leaver, { paymentCount: 3 });
+    const app = await createApp(
+      access,
+      auth.identity,
+      undefined,
+      auth.operations,
+    );
+    const cli = await playerCli(app);
+    const run = (...args: string[]) =>
+      cli.run(join(cli.directory, "buyer.json"), ...args, "--full-ids");
+    const { cookie } = t.people[2]!;
+    const post = async (path: string, payload: object) =>
+      (
+        await app.inject({
+          method: "POST",
+          url: `/api/worlds/${t.world}/session${path}actorId=${t.buyer}`,
+          headers: { cookie, "x-gestaloka-request": "1" },
+          payload,
+        })
+      ).json();
+    let sent: object;
+    const buy = async (offerId: string) => {
+      const direct = t.exchange(offerId);
+      const { requestId, paymentItemId } = direct;
+      if (client === "CLI")
+        return (
+          await run("exchange", "--offer", offerId, "--payment", paymentItemId)
+        ).requestId as string;
+      const selection = {
+        template: "direct",
+        requestId,
+        evidence: [],
+        picks: {},
+        direct,
+      };
+      const { revision, expectedSp } = await post(
+        "/choices?experiences=partial&",
+        selection,
+      );
+      sent = { ...selection, command: "choose", revision };
+      await post(`?expectedSp=${expectedSp}&`, sent);
+      return requestId;
+    };
+    const resend = async () =>
+      client === "CLI" ? (await run("recover")).result : post("?", sent);
+    const refuse = async (work: () => Promise<unknown>, code: string) => {
+      const before = await t.state();
+      expect(await settledAs(work())).toMatchObject({ status: 409, code });
+      expect(await t.state()).toEqual(before);
+    };
+    const settle = (offerId: string, result: object | null) =>
+      t.db.query("UPDATE play_application SET result=$2 WHERE id=$1", [
+        offerId,
+        result,
+      ]);
+    try {
+      if (client === "CLI") {
+        const { userCode } = await run(
+          "connect",
+          "--server",
+          cli.base,
+          "--world",
+          t.world,
+        );
+        await cli.approve(cookie, userCode, `actor:${t.buyer}`);
+      }
+      for (const offerId of [stock, menu]) {
+        const closeId = randomUUID();
+        await t.close({ offerId }, closeId);
+        const closed = (
+          await t.db.query("SELECT result FROM play_application WHERE id=$1", [
+            offerId,
+          ])
+        ).rows[0].result;
+        await t.reopen(closeId);
+
+        await t.db
+          .query(`CREATE FUNCTION lose_result() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '保存できない'; END $$;
+          CREATE TRIGGER lose_result BEFORE UPDATE ON bot_request FOR EACH ROW WHEN (NEW.command='exchange' AND NEW.result IS NOT NULL) EXECUTE FUNCTION lose_result()`);
+        const requestId = await buy(offerId);
+        const saved = async () =>
+          (
+            await t.db.query("SELECT result FROM bot_request WHERE id=$1", [
+              requestId,
+            ])
+          ).rows;
+        expect(await saved()).toEqual([{ result: null }]);
+        const [receipt] = await t.store.receipts(t.graph, [requestId]);
+        expect(receipt).toBeTruthy();
+
+        const unsaved = "OFFER_TRADE_UNSAVED";
+        await refuse(() => t.close({ offerId }), unsaved);
+        // 閉じた出品に残っていた場合。
+        await settle(offerId, closed);
+        await refuse(() => t.reopen(closeId), unsaved);
+        await settle(offerId, null);
+        // 条件が同じ出品はどちらが買われたか決めずに断る。代価か品が違う出品と、ほかの売り手の出品は巻き込まない。
+        if (offerId === stock)
+          await refuse(() => t.close({ offerId: same }), unsaved);
+        for (const other of [dearer, offerId === stock ? menu : same]) {
+          const id = randomUUID();
+          await t.close({ offerId: other }, id);
+          await t.reopen(id);
+        }
+        await refuse(
+          () => t.close({ offerId: t.offers[2], sellerId: t.keeper }),
+          "OFFER_SELLER_NOT_WITHDRAWN",
+        );
+        // 経験を残す前の版の記録。
+        const write = (data: object) =>
+          t.store.driver.executeQuery(
+            "MATCH (r:WorldReceipt {worldId:$graph,commitId:$id}) SET r.data=$data",
+            { graph: t.graph, id: requestId, data: JSON.stringify(data) },
+          );
+        const { changes } = receipt!;
+        await write({
+          ...receipt,
+          changes: {
+            ...changes,
+            nodes: changes.nodes.filter(({ kind }) => kind !== "event"),
+          },
+        });
+        await refuse(() => t.close({ offerId }), unsaved);
+        await write(receipt!);
+
+        await t.db.query("DROP FUNCTION lose_result CASCADE");
+        const before = await t.state();
+        const accepted = { state: "accepted", offerId };
+        expect(await resend()).toMatchObject(accepted);
+        expect(await saved()).toMatchObject([{ result: accepted }]);
+        expect((await t.state()).世界).toBe(before.世界);
+        await refuse(() => t.close({ offerId }), "OFFER_SOLD");
+      }
+    } finally {
+      await t.db.query("DROP FUNCTION IF EXISTS lose_result CASCADE");
+      await cli.close();
+      await app.close();
+    }
+  },
+  120000,
+);
 
 // 合否に使わない参考。買った出品を示す申請が買い手の消去で残らないので、未保存の購入があったことは見分けられない。
 test("参考: 結果が未保存の買い手も消去された出品は閉じられ、世界の品と代価は変わらない（#1852）", async () => {

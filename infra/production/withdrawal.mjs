@@ -5,7 +5,6 @@ import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { ImageStore, deleteUnusedImages } from "@gestaloka/server/images";
-import { boughtOffers } from "@gestaloka/server/withdrawn-offer";
 import { redact, reviewRule } from "./withdrawal-review.mjs";
 
 const require = createRequire(
@@ -73,7 +72,8 @@ async function leaveWorld(db, actors, receipts) {
   );
 }
 
-// 世界で成立した直後に止まった購入の、買われた出品を確かめる。
+// 世界で成立した直後に止まった購入には結果がなく、買った出品も書かれていない。
+// 要求のハッシュは出品と代価の品のIDから決まるので、世界の確定記録にある品を当てはめて、買われた出品を確かめる。
 async function soldOffers(db, user, receipts) {
   const { rows } = await db.query(
     `SELECT r.id,r.hash,c.world_id AS graph,array_agg(a.id::text) AS offers FROM play_application a
@@ -87,7 +87,24 @@ async function soldOffers(db, user, receipts) {
   const pending = new Map(rows.map((row) => [row.id, row]));
   return (await receipts(rows)).flatMap(({ id: requestId, data }) => {
     const { hash, offers } = pending.get(requestId);
-    return boughtOffers(requestId, hash, data, offers);
+    const items = [
+      ...new Set(data.match(/[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}/g)),
+    ];
+    return offers.filter((offerId) =>
+      items.some(
+        (paymentItemId) =>
+          createHash("sha256")
+            .update(
+              JSON.stringify({
+                command: "exchange",
+                offerId,
+                paymentItemId,
+                requestId,
+              }),
+            )
+            .digest("hex") === hash,
+      ),
+    );
   });
 }
 

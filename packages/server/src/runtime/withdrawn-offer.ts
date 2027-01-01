@@ -1,10 +1,13 @@
-import { createHash } from "node:crypto";
 import type pg from "pg";
+import type { z } from "zod";
+import type { ExchangeOffer } from "@gestaloka/contracts";
 import { AccessError } from "../http/access-error.js";
-import type { WorldStore } from "../world/store.js";
+import { derivedId } from "../world/model.js";
+import type { Receipt, WorldStore } from "../world/store.js";
 
 type Db = Pick<pg.Pool, "query">;
 type Scope = { db: Db; store: WorldStore; graph: string; requestId: string };
+type Offer = z.infer<typeof ExchangeOffer>;
 type OfferState = "open" | "trading" | "sold" | "unsaved" | "closed";
 
 /** 変更せずに断った時の、出品の状態を監査へ渡す。 */
@@ -22,34 +25,34 @@ export const offerNotFound = () =>
   new AccessError(404, "OFFER_NOT_FOUND", "この世界の出品を確認できません");
 
 /**
- * 世界で成立した直後に止まった購入には結果がなく、買った出品も書かれていない。
- * 要求のハッシュは出品と代価の品のIDから決まるので、世界の確定記録にある品を当てはめて、買われた出品を確かめる。
+ * 世界で成立した直後に止まった購入には結果がなく、買った出品も書かれていない。申請の形によらず、世界の確定記録には、
+ * 品と代価を渡し合った経験が出品の条件のまま残る（recordItemExperience）。条件が同じ出品は見分けず、どれも買われたとみなす。
  */
-export const boughtOffers = (
-  requestId: string,
-  hash: string,
-  receipt: string,
-  offers: string[],
-) => {
-  const items = [
-    ...new Set(receipt.match(/[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}/g)),
-  ];
-  return offers.filter((offerId) =>
-    items.some(
-      (paymentItemId) =>
-        createHash("sha256")
-          .update(
-            JSON.stringify({
-              command: "exchange",
-              offerId,
-              paymentItemId,
-              requestId,
-            }),
-          )
-          .digest("hex") === hash,
-    ),
+function mayHaveBought({ commitId, changes }: Receipt, offer: Offer) {
+  const id = derivedId(`${commitId}:items:experience`);
+  const experience = changes.nodes.find((node) => node.id === id);
+  // 経験を残す前の版の記録は、売り手・保管先・品のどれかに触れていれば買われたとみなす。
+  if (!experience) {
+    const written = JSON.stringify(changes);
+    return [
+      offer.sellerId,
+      offer.storageId,
+      ...("itemId" in offer ? [offer.itemId] : []),
+    ].some((touched) => written.includes(touched));
+  }
+  return (
+    changes.edges.some(
+      ({ kind, source, target }) =>
+        kind === "happen" && source === offer.sellerId && target === id,
+    ) &&
+    experience.text.includes(
+      `に「${offer.itemLabel}×${offer.count}」を渡した。`,
+    ) &&
+    experience.text.endsWith(
+      `に「${offer.paymentLabel}×${offer.paymentCount}」を渡した。`,
+    )
   );
-};
+}
 
 // 購入は結果を保存するまで出品の行を押さえる。待たずに押さえ、押さえられなければ処理中として断る。
 async function lockOffer(db: Db, world: string, id: string) {
@@ -57,10 +60,11 @@ async function lockOffer(db: Db, world: string, id: string) {
     .query<{
       id: string;
       sender: string;
+      offer: Offer;
       result: { closedBy?: string } | null;
       snapshot: string;
     }>(
-      `SELECT id::text,sender,result,md5(jsonb_build_array(sender,place,offer)::text) AS snapshot
+      `SELECT id::text,sender,offer,result,md5(jsonb_build_array(sender,place,offer)::text) AS snapshot
        FROM play_application WHERE world_id=$1 AND id=$2 AND offer IS NOT NULL FOR UPDATE NOWAIT`,
       [world, id],
     )
@@ -79,12 +83,12 @@ async function lockOffer(db: Db, world: string, id: string) {
 async function refuseTraded(
   { db, store, graph }: Scope,
   world: string,
-  offer: string,
+  offer: { id: string; offer: Offer },
 ) {
-  const { rows } = await db.query<{ id: string; hash: string; sold: boolean }>(
-    `SELECT id::text,hash,result IS NOT NULL AS sold FROM bot_request
+  const { rows } = await db.query<{ id: string; sold: boolean }>(
+    `SELECT id::text,result IS NOT NULL AS sold FROM bot_request
      WHERE world_id=$1 AND command='exchange' AND (result IS NULL OR (result->>'state'='accepted' AND lower(result->>'offerId')=$2))`,
-    [world, offer],
+    [world, offer.id],
   );
   if (rows.some(({ sold }) => sold))
     throw new OfferRefused(
@@ -104,15 +108,12 @@ async function refuseTraded(
         "購入の記録を読み取れないため、出品を変えていません。時間をおいて確かめ直してください",
       );
     });
-  for (const receipt of receipts) {
-    const { id, hash } = rows.find((row) => row.id === receipt.commitId)!;
-    if (boughtOffers(id, hash, JSON.stringify(receipt), [offer]).length)
-      throw new OfferRefused(
-        "OFFER_TRADE_UNSAVED",
-        "世界で成立し、結果が未保存の購入があります",
-        "unsaved",
-      );
-  }
+  if (receipts.some((receipt) => mayHaveBought(receipt, offer.offer)))
+    throw new OfferRefused(
+      "OFFER_TRADE_UNSAVED",
+      "世界で成立し、結果が未保存の購入があります",
+      "unsaved",
+    );
 }
 
 /**
@@ -160,7 +161,7 @@ export async function closeOffer(
       "この出品はすでに閉じています",
       "closed",
     );
-  await refuseTraded(scope, worldId, offerId);
+  await refuseTraded(scope, worldId, offer);
   if (offer.sender !== sellerId)
     throw new OfferRefused(
       "OFFER_SELLER_MISMATCH",
@@ -206,7 +207,7 @@ export async function reopenOffer(
   const offer = closed && (await lockOffer(db, worldId, closed.result.offerId));
   if (!offer) throw offerNotFound();
   const { offerId, sellerId, snapshot } = closed.result;
-  await refuseTraded(scope, worldId, offerId);
+  await refuseTraded(scope, worldId, offer);
   if (offer.result?.closedBy !== closed.id || offer.snapshot !== snapshot)
     throw new OfferRefused(
       "OFFER_CHANGED",
