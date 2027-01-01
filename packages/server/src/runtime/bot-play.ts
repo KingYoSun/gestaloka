@@ -29,7 +29,8 @@ import {
 import {
   attemptAction,
   individualOutcomes,
-  recentExperienceCandidates,
+  readRecentExperiences,
+  recentWitnessedEntries,
 } from "./recent-experience.js";
 import {
   lastingEffect,
@@ -67,7 +68,6 @@ import type {
 } from "@gestaloka/contracts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isProfile, npcSelf, NpcRefusal } from "./npc-input.js";
-import { readSnapshot } from "./observation.js";
 import { strictReviewPrompt } from "../llm/dice-instructions.js";
 import { conditionAnchors, instantPlaceEdge } from "../world/conditions.js";
 import {
@@ -17561,7 +17561,12 @@ export class BotPlay {
           learners
             .filter((person) => person !== player)
             .map(async (person) => {
-              const entries = await this.#recentWitnessedEntries(world, person);
+              const entries = await recentWitnessedEntries(
+                this.pool,
+                world,
+                person,
+                () => this.current(world, person),
+              );
               const receipts = await this.#receivedActions(
                 world,
                 person,
@@ -20092,37 +20097,6 @@ export class BotPlay {
     for (const row of rows) result.set(row.id, row);
     return result;
   }
-  // snapshot を渡すと、その接続だけで読む。発言の聞き手は復元しない。
-  async #recentWitnessedEntries(
-    world: string,
-    actor: string,
-    from = 0,
-    snapshot?: Db,
-  ) {
-    const { rows } = await (snapshot ?? this.pool).query<{ entries: Entry[] }>(
-      `WITH scenes AS (
-        (SELECT id FROM bot_scene WHERE world_id=$1 AND actor_id=$2 AND NOT closed)
-        UNION ALL
-        (SELECT id FROM bot_scene WHERE world_id=$1 AND actor_id=$2 AND closed ORDER BY created_at DESC,id DESC LIMIT 1)
-      ) SELECT c.payload->'entries' AS entries FROM scenes s
-        CROSS JOIN LATERAL (SELECT chat_id FROM bot_record WHERE scene_id=s.id AND actor_id=$2 ORDER BY chat_id DESC LIMIT $3) r
-        JOIN bot_chat c ON c.id=r.chat_id WHERE c.recorded_at >= to_timestamp($4::double precision/1000)
-        ORDER BY c.id DESC LIMIT $3`,
-      [world, actor, historyLimit, from],
-    );
-    const session = snapshot
-      ? await this.#session(world, actor, snapshot)
-      : await this.current(world, actor);
-    const member = session?.data.members.find((m) => m.actorId === actor);
-    const pending =
-      session?.data.entries
-        .slice(member?.joinedAfterEntries ?? 0)
-        .slice(-historyLimit) ?? [];
-    return [
-      ...pending.toReversed(),
-      ...rows.flatMap((row) => (row.entries ?? []).toReversed()),
-    ];
-  }
   // 見届けた成功のうち、本人の状態が実際に確定した記録を一つ照合する。
   async #confirmedStateAction(
     world: string,
@@ -20134,7 +20108,13 @@ export class BotPlay {
     const from = ending
       ? (await context.edge(review.requestedEnds[0]!))!.period.from
       : 0;
-    for (const e of await this.#recentWitnessedEntries(world, actor, from)) {
+    for (const e of await recentWitnessedEntries(
+      this.pool,
+      world,
+      actor,
+      () => this.current(world, actor),
+      from,
+    )) {
       const result = e.result as {
         commitId?: string;
         outcome?: { success?: boolean };
@@ -28426,14 +28406,10 @@ export class BotPlay {
           ]
         : [],
     };
-    const recent = async () => {
-      const entries = await readSnapshot(
-        this.pool,
-        (db) => this.#recentWitnessedEntries(world, actor, 0, db),
-        experienceTimeout,
+    const recent = () =>
+      readRecentExperiences(this.pool, world, actor, (db) =>
+        this.#session(world, actor, db),
       );
-      return recentExperienceCandidates(actor, entries);
-    };
     const definitions = new Map(
       own.skills.filter((s) => s.text.trim()).map((s) => [s.id, s.text]),
     );

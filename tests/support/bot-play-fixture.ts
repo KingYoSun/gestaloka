@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   afterAll,
   afterEach,
@@ -20,6 +21,7 @@ import { WorldAccess } from "@gestaloka/server/access";
 import { changeBelongings } from "@gestaloka/server/belongings";
 import type { LlmClient } from "@gestaloka/server/llm";
 import { derivedId, type WorldStore } from "@gestaloka/server/world";
+import type { PoolClient } from "pg";
 import type { z } from "zod";
 import * as diceRuntime from "../../packages/server/dist/runtime/dice.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
@@ -98,6 +100,9 @@ type FixtureRuntime = Awaited<ReturnType<typeof fixtureRuntime>>["runtime"];
 type FixtureAuth = Awaited<ReturnType<typeof fixtureAuth>>;
 type CompletionCalls = MockInstance<LlmClient["complete"]>;
 type DecisionCalls = MockInstance<LlmClient["decide"]>;
+
+type ExperienceRead = "nodes" | "relevantExperiences" | "history" | "slow";
+export const experienceUnread = { status: 503, code: "EXPERIENCE_UNAVAILABLE" };
 
 export const broken = () => {
   throw new Error("ここで切断");
@@ -518,6 +523,58 @@ export function setupBotPlayFixture() {
     return { report, effects: counted(report.effects) };
   }
 
+  // 実演の読み取りだけを止める。ほかの記録の読み取りには触れない。
+  function experienceReads(
+    f: Pick<Awaited<ReturnType<typeof fixture>>, "store">,
+  ) {
+    const context = f.store.context.bind(f.store);
+    let down: ExperienceRead | undefined;
+    let histories = 0;
+    // 直近の申請の履歴は、専用の接続で読む。
+    const pool = isolated.databases.postgres;
+    const connect = pool.connect.bind(pool) as (
+      ...args: unknown[]
+    ) => Promise<PoolClient>;
+    vi.spyOn(pool, "connect").mockImplementation((async (
+      ...args: unknown[]
+    ) => {
+      const client = await connect(...args);
+      if (args.length) return client;
+      const query = client.query.bind(client) as (
+        ...args: unknown[]
+      ) => Promise<unknown>;
+      return new Proxy(client, {
+        get(target, key) {
+          if (key === "query")
+            return async (...sent: unknown[]) => {
+              if (String(sent[0]).startsWith("WITH scenes AS")) {
+                histories++;
+                if (down === "history") throw new Error("履歴を読めません");
+                if (down === "slow") await delay(5000);
+              }
+              return query(...sent);
+            };
+          const value: unknown = Reflect.get(target, key, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    }) as never);
+    vi.spyOn(f.store, "context").mockImplementation((...args) => {
+      const found = context(...args);
+      if (
+        (down === "nodes" || down === "relevantExperiences") &&
+        args[2] !== undefined
+      )
+        vi.spyOn(found, down).mockRejectedValue(new Error("接続できません"));
+      return found;
+    });
+    return {
+      stop: (read: ExperienceRead = "nodes") => (down = read),
+      histories: () => histories,
+      restore: () => (down = undefined),
+    };
+  }
+
   async function selfStateFixture() {
     const f = await fixture(2);
     const [actor, peer] = f.actors as [string, string];
@@ -672,6 +729,7 @@ export function setupBotPlayFixture() {
     cutReservation,
     endTurn,
     outcomes,
+    experienceReads,
     setFixtureResponse(response: typeof fixtureResponse) {
       fixtureResponse = response;
     },
