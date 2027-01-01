@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { z } from "zod";
 import { PlayCommand } from "@gestaloka/contracts";
+import { ReceivingSlots } from "./ReceivingSlots.js";
 import { Button } from "./components/ui/button.js";
 import { Textarea } from "./components/ui/textarea.js";
 import { Notice } from "./presentation.js";
@@ -9,12 +10,14 @@ import { itemText, realTime, type PlayScreen } from "./play-panels.js";
 
 export function PlayApplications({
   actorId,
+  world,
   screen,
   canAct,
   busy,
   send,
 }: {
   actorId: string;
+  world: string;
   screen: z.infer<typeof PlayScreen>;
   canAct: boolean;
   busy: boolean;
@@ -52,6 +55,14 @@ export function PlayApplications({
             .map((line, index) => (
               <RichText key={index} text={line} />
             ))}
+          {application.awaitingYou && (
+            <ReceivingSlots
+              world={world}
+              actor={actorId}
+              application={application.id}
+              belongings={screen.belongings}
+            />
+          )}
           <p>
             受領期限{" "}
             <time dateTime={application.deadline}>
