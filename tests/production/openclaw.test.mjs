@@ -158,26 +158,51 @@ test("Projectの全件を本文なしで小分けに返し、欠落・重複・�
     (await call({ page: 1 })).items.slice(0, 3).map((v) => v.ref),
     [url + "?pane=issue&itemId=1000", "issue/1", "pull/2"],
   );
-  const faults = {
-    "GitHub HTTP 502": (from) =>
-      from === 100 ? new Response("", { status: 502 }) : undefined,
-    途中で失敗: (from, r) => {
-      if (from === 100)
+  const faults = [
+    [/502/, 100, () => new Response("", { status: 502 })],
+    [
+      /途中で失敗/,
+      100,
+      (_, r) => {
         r.errors = [{ message: "途中で失敗", path: ["nodes", 0, "content"] }];
-    },
-    総数と一致しません: (from, r) => {
-      if (from === 200) r.data.user.projectV2.items.nodes.pop();
-    },
-    読取中に一覧が変わりました: (from, r) => {
-      if (from === 100) r.data.user.projectV2.items.nodes[0] = nodes[99];
-    },
-    照合できません: (from, r) => {
-      if (from === 100) r.data.user.projectV2.public = true;
-    },
-  };
-  for (const [message, f] of Object.entries(faults)) {
-    fault = f;
-    await assert.rejects(call({ page: 2 }), new RegExp(message));
+      },
+    ],
+    [/総数と一致しません/, 200, ({ items }) => void items.nodes.pop()],
+    [/読取中に一覧が/, 100, ({ items }) => void (items.nodes[0] = nodes[99])],
+    [/読取中に一覧が/, 100, ({ items }) => void (items.nodes[1] = nodes[100])],
+    [/照合できません/, 100, (project) => void (project.public = true)],
+    // The rows add up in each case below, so the count alone would accept them.
+    [
+      /続きを読めません/,
+      200,
+      ({ items }) => void (items.pageInfo = { hasNextPage: true }),
+    ],
+    [
+      /続きを読めません/,
+      200,
+      ({ items }, _, from) => {
+        if (from < 400) items.pageInfo.hasNextPage = true;
+      },
+    ],
+    [
+      /読取中に一覧が/,
+      200,
+      ({ items }, _, from) => {
+        if (from === 200) items.pageInfo.hasNextPage = true;
+        else items.totalCount++;
+      },
+    ],
+    [/IDを読めない/, 100, ({ items }) => void (items.nodes[0] = null)],
+    [
+      /IDを読めない/,
+      100,
+      ({ items }) => void (items.nodes[0] = { ...items.nodes[0], id: null }),
+    ],
+  ];
+  for (const [message, start, f] of faults) {
+    fault = (from, r) =>
+      from >= start ? f(r.data.user.projectV2, r, from) : undefined;
+    await assert.rejects(call({ page: 2 }), message);
   }
   fault = () => {};
   assert.deepEqual(await call({ page: 2, expectedRevision: revision }), before);

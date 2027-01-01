@@ -173,31 +173,36 @@ export async function projectPage(
   read,
   { page, activeOnly, expectedRevision },
 ) {
+  const changed = "読取中に一覧が変わりました。やり直してください";
   const rows = [],
     ids = new Set();
   let after = null,
     total;
   do {
     const { url, items } = await read(after);
+    const { hasNextPage, endCursor } = items.pageInfo;
     total ??= items.totalCount;
+    if (items.totalCount !== total) throw Error(changed);
+    if (hasNextPage && (!endCursor || !items.nodes.length))
+      throw Error("一覧の続きを読めません。やり直してください");
     for (const v of items.nodes) {
-      if (items.totalCount !== total || ids.has(v?.id))
-        throw Error("読取中に一覧が変わりました。やり直してください");
-      if (v?.id) ids.add(v.id);
+      if (!v?.id) throw Error("IDを読めない項目があり、全件を確かめられません");
+      if (ids.has(v.id)) throw Error(changed);
+      ids.add(v.id);
       rows.push({
         n: rows.length + 1,
-        id: v?.id ?? unverified,
-        type: v?.type ?? unverified,
+        id: v.id,
+        type: v.type ?? unverified,
         ref:
-          v?.content?.url ??
-          (v?.type === "DRAFT_ISSUE" && v.fullDatabaseId
+          v.content?.url ??
+          (v.type === "DRAFT_ISSUE" && v.fullDatabaseId
             ? url + "?pane=issue&itemId=" + v.fullDatabaseId
             : unverified),
-        status: v?.status?.name ?? unverified,
-        handling: v?.handling?.name ?? unverified,
+        status: v.status?.name ?? unverified,
+        handling: v.handling?.name ?? unverified,
       });
     }
-    after = items.pageInfo.hasNextPage ? items.pageInfo.endCursor : null;
+    after = hasNextPage ? endCursor : null;
   } while (after);
   if (rows.length !== total)
     throw Error(`一覧が総数と一致しません（${rows.length}/${total}件）`);
@@ -231,7 +236,7 @@ export async function projectPage(
     total: selected.length,
     projectTotal: total,
     unverified: Object.fromEntries(
-      ["id", "type", "ref", "status", "handling"].map((k) => [
+      ["type", "ref", "status", "handling"].map((k) => [
         k,
         selected.filter((v) => v[k] === unverified).length,
       ]),
