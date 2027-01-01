@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { expect, test, vi } from "vitest";
 import { AppointmentCommand, PlayCommand } from "@gestaloka/contracts";
 import { createApp } from "../../apps/api/src/app.js";
-import { setupBotPlayFixture } from "../support/bot-play-fixture.js";
+import { answer, setupBotPlayFixture } from "../support/bot-play-fixture.js";
 
 const botPlay = setupBotPlayFixture();
 const { isolated, fixture, giveTurn } = botPlay;
@@ -625,3 +625,494 @@ test("退会した人の人物設定と失敗した申請の文を消し、相�
     ).rows,
   ).toEqual([{ actor_id: near }]);
 }, 60000);
+
+const rename = async (f: Fixture, id: string, text: string) =>
+  f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    {
+      commitId: randomUUID(),
+      at: 0,
+      changes: {
+        nodes: [],
+        edges: [],
+        endEdges: [],
+        revisions: [{ id, kind: "existence", text }],
+      },
+    },
+  );
+
+// 担当NPC（1番）が、退会する人（0番）と、同じ名前の別人（2番）の用件を持つ場面。
+async function npcTasks(f: Fixture) {
+  const db = isolated.databases.postgres;
+  const [leaver, npc] = f.actors as [string, string];
+  const run = (input: Record<string, unknown>) =>
+    botPlay.auth.operations.execute(
+      f.admin.id,
+      randomUUID(),
+      {
+        worldId: f.world,
+        actorId: npc,
+        reason: "用件の試験",
+        ...input,
+      } as Parameters<typeof botPlay.auth.operations.execute>[2],
+      { players: botPlay.access.players },
+    );
+  const tick = async () => {
+    for (let i = 0; i < 4; i++) await botPlay.access.botPlay.tickNpcs(f.world);
+  };
+  for (const i of [0, 1, 2]) await f.send(i, { command: "finish" });
+  await run({ operation: "npcs.put", controller: "server" });
+  return {
+    tick,
+    instruct: async (counterpartId: string, more: object = {}) =>
+      (
+        (await run({
+          operation: "npcs.tasks.put",
+          command: {
+            action: "instruct",
+            purpose: "人物0との約束を果たす",
+            completion: "約束が済む",
+            counterpartId,
+            ...more,
+          },
+        })) as { taskId: string }
+      ).taskId,
+    finishTask: (taskId: string, expectedVersion: number) =>
+      run({
+        operation: "npcs.tasks.put",
+        command: {
+          action: "progress",
+          taskId,
+          expectedVersion,
+          note: "人物0に渡した",
+          state: "completed",
+        },
+      }),
+    tasks: async () =>
+      (
+        await db.query(
+          "SELECT * FROM npc_task WHERE world_id=$1 AND NOT recovery ORDER BY id",
+          [f.world],
+        )
+      ).rows,
+    // 退会する人に届いたものと、NPCの操作・記憶帳。
+    records: async () =>
+      (
+        await db.query(
+          `SELECT (SELECT json_agg(n ORDER BY id) FROM player_notice n WHERE actor_id=$2) AS notices,
+             (SELECT count(*)::int FROM play_application WHERE world_id=$1) AS applications,
+             (SELECT count(*)::int FROM npc_task_step WHERE world_id=$1) AS steps,
+             (SELECT json_agg(m ORDER BY id,version) FROM npc_memory m WHERE world_id=$1) AS memories`,
+          [f.world, leaver],
+        )
+      ).rows[0],
+    // 用件の時刻と申請の期限を過ぎさせ、NPCと期限の巡回を動かす。
+    pass: async () => {
+      await db.query(
+        "UPDATE npc_task SET next_at=now()-interval '1 minute' WHERE counterpart_id=$1 AND next_at IS NOT NULL",
+        [leaver],
+      );
+      await db.query(
+        "UPDATE play_application SET deadline=now()-interval '1 minute' WHERE world_id=$1 AND result IS NULL",
+        [f.world],
+      );
+      await db.query(
+        "UPDATE bot_npc SET work_due=now()-interval '1 minute' WHERE world_id=$1 AND actor_id=$2",
+        [f.world, npc],
+      );
+      await tick();
+      await botPlay.access.botPlay.expire(f.world);
+    },
+  };
+}
+
+test("退会した人物を相手とするNPCの用件だけを、写しも通知も作らずに終え、時刻や期限が来ても再開しない（#1843）", async () => {
+  const f = await fixture(3);
+  const [leaver, npc, namesake] = f.actors as [string, string, string];
+  const s = await npcTasks(f);
+  await f.apply([
+    { type: "create", holder: npc, label: "菓子", count: 3, basis: "手持ち" },
+  ]);
+  const wait = {
+    kind: "time",
+    at: new Date(Date.now() + 86400000).toISOString(),
+  };
+  const plan = [{ do: "tell", to: "人物0", text: "人物0さん、約束の件です。" }];
+  const done = await s.instruct(leaver);
+  await s.finishTask(done, 1);
+  const given = await s.instruct(leaver, {
+    plan: [
+      {
+        do: "give",
+        to: "人物0",
+        label: "菓子",
+        count: 1,
+        text: "約束の品です",
+      },
+    ],
+  });
+  await s.tick();
+  const open = [
+    given,
+    await s.instruct(leaver),
+    await s.instruct(leaver, { wait, plan }),
+  ];
+  await rename(f, namesake, "人物0");
+  const other = await s.instruct(namesake, { wait });
+  const before = await s.tasks();
+  const row = (id: string, rows = before) => rows.find((t) => t.id === id)!;
+  expect(row(given)).toMatchObject({
+    state: "waiting",
+    wait: { kind: "receipt" },
+  });
+  const written = await s.records();
+  expect(written.applications).toBe(1);
+  expect(written.memories).toEqual([
+    expect.objectContaining({
+      text: expect.stringContaining("人物0"),
+      refs: expect.arrayContaining([leaver]),
+    }),
+  ]);
+  const closed = (ids: string[], rows: typeof before) => {
+    for (const id of ids)
+      expect(row(id, rows)).toMatchObject({
+        state: "cancelled",
+        wait: null,
+        next_at: null,
+      });
+    // 済んだ用件と、同じ名前の別人の用件は変わらない。
+    for (const id of [done, other]) expect(row(id, rows)).toEqual(row(id));
+  };
+
+  await withWithdrawals(f, async (hide, erase) => {
+    await hide(0);
+    closed(open, await s.tasks());
+    await s.pass();
+    closed(open, await s.tasks());
+    expect(await s.records()).toEqual(written);
+
+    // 受付の後にできた用件も、消去の時に終える。
+    open.push(await s.instruct(leaver, { wait }));
+    const steps = (await s.records()).steps;
+    await erase(0);
+    const after = await s.tasks();
+    closed(open, after);
+    // もう一度流しても、時刻や期限が来ても変わらず、記憶帳の文と参照は残る。
+    await erase(0);
+    await s.pass();
+    expect(await s.tasks()).toEqual(after);
+    expect(await s.records()).toEqual({ ...written, notices: null, steps });
+  });
+}, 90000);
+
+test("退会で終えた用件を待つ用件は、段取りを外して再開し、判断なしでは進まない（#1843）", async () => {
+  const f = await fixture(3);
+  const [leaver, npc, other] = f.actors as [string, string, string];
+  const s = await npcTasks(f);
+  const first = await s.instruct(leaver);
+  // 退会する人の用件も同じ用件を待つ。こちらは起こさずに終える。
+  const [waiting, also] = [
+    await s.instruct(other, {
+      plan: [{ do: "tell", to: "人物2", text: "約束が済みました。" }],
+      wait: {
+        kind: "time",
+        at: new Date(Date.now() + 86400000).toISOString(),
+      },
+    }),
+    await s.instruct(leaver),
+  ];
+  const db = isolated.databases.postgres;
+  await db.query(
+    `UPDATE npc_task SET state='waiting',next_at=NULL,wait=jsonb_build_object('kind','task','id',$1::text)
+     WHERE id=ANY($2::uuid[])`,
+    [first, [waiting, also]],
+  );
+  const written = await s.records();
+  const told = async () =>
+    (await db.query("SELECT id FROM player_notice WHERE actor_id=$1", [other]))
+      .rows;
+  const notices = await told();
+  await db.query("UPDATE bot_npc SET work_due=NULL WHERE actor_id=$1", [npc]);
+
+  await withWithdrawals(f, async (hide, erase) => {
+    await hide(0);
+    const state = async () =>
+      new Map((await s.tasks()).map((t) => [t.id as string, t]));
+    const after = await state();
+    for (const id of [first, also])
+      expect(after.get(id)).toMatchObject({ state: "cancelled", wait: null });
+    expect(after.get(waiting)).toMatchObject({
+      state: "ready",
+      wait: null,
+      plan: null,
+      evidence: { kind: "task", id: first, taskState: "cancelled" },
+    });
+    expect(
+      (await db.query("SELECT work_due FROM bot_npc WHERE actor_id=$1", [npc]))
+        .rows[0].work_due,
+    ).not.toBeNull();
+    await s.pass();
+    await erase(0);
+    await s.pass();
+    expect(await state()).toEqual(after);
+    expect(f.calls).not.toHaveBeenCalled();
+    expect(await s.records()).toEqual(written);
+    expect(await told()).toEqual(notices);
+  });
+}, 90000);
+
+test.each([
+  ["前", "用件を進める"],
+  ["後", "用件を進める"],
+  ["後", "別の用件を作る"],
+])(
+  "世界の確定の%sで止まった、%s操作は、退会の後に再試行しても用件を再開しない（#1843）",
+  async (when, kind) => {
+    const f = await fixture(3);
+    const npc = f.actors[1]!;
+    const s = await npcTasks(f);
+    const made = await f.apply([
+      { type: "create", holder: npc, label: "菓子", basis: "手持ち" },
+    ]);
+    const item = made.changes.nodes.find((n) => n.text === "菓子")!.id;
+    await f.send(0, { command: "start" });
+    await f.send(0, {
+      command: "memo",
+      text: "菓子を広場に置いてください",
+      participants: [npc],
+      dependencies: [],
+    });
+    await f.send(0, { command: "finish" });
+    const [{ id: taskId, version: expectedVersion }] = await s.tasks();
+    const pass = { operation: "pass_turn", args: {} };
+    f.calls
+      .mockImplementation(async (id) => answer(id, pass))
+      .mockImplementationOnce(async (id) =>
+        answer(id, {
+          operation: "world_command",
+          args: {
+            action: {
+              command: "apply",
+              action: {
+                type: "direct",
+                text: "菓子を広場に置く",
+                operations: [
+                  {
+                    type: "locate",
+                    subjectId: item,
+                    text: "広場",
+                    aboutIds: [f.place],
+                  },
+                ],
+              },
+              dependencies: [],
+              expectedSp: 0,
+            },
+            endOnSuccess: false,
+          },
+          work: {
+            task:
+              kind === "用件を進める"
+                ? {
+                    action: "progress",
+                    taskId,
+                    expectedVersion,
+                    note: "菓子を置いた",
+                    state: "ready",
+                  }
+                : {
+                    action: "create",
+                    kind: "work",
+                    purpose: "広場を見回る",
+                    completion: "広場を見た",
+                    parentId: taskId,
+                  },
+          },
+        }),
+      );
+    const { store } = botPlay.access.botPlay;
+    const commit = store.commit.bind(store);
+    const cut = vi
+      .spyOn(store, "commit")
+      .mockImplementationOnce(async (...args) => {
+        if (when === "後") await commit(...args);
+        throw new Error("ここで切断");
+      });
+    // 一人の場を開いてから、届いたメモへの対応を決める。
+    await botPlay.access.botPlay.tickNpcs(f.world);
+    await botPlay.access.botPlay.tickNpcs(f.world);
+    expect(cut).toHaveBeenCalledTimes(1);
+    await withWithdrawals(f, async (hide) => {
+      await hide(0);
+      const closed = (await s.tasks()).find((t) => t.id === taskId)!;
+      expect(closed.state).toBe("cancelled");
+      const written = await s.records();
+      await s.pass();
+      expect((await s.tasks()).find((t) => t.id === taskId)).toEqual(closed);
+      const { notices, applications, memories } = await s.records();
+      expect({ notices, applications, memories }).toEqual({
+        notices: written.notices,
+        applications: written.applications,
+        memories: written.memories,
+      });
+      // 止まっていた操作は決着している。
+      expect(
+        (
+          await isolated.databases.postgres.query(
+            "SELECT 1 FROM npc_task_step WHERE world_id=$1 AND outcome IS NULL",
+            [f.world],
+          )
+        ).rowCount,
+      ).toBe(0);
+    });
+  },
+  90000,
+);
+
+test("退会した人物の未成立の出品は、利用者の記録がない開店時のものも閉じ、成立済みの売買と同じ名前の別人の出品は残す（#1843）", async () => {
+  const f = await fixture(3);
+  const db = isolated.databases.postgres;
+  const [leaver, namesake, buyer] = f.actors as [string, string, string];
+  const shelf = "水辺の棚";
+  const seed = await f.apply([
+    { type: "create", holder: leaver, label: "板", basis: "手持ち" },
+    ...[leaver, namesake].map((holder) => ({
+      type: "create",
+      holder,
+      label: "菓子",
+      count: 9,
+      basis: "手持ち",
+    })),
+    { type: "create", holder: buyer, label: "木の実", count: 9, basis: "代価" },
+    { type: "create", holder: namesake, label: shelf, basis: "店" },
+  ]);
+  const made = (label: string, nodes = seed.changes.nodes) =>
+    nodes.filter((n) => n.text === label).map((n) => n.id);
+  const [board] = made("板"),
+    [goods] = made("菓子"),
+    [nuts] = made("木の実"),
+    [stall] = made(shelf);
+  const sale = { count: 1, paymentLabel: "木の実", paymentCount: 2 };
+
+  // 退会する人の店を、設計図の着工から開店まで実際の申請で進める。
+  botPlay.mockCraft({ valid: 0.8 });
+  const template = (await botPlay.auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "blueprints.create",
+      worldId: f.world,
+      reason: "出品の試験",
+      template: {
+        mode: "build-and-open",
+        name: "水辺の店",
+        version: 1,
+        authorId: leaver,
+        instructions: "板で売店を建てる。",
+        materials: [{ label: "板", count: 1, usage: "consume" }],
+        testerIds: [leaver],
+      },
+    },
+    { players: botPlay.access.players },
+  )) as { id: string };
+  const questId = randomUUID();
+  await f.send(0, {
+    command: "blueprint-propose",
+    requestId: questId,
+    plan: {
+      templateId: template.id,
+      placeId: f.place,
+      keeperId: leaver,
+      description: "小さな店を組み、菓子を売る",
+      storageLimitSlots: 90,
+      building: { label: shelf },
+      shop: {
+        stock: [
+          { itemId: goods, stockCount: 9, ...sale, text: "木の実二つで" },
+        ],
+      },
+    },
+  });
+  await f.send(0, { command: "blueprint-start", questId });
+  const provide = (itemId: string, count: number) =>
+    f.send(0, {
+      command: "provide",
+      reservationId: questId,
+      requirement: 0,
+      itemId,
+      count,
+    });
+  await provide(board!, 1);
+  expect(await provide(goods!, 9)).toMatchObject({ quest: { phase: "done" } });
+  const opened = (
+    await db.query(
+      `SELECT a.id,a.place,r.user_id FROM play_application a JOIN bot_request r ON r.id=a.id
+       WHERE a.sender=$1 AND a.offer IS NOT NULL`,
+      [leaver],
+    )
+  ).rows;
+  expect(opened).toMatchObject([{ user_id: null }]);
+  const [{ id: offerId, place: shop }] = opened;
+
+  // 同じ名前の別人は、同じ呼び名の棚と品を広場に出す。
+  const stock = await f.apply([
+    { type: "locate", subjectId: stall, text: "広場", aboutIds: [f.place] },
+    {
+      type: "create",
+      label: "菓子",
+      count: 9,
+      holder: stall,
+      basis: "在庫",
+    },
+    { type: "grant", person: namesake, storage: stall, basis: "店" },
+  ]);
+  await rename(f, namesake, "人物0");
+  const kept = randomUUID();
+  await f.send(1, {
+    command: "offer",
+    requestId: kept,
+    storageId: stall,
+    itemId: made("菓子", stock.changes.nodes)[0],
+    ...sale,
+    text: "木の実二つで",
+  });
+
+  const buy = async (id: string) => {
+    const requestId = randomUUID();
+    const result = await f.send(2, {
+      command: "exchange",
+      requestId,
+      offerId: id,
+      paymentItemId: nuts,
+    });
+    expect(result).toMatchObject({ state: "accepted" });
+    return requestId;
+  };
+  const listed = async () =>
+    (
+      await botPlay.access.botPlay.screen(f.world, buyer, [])
+    ).exchangeOffers.map(({ id }) => id);
+  await f.move(2, shop);
+  const bought = await buy(offerId);
+  const receipt = async () =>
+    (await botPlay.access.tradeReceipt(f.people[2]!.id, f.world, bought, buyer))
+      ?.trade;
+  const trade = await receipt();
+  expect(trade).toMatchObject({ counterpart: "人物0" });
+  expect(await listed()).toEqual([offerId]);
+
+  await withWithdrawals(f, async (hide, erase) => {
+    for (const step of [hide, erase, erase]) {
+      await step(0);
+      expect(await listed()).toEqual([]);
+      await expect(buy(offerId)).rejects.toMatchObject({
+        code: "EXCHANGE_NOT_AVAILABLE",
+      });
+    }
+  });
+  expect(await receipt()).toEqual({ ...trade, counterpart: "記録なし" });
+  await f.move(2, f.place);
+  expect(await listed()).toEqual([kept]);
+  await buy(kept);
+}, 120000);

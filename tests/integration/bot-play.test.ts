@@ -67033,10 +67033,10 @@ test("手番の終了の精算は、予約に反映しなかった理由を残�
     const { eraseRequests } =
       // @ts-expect-error 運営用のNodeスクリプトには型宣言がない。
       await import("../../infra/production/withdrawal.mjs");
-    await eraseRequests(t.db, t.f.people[0]!.id, [t.f.actors[0]]);
+    await eraseRequests(t.db, t.f.people[0]!.id);
     expect(await t.read(rebuilt)).toBeUndefined();
     expect(await t.read(command.requestId)).toEqual(record);
-    await eraseRequests(t.db, t.f.people[1]!.id, [t.f.actors[1]]);
+    await eraseRequests(t.db, t.f.people[1]!.id);
     expect(await t.read(command.requestId)).toBeUndefined();
   }
 }, 90000);

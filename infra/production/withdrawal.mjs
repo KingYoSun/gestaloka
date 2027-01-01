@@ -29,17 +29,41 @@ export const withdrawPosts = (db, user, erase = false) =>
     [user],
   );
 
+// 退会した人物は世界から去ったものとして、相手の要る用件と取引を閉じる（ADR-247）。
+// 用件の通常の取り消しは、記憶帳への写しと相手への通知を作るので使わない。
+async function leaveWorld(db, actors) {
+  const closed = (
+    await db.query(
+      `UPDATE npc_task SET state='cancelled',wait=NULL,next_at=NULL,version=version+1
+       WHERE counterpart_id=ANY($1::uuid[]) AND state IN ('ready','waiting') RETURNING id::text`,
+      [actors],
+    )
+  ).rows.map(({ id }) => id);
+  // 終えた用件を待つほかの用件は、通常の取り消しと同じく、段取りを外して次の判断に回す。
+  await db.query(
+    `WITH resumed AS (
+       UPDATE npc_task SET state='ready',wait=NULL,next_at=NULL,plan=NULL,version=version+1,
+         evidence=jsonb_build_object('kind','task','id',wait->>'id','taskState','cancelled')
+       WHERE state='waiting' AND wait->>'kind'='task' AND wait->>'id'=ANY($1::text[]) RETURNING world_id,actor_id)
+     UPDATE bot_npc n SET work_due=least(n.work_due,now()) FROM resumed r
+     WHERE n.world_id=r.world_id AND n.actor_id=r.actor_id AND n.controller='server'`,
+    [closed],
+  );
+  // 出品は、利用者の記録がない開店時のものもあるので、売り手の人物で閉じる。購入の途中なら、その確定を待つ。
+  // NPCが渡そうとした受領待ちは、残すと期限の知らせが届くので閉じる。
+  await db.query(
+    `UPDATE play_application a SET result=jsonb_build_object('applicationId',a.id,'state','withdrawn','message','相手が退会しました')
+     WHERE a.result IS NULL AND ((a.offer IS NOT NULL AND a.sender=ANY($1::uuid[]))
+       OR (a.share IS NOT NULL AND a.recipients<@$1::uuid[] AND EXISTS (SELECT 1 FROM npc_task_step s WHERE s.id=a.id)))`,
+    [actors],
+  );
+}
+
 // 本人が送った申請を消す。相手が読む成立済みの売買だけは、当事者と品・代価・日時に絞って残す（ADR-247）。
-// 担当として出した店の出品は、その人物のものなので公開を続ける。
-export async function eraseRequests(db, user, actors) {
+// 担当として出した店の出品は、その人物のものなので公開を続ける。本人の出品は、先に leaveWorld で閉じておく。
+export async function eraseRequests(db, user) {
   const pick = (column, ...keys) =>
     `(SELECT jsonb_object_agg(key,value) FROM jsonb_each(${column}) WHERE key IN ('${keys.join("','")}'))`;
-  // 先に出品を閉じる。購入の途中なら、その確定を待ってから売れたかを調べる。
-  await db.query(
-    `UPDATE play_application a SET result=jsonb_build_object('applicationId',a.id,'state','withdrawn','message','売り手が退会しました')
-     FROM bot_request r WHERE r.id=a.id AND r.user_id=$1 AND a.sender=ANY($2::uuid[]) AND a.offer IS NOT NULL AND a.result IS NULL`,
-    [user, actors],
-  );
   const kept = (
     await db.query(
       `SELECT r.id FROM bot_request r LEFT JOIN play_application a ON a.id=r.id
@@ -297,6 +321,20 @@ export class Withdrawals {
       [user, keep],
     );
     await withdrawPosts(db, user);
+    // 担当用の登録は除く。担当NPCとして動かしただけの人物は、退会する本人の人物ではない。
+    const { rows } = await db.query(
+      `SELECT DISTINCT a.actor_id AS actor,c.world_id AS graph
+        FROM world_access a JOIN world_subject s ON s.id=a.subject_id JOIN world_construction c ON c.id=a.construction_id
+        WHERE s.user_id=$1 AND (s.id=s.user_id OR s.token_hash IS NOT NULL) AND a.role='player' AND a.actor_id IS NOT NULL
+        UNION SELECT j.actor_id,c.world_id FROM world_join j JOIN world_construction c ON c.id=j.construction_id
+        WHERE j.subject_id=$1 AND j.actor_id IS NOT NULL`,
+      [user],
+    );
+    await leaveWorld(
+      db,
+      rows.map((r) => r.actor),
+    );
+    return rows;
   }
   async status(receipt) {
     return (await this.query("status", [z.uuid().parse(receipt)]))[0] ?? {};
@@ -464,18 +502,8 @@ export class Withdrawals {
       )
         throw new Error("WITHDRAWAL_WAITING_FOR_ACTIVE_JOB");
       await db.query("SELECT id FROM app_user WHERE id=$1 FOR UPDATE", [user]);
-      await this.hide(db, user, keep);
-      // 担当用の登録は除く。担当NPCとして動かしただけの人物は、退会する本人の人物ではない。
-      const actors = (
-        await db.query(
-          `SELECT DISTINCT a.actor_id AS actor,c.world_id AS graph
-        FROM world_access a JOIN world_subject s ON s.id=a.subject_id JOIN world_construction c ON c.id=a.construction_id
-        WHERE s.user_id=$1 AND (s.id=s.user_id OR s.token_hash IS NOT NULL) AND a.role='player' AND a.actor_id IS NOT NULL
-        UNION SELECT j.actor_id,c.world_id FROM world_join j JOIN world_construction c ON c.id=j.construction_id
-        WHERE j.subject_id=$1 AND j.actor_id IS NOT NULL`,
-          [user],
-        )
-      ).rows;
+      // 受付の後にできた用件と出品も、ここでもう一度閉じる。
+      const actors = await this.hide(db, user, keep);
       const ids = actors.map((a) => a.actor);
       await db.query(
         `UPDATE operation_request r SET result=NULL,
@@ -603,7 +631,7 @@ export class Withdrawals {
         "UPDATE bot_npc SET controller=NULL,user_id=NULL WHERE user_id=$1",
         [user],
       );
-      await eraseRequests(db, user, ids);
+      await eraseRequests(db, user);
       if (ids.length) {
         await hideNames(db, ids);
         const driver = neo4j.driver(
