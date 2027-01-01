@@ -79,7 +79,7 @@ async function lockOffer(db: Db, world: string, id: string) {
   return rows[0];
 }
 
-// 出品の行には購入が残らないので、買い手の要求と世界の確定記録から調べる。
+// 出品の行には購入が残らないので、買い手の要求と世界の確定記録から調べる。申請の種類を記録する前の要求は、種類が空のまま残る。
 async function refuseTraded(
   { db, store, graph }: Scope,
   world: string,
@@ -87,7 +87,7 @@ async function refuseTraded(
 ) {
   const { rows } = await db.query<{ id: string; sold: boolean }>(
     `SELECT id::text,result IS NOT NULL AS sold FROM bot_request
-     WHERE world_id=$1 AND command='exchange' AND (result IS NULL OR (result->>'state'='accepted' AND lower(result->>'offerId')=$2))`,
+     WHERE world_id=$1 AND ((result IS NULL AND coalesce(command,'exchange')='exchange') OR (result->>'state'='accepted' AND lower(result->>'offerId')=$2))`,
     [world, offer.id],
   );
   if (rows.some(({ sold }) => sold))

@@ -1462,9 +1462,36 @@ async function leftovers() {
     offerId,
     paymentItemId: nuts,
   });
+  // 世界で成立した直後に止まり、結果が保存されない購入。
+  const cut = async () => {
+    const commit = f.store.commit.bind(f.store);
+    vi.spyOn(f.store, "commit").mockImplementationOnce(async (...args) => {
+      await commit(...args);
+      throw new Error("ここで切断");
+    });
+    const input = exchange();
+    await expect(f.send(2, input)).rejects.toThrow("ここで切断");
+    return input;
+  };
+  // 経験を残す前の版の確定記録にする。戻り値で元に戻す。
+  const forget = async (id: string) => {
+    const [receipt] = await f.store.receipts(f.graph, [id]);
+    const { changes } = receipt!;
+    const nodes = changes.nodes.filter(({ kind }) => kind !== "event");
+    expect(nodes.length).toBeLessThan(changes.nodes.length);
+    const write = (data: object) =>
+      f.store.driver.executeQuery(
+        "MATCH (r:WorldReceipt {worldId:$graph,commitId:$id}) SET r.data=$data",
+        { graph: f.graph, id, data: JSON.stringify(data) },
+      );
+    await write({ ...receipt, changes: { ...changes, nodes } });
+    return () => write(receipt!);
+  };
   return {
     ...f,
     db,
+    cut,
+    forget,
     leaver,
     keeper,
     buyer,
@@ -1776,13 +1803,7 @@ test("閉じる操作と購入は一方だけが成り立ち、成立した購�
   expect(await t.state()).toEqual(before);
 
   // 世界で成立した直後に止まった購入。
-  const commit = t.store.commit.bind(t.store);
-  vi.spyOn(t.store, "commit").mockImplementationOnce(async (...args) => {
-    await commit(...args);
-    throw new Error("ここで切断");
-  });
-  const cut = t.exchange();
-  await expect(t.send(2, cut)).rejects.toThrow("ここで切断");
+  const cut = await t.cut();
   await refuse("OFFER_TRADE_UNSAVED");
   expect(await t.send(2, cut)).toMatchObject({
     state: "accepted",
@@ -1907,8 +1928,6 @@ test.each(["画面", "CLI"])(
             ])
           ).rows;
         expect(await saved()).toEqual([{ result: null }]);
-        const [receipt] = await t.store.receipts(t.graph, [requestId]);
-        expect(receipt).toBeTruthy();
 
         const unsaved = "OFFER_TRADE_UNSAVED";
         await refuse(() => t.close({ offerId }), unsaved);
@@ -1928,22 +1947,9 @@ test.each(["画面", "CLI"])(
           () => t.close({ offerId: t.offers[2], sellerId: t.keeper }),
           "OFFER_SELLER_NOT_WITHDRAWN",
         );
-        // 経験を残す前の版の記録。
-        const write = (data: object) =>
-          t.store.driver.executeQuery(
-            "MATCH (r:WorldReceipt {worldId:$graph,commitId:$id}) SET r.data=$data",
-            { graph: t.graph, id: requestId, data: JSON.stringify(data) },
-          );
-        const { changes } = receipt!;
-        await write({
-          ...receipt,
-          changes: {
-            ...changes,
-            nodes: changes.nodes.filter(({ kind }) => kind !== "event"),
-          },
-        });
+        const restore = await t.forget(requestId);
         await refuse(() => t.close({ offerId }), unsaved);
-        await write(receipt!);
+        await restore();
 
         await t.db.query("DROP FUNCTION lose_result CASCADE");
         const before = await t.state();
@@ -1962,18 +1968,56 @@ test.each(["画面", "CLI"])(
   120000,
 );
 
+// 申請の種類（command）を記録する前の版で買われた出品。要求には種類も利用者も受付時刻もなく、確定記録には経験がない。
+test.each([
+  ["成立した", "OFFER_SOLD"],
+  ["結果が未保存の", "OFFER_TRADE_UNSAVED"],
+])(
+  "申請の種類がない古い要求で%s購入のある出品は、閉じるのも戻すのも断る（#1852）",
+  async (_, code) => {
+    const t = await leftovers();
+    const [target] = t.offers;
+    await t.leave(0, true);
+    await t.open(target);
+    const closeId = randomUUID();
+    await t.close({}, closeId);
+    const closed = (
+      await t.db.query("SELECT result FROM play_application WHERE id=$1", [
+        target,
+      ])
+    ).rows[0].result;
+    await t.reopen(closeId);
+
+    const bought = code === "OFFER_SOLD" ? t.exchange() : await t.cut();
+    if (code === "OFFER_SOLD")
+      expect(await t.send(2, bought)).toMatchObject({ state: "accepted" });
+    await t.forget(bought.requestId);
+    await t.db.query(
+      "UPDATE bot_request SET command=NULL,user_id=NULL,received_at=NULL WHERE id=$1",
+      [bought.requestId],
+    );
+    for (const [result, work] of [
+      [null, () => t.close()],
+      [closed, () => t.reopen(closeId)],
+    ] as const) {
+      await t.db.query("UPDATE play_application SET result=$2 WHERE id=$1", [
+        target,
+        result,
+      ]);
+      const before = await t.state();
+      expect(await settledAs(work())).toMatchObject({ status: 409, code });
+      expect(await t.state()).toEqual(before);
+    }
+  },
+  120000,
+);
+
 // 合否に使わない参考。買った出品を示す申請が買い手の消去で残らないので、未保存の購入があったことは見分けられない。
 test("参考: 結果が未保存の買い手も消去された出品は閉じられ、世界の品と代価は変わらない（#1852）", async () => {
   const t = await leftovers();
   await t.leave(0, true);
   await t.open(t.offers[0]);
-  const commit = t.store.commit.bind(t.store);
-  vi.spyOn(t.store, "commit").mockImplementationOnce(async (...args) => {
-    await commit(...args);
-    throw new Error("ここで切断");
-  });
-  const cut = t.exchange();
-  await expect(t.send(2, cut)).rejects.toThrow("ここで切断");
+  const cut = await t.cut();
   expect(await settledAs(t.close())).toMatchObject({
     code: "OFFER_TRADE_UNSAVED",
   });
