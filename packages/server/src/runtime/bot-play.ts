@@ -29655,27 +29655,23 @@ export class BotPlay {
         { command: "applications", requestId: input.requestId },
         saved.result,
       );
-    if (!saved.planned) return;
-    const resumed = await this.#resumeCreation(world, actor, input.requestId);
-    if (resumed) return resumed;
+    // 受付で組み立て済みの内容。申請の形には戻さず、そのまま使う。
+    let command = saved.input as z.infer<typeof PlayerPlayCommand> | null;
+    if (saved.planned) {
+      const resumed = await this.#resumeCreation(world, actor, input.requestId);
+      if (resumed) return resumed;
+    }
+    // 購入は判定の計画を残さないので、申請の内容をそのまま使う（#1853）。
+    else if (input.direct?.command === "exchange") command = input.direct;
     if (
-      !saved.input ||
+      !command ||
       !(await this.store.receipt((await this.world(world)).id, input.requestId))
     )
       return;
     const { template, picks, evidence } = input;
     return selection.run(
       { hash, template, picks, selected: evidence, evidence: [], actor },
-      () =>
-        this.submit(
-          world,
-          actor,
-          // 受付で組み立て済みの内容。申請の形には戻さず、そのまま使う。
-          saved.input as z.infer<typeof PlayerPlayCommand>,
-          user,
-          undefined,
-          connectionId,
-        ),
+      () => this.submit(world, actor, command, user, undefined, connectionId),
     );
   }
 
