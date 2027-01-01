@@ -113,6 +113,17 @@ async function soldOffers(db, user, receipts) {
 export async function eraseRequests(db, user, receipts) {
   const pick = (column, ...keys) =>
     `(SELECT jsonb_object_agg(key,value) FROM jsonb_each(${column}) WHERE key IN ('${keys.join("','")}'))`;
+  // 本人が申し出た売買が世界で成立した直後に止まっていれば、相手の再送か期限の巡回が成立を記録できるように残す。
+  const { rows: waiting } = await db.query(
+    `SELECT a.id,c.world_id AS graph FROM play_application a JOIN bot_request r ON r.id=a.id
+     JOIN world_construction c ON c.id=a.world_id
+     WHERE r.user_id=$1 AND a.result IS NULL
+       AND (a.share ? 'seriesExchange' OR a.share#>>'{trade,terms,paymentLabel}' IS NOT NULL) FOR UPDATE OF a`,
+    [user],
+  );
+  const settled = waiting.length
+    ? (await receipts(waiting)).map(({ id }) => id)
+    : [];
   const kept = (
     await db.query(
       `SELECT r.id FROM bot_request r LEFT JOIN play_application a ON a.id=r.id
@@ -133,7 +144,7 @@ export async function eraseRequests(db, user, receipts) {
       [user],
     )
   ).rows.map(({ id }) => id);
-  kept.push(...(await soldOffers(db, user, receipts)));
+  kept.push(...settled, ...(await soldOffers(db, user, receipts)));
   await db.query(
     `DELETE FROM play_application a USING bot_request r WHERE r.id=a.id AND r.user_id=$1 AND NOT r.id=ANY($2::uuid[])`,
     [user, kept],
@@ -143,12 +154,12 @@ export async function eraseRequests(db, user, receipts) {
     [user, kept],
   );
   await db.query(
-    `UPDATE play_application SET offer=offer-'text',
+    `UPDATE play_application SET offer=offer-'text',deadline=least(deadline,now()),
        share=${pick("share", "trade", "seriesExchange", "items")}
-         #-'{trade,terms,text}' #-'{seriesExchange,given,basis}' #-'{seriesExchange,payment,basis}' || '{"text":""}',
+         #-'{trade,terms,text}' #-'{seriesExchange,given,basis}' #-'{seriesExchange,payment,basis}' || '{"text":"","changes":{"nodes":[],"revisions":[]}}',
        result=${pick("result", "applicationId", "state", "commitId", "items")} || '{"message":"退会に伴い、申請の文を消しました"}'
-     WHERE id=ANY($1::uuid[]) AND result IS NOT NULL`,
-    [kept],
+     WHERE id=ANY($1::uuid[]) AND (result IS NOT NULL OR id=ANY($2::uuid[]))`,
+    [kept, settled],
   );
   // 残す列だけを挙げる。復元した旧版のDBにない列も、後から加わる列も、ここでは扱わずに済む。
   const cleared = (

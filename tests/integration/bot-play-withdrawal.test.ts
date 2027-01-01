@@ -1144,6 +1144,153 @@ test("世界で成立した直後に止まった購入は、退会の消去の�
   });
 }, 90000);
 
+test.each(["相手の再送", "期限の巡回"])(
+  "世界で成立した直後に止まった、退会した人からの交換だけを文を消して残し、%sで成立にする（#1843）",
+  async (by) => {
+    const f = await fixture(3);
+    const db = isolated.databases.postgres;
+    const [leaver, buyer] = f.actors as [string, string, string];
+    const [proof, coins, seriesId] = [randomUUID(), randomUUID(), randomUUID()];
+    await f.store.configureInventory(f.graph, true);
+    await f.store.commit(
+      await f.store.claim(f.graph, seriesId),
+      f.store.context(f.graph),
+      {
+        commitId: seriesId,
+        at: 0,
+        changes: {
+          nodes: [
+            { id: proof, kind: "existence", text: "討伐の証", count: 3 },
+            {
+              id: coins,
+              kind: "existence",
+              text: "銅貨",
+              count: 500,
+              seriesId,
+              unitsPerSlot: "unlimited",
+            },
+          ],
+          edges: [
+            [leaver, proof],
+            [buyer, coins],
+          ].map(([source, target]) => ({
+            id: randomUUID(),
+            kind: "has" as const,
+            source: source!,
+            target: target!,
+            period: { from: 0 },
+          })),
+          revisions: [],
+          endEdges: [],
+        },
+        management: {
+          editorId: f.admin.id,
+          reason: "交換用の所持品を用意",
+          requestHash: "c".repeat(64),
+        },
+      },
+    );
+    const apply = async (paid: boolean) =>
+      (
+        await f.send(0, {
+          command: "apply",
+          requestId: randomUUID(),
+          expectedSp: 0,
+          dependencies: [],
+          action: {
+            type: "direct",
+            text: "申し出の文",
+            operations: [
+              {
+                type: "move",
+                item: proof,
+                from: leaver,
+                to: buyer,
+                count: 1,
+                basis: "申し出の文",
+              },
+            ],
+            ...(paid && {
+              payment: {
+                seriesId,
+                label: "銅貨",
+                from: buyer,
+                to: leaver,
+                count: 100,
+                basis: "申し出の文",
+              },
+            }),
+          },
+        })
+      ).applicationId as string;
+    // 成立した交換、成立した贈り物、まだ受領されていない交換。
+    const [sold, gift] = [await apply(true), await apply(false)];
+    await apply(true);
+    const receive = (applicationId: string) => ({
+      command: "receive",
+      requestId: randomUUID(),
+      applicationId,
+      accept: true,
+    });
+    const input = receive(sold);
+    const commit = f.store.commit.bind(f.store);
+    // 品の控えは、確定の後に同じ品が動くと復元できないので、交換を後にする。
+    for (const approval of [receive(gift), input]) {
+      vi.spyOn(f.store, "commit").mockImplementationOnce(async (...args) => {
+        await commit(...args);
+        throw new Error("ここで切断");
+      });
+      await expect(f.send(1, approval)).rejects.toThrow("ここで切断");
+    }
+    const rows = async () =>
+      (
+        await db.query(
+          `SELECT a.id,a.result->>'state' AS state,a.result->'items' AS items,a::text||r::text AS stored
+           FROM play_application a JOIN bot_request r ON r.id=a.id WHERE a.world_id=$1`,
+          [f.world],
+        )
+      ).rows;
+    expect(await rows()).toHaveLength(3);
+    await withWithdrawals(f, async (hide, erase) => {
+      for (const step of [hide, erase, erase]) await step(0);
+      expect(await rows()).toEqual([
+        {
+          id: sold,
+          state: null,
+          items: null,
+          stored: expect.not.stringContaining("申し出の文"),
+        },
+      ]);
+      if (by === "期限の巡回") await botPlay.access.botPlay.expire(f.world);
+      for (let i = 0; i < 2; i++) {
+        if (by === "相手の再送")
+          expect(await f.send(1, input)).toMatchObject({ state: "accepted" });
+        // 承認が途中で止まった相手の単件照会は、退会がなくても読めない。控えの品と代価を見る。
+        expect(await rows()).toMatchObject([
+          {
+            id: sold,
+            state: "accepted",
+            items: expect.arrayContaining([
+              expect.objectContaining({ label: "討伐の証", count: 1 }),
+              expect.objectContaining({ label: "銅貨", count: 100 }),
+            ]),
+          },
+        ]);
+        await erase(0);
+      }
+      expect(
+        (
+          await db.query(
+            "SELECT 1 FROM player_notice WHERE actor_id=$1 UNION ALL SELECT 1 FROM exchange_notice WHERE actor_id=$1",
+            [leaver],
+          )
+        ).rows,
+      ).toEqual([]);
+    });
+  },
+  90000,
+);
+
 test("世界で確定した直後に止まった伝言は、退会の消去の後に再試行しても、退会した人にだけ通知を作らない（#1843）", async () => {
   const f = await fixture(3);
   const db = isolated.databases.postgres;
