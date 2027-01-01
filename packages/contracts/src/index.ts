@@ -1924,6 +1924,16 @@ export const Operation = z.discriminatedUnion("operation", [
     .strict(),
   z
     .object({
+      operation: z.literal("reportTrades.read"),
+      worldId: z.uuid(),
+      reportId: z.uuid(),
+      tradeId: z
+        .uuid()
+        .describe("取引の申請の要求ID。公開交換では買い手の交換要求ID"),
+    })
+    .strict(),
+  z
+    .object({
       operation: z.literal("playActivity.read"),
       query: PlayActivityQuery,
     })

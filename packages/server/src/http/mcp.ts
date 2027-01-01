@@ -159,6 +159,7 @@ export class McpAuthorization {
       "costs.read",
       "playUsage.read",
       "playRequests.read",
+      "reportTrades.read",
       "playActivity.read",
       "playOutcomes.read",
       "reservationPatrol.read",

@@ -784,6 +784,7 @@ const B = "22222222-2222-4222-8222-222222222222";
 test.each<[string, string, string, number, boolean]>([
   ["playRequests.read", "PLAY_REQUEST_NOT_FOUND", A, 404, true],
   ["playActivity.read", "ACTOR_NOT_FOUND", A, 404, true],
+  ["reportTrades.read", "REPORT_TRADE_NOT_FOUND", A, 404, true],
   // 別の操作、別の理由、権限の喪失、別の主体は、開き直しを求める。
   ["worlds.disableActorRespawn", "ACTOR_NOT_FOUND", A, 404, false],
   ["worlds.grantDailySp", "ACTOR_NOT_FOUND", A, 404, false],
