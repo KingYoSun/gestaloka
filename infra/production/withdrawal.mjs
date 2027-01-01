@@ -127,6 +127,8 @@ export async function eraseRequests(db, user, receipts) {
   const settled = waiting.length
     ? (await receipts(waiting)).map(({ id }) => id)
     : [];
+  // 未保存の購入は、保存済みの購入より先に調べる。逆にすると、間に再送で保存された購入がどちらにも載らない。
+  const sold = await soldOffers(db, user, receipts);
   const kept = (
     await db.query(
       `SELECT r.id FROM bot_request r LEFT JOIN play_application a ON a.id=r.id
@@ -147,7 +149,7 @@ export async function eraseRequests(db, user, receipts) {
       [user],
     )
   ).rows.map(({ id }) => id);
-  kept.push(...settled, ...(await soldOffers(db, user, receipts)));
+  kept.push(...settled, ...sold);
   await db.query(
     `DELETE FROM play_application a USING bot_request r WHERE r.id=a.id AND r.user_id=$1 AND NOT r.id=ANY($2::uuid[])`,
     [user, kept],

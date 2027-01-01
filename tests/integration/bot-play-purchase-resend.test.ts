@@ -643,6 +643,52 @@ test.each<
   90000,
 );
 
+test.each<Form>(["画面", "CLI", "担当NPC"])(
+  "売り手の消去が未保存の購入と保存済みの購入を調べる間に、%sの再送が結果を保存しても、買った出品を残す（#1854）",
+  async (form) =>
+    withShop(async (s) => {
+      if (form === "CLI") await s.connect();
+      if (form === "担当NPC") await appoint(s);
+      const { requestId, offerId, resend } = await s.interrupted(form);
+      const saved: unknown[] = [];
+      await withErasure(s, async (leave) => {
+        let reads = 0;
+        // 消去の2つの照会のうち、後に流れる方の直前に再送する。
+        await botPlay.beforeQuery(
+          ["SELECT r.id,r.hash,", "SELECT r.id FROM bot_request r LEFT JOIN"],
+          async (sql) => {
+            if (++reads !== 2) return saved.push(sql);
+            const reply = await resend();
+            expect(reply.result ?? reply).toMatchObject({
+              state: "accepted",
+              offerId,
+            });
+          },
+          () => leave(0),
+        );
+        // 消去は2回流れる。
+        expect(reads).toBe(4);
+      });
+      expect(new Set(saved).size).toBe(2);
+      expect(await s.result(requestId)).toMatchObject({ state: "accepted" });
+      expect((await offerRows(s)).map(({ id }) => id)).toEqual([offerId]);
+      // 担当NPCには、消去がない時も購入の通知を作らない。
+      const { body } = await s.get(`/notices?actorId=${s.buyer}`, s.people[2]!);
+      expect((body as { notices: Reply[] }).notices).toEqual(
+        form === "担当NPC"
+          ? []
+          : [
+              expect.objectContaining({
+                text: expect.stringMatching(
+                  /^買った品の売買が成立しました。品目と数量：菓子×1。金額：「木の実」に合う品×2。/,
+                ),
+              }),
+            ],
+      );
+    }),
+  90000,
+);
+
 test(
   "判断モデルが代価を合うと答えた購入は、売り手が消去された後の再送でも今までと同じ結果を保存し、取り消した時も出品のIDを消す（#1854）",
   async () =>
