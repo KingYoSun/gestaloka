@@ -661,6 +661,7 @@ export async function settledTradeParty<R extends Receipt | "unreadable">(
   pool: Pick<pg.Pool, "query">,
   scope: { world: string; actor: string; user: string; id: string },
   confirm: () => Promise<R | undefined>,
+  committedAt = (receipt: Receipt) => CommittedAt.parse(receipt.committedAt),
 ) {
   const { world, actor, id } = scope;
   let confirmed: R | undefined;
@@ -674,10 +675,7 @@ export async function settledTradeParty<R extends Receipt | "unreadable">(
   const receipt = confirmed ?? (await confirm());
   const { direct, conversationApplicant } = tradeProof(row, id, actor);
   if (!receipt || (receipt !== "unreadable" && receipt.commitId !== id)) return;
-  const at =
-    receipt === "unreadable"
-      ? undefined
-      : CommittedAt.parse(receipt.committedAt);
+  const at = receipt === "unreadable" ? undefined : committedAt(receipt);
   if (!(
     (row.command === "demand" &&
       row.hasInstantPurchaseSeller &&

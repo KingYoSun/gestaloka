@@ -37,13 +37,6 @@ export async function readReportTrade(
       : await source.within((config) =>
           store.receipts(graph, [tradeId], config),
         );
-  const [receipt] = receipts ?? [];
-  // 確定時刻が壊れた控えは、報告者を確かめる材料に使わない。
-  const confirmed =
-    !receipts ||
-    (receipt && !CommittedAt.safeParse(receipt.committedAt).success)
-      ? "unreadable"
-      : receipt;
   const party = await readSnapshot(pool, async (db) => {
     const { rows } = await db.query<{
       actor: string;
@@ -64,7 +57,10 @@ export async function readReportTrade(
     return settledTradeParty(
       db,
       { world: worldId, actor, user, id: tradeId },
-      async () => confirmed,
+      async () => (receipts ? receipts[0] : "unreadable"),
+      // 確定時刻が壊れた控えでは、時刻で探す承認を1件も採らず、時刻なしで確かめられる人だけを通す。
+      ({ committedAt }) =>
+        CommittedAt.safeParse(committedAt).data ?? "-infinity",
     ).catch((error) => {
       // 出品と合わない購入では当事者が決まらない。読み取りの失敗と違い、報告者に関わらず同じになる。
       if (error instanceof TradeRecordMismatch) return undefined;

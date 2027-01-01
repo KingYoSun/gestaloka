@@ -321,6 +321,31 @@ test("報告に紐づく取引は、当事者の報告からだけ要求IDの照
     new Set((old.missing as { reason: string }[]).map(({ reason }) => reason)),
   ).toEqual(new Set(["not-recorded"]));
 
+  // 確定時刻のない控えでは、時刻なしで本人と確かめられる人だけが読める。通知のない承認した側は、明細と同じく読めない。
+  await t.db.query(
+    "DELETE FROM exchange_notice WHERE request_id=$1 AND actor_id=$2",
+    [t.later, t.actors[2]],
+  );
+  const approver = await t.report(2, t.later);
+  graph.mockImplementation(readReceipts);
+  await expect(t.read(approver, t.later)).resolves.toMatchObject({
+    trade: { settlement: "committed" },
+  });
+  graph.mockImplementation(async (...args) =>
+    (await readReceipts(...args)).map((receipt) =>
+      Object.assign(receipt, { committedAt: undefined }),
+    ),
+  );
+  expect(await t.refusal(t.read(approver, t.later))).toEqual(notFound);
+  for (const [name, i, id] of [
+    ["申請した本人", 1, t.later],
+    ["出品した売り手", 1, t.exchange],
+    ["通知が残る承認した側", 0, t.agreed],
+  ] as const)
+    expect(await t.read(await t.report(i, id), id), name).toMatchObject({
+      trade: { settlement: "committed", payment: "transferred" },
+    });
+
   // 16。世界の記録を読めなければ、当事者には読取失敗を、ほかには同じ404を返す。
   const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
   graph.mockRejectedValue(new Error("ServiceUnavailable"));
