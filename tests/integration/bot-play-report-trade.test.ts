@@ -413,12 +413,33 @@ test("報告に紐づく取引は、当事者の報告からだけ要求IDの照
       expect(await t.refusal(t.read(approver, t.later))).toEqual(notFound);
     },
   );
+  // 担当の設定がある人物では、受領の再送も承認の記録だけで本人と確かめる。
+  await t.run({
+    operation: "npcs.put",
+    worldId: t.world,
+    actorId: t.actors[2]!,
+    controller: "bot",
+    userId: t.people[2]!.id,
+    reason: "試験用の担当",
+  });
+  const resend = () =>
+    t.send(2, {
+      command: "receive",
+      requestId: approvals[0].id,
+      applicationId: t.later,
+      accept: true,
+    });
+  await expect(resend()).resolves.toMatchObject({ state: "accepted" });
   graph.mockImplementation(async (...args) =>
     (await readReceipts(...args)).map((receipt) =>
       Object.assign(receipt, { committedAt: undefined }),
     ),
   );
   expect(await t.refusal(t.read(approver, t.later))).toEqual(notFound);
+  // 既存の受領の再送は、時刻のない控えでは今までどおり断る。
+  await expect(resend()).rejects.toMatchObject({
+    code: "TRADE_REQUEST_ALREADY_SETTLED",
+  });
   for (const [name, i, id] of [
     ["申請した本人", 1, t.later],
     ["出品した売り手", 1, t.exchange],

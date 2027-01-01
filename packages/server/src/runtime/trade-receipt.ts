@@ -695,7 +695,13 @@ export async function settledTradeParty<R extends Receipt | "unreadable">(
       row.hasInstantPurchaseSeller &&
       actor === seller &&
       (await readInstantPurchaseSeller(pool, scope))) ||
-    (await tradeReceiptParty(pool, scope, at, direct, conversationApplicant))
+    (await tradeReceiptParty(
+      pool,
+      scope,
+      at ?? "unreadable",
+      direct,
+      conversationApplicant,
+    ))
   ))
     return;
   return { found, receipt, at };
@@ -739,10 +745,11 @@ export async function readTradeReceipt(
 }
 
 // この取引を成立させた要求が、本人のものか。要求の記録がない側は確かめられない。
+// 承認を時刻で絞らないのは unreadable を渡した時だけで、時刻の欠けた控えでは該当なしにする。
 export async function tradeReceiptParty(
   pool: Pick<pg.Pool, "query">,
   scope: { world: string; actor: string; user: string; id: string },
-  committedAt: string | undefined,
+  committedAt: string,
   direct?: string,
   conversationApplicant = false,
   historyOpenedAt?: Date,
@@ -750,20 +757,21 @@ export async function tradeReceiptParty(
   const { world, actor, user, id } = scope;
   let source = direct;
   if (!direct) {
+    const readable = committedAt !== "unreadable";
     // 承認は時刻で探す範囲を限り、申請IDと成立の結果で結び付ける。
     const { rows } = await pool.query<{ id: string }>(
       tradeApprovals(
         "$1",
         "$2",
         "$3",
-        committedAt && "$4",
+        readable ? "$4" : undefined,
         historyOpenedAt ? "$5" : undefined,
       ),
       [
         id,
         world,
         actor,
-        ...(committedAt ? [committedAt] : []),
+        ...(readable ? [committedAt] : []),
         ...(historyOpenedAt ? [historyOpenedAt] : []),
       ],
     );
