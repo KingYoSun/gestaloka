@@ -430,6 +430,7 @@ export class PlayApplications {
     await startTradeNotices(this.pool);
   }
 
+  // 退会を消去した人物には、読む人がもういないので作らない（ADR-247）。
   async notice(
     db: Db,
     world: string,
@@ -442,7 +443,10 @@ export class PlayApplications {
       await db.query(
         `WITH inserted AS (
            INSERT INTO player_notice (id,world_id,actor_id,created_at,text,kind)
-           VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING actor_id
+           SELECT $1::uuid,$2::uuid,$3::uuid,$4::timestamptz,$5,$6
+           WHERE EXISTS (SELECT 1 FROM world_access WHERE construction_id=$2 AND actor_id=$3)
+              OR EXISTS (SELECT 1 FROM bot_npc WHERE world_id=$2 AND actor_id=$3)
+           ON CONFLICT DO NOTHING RETURNING actor_id
          ) SELECT pg_notify('gestaloka_turn',$2::text||':'||actor_id::text) FROM inserted`,
         [
           derivedId(`application:${id}:${actor}`),

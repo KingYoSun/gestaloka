@@ -2152,8 +2152,8 @@ export class NpcOrchestrator {
     for (const progress of [change, work.orderProgress]) {
       if (progress?.action !== "progress") continue;
       const selected = await this.#task(db, scope, progress.taskId);
-      // この操作の受領で完了した注文は、記帳で開き直さない。
-      if (selected.state === "completed") {
+      // この操作の受領で完了した注文と、途中で取り消された用件は、記帳で開き直さない。
+      if (selected.state === "completed" || selected.state === "cancelled") {
         progressed ||= task?.id === selected.id;
         continue;
       }
@@ -2344,6 +2344,7 @@ export class NpcOrchestrator {
           : this.#stalled();
       // 断られた操作は待ちにせず、実行可能のままにする。
       if (
+        selected.state !== "cancelled" &&
         !(selected.wait?.kind === "time" && selected.wait.scheduled) &&
         (selected.recovery || (work.solo && succeeded && !work.refused))
       )
