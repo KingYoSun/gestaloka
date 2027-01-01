@@ -970,6 +970,241 @@ test.each([
   90000,
 );
 
+test.each([
+  ["前", "withdrawn"],
+  ["後", "accepted"],
+])(
+  "世界の確定の%sで承認が止まった担当NPCからの売買は、退会の後に%sになり、新しい通知を作らない（#1843）",
+  async (when, state) => {
+    const f = await fixture(3);
+    const db = isolated.databases.postgres;
+    const [leaver, npc] = f.actors as [string, string, string];
+    const s = await npcTasks(f);
+    await f.apply([
+      { type: "create", holder: npc, label: "菓子", basis: "手持ち" },
+      { type: "create", holder: leaver, label: "木の実", basis: "手持ち" },
+    ]);
+    await f.send(0, { command: "start" });
+    await f.send(0, {
+      command: "memo",
+      text: "菓子を木の実と交換してください",
+      participants: [npc],
+      dependencies: [],
+    });
+    await f.send(0, { command: "finish" });
+    const [{ id: taskId, version: expectedVersion }] = await s.tasks();
+    f.calls.mockImplementationOnce(async (id) =>
+      answer(id, {
+        operation: "offer_exchange",
+        args: {
+          buyerId: leaver,
+          itemLabel: "菓子",
+          count: 1,
+          paymentLabel: "木の実",
+          paymentCount: 1,
+        },
+        work: {
+          task: {
+            action: "progress",
+            taskId,
+            expectedVersion,
+            note: "交換を申し出た",
+            state: "ready",
+          },
+        },
+      }),
+    );
+    // 一人の場を開いてから、届いたメモへの対応を決める。
+    await botPlay.access.botPlay.tickNpcs(f.world);
+    await botPlay.access.botPlay.tickNpcs(f.world);
+    const sent = async () =>
+      (
+        await db.query(
+          "SELECT id,result FROM play_application WHERE world_id=$1 AND sender=$2",
+          [f.world, npc],
+        )
+      ).rows;
+    const [{ id: applicationId }] = await sent();
+    const { store } = botPlay.access.botPlay;
+    const commit = store.commit.bind(store);
+    vi.spyOn(store, "commit").mockImplementationOnce(async (...args) => {
+      if (when === "後") await commit(...args);
+      throw new Error("ここで切断");
+    });
+    await expect(
+      f.send(0, { command: "receive", applicationId, accept: true }),
+    ).rejects.toThrow("ここで切断");
+    expect(await sent()).toEqual([{ id: applicationId, result: null }]);
+    await withWithdrawals(f, async (hide, erase) => {
+      for (const step of [hide, erase, erase]) await step(0);
+      // 期限の時刻は動かさない。
+      await botPlay.access.botPlay.expire(f.world);
+      const ended = await sent();
+      expect(ended).toMatchObject([{ id: applicationId, result: { state } }]);
+      expect((await s.records()).notices).toBeNull();
+      await erase(0);
+      await s.pass();
+      expect(await sent()).toEqual(ended);
+      expect((await s.records()).notices).toBeNull();
+    });
+  },
+  90000,
+);
+
+test("世界で成立した直後に止まった購入は、退会の消去の後も再送で成立し、ほかの出品は残らない（#1843）", async () => {
+  const f = await fixture(3);
+  const db = isolated.databases.postgres;
+  const [leaver, , buyer] = f.actors as [string, string, string];
+  const seed = await f.apply([
+    { type: "create", holder: leaver, label: "水辺の棚", basis: "店" },
+    { type: "create", holder: buyer, label: "木の実", count: 9, basis: "代価" },
+  ]);
+  const made = (label: string, commit = seed) =>
+    commit.changes.nodes.find(({ text }) => text === label)!.id;
+  const storageId = made("水辺の棚");
+  const stock = await f.apply([
+    {
+      type: "locate",
+      subjectId: storageId,
+      text: "広場",
+      aboutIds: [f.place],
+    },
+    {
+      type: "create",
+      holder: storageId,
+      label: "菓子",
+      count: 9,
+      basis: "在庫",
+    },
+    { type: "grant", person: leaver, storage: storageId, basis: "店" },
+  ]);
+  // 条件がまったく同じ3つの出品。1つ目は成立の後、2つ目は成立の前に止まり、3つ目は買われない。
+  const offers = [randomUUID(), randomUUID(), randomUUID()].sort();
+  for (const requestId of offers)
+    await f.send(0, {
+      command: "offer",
+      requestId,
+      storageId,
+      itemId: made("菓子", stock),
+      count: 1,
+      paymentLabel: "木の実",
+      paymentCount: 2,
+      text: "木の実二つで",
+    });
+  await f.move(2, f.place);
+  const exchange = (offerId: string | undefined) => ({
+    command: "exchange",
+    requestId: randomUUID(),
+    offerId,
+    paymentItemId: made("木の実"),
+  });
+  const bought = exchange(offers[0]);
+  const failed = exchange(offers[1]);
+  const commit = f.store.commit.bind(f.store);
+  for (const input of [failed, bought]) {
+    vi.spyOn(f.store, "commit").mockImplementationOnce(async (...args) => {
+      if (input === bought) await commit(...args);
+      throw new Error("ここで切断");
+    });
+    await expect(f.send(2, input)).rejects.toThrow("ここで切断");
+  }
+  await withWithdrawals(f, async (hide, erase) => {
+    for (const step of [hide, erase, erase]) await step(0);
+    for (let i = 0; i < 2; i++) {
+      const { rows } = await db.query(
+        "SELECT id,offer ? 'text' AS text FROM play_application WHERE world_id=$1",
+        [f.world],
+      );
+      expect(rows).toEqual([{ id: bought.offerId, text: false }]);
+      expect(await f.send(2, bought)).toMatchObject({
+        state: "accepted",
+        offerId: bought.offerId,
+      });
+      expect(
+        await botPlay.access.tradeReceipt(
+          f.people[2]!.id,
+          f.world,
+          bought.requestId,
+          buyer,
+        ),
+      ).toMatchObject({ trade: { items: expect.any(Array) } });
+      await erase(0);
+    }
+    await expect(f.send(2, failed)).rejects.toMatchObject({
+      code: "EXCHANGE_NOT_AVAILABLE",
+    });
+    expect(
+      (
+        await db.query(
+          "SELECT 1 FROM player_notice WHERE actor_id=$1 UNION ALL SELECT 1 FROM exchange_notice WHERE actor_id=$1",
+          [leaver],
+        )
+      ).rows,
+    ).toEqual([]);
+  });
+}, 90000);
+
+test("世界で確定した直後に止まった伝言は、退会の消去の後に再試行しても、退会した人にだけ通知を作らない（#1843）", async () => {
+  const f = await fixture(3);
+  const db = isolated.databases.postgres;
+  const [leaver, npc] = f.actors as [string, string];
+  const s = await npcTasks(f);
+  const text = "約束の件を確かめたいです。";
+  await s.instruct(leaver, { plan: [{ do: "tell", to: "人物0", text }] });
+  const memo = {
+    command: "memo",
+    requestId: randomUUID(),
+    text: "二人に伝えます",
+    participants: [leaver, npc],
+    dependencies: [],
+  };
+  const commit = f.store.commit.bind(f.store);
+  const cut = new Set<string>();
+  const held = vi
+    .spyOn(f.store, "commit")
+    .mockImplementation(async (...args) => {
+      const done = await commit(...args);
+      const sent = [text, memo.text].find(
+        (words) => !cut.has(words) && JSON.stringify(args[2]).includes(words),
+      );
+      if (!sent) return done;
+      cut.add(sent);
+      throw new Error("ここで切断");
+    });
+  // 切断した手番で止め、再試行は退会の後まで待たせる。
+  for (let i = 0; i < 4 && !cut.size; i++)
+    await botPlay.access.botPlay.tickNpcs(f.world);
+  await f.send(2, { command: "start" });
+  await expect(f.send(2, memo)).rejects.toThrow("ここで切断");
+  held.mockRestore();
+  expect(cut.size).toBe(2);
+  const notices = async () =>
+    (
+      await db.query(
+        "SELECT actor_id,text FROM player_notice WHERE world_id=$1 AND text LIKE '%メモが届きました%'",
+        [f.world],
+      )
+    ).rows;
+  expect(await notices()).toEqual([]);
+  await withWithdrawals(f, async (hide, erase) => {
+    for (const step of [hide, erase]) await step(0);
+    await s.pass();
+    expect(
+      (
+        await db.query(
+          "SELECT result->>'state' AS state FROM play_application WHERE world_id=$1 AND sender=$2",
+          [f.world, npc],
+        )
+      ).rows,
+    ).toEqual([{ state: "accepted" }]);
+    await f.send(2, memo);
+    expect(await notices()).toEqual([
+      { actor_id: npc, text: expect.stringContaining(memo.text) },
+    ]);
+    expect((await s.records()).notices).toBeNull();
+  });
+}, 90000);
+
 test("退会した人物の未成立の出品は、利用者の記録がない開店時のものも閉じ、成立済みの売買と同じ名前の別人の出品は残す（#1843）", async () => {
   const f = await fixture(3);
   const db = isolated.databases.postgres;

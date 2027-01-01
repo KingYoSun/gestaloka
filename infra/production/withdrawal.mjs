@@ -31,7 +31,7 @@ export const withdrawPosts = (db, user, erase = false) =>
 
 // 退会した人物は世界から去ったものとして、相手の要る用件と取引を閉じる（ADR-247）。
 // 用件の通常の取り消しは、記憶帳への写しと相手への通知を作るので使わない。
-async function leaveWorld(db, actors) {
+async function leaveWorld(db, actors, receipts) {
   const closed = (
     await db.query(
       `UPDATE npc_task SET state='cancelled',wait=NULL,next_at=NULL,version=version+1
@@ -49,19 +49,68 @@ async function leaveWorld(db, actors) {
      WHERE n.world_id=r.world_id AND n.actor_id=r.actor_id AND n.controller='server'`,
     [closed],
   );
-  // 出品は、利用者の記録がない開店時のものもあるので、売り手の人物で閉じる。購入の途中なら、その確定を待つ。
   // NPCが渡そうとした受領待ちは、残すと期限の知らせが届くので閉じる。
-  await db.query(
-    `UPDATE play_application a SET result=jsonb_build_object('applicationId',a.id,'state','withdrawn','message','相手が退会しました')
-     WHERE a.result IS NULL AND ((a.offer IS NOT NULL AND a.sender=ANY($1::uuid[]))
-       OR (a.share IS NOT NULL AND a.recipients<@$1::uuid[] AND EXISTS (SELECT 1 FROM npc_task_step s WHERE s.id=a.id)))`,
+  // 世界で成立した直後に止まったものだけは、期限を今にして、期限の巡回に成立を記録させる。
+  const { rows: waiting } = await db.query(
+    `SELECT a.id,c.world_id AS graph FROM play_application a JOIN world_construction c ON c.id=a.world_id
+     WHERE a.result IS NULL AND a.share IS NOT NULL AND a.recipients<@$1::uuid[]
+       AND EXISTS (SELECT 1 FROM npc_task_step s WHERE s.id=a.id) FOR UPDATE OF a`,
     [actors],
   );
+  const settled = waiting.length
+    ? (await receipts(waiting)).map(({ id }) => id)
+    : [];
+  await db.query(
+    "UPDATE play_application SET deadline=least(deadline,now()) WHERE id=ANY($1::uuid[])",
+    [settled],
+  );
+  // 出品は、利用者の記録がない開店時のものもあるので、売り手の人物で閉じる。購入の途中なら、その確定を待つ。
+  await db.query(
+    `UPDATE play_application SET result=jsonb_build_object('applicationId',id,'state','withdrawn','message','相手が退会しました')
+     WHERE result IS NULL AND ((offer IS NOT NULL AND sender=ANY($1::uuid[])) OR id=ANY($2::uuid[]))`,
+    [actors, waiting.map(({ id }) => id).filter((id) => !settled.includes(id))],
+  );
+}
+
+// 世界で成立した直後に止まった購入には結果がなく、買った出品も書かれていない。
+// 要求のハッシュは出品と代価の品のIDから決まるので、世界の確定記録にある品を当てはめて、買われた出品を確かめる。
+async function soldOffers(db, user, receipts) {
+  const { rows } = await db.query(
+    `SELECT r.id,r.hash,c.world_id AS graph,array_agg(a.id::text) AS offers FROM play_application a
+     JOIN bot_request own ON own.id=a.id AND own.user_id=$1
+     JOIN world_construction c ON c.id=a.world_id
+     JOIN bot_request r ON r.world_id=a.world_id AND r.command='exchange' AND r.result IS NULL AND r.user_id<>$1
+     WHERE a.offer IS NOT NULL GROUP BY r.id,c.world_id`,
+    [user],
+  );
+  if (!rows.length) return [];
+  const pending = new Map(rows.map((row) => [row.id, row]));
+  return (await receipts(rows)).flatMap(({ id: requestId, data }) => {
+    const { hash, offers } = pending.get(requestId);
+    const items = [
+      ...new Set(data.match(/[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}/g)),
+    ];
+    return offers.filter((offerId) =>
+      items.some(
+        (paymentItemId) =>
+          createHash("sha256")
+            .update(
+              JSON.stringify({
+                command: "exchange",
+                offerId,
+                paymentItemId,
+                requestId,
+              }),
+            )
+            .digest("hex") === hash,
+      ),
+    );
+  });
 }
 
 // 本人が送った申請を消す。相手が読む成立済みの売買だけは、当事者と品・代価・日時に絞って残す（ADR-247）。
 // 担当として出した店の出品は、その人物のものなので公開を続ける。本人の出品は、先に leaveWorld で閉じておく。
-export async function eraseRequests(db, user) {
+export async function eraseRequests(db, user, receipts) {
   const pick = (column, ...keys) =>
     `(SELECT jsonb_object_agg(key,value) FROM jsonb_each(${column}) WHERE key IN ('${keys.join("','")}'))`;
   const kept = (
@@ -84,6 +133,7 @@ export async function eraseRequests(db, user) {
       [user],
     )
   ).rows.map(({ id }) => id);
+  kept.push(...(await soldOffers(db, user, receipts)));
   await db.query(
     `DELETE FROM play_application a USING bot_request r WHERE r.id=a.id AND r.user_id=$1 AND NOT r.id=ANY($2::uuid[])`,
     [user, kept],
@@ -333,8 +383,36 @@ export class Withdrawals {
     await leaveWorld(
       db,
       rows.map((r) => r.actor),
+      (requests) => this.receipts(requests),
     );
     return rows;
+  }
+  // 申請と購入のIDで、世界の確定記録を読む。
+  async receipts(requests) {
+    const { records } = await this.graph((tx) =>
+      tx.run(
+        `UNWIND $requests AS q MATCH (r:WorldReceipt {worldId:q.graph,commitId:q.id}) RETURN q.id AS id,r.data AS data`,
+        { requests: requests.map(({ id, graph }) => ({ id, graph })) },
+      ),
+    );
+    return records.map((r) => r.toObject());
+  }
+  // 共有グラフの1つのトランザクションで実行する。
+  async graph(run) {
+    const driver = neo4j.driver(
+      "bolt://neo4j:7687",
+      neo4j.auth.basic("neo4j", this.engine.env.NEO4J_PASSWORD),
+    );
+    try {
+      const session = driver.session();
+      try {
+        return await session.executeWrite(run);
+      } finally {
+        await session.close();
+      }
+    } finally {
+      await driver.close();
+    }
   }
   async status(receipt) {
     return (await this.query("status", [z.uuid().parse(receipt)]))[0] ?? {};
@@ -631,62 +709,49 @@ export class Withdrawals {
         "UPDATE bot_npc SET controller=NULL,user_id=NULL WHERE user_id=$1",
         [user],
       );
-      await eraseRequests(db, user);
+      await eraseRequests(db, user, (requests) => this.receipts(requests));
       if (ids.length) {
         await hideNames(db, ids);
-        const driver = neo4j.driver(
-          "bolt://neo4j:7687",
-          neo4j.auth.basic("neo4j", this.engine.env.NEO4J_PASSWORD),
-        );
-        try {
-          const session = driver.session();
-          try {
-            await session.executeWrite(async (tx) => {
-              const targets = await tx.run(
-                `UNWIND $actors AS actor MATCH (n:WorldNode {worldId:actor.graph,id:actor.actor})
+        await this.graph(async (tx) => {
+          const targets = await tx.run(
+            `UNWIND $actors AS actor MATCH (n:WorldNode {worldId:actor.graph,id:actor.actor})
             RETURN actor.graph AS graph,n.id AS actor,[(n)-[r:status {role:'content'}]->(m) | [m.id,r.data]] AS states`,
-                { actors },
-              );
-              const found = await tx.run(
-                `UNWIND $targets AS target
+            { actors },
+          );
+          const found = await tx.run(
+            `UNWIND $targets AS target
             CALL (target) {
               MATCH (n:WorldNode {worldId:target.graph,id:target.id}) RETURN n
               UNION ALL MATCH (n:WorldRevision {worldId:target.graph,nodeId:target.id}) RETURN n
             }
             RETURN elementId(n) AS key,n.data AS data`,
-                {
-                  // 呼び名も由来もない状態は、本人が登録した人物設定（npc-input.tsのisProfile）。
-                  targets: targets.records.flatMap((r) =>
-                    [
-                      r.get("actor"),
-                      ...r.get("states").flatMap(([id, data]) => {
-                        const { text, stateOrigin } = JSON.parse(data);
-                        return text || stateOrigin ? [] : [id];
-                      }),
-                    ].map((id) => ({ graph: r.get("graph"), id })),
-                  ),
-                },
-              );
-              await tx.run(
-                `UNWIND $rows AS row MATCH (n) WHERE elementId(n)=row.key
+            {
+              // 呼び名も由来もない状態は、本人が登録した人物設定（npc-input.tsのisProfile）。
+              targets: targets.records.flatMap((r) =>
+                [
+                  r.get("actor"),
+                  ...r.get("states").flatMap(([id, data]) => {
+                    const { text, stateOrigin } = JSON.parse(data);
+                    return text || stateOrigin ? [] : [id];
+                  }),
+                ].map((id) => ({ graph: r.get("graph"), id })),
+              ),
+            },
+          );
+          await tx.run(
+            `UNWIND $rows AS row MATCH (n) WHERE elementId(n)=row.key
               SET n.data=row.data REMOVE n.judgmentLong,n.judgmentExcerpt,n.judgmentSourceHash,n.judgmentClaim,n.judgmentAvailableAt`,
-                {
-                  rows: found.records.map((r) => ({
-                    key: r.get("key"),
-                    data: JSON.stringify({
-                      ...JSON.parse(r.get("data")),
-                      text: "退会済み",
-                    }),
-                  })),
-                },
-              );
-            });
-          } finally {
-            await session.close();
-          }
-        } finally {
-          await driver.close();
-        }
+            {
+              rows: found.records.map((r) => ({
+                key: r.get("key"),
+                data: JSON.stringify({
+                  ...JSON.parse(r.get("data")),
+                  text: "退会済み",
+                }),
+              })),
+            },
+          );
+        });
       }
       await deleteUnusedImages(db, images, this.images());
       // Kratos owns password hashes, OIDC links and browser sessions. A 404
