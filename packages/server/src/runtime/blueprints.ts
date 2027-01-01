@@ -92,6 +92,8 @@ type Quest = {
   buildingId: string | null;
   contributors: string[];
   reason?: string;
+  // 店主が退会し、着工・提供・開店を受け付けない（ADR-247）。
+  keeperLeft?: true;
 };
 export type Contribution = {
   id: string;
@@ -396,10 +398,26 @@ const phaseBlock = reason(
 );
 const keeperTitle = (template: Template) =>
   template.mode === "craft" ? "管理者" : "店主";
+// 店主が退会した計画の本文。退会の受付が付けた印（withdrawal.mjs）か、有効な参加も担当NPCの登録もないことで見分ける。
+const questData = `q.data||CASE WHEN q.data#>>'{template,mode}'='craft'
+    OR EXISTS(SELECT 1 FROM world_access a JOIN world_subject s ON s.id=a.subject_id AND s.active
+      WHERE a.construction_id=q.world AND a.role='player' AND a.actor_id=(q.data#>>'{plan,keeperId}')::uuid)
+    OR EXISTS(SELECT 1 FROM bot_npc WHERE world_id=q.world AND actor_id=(q.data#>>'{plan,keeperId}')::uuid)
+  THEN '{}' ELSE '{"keeperLeft":true}'::jsonb END`;
+const keeperLeft = (quest: Quest) =>
+  reason(
+    "KEEPER_LEFT",
+    `店主が退会したため、この設計図は${
+      quest.phase === "draft"
+        ? "着工できません。手続きは不要です"
+        : "進められません。発案者が blueprint-cancel で中止すると、まだ使っていない材料が提供者に戻ります"
+    }`,
+  );
 const startRestriction = (quest: Quest, actor: string) => {
   if (quest.phase !== "draft") return phaseBlock;
   if (actor !== quest.author)
     return reason("AUTHOR_REQUIRED", "発案者が着工を申請できます");
+  if (quest.keeperLeft) return keeperLeft(quest);
   if (!quest.consent)
     return reason(
       "CONSENT_REQUIRED",
@@ -639,12 +657,13 @@ export class Blueprints {
     return template;
   }
 
-  private async read(db: Db, world: string, id: string) {
+  private async read(db: Db, world: string, id: string, lock = false) {
     const { rows } = await db.query<{
       data: Quest;
       requirements: Needed[] | null;
     }>(
-      "SELECT q.data,r.requirements FROM blueprint_quest q LEFT JOIN bot_reservation r ON r.id=q.id WHERE q.world=$1 AND q.id=$2",
+      `SELECT ${questData} AS data,r.requirements FROM blueprint_quest q LEFT JOIN bot_reservation r ON r.id=q.id
+       WHERE q.world=$1 AND q.id=$2${lock ? " FOR UPDATE OF q" : ""}`,
       [world, id],
     );
     const row = rows[0] ?? reject("設計図が見つかりません");
@@ -667,7 +686,7 @@ export class Blueprints {
         claimant: string | null;
         due: Date;
       }>(
-        `SELECT r.requirements,r.place_id,q.data AS quest,r.reward,r.actor_id,r.claimant,r.due,
+        `SELECT r.requirements,r.place_id,${questData} AS quest,r.reward,r.actor_id,r.claimant,r.due,
           (r.quest_id IS NULL AND r.changes IS NULL AND r.operations IS NULL AND r.stages IS NULL) AS bare FROM bot_reservation r
         LEFT JOIN blueprint_quest q ON q.id=r.quest_id
         WHERE r.id=$1 AND r.world_id=$2 AND r.requirements IS NOT NULL`,
@@ -771,16 +790,20 @@ export class Blueprints {
     return rows.map(({ data }) => data);
   }
 
+  // 保存済みの予定で上書きしても、その後に付いた店主の退会の印は残す。
   private async write(db: Db, quest: Quest) {
     await db.query(
-      "UPDATE blueprint_quest SET data=$2,building=$3 WHERE id=$1",
+      `UPDATE blueprint_quest SET data=$2::jsonb||CASE WHEN data ? 'keeperLeft' THEN '{"keeperLeft":true}' ELSE '{}' END::jsonb,building=$3 WHERE id=$1`,
       [quest.id, quest, quest.buildingId],
     );
   }
 
   private view(quest: Quest, actor: string, requirements: Needed[]) {
-    const next =
-      quest.phase === "draft"
+    const next = quest.keeperLeft
+      ? requirements.length && actor === quest.author
+        ? "blueprint-cancel"
+        : null
+      : quest.phase === "draft"
         ? !quest.consent && actor === quest.plan.keeperId
           ? "blueprint-consent"
           : quest.consent && actor === quest.author
@@ -863,9 +886,12 @@ export class Blueprints {
 
   async prepareStart(world: string, w: World, actor: string, id: string) {
     const { quest } = await this.read(this.pool, world, id);
-    if (startRestriction(quest, actor))
+    const block = startRestriction(quest, actor);
+    if (block)
       return reject(
-        `${keeperTitle(quest.template)}が同意した設計図を発案者が申請してください`,
+        quest.keeperLeft
+          ? block.message
+          : `${keeperTitle(quest.template)}が同意した設計図を発案者が申請してください`,
       );
     const { context, place } = await this.validatePlace(w, quest, actor);
     return {
@@ -1072,6 +1098,9 @@ export class Blueprints {
       requirements,
       ...(mutation.paid && { paid: mutation.paid }),
     };
+    // 退会の受付と同じ行を先に押さえ、世界の確定と出品の前後を決める。
+    const left =
+      quest && (await this.read(db, world, reservation, true)).quest.keeperLeft;
     const confirmed = !!(await this.store.receipt(w.id, commit));
     // 掲示板の依頼は取り置かず、納めたときに払うので対象にしない。
     const refused =
@@ -1087,6 +1116,8 @@ export class Blueprints {
         throw new WorldConflict(
           "予約が先に終わっていたため、納品を取りやめました。品は取り置かれていません",
         );
+      if (left && added && !confirmed)
+        throw new WorldConflict(keeperLeft(quest).message);
       if (!confirmed)
         await commitPlayChange(
           this.store,
@@ -1163,7 +1194,7 @@ export class Blueprints {
           FROM done WHERE claimant IS NOT NULL`,
             [reservation, this.now()],
           ));
-      for (const offer of offers) {
+      for (const offer of left ? [] : offers) {
         await db.query(
           "INSERT INTO bot_request(id,actor_id,world_id,hash) VALUES($1,$2,$3,$4)",
           [offer.id, offer.sellerId, world, request],
@@ -1296,7 +1327,7 @@ export class Blueprints {
         data: Quest;
         requirements: Needed[] | null;
       }>(
-        `SELECT q.data,r.requirements FROM blueprint_quest q LEFT JOIN bot_reservation r ON r.id=q.id
+        `SELECT ${questData} AS data,r.requirements FROM blueprint_quest q LEFT JOIN bot_reservation r ON r.id=q.id
         WHERE q.world=$1 AND (q.place=$2 OR q.building=$2)
         AND q.data->>'phase' NOT IN ('draft','rejected')
         AND (q.data->>'phase' <> 'cancelled' OR q.building IS NOT NULL)
@@ -1507,7 +1538,12 @@ export class Blueprints {
         },
       );
     }
-    const { quest, requirements } = await this.read(db, world, input.questId);
+    const { quest, requirements } = await this.read(
+      db,
+      world,
+      input.questId,
+      input.command === "blueprint-start",
+    );
     const member = actor === quest.author || actor === quest.plan.keeperId;
     const isLocal = here === quest.plan.placeId || here === quest.buildingId;
     if (input.command === "blueprint-show") {
@@ -1544,7 +1580,11 @@ export class Blueprints {
     }
     if (input.command === "blueprint-start") {
       if (!decision || startRestriction(quest, actor))
-        return reject("この設計図は着工できません");
+        return reject(
+          quest.keeperLeft
+            ? keeperLeft(quest).message
+            : "この設計図は着工できません",
+        );
       await this.validatePlace(w, quest, actor);
       await this.store.context(w.id, decision.dependencies).validate();
       quest.reason = decision.reason;
@@ -1686,6 +1726,7 @@ export class Blueprints {
     const target = await this.materials(this.pool, world, input.reservationId);
     if (
       !target ||
+      target.quest?.keeperLeft ||
       this.needsClaim(target, actor) ||
       (await this.closed(w.id, target))
     )
@@ -1926,7 +1967,13 @@ export class Blueprints {
         "blueprint-start": action(start),
         // 品ごとに出せる数は provide の事前確認（--quote）で確かめる。
         provide: action(
-          !collecting ? phaseBlock : isLocal ? undefined : wrongPlace,
+          !collecting
+            ? phaseBlock
+            : quest.keeperLeft
+              ? keeperLeft(quest)
+              : isLocal
+                ? undefined
+                : wrongPlace,
         ),
         withdraw: action(
           !collecting
@@ -1968,6 +2015,8 @@ export class Blueprints {
           "掲示板で start --reservation を使って受注した期限内の依頼にだけ納品できます",
         ),
       };
+    if (target.quest?.keeperLeft)
+      return { maxCount: 0, reason: keeperLeft(target.quest) };
     const requirement = target.requirements[index];
     if (!here)
       return {

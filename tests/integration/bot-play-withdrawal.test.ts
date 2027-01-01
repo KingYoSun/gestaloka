@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { expect, test, vi } from "vitest";
 import { AppointmentCommand, PlayCommand } from "@gestaloka/contracts";
 import { createApp } from "../../apps/api/src/app.js";
@@ -16,6 +17,7 @@ async function withWithdrawals(
   run: (
     hide: (i: number) => Promise<void>,
     erase: (i: number) => Promise<void>,
+    accept: (i: number) => Promise<void>,
   ) => Promise<void>,
 ) {
   const db = isolated.databases.postgres;
@@ -32,8 +34,10 @@ async function withWithdrawals(
     new Response(null, { status: 404 }),
   );
   const target = Object.assign(Object.create(Withdrawals.prototype), {
-    engine: { pool: db, env: {} },
+    engine: { pool: db, env: {}, settings: async () => ({}) },
     images: () => ({}),
+    authority: async () => randomUUID(),
+    query: async () => [{ keep: [] }],
   });
   const missing = (
     await db.query(
@@ -57,6 +61,14 @@ async function withWithdrawals(
           },
           true,
         ),
+      async (i) => {
+        const user = f.people[i]!.id;
+        const { rows } = await db.query(
+          "SELECT ory_id FROM app_identity WHERE id=$1",
+          [user],
+        );
+        await target.accept({ user, identity: rows[0].ory_id, keep: [] });
+      },
     );
   } finally {
     for (const table of missing) await db.query(`DROP TABLE ${table}`);
@@ -1497,4 +1509,410 @@ test("退会した人物の未成立の出品は、利用者の記録がない�
   await f.move(2, f.place);
   expect(await listed()).toEqual([kept]);
   await buy(kept);
+}, 120000);
+
+// 0番か3番が発案し、1番が店主になる店。2番が板を2枚出して建て、発案者が菓子を2個置いて開く。
+async function shops(f: Fixture) {
+  const db = isolated.databases.postgres;
+  const decide = botPlay.mockCraft({ valid: 1 });
+  await f.move(2, f.place);
+  const seed = await f.apply(
+    [0, 2, 3].map((i) => ({
+      type: "create",
+      holder: f.actors[i],
+      label: i === 2 ? "板" : "菓子",
+      count: 50,
+      basis: "手持ち",
+    })),
+  );
+  const made = (label: string) =>
+    seed.changes.nodes.filter((n) => n.text === label).map((n) => n.id);
+  const [mine, theirs] = made("菓子");
+  const items = { 0: mine!, 2: made("板")[0]!, 3: theirs! };
+  const template = (await botPlay.auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "blueprints.publish",
+      worldId: f.world,
+      reason: "店主の退会の試験",
+      template: {
+        mode: "build-and-open",
+        name: "菓子の店",
+        version: 1,
+        authorId: f.actors[0]!,
+      },
+    },
+    { players: botPlay.access.players },
+  )) as { id: string };
+  const provide = (questId: string, by: 0 | 2 | 3) => ({
+    command: "provide",
+    requestId: randomUUID(),
+    reservationId: questId,
+    requirement: 0,
+    itemId: items[by],
+    count: 1,
+  });
+  // 記入の後の手順。同意、着工、板2枚、菓子2個の順に進む。
+  const steps = (questId: string, author: 0 | 3) =>
+    [
+      [1, { command: "blueprint-consent", questId }],
+      [author, { command: "blueprint-start", questId }],
+      [2, provide(questId, 2)],
+      [2, provide(questId, 2)],
+      [author, provide(questId, author)],
+      [author, provide(questId, author)],
+    ] as const;
+  const go = async (
+    questId: string,
+    from: number,
+    to: number,
+    author: 0 | 3 = 0,
+  ) => {
+    for (const [by, input] of steps(questId, author).slice(from, to))
+      await f.send(by, input);
+  };
+  const plan = async (to: number, author: 0 | 3 = 0) => {
+    const questId = randomUUID();
+    await f.send(author, {
+      command: "blueprint-propose",
+      requestId: questId,
+      plan: {
+        templateId: template.id,
+        placeId: f.place,
+        keeperId: f.actors[1],
+        description: "板で店を建て、菓子を売る",
+        storageLimitSlots: 90,
+        building: {
+          label: `店${questId}`,
+          materials: [{ label: "板", count: 2, usage: "consume" }],
+        },
+        shop: {
+          stock: [
+            {
+              itemId: items[author],
+              stockCount: 2,
+              count: 1,
+              paymentLabel: "木の実",
+              paymentCount: 2,
+              text: "木の実二つで",
+            },
+          ],
+        },
+      },
+    });
+    await go(questId, 0, to, author);
+    return questId;
+  };
+  return {
+    decide,
+    provide,
+    plan,
+    go,
+    // 計画の段階と集まり具合、品の総数と取り置き。
+    state: async () => {
+      const context = f.store.context(f.graph);
+      const { rows } = await db.query(
+        `SELECT q.id,q.data->>'phase' AS phase,r.missing,
+           (SELECT count(*)::int FROM bot_reservation_contribution WHERE reservation=q.id) AS kept
+         FROM blueprint_quest q LEFT JOIN bot_reservation r ON r.id=q.id WHERE q.world=$1`,
+        [f.world],
+      );
+      const stock = async (id: string) => {
+        const node = await context.node(id);
+        return [
+          node?.kind === "existence" && node.count,
+          await context.reserved(id),
+        ];
+      };
+      return {
+        plans: Object.fromEntries(
+          rows.map(({ id, phase, missing, kept }) => [
+            id,
+            [phase, missing, kept],
+          ]),
+        ) as Record<string, unknown[]>,
+        candy: await stock(items[0]),
+        boards: await stock(items[2]),
+      };
+    },
+    offers: async () =>
+      (
+        await db.query(
+          "SELECT offer->>'storageId' AS shop FROM play_application WHERE world_id=$1 AND sender=$2 AND offer IS NOT NULL AND result IS NULL",
+          [f.world, f.actors[1]],
+        )
+      ).rows.map(({ shop }) => shop as string),
+    told: async () =>
+      (
+        await db.query(
+          "SELECT actor_id AS actor,text FROM player_notice WHERE world_id=$1 AND text LIKE '店主が退会%' ORDER BY text",
+          [f.world],
+        )
+      ).rows as { actor: string; text: string }[],
+  };
+}
+const unstarted = "着工できません。手続きは不要です";
+const cancellable = "blueprint-cancel で中止すると";
+
+test("店主の退会を受け付けた計画は、着工・提供・開店を断って品を動かさず、発案者に一度だけ知らせ、中止で未使用の材料を返す（#1848）", async () => {
+  const f = await fixture(4);
+  const s = await shops(f);
+  const draft = await s.plan(1),
+    building = await s.plan(3),
+    opening = await s.plan(5),
+    done = await s.plan(6),
+    cancelled = await s.plan(3),
+    theirs = await s.plan(3, 3);
+  await f.send(0, { command: "blueprint-cancel", questId: cancelled });
+  s.decide.mockResolvedValueOnce({ valid: 0.2 });
+  const rejected = await s.plan(2);
+  const before = await s.state();
+  expect(before.plans).toEqual({
+    [draft]: ["draft", null, 0],
+    [building]: ["build", 1, 1],
+    [opening]: ["open", 1, 1],
+    [done]: ["done", null, 0],
+    [cancelled]: ["cancelled", null, 0],
+    [theirs]: ["build", 1, 1],
+    [rejected]: ["rejected", null, 0],
+  });
+  expect(await s.offers()).toHaveLength(1);
+  const blocked = [
+    [0, { command: "blueprint-start", questId: draft }, unstarted],
+    [2, s.provide(building, 2), cancellable],
+    [0, s.provide(opening, 0), cancellable],
+  ] as const;
+
+  await withWithdrawals(f, async (_hide, erase, accept) => {
+    // 発案者の3番が先に退会する。店主の受付は2回、削除処理も2回行う。
+    await accept(3);
+    for (const step of [accept, accept, erase, erase]) {
+      await step(1);
+      for (const [by, input, message] of [...blocked, ...blocked])
+        await expect(f.send(by, input)).rejects.toThrow(message);
+      for (const [questId, next, command, message] of [
+        [draft, null, "blueprint-start", unstarted],
+        [building, "blueprint-cancel", "provide", cancellable],
+        [opening, "blueprint-cancel", "provide", cancellable],
+      ] as const)
+        expect(
+          await f.send(0, { command: "blueprint-show", questId }),
+        ).toMatchObject({
+          next,
+          actions: {
+            [command]: {
+              allowed: false,
+              reason: {
+                code: "KEEPER_LEFT",
+                message: expect.stringContaining(message),
+              },
+            },
+          },
+        });
+      expect(await s.state()).toEqual(before);
+      expect(await s.offers()).toEqual([]);
+      const told = await s.told();
+      expect(told).toHaveLength(3);
+      for (const [questId, message] of [
+        [draft, unstarted],
+        [building, cancellable],
+        [opening, cancellable],
+      ] as const)
+        expect(told).toContainEqual({
+          actor: f.actors[0],
+          text: expect.stringMatching(`${questId}.*${message}`),
+        });
+    }
+    await erase(3);
+  });
+  for (const questId of [building, opening])
+    await f.send(0, { command: "blueprint-cancel", questId });
+  // 取り置きだけが解け、使った板は戻らず、建屋は残る。3番の計画の板1枚は取り置いたまま。
+  const after = await s.state();
+  expect(after).toMatchObject({
+    plans: {
+      [building]: ["cancelled", null, 0],
+      [opening]: ["cancelled", null, 0],
+    },
+    candy: [before.candy[0], 0],
+    boards: [before.boards[0], 1],
+  });
+  const { quest } = (await f.send(0, {
+    command: "blueprint-show",
+    questId: opening,
+  })) as unknown as { quest: { buildingId: string } };
+  expect(await f.store.context(f.graph).node(quest.buildingId)).toMatchObject({
+    text: `店${opening}`,
+  });
+  expect(await s.told()).toHaveLength(3);
+}, 180000);
+
+test.each(["前", "後"])(
+  "提供と開店が世界の確定の%sに止まり、店主の退会の後に再開しても、出品は作らず品を二重に動かさない（#1848）",
+  async (when) => {
+    const f = await fixture(4);
+    const s = await shops(f);
+    const building = await s.plan(2),
+      opening = await s.plan(5),
+      leaving = await s.plan(3);
+    const before = await s.state();
+    const halted = [
+      [2, s.provide(building, 2)],
+      [0, s.provide(opening, 0)],
+      [
+        0,
+        {
+          command: "blueprint-cancel",
+          requestId: randomUUID(),
+          questId: leaving,
+        },
+      ],
+    ] as const;
+    for (const [by, input] of halted)
+      await expect(
+        botPlay.beforeQuery(
+          when === "前"
+            ? "SELECT id FROM bot_request WHERE id=$1 FOR UPDATE"
+            : "UPDATE reservation_mutation SET mutation=NULL",
+          () => {
+            throw new Error("ここで切断");
+          },
+          () => f.send(by, input),
+        ),
+      ).rejects.toThrow("ここで切断");
+    // 担当NPCの登録が残る人物は、受付の時に付けた印だけで見分ける。
+    await isolated.databases.postgres.query(
+      "INSERT INTO bot_npc(world_id,actor_id,assignment_id) VALUES($1,$2,$3)",
+      [f.world, f.actors[1], randomUUID()],
+    );
+    await withWithdrawals(f, async (_hide, erase, accept) => {
+      await accept(1);
+      let settled: unknown;
+      for (const step of [accept, erase, erase]) {
+        await botPlay.access.botPlay.blueprints.recover(f.world);
+        for (const [by, input] of halted)
+          await f.send(by, input).catch(() => undefined);
+        const state = await s.state();
+        settled ??= state;
+        expect(state).toEqual(settled);
+        expect(await s.offers()).toEqual([]);
+        await expect(f.send(2, s.provide(building, 2))).rejects.toThrow(
+          cancellable,
+        );
+        await step(1);
+      }
+    });
+    // 中止は、店主の退会の後も進む。中止になる計画と、世界で開店まで確定した計画は知らせない。
+    const { plans, candy, boards } = await s.state();
+    const cancelled = { [leaving]: ["cancelled", null, 0] };
+    if (when === "前") {
+      expect({ plans, candy, boards }).toEqual({
+        ...before,
+        plans: { ...before.plans, ...cancelled },
+        boards: [48, 0],
+      });
+      expect(await s.told()).toHaveLength(2);
+    } else {
+      // 世界で確定した分は、提供の記録と開店の完了まで合わせる。
+      expect(plans).toEqual({
+        ...cancelled,
+        [building]: ["build", 1, 1],
+        [opening]: ["done", null, 0],
+      });
+      expect([candy, boards]).toEqual([
+        [48, 0],
+        [48, 1],
+      ]);
+      expect(await s.told()).toEqual([
+        { actor: f.actors[0], text: expect.stringContaining(building) },
+      ]);
+    }
+  },
+  180000,
+);
+
+test("開店の確定と店主の退会の受付が重なっても、購入できる出品を残さない（#1848）", async () => {
+  const f = await fixture(4);
+  const s = await shops(f);
+  const questId = await s.plan(5);
+  await withWithdrawals(f, async (_hide, _erase, accept) => {
+    let accepted: Promise<void> | undefined;
+    await botPlay.beforeQuery(
+      "INSERT INTO bot_request(id,actor_id,world_id,hash) VALUES",
+      async () => {
+        accepted = accept(1);
+        await Promise.race([accepted, delay(1000)]);
+      },
+      () => f.send(0, s.provide(questId, 0)),
+    );
+    expect(accepted).toBeDefined();
+    await accepted;
+  });
+  expect((await s.state()).plans).toEqual({ [questId]: ["done", null, 0] });
+  expect(await s.offers()).toEqual([]);
+  expect(await s.told()).toEqual([]);
+}, 90000);
+
+test("店主が利用停止になっただけの計画と、同じ名前の別人が退会した計画は、今までどおり開店する（#1848）", async () => {
+  const f = await fixture(4);
+  const s = await shops(f);
+  const plans = [await s.plan(1), await s.plan(3), await s.plan(5)];
+  await rename(f, f.actors[3]!, "人物1");
+  await botPlay.auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "users.ban",
+      userId: f.people[1]!.id,
+      banned: true,
+      reason: "利用停止の試験",
+    },
+    { players: botPlay.access.players },
+  );
+  await withWithdrawals(f, async (_hide, erase, accept) => {
+    await accept(3);
+    await erase(3);
+  });
+  for (const [i, from] of [1, 3, 5].entries()) await s.go(plans[i]!, from, 6);
+  expect((await s.state()).plans).toEqual(
+    Object.fromEntries(plans.map((id) => [id, ["done", null, 0]])),
+  );
+  expect(await s.offers()).toHaveLength(3);
+  expect(await s.told()).toEqual([]);
+}, 120000);
+
+test("この変更より前に店主が退会していた計画も次の操作から断り、発案者への通知は作らない（#1848）", async () => {
+  const f = await fixture(4);
+  const s = await shops(f);
+  const draft = await s.plan(1),
+    building = await s.plan(3),
+    opening = await s.plan(5);
+  const before = await s.state();
+  await withWithdrawals(f, async (hide, erase) => {
+    // 受付の印を外し、受付だけ済んだ状態と、削除処理まで済んだ状態を作る。最後の削除処理は新しい版で行う。
+    for (const [step, old] of [
+      [hide, true],
+      [erase, true],
+      [erase, false],
+    ] as const) {
+      await step(1);
+      if (old)
+        await isolated.databases.postgres.query(
+          "UPDATE blueprint_quest SET data=data-'keeperLeft' WHERE world=$1",
+          [f.world],
+        );
+      await expect(
+        f.send(0, { command: "blueprint-start", questId: draft }),
+      ).rejects.toThrow(unstarted);
+      await expect(f.send(2, s.provide(building, 2))).rejects.toThrow(
+        cancellable,
+      );
+      await expect(f.send(0, s.provide(opening, 0))).rejects.toThrow(
+        cancellable,
+      );
+      expect(await s.state()).toEqual(before);
+      expect(await s.told()).toEqual([]);
+    }
+  });
 }, 120000);
