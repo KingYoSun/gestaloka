@@ -18898,6 +18898,18 @@ export interface paths {
                             trade?: true;
                         } | {
                             /** @enum {string} */
+                            operation: "reportTrades.read";
+                            /** Format: uuid */
+                            worldId: string;
+                            /** Format: uuid */
+                            reportId: string;
+                            /**
+                             * Format: uuid
+                             * @description 取引の申請の要求ID。公開交換では買い手の交換要求ID
+                             */
+                            tradeId: string;
+                        } | {
+                            /** @enum {string} */
                             operation: "playActivity.read";
                             query: {
                                 /** Format: uuid */

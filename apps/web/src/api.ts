@@ -50,6 +50,7 @@ export function resetSession() {
 // 該当なしでも権限は変わっていない照会。ほかの操作の同じコードは、これまでどおり開き直しを求める。
 const missedReads: Record<string, string> = {
   "playRequests.read": "PLAY_REQUEST_NOT_FOUND",
+  "reportTrades.read": "REPORT_TRADE_NOT_FOUND",
   "playActivity.read": "ACTOR_NOT_FOUND",
 };
 export const isMissedRead = (

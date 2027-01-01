@@ -45,6 +45,7 @@ import {
   moderatePost,
 } from "../runtime/place-board.js";
 import { readPlayRequest } from "../runtime/play-request.js";
+import { readReportTrade } from "../runtime/report-trade.js";
 import { readReservationPatrol } from "../runtime/reservation-patrol.js";
 import { readReservationOutcomes } from "../runtime/reservation-outcomes.js";
 import { InspectionStore } from "../inspection/store.js";
@@ -148,6 +149,7 @@ type LiveRead<I> = (
 type LiveOperation =
   | "boards.list"
   | "playRequests.read"
+  | "reportTrades.read"
   | "playActivity.read"
   | "playOutcomes.read"
   | "reservationPatrol.read"
@@ -205,6 +207,13 @@ export class Operations {
         id,
         source,
         more,
+      ),
+    "reportTrades.read": (input, source) =>
+      readReportTrade(
+        this.pool,
+        this.#access(source.context).botPlay.store,
+        input,
+        source,
       ),
     "playActivity.read": ({ query }, source) =>
       readPlayActivity(

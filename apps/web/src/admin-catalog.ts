@@ -161,6 +161,7 @@ export const operations = {
       "playActivity.read": "人物と期間から申請・在席・通知の既読を照合",
       "playRequests.read":
         "要求IDから予約・進捗・SP・報酬・登場・消費・売買を照合",
+      "reportTrades.read": "報告に紐づく取引の承認・成立・代価・反映先を照合",
       "playSessions.advance": "止まった手番を保存状態から進める",
     },
   ],
