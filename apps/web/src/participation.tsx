@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type Query } from "@tanstack/react-query";
 import { z } from "zod";
 import { JoinWorld } from "@gestaloka/contracts";
 import { trackChoice } from "./analytics.js";
@@ -209,10 +209,14 @@ export function Participation({ id }: { id: string }) {
         q.state.data?.player?.state === "joining" ? 1000 : false,
     },
   );
-  const invalidate = () =>
-    client.invalidateQueries({
-      predicate: (q) => JSON.stringify(q.queryKey).includes(id),
-    });
+  const invalidate = async () => {
+    const filters = {
+      predicate: (q: Query) => JSON.stringify(q.queryKey).includes(id),
+    };
+    // 初回の取得中は無効化しても読み直されないため、登録前に始めた取得を先に止める。
+    await client.cancelQueries(filters);
+    await client.invalidateQueries(filters);
+  };
   const join = $api.useMutation("post", "/api/operations", {
     onSettled: invalidate,
   });
