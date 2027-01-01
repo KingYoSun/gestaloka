@@ -7003,8 +7003,8 @@ export class BotPlay {
     }
     return memos;
   }
-  // 運営のお知らせを人物ごとの通知として届ける。宛先を省くと、サーバー担当のNPCを除く
-  // 操作中の人物全員。同じ要求の再送では通知を増やさない。
+  // 運営のお知らせを人物ごとの通知として届ける。宛先を省くと、サーバー担当のNPCと
+  // 退会した人の人物を除く、操作中の人物全員。同じ要求の再送では通知を増やさない。
   async sendNotice(
     db: Db,
     world: string,
@@ -7017,6 +7017,7 @@ export class BotPlay {
       await db.query<{ actor_id: string }>(
         `SELECT c.actor_id FROM world_controlled_actor c
          WHERE c.world_id=$1 AND ($3::uuid[] IS NULL OR c.actor_id=ANY($3))
+           AND EXISTS (SELECT 1 FROM world_access a WHERE a.construction_id=$2 AND a.actor_id=c.actor_id AND a.role='player')
            AND NOT EXISTS (SELECT 1 FROM bot_npc n WHERE n.world_id=$2 AND n.actor_id=c.actor_id AND n.controller='server')`,
         [w.id, world, actorIds ?? null],
       )

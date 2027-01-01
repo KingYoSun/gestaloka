@@ -193,6 +193,11 @@ test("退会で消すのは本人が参加した人物だけで、担当した�
     await erase(self);
     expect(await state(self)).toEqual(erased);
     expect(await state(0)).toEqual(kept(0));
+
+    // 退会した人物は、後のお知らせの宛先に入らない。
+    expect(
+      await run({ operation: "notices.send", text: "次のお知らせ" }),
+    ).toEqual({ actorIds: [f.actors[0]] });
   });
 }, 60000);
 
@@ -526,3 +531,97 @@ test("退会した人の申請は、相手が読む売買の品・代価・日�
     [stall, operated].sort(),
   );
 }, 120000);
+
+test("退会した人の人物設定と失敗した申請の文を消し、相手の履歴の写しでも名前を退会済みにする", async () => {
+  const f = await fixture(2);
+  const db = isolated.databases.postgres;
+  const [leaver, near] = f.actors as [string, string];
+  const [profile, other, injury] = [randomUUID(), randomUUID(), randomUUID()];
+  const commitId = randomUUID();
+  const described = [
+    { source: leaver, target: profile, text: "海辺で育った人" },
+    { source: near, target: other, text: "山で育った人" },
+    // 呼び名のある状態は人物設定ではなく、世界で起きたことの記録なので残す。
+    { source: leaver, target: injury, text: "足を痛めている", label: "けが" },
+  ];
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    {
+      commitId,
+      at: 0,
+      changes: {
+        nodes: described.map(({ target, text }) => ({
+          id: target,
+          kind: "script" as const,
+          text,
+        })),
+        edges: described.map(({ source, target, label }) => ({
+          id: randomUUID(),
+          kind: "status" as const,
+          role: "content" as const,
+          source,
+          target,
+          ...(label && { text: label }),
+          period: { from: 0 },
+        })),
+        revisions: [],
+        endEdges: [],
+      },
+      management: {
+        editorId: f.admin.id,
+        reason: "人物設定を用意",
+        requestHash: "d".repeat(64),
+      },
+    },
+  );
+  for (const actor of [leaver, near])
+    await db.query(
+      `INSERT INTO bot_creation_failure(world_id,actor_id,scope,text_key,text,facts,setting,roll)
+       VALUES($1,$2,'架空','架空','流木で笛を作る','[]','{}',1)`,
+      [f.world, actor],
+    );
+  await f.send(0, { command: "contact", targetId: near });
+  await giveTurn(f, 1);
+  await f.send(1, { command: "end-turn", to: leaver });
+  await f.send(0, { command: "say", text: "また明日" });
+  await giveTurn(f, 1);
+  const requestId = randomUUID();
+  const finish = { command: "finish", requestId };
+  const sceneId = (await f.send(1, finish)).sceneId as string;
+  const copies = async () => [
+    (await botPlay.access.botPlay.history(f.world, near, sceneId)).result,
+    (await f.send(1, finish)).result,
+  ];
+  const before = await copies();
+  for (const copy of before)
+    for (const text of ['"label":"人物0"', '"name":"人物0"', "人物0に手番を"])
+      expect(JSON.stringify(copy)).toContain(text);
+
+  await withWithdrawals(f, async (hide, erase) => {
+    await hide(0);
+    // 復元後の再適用と同じく、もう一度流しても変わらない。
+    for (const step of [erase, erase]) await step(0);
+  });
+
+  // 発言者の表示も入退場と手番の知らせも名前だけが変わり、発言と相手の名前は残る。
+  expect(await copies()).toEqual(
+    JSON.parse(JSON.stringify(before).replaceAll("人物0", "退会済み")),
+  );
+  const context = f.store.context(f.graph);
+  expect(
+    await Promise.all(
+      [profile, other, injury].map(
+        async (id) => (await context.node(id))?.text,
+      ),
+    ),
+  ).toEqual(["退会済み", "山で育った人", "足を痛めている"]);
+  expect(
+    (
+      await db.query(
+        "SELECT actor_id FROM bot_creation_failure WHERE world_id=$1",
+        [f.world],
+      )
+    ).rows,
+  ).toEqual([{ actor_id: near }]);
+}, 60000);
