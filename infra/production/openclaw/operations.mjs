@@ -166,6 +166,86 @@ export async function codeScope(
   };
 }
 
+const unverified = "未確認";
+
+// Every call reads the whole Project, so a partial read can never pass for the full list.
+export async function projectPage(
+  read,
+  { page, activeOnly, expectedRevision },
+) {
+  const changed = "読取中に一覧が変わりました。やり直してください";
+  const rows = [],
+    ids = new Set();
+  let after = null,
+    total;
+  do {
+    const { url, items } = await read(after);
+    const { hasNextPage, endCursor } = items.pageInfo;
+    total ??= items.totalCount;
+    if (items.totalCount !== total) throw Error(changed);
+    if (hasNextPage && (!endCursor || !items.nodes.length))
+      throw Error("一覧の続きを読めません。やり直してください");
+    for (const v of items.nodes) {
+      if (!v?.id) throw Error("IDを読めない項目があり、全件を確かめられません");
+      if (ids.has(v.id)) throw Error(changed);
+      ids.add(v.id);
+      rows.push({
+        n: rows.length + 1,
+        id: v.id,
+        type: v.type ?? unverified,
+        ref:
+          v.content?.url ??
+          (v.type === "DRAFT_ISSUE" && v.fullDatabaseId
+            ? url + "?pane=issue&itemId=" + v.fullDatabaseId
+            : unverified),
+        status: v.status?.name ?? unverified,
+        handling: v.handling?.name ?? unverified,
+      });
+    }
+    after = hasNextPage ? endCursor : null;
+  } while (after);
+  if (rows.length !== total)
+    throw Error(`一覧が総数と一致しません（${rows.length}/${total}件）`);
+  const revision = createHash("sha256")
+    .update(JSON.stringify(rows))
+    .digest("hex")
+    .slice(0, 16);
+  if (expectedRevision && expectedRevision !== revision)
+    throw Error("一覧が変わりました。page=1から読み直してください");
+  const selected = rows.filter(
+    (v) =>
+      !activeOnly || ["Todo", "In Progress", unverified].includes(v.status),
+  );
+  const pages = [[]];
+  let size = 0;
+  for (const row of selected) {
+    for (const k in row)
+      if (row[k].length > 200) row[k] = row[k].slice(0, 199) + "…";
+    const length = JSON.stringify(row).length + 1;
+    if (size + length > 7500) {
+      pages.push([]);
+      size = 0;
+    }
+    pages.at(-1).push(row);
+    size += length;
+  }
+  if (!pages[page - 1]) throw Error(`ページは1から${pages.length}までです`);
+  return {
+    page,
+    pages: pages.length,
+    total: selected.length,
+    projectTotal: total,
+    unverified: Object.fromEntries(
+      ["type", "ref", "status", "handling"].map((k) => [
+        k,
+        selected.filter((v) => v[k] === unverified).length,
+      ]),
+    ),
+    revision,
+    items: pages[page - 1],
+  };
+}
+
 export function registerOperations(
   api,
   cfg,
@@ -335,7 +415,11 @@ export function registerOperations(
         caseKey: str,
         query: str,
         number: integer,
-        page: integer,
+        page: {
+          ...integer,
+          description:
+            "projectItems は page=1 からpagesまで読むと、本文なしの全件一覧になる。2ページ目以降は1ページ目のrevisionをexpectedRevisionに渡す。エラーなら同じpageからやり直し、一覧が変わったときだけ1に戻る。取れない値は「未確認」。",
+        },
         line: integer,
         symbol: {
           ...str,
@@ -349,7 +433,8 @@ export function registerOperations(
         after: str,
         activeOnly: {
           type: "boolean",
-          description: "projectItems で Todo と In Progress だけを照合する",
+          description:
+            "projectItems で Todo と In Progress だけを照合する。page指定時はStatusが未確認の項目も残す",
         },
         itemId: {
           ...str,
@@ -365,6 +450,7 @@ export function registerOperations(
       const token = (
         await readFile(join(cfg.operationsDirectory, "keys", "github"), "utf8")
       ).trim();
+      const listing = p.action === "projectItems" && p.page && !p.after;
       const effectful = [
         "createIssue",
         "commentIssue",
@@ -446,7 +532,12 @@ export function registerOperations(
       });
       async function graph(query, variables) {
         const r = await request("/graphql", "POST", { query, variables });
-        if (r.errors?.length) throw Error(r.errors[0].message);
+        // An item whose content is off limits stays in the list as unverified.
+        const error = r.errors?.find(
+          (e) =>
+            !listing || e.type !== "FORBIDDEN" || e.path?.at(-1) !== "content",
+        );
+        if (error) throw Error(error.message);
         return r.data;
       }
       if (["searchIssues", "searchPulls", "searchCode"].includes(p.action)) {
@@ -588,24 +679,32 @@ export function registerOperations(
       const selection =
         p.action === "projectFields"
           ? "fields(first:50){nodes{... on ProjectV2FieldCommon{id name dataType} ... on ProjectV2SingleSelectField{options{id name}}}}"
-          : p.action === "projectItems"
-            ? "items(first:30,after:$after,query:$filter){pageInfo{hasNextPage endCursor} nodes{id type content{... on DraftIssue{title body updatedAt} ... on Issue{title number url state}} fieldValues(first:20){nodes{... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2FieldCommon{name}}}}}}}"
-            : "";
-      const info = (
-        await graph(
-          `query($owner:String!,$n:Int!${p.action === "projectItems" ? ",$after:String,$filter:String" : ""}){user(login:$owner){projectV2(number:$n){id title public ${selection}}}}`,
-          {
-            owner,
-            n: project,
-            ...(p.action === "projectItems" && {
-              after: p.after ?? null,
-              filter: p.activeOnly ? 'status:Todo,"In Progress"' : null,
-            }),
-          },
-        )
-      ).user?.projectV2;
-      if (!info || info.public)
-        throw Error("非公開の運営Projectを照合できません");
+          : listing
+            ? 'url items(first:100,after:$after,query:$filter){totalCount pageInfo{hasNextPage endCursor} nodes{id fullDatabaseId type content{... on Issue{url} ... on PullRequest{url}} status:fieldValueByName(name:"Status"){...option} handling:fieldValueByName(name:"扱い"){...option}}}'
+            : p.action === "projectItems"
+              ? "items(first:30,after:$after,query:$filter){pageInfo{hasNextPage endCursor} nodes{id type content{... on DraftIssue{title body updatedAt} ... on Issue{title number url state}} fieldValues(first:20){nodes{... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2FieldCommon{name}}}}}}}"
+              : "";
+      async function readProject(after) {
+        const info = (
+          await graph(
+            `query($owner:String!,$n:Int!${p.action === "projectItems" ? ",$after:String,$filter:String" : ""}){user(login:$owner){projectV2(number:$n){id title public ${selection}}}}${listing ? " fragment option on ProjectV2ItemFieldSingleSelectValue{name}" : ""}`,
+            {
+              owner,
+              n: project,
+              ...(p.action === "projectItems" && {
+                after,
+                filter:
+                  p.activeOnly && !listing ? 'status:Todo,"In Progress"' : null,
+              }),
+            },
+          )
+        ).user?.projectV2;
+        if (!info || info.public)
+          throw Error("非公開の運営Projectを照合できません");
+        return info;
+      }
+      if (listing) return projectPage(readProject, p);
+      const info = await readProject(p.after ?? null);
       if (p.action === "projectItems" || p.action === "projectFields")
         return info;
       if (p.action === "addDraft") {
