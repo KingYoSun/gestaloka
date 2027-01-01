@@ -253,7 +253,8 @@ test("報告に紐づく取引は、当事者の報告からだけ要求IDの照
 
   // 8〜14。別の世界には、同じ取引を指す報告と、同じ人の申請がある。
   const elsewhere = randomUUID(),
-    foreign = randomUUID();
+    foreign = randomUUID(),
+    absent = randomUUID();
   await t.db.query(
     "INSERT INTO bot_request(id,actor_id,user_id,world_id,hash,command) VALUES($1,$2,$3,$4,'fixture','exchange')",
     [foreign, t.actors[0], t.people[0]!.id, elsewhere],
@@ -274,7 +275,7 @@ test("報告に紐づく取引は、当事者の報告からだけ要求IDの照
     ],
     ["別の世界の取引", await t.report(0, foreign), foreign],
     ["ない報告", randomUUID(), t.exchange],
-    ["ない取引", mine, randomUUID()],
+    ["ない取引", await t.report(0, absent), absent],
     [
       "人物のない報告",
       await t.report(0, t.exchange, { actor: null }),
@@ -371,6 +372,47 @@ test("報告に紐づく取引は、当事者の報告からだけ要求IDの照
   await expect(t.read(approver, t.later)).resolves.toMatchObject({
     trade: { settlement: "committed" },
   });
+  // 記録を一時的に差し替えて確かめ、元に戻す。
+  const replacing = async (
+    column:
+      | "bot_request.result"
+      | "play_application.result"
+      | "play_application.offer",
+    id: string,
+    change: (value: Record<string, unknown>) => unknown,
+    check: () => Promise<void>,
+  ) => {
+    const [table, name] = column.split(".");
+    const { rows } = await t.db.query(
+      `SELECT ${name} AS value FROM ${table} WHERE id=$1`,
+      [id],
+    );
+    expect(rows).toEqual([{ value: expect.any(Object) }]);
+    const save = (value: unknown) =>
+      t.db.query(`UPDATE ${table} SET ${name}=$2 WHERE id=$1`, [id, value]);
+    await save(change(rows[0].value));
+    await check();
+    await save(rows[0].value);
+  };
+  // 成立に進んでいない承認だけでは、世界の記録を読めても読めなくても、受領した側と認めない。
+  const { rows: approvals } = await t.db.query(
+    "SELECT id FROM bot_request WHERE command='receive' AND actor_id=$1 AND strpos(result::text,$2)>0",
+    [t.actors[2], t.later],
+  );
+  expect(approvals).toHaveLength(1);
+  await replacing(
+    "bot_request.result",
+    approvals[0].id,
+    () => ({
+      application: { state: "waiting", applicationId: t.later },
+      decision: { choice: "approve", applicationId: t.later },
+    }),
+    async () => {
+      expect(await t.refusal(t.read(approver, t.later))).toEqual(notFound);
+      graph.mockRejectedValueOnce(new Error("ServiceUnavailable"));
+      expect(await t.refusal(t.read(approver, t.later))).toEqual(notFound);
+    },
+  );
   graph.mockImplementation(async (...args) =>
     (await readReceipts(...args)).map((receipt) =>
       Object.assign(receipt, { committedAt: undefined }),
@@ -405,20 +447,31 @@ test("報告に紐づく取引は、当事者の報告からだけ要求IDの照
     });
   await refusals();
   graph.mockRestore();
-  // 出品と合わない購入でも、第三者には同じ404を返す。本人の申請は読める。
-  const { rows } = await t.db.query(
-    "SELECT result FROM bot_request WHERE id=$1",
-    [t.exchange],
+  // 出品と合わない購入や、形の壊れた記録でも、第三者には同じ404を返す。本人の申請は読める。
+  const broken = async () => {
+    expect(await t.refusal(t.read(stranger, t.exchange))).toEqual(notFound);
+    await expect(t.read(mine, t.exchange)).resolves.toHaveProperty("trade");
+  };
+  await replacing(
+    "bot_request.result",
+    t.exchange,
+    (result) => ({ ...result, offerId: "壊れた記録" }),
+    broken,
   );
-  const save = (result: unknown) =>
-    t.db.query("UPDATE bot_request SET result=$2 WHERE id=$1", [
-      t.exchange,
-      result,
-    ]);
-  await save({ ...rows[0].result, offerId: "壊れた記録" });
-  expect(await t.refusal(t.read(stranger, t.exchange))).toEqual(notFound);
-  await expect(t.read(mine, t.exchange)).resolves.toHaveProperty("trade");
-  await save(rows[0].result);
+  for (const change of [
+    () => ({}),
+    (offer: object) => ({ ...offer, itemLabel: null, paymentLabel: {} }),
+  ])
+    await replacing("play_application.offer", t.offerId, change, broken);
+  const bystander = await t.report(3, t.later);
+  for (const items of [[null], {}])
+    await replacing(
+      "play_application.result",
+      t.later,
+      (result) => ({ ...result, items }),
+      async () =>
+        expect(await t.refusal(t.read(bystander, t.later))).toEqual(notFound),
+    );
   quiet.mockRestore();
 
   // 17。世界の書き込みが続いている間は、結果を決めずに変化を示す。

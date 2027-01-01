@@ -422,6 +422,18 @@ function checkOffer({ misdirected, offer, offer_id }: Row) {
     throw new TradeRecordMismatch("購入の記録と出品の記録が一致しません");
 }
 
+// 記録の形が壊れて当事者を決められないことを、DBや世界の記録の読取失敗と分ける。
+function interpret<T>(read: () => T) {
+  try {
+    return read();
+  } catch (error) {
+    if (error instanceof TradeRecordMismatch) throw error;
+    throw new TradeRecordMismatch("売買の記録を読み解けません", {
+      cause: error,
+    });
+  }
+}
+
 const settledTradeQuery = `SELECT r.command,r.actor_id,r.result,r.id,a.share,a.result->'items' AS settled,o.offer,o.id AS offer_id,c.message,
          r.instant_purchase_seller_access_id IS NOT NULL AS "hasInstantPurchaseSeller",
          r.command='exchange' AND NOT pg_input_is_valid(r.result->>'offerId','uuid') AS misdirected,
@@ -456,11 +468,13 @@ export async function settledTrade(
     )
   ).rows[0];
   if (!row) return;
-  checkOffer(row);
+  const recoverable = interpret(() => {
+    checkOffer(row);
+    return recoveredPublicExchange(row, id);
+  });
   const recoveredExchange =
-    recoveredPublicExchange(row, id) &&
-    (await confirmRecovery?.())?.commitId === id;
-  return confirmedLines(row, id, recoveredExchange);
+    recoverable && (await confirmRecovery?.())?.commitId === id;
+  return interpret(() => confirmedLines(row, id, recoveredExchange));
 }
 
 const recoveredPublicExchange = (row: Row, id: string) =>
@@ -681,14 +695,7 @@ export async function settledTradeParty<R extends Receipt | "unreadable">(
       row.hasInstantPurchaseSeller &&
       actor === seller &&
       (await readInstantPurchaseSeller(pool, scope))) ||
-    (await tradeReceiptParty(
-      pool,
-      scope,
-      at ?? "infinity",
-      direct,
-      conversationApplicant,
-      at ? undefined : new Date(0),
-    ))
+    (await tradeReceiptParty(pool, scope, at, direct, conversationApplicant))
   ))
     return;
   return { found, receipt, at };
@@ -735,7 +742,7 @@ export async function readTradeReceipt(
 export async function tradeReceiptParty(
   pool: Pick<pg.Pool, "query">,
   scope: { world: string; actor: string; user: string; id: string },
-  committedAt: string,
+  committedAt: string | undefined,
   direct?: string,
   conversationApplicant = false,
   historyOpenedAt?: Date,
@@ -749,14 +756,14 @@ export async function tradeReceiptParty(
         "$1",
         "$2",
         "$3",
-        "$4",
+        committedAt && "$4",
         historyOpenedAt ? "$5" : undefined,
       ),
       [
         id,
         world,
         actor,
-        committedAt,
+        ...(committedAt ? [committedAt] : []),
         ...(historyOpenedAt ? [historyOpenedAt] : []),
       ],
     );

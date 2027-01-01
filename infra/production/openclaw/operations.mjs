@@ -308,7 +308,7 @@ export function registerOperations(
     );
   tool(
     "gestaloka_operations",
-    "reports.evidence は args.reportId で本人記録を照合。エラーは args.logs=true でサーバーログを別途確認。登録・プレイ許可・ログイン・退会の調査は args.account=true。terms と since・until で過去を検索し、本人の確定変更も読む。recordId・commitId で詳細。reportTrades.read は args.reportId と args.tradeId（取引の申請の要求ID。公開交換は買い手の交換要求ID。本人の確定記録のcommitIdか明細通知の申請IDから得る）で、報告者の取引の承認・成立・代価・反映先を読む。報告の本文にその要求IDが省略なしで書かれている場合だけ読める（出品のIDは不可）。REPORT_TRADE_NOT_FOUND は本文にIDがない場合も返り、不成立の根拠にしない。missing の read-failed・changing は時間をおいて読み直す。各操作の引数はschemaOnlyで確認。同じ変更の再送には同じrequestIdを使う。",
+    "reports.evidence は args.reportId で本人記録を照合。エラーは args.logs=true でサーバーログを別途確認。登録・プレイ許可・ログイン・退会の調査は args.account=true。terms と since・until で過去を検索し、本人の確定変更も読む。recordId・commitId で詳細。reportTrades.read は args.reportId と args.tradeId（取引の申請の要求ID。公開交換は買い手の交換要求ID。本人の確定記録のcommitIdか明細通知の申請IDから得る）で、報告者の取引の承認・成立・代価・反映先を読む。報告の本文にその要求IDが省略なしで書かれている場合だけ読める（出品のIDは不可）。REPORT_TRADE_NOT_FOUND は本文にIDがない場合も返り、不成立の根拠にしない。missing の not-recorded は記録不足で、読み直しても変わらない。read-failed・changing は時間をおいて読み直す。各操作の引数はschemaOnlyで確認。同じ変更の再送には同じrequestIdを使う。",
     object(
       {
         worldId: str,
