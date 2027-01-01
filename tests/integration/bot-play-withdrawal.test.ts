@@ -1,70 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { createRequire } from "node:module";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { AppointmentCommand, PlayCommand } from "@gestaloka/contracts";
 import type { McpPrincipal } from "@gestaloka/server/mcp";
 import { createApp } from "../../apps/api/src/app.js";
 import { answer, setupBotPlayFixture } from "../support/bot-play-fixture.js";
 import { playerCli } from "../support/player-cli.js";
+import { withdrawals } from "../support/withdrawals.js";
 
 const botPlay = setupBotPlayFixture();
 const { isolated, fixture, giveTurn } = botPlay;
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
-// 認証の保存先とグラフの接続だけを差し替え、受付と削除処理の実物を動かす。
-async function withWithdrawals(
-  f: Fixture,
-  run: (
-    hide: (i: number) => Promise<void>,
-    erase: (i: number) => Promise<void>,
-  ) => Promise<void>,
-) {
-  const db = isolated.databases.postgres;
-  // @ts-expect-error 運営用のNodeスクリプトには型宣言がない。
-  const { Withdrawals } = await import("../../infra/production/withdrawal.mjs");
-  const neo4j = createRequire(resolve("packages/server/package.json"))(
-    "neo4j-driver",
-  ) as { driver: () => unknown };
-  vi.spyOn(neo4j, "driver").mockReturnValue({
-    session: () => f.store.driver.session(),
-    close: async () => {},
-  });
-  vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response(null, { status: 404 }),
-  );
-  const target = Object.assign(Object.create(Withdrawals.prototype), {
-    engine: { pool: db, env: {} },
-    images: () => ({}),
-  });
-  const missing = (
-    await db.query(
-      "SELECT t FROM unnest($1::text[]) t WHERE to_regclass(t) IS NULL",
-      [["checkpoint_writes", "checkpoint_blobs", "checkpoints"]],
-    )
-  ).rows.map(({ t }) => t as string);
-  for (const table of missing)
-    await db.query(`CREATE TABLE ${table}(thread_id text)`);
-  try {
-    await run(
-      (i) => target.hide(db, f.people[i]!.id, []),
-      // 復元後の再適用と同じ経路で消す。
-      (i) =>
-        target.erase(
-          {
-            user_id: f.people[i]!.id,
-            identity_id: randomUUID(),
-            keep: [],
-            rules: [],
-          },
-          true,
-        ),
-    );
-  } finally {
-    for (const table of missing) await db.query(`DROP TABLE ${table}`);
-  }
-}
+const withWithdrawals = withdrawals(isolated);
 
 test("退会で消すのは本人が参加した人物だけで、担当しただけの人物と後任の担当は変わらない", async () => {
   const f = await fixture(4);
