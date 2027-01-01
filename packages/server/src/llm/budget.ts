@@ -8,6 +8,8 @@ import { defineSchema } from "../schema.js";
 export const NANO_USD = 1_000_000_000;
 export class BudgetUnavailable extends Error {}
 export class ModelCallInProgress extends BudgetUnavailable {}
+export class UnknownModelResult extends BudgetUnavailable {}
+export class ModelCallWithoutAnswer extends Error {}
 export class PrimaryModelUnavailable extends Error {}
 class SkippedModel extends PrimaryModelUnavailable {}
 export class UncertainResponse extends Error {
@@ -267,7 +269,7 @@ export class BudgetLedger {
           const Unavailable =
             prior.rows[0].delivery === "reserved" && !prior.rows[0].response
               ? ModelCallInProgress
-              : BudgetUnavailable;
+              : UnknownModelResult;
           throw new Unavailable(
             "送信済み要求の結果が未確定です。自動では再送しません",
           );
@@ -280,6 +282,11 @@ export class BudgetLedger {
             saved.rejection === "monthly-credit"
           )
             throw new PrimaryModelUnavailable(saved.error);
+          if (
+            saved.rejection === "settlement-limit" ||
+            saved.httpStatus !== undefined
+          )
+            throw new ModelCallWithoutAnswer(saved.error);
           throw new Error(saved.error);
         }
         await client.query("COMMIT");

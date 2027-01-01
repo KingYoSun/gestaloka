@@ -117,7 +117,13 @@ import {
   playDiceMessages,
   unrolledReasons,
 } from "./play-dice-messages.js";
-import { ModelCallInProgress, ResponseFormatError } from "../llm/budget.js";
+import {
+  ModelCallInProgress,
+  ModelCallWithoutAnswer,
+  ResponseFormatError,
+  UncertainResponse,
+  UnknownModelResult,
+} from "../llm/budget.js";
 import { npcWait } from "../llm/client.js";
 import { craftFits, judgeCraft, type CraftFact } from "../llm/craft.js";
 import {
@@ -4552,15 +4558,24 @@ export class BotPlay {
             read,
             npc,
           ).catch(async (error: unknown) => {
-            if (!(error instanceof ResponseFormatError)) throw error;
-            // 形式修正を使い切った回答は、次の巡回でも変わらない。承認にも却下にもせず、後続の依頼と本人の手番へ進む（#1743）。
+            if (
+              !(error instanceof UncertainResponse) &&
+              !(error instanceof UnknownModelResult) &&
+              !(error instanceof ModelCallWithoutAnswer)
+            )
+              throw error;
+            // 使える回答がない依頼は未決に残し、後続の依頼と本人の手番へ進む（#1743、#1778）。
             // 例外は応答の本文を持つので、分類だけを残す。
             console.error(
               "サーバー担当NPCが時間差の受領を判断できませんでした",
               world_id,
               actor_id,
               deferred.id,
-              error.missingBody ? "本文なし" : "形式の不正",
+              error instanceof ResponseFormatError
+                ? error.missingBody
+                  ? "本文なし"
+                  : "形式の不正"
+                : "呼び出しの失敗",
             );
             await RuntimeControl.runWhenActive(this.pool, async (db) => {
               await db.query(
