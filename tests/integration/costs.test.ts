@@ -22,7 +22,7 @@ let isolated: ReturnType<typeof isolatedDatabases>,
 const messages = [{ role: "user" as const, content: "private prompt" }],
   query = {
     from: "2026-01-01T00:00:00Z",
-    to: "2027-01-01T00:00:00Z",
+    to: new Date(Date.now() + 86400000).toISOString(),
     interval: "day" as const,
   };
 const env = (budget: string) => ({
