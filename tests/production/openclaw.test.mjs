@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -1079,4 +1080,230 @@ test("変化通知は再送をまとめ、受付後の終端結果を確認す�
     }),
     /登録先/,
   );
+});
+
+async function connections(t, api, logger) {
+  const dir = await mkdtemp(join(tmpdir(), "gestaloka-connection-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, "keys"));
+  await writeFile(join(dir, "client-id"), "秘密の接続");
+  await writeFile(join(dir, "keys", "mcp-refresh"), "秘密の更新");
+  await writeFile(join(dir, "keys", "github"), "秘密の鍵");
+  const access = (exp) =>
+    writeFile(
+      join(dir, "keys", "mcp-access.json"),
+      JSON.stringify({ token: "secret", exp }),
+    );
+  await access(Date.now() + 3600_000);
+  const tools = new Map();
+  plugin.register({
+    pluginConfig: {
+      api,
+      worldId: "world",
+      worldIds: ["world"],
+      actors: { first: "actor" },
+      operationsAgent: "main",
+      controlDirectory: dir,
+      operationsDirectory: dir,
+      github: { owner: "owner", repository: "repo", project: 2 },
+    },
+    logger,
+    on() {},
+    registerGatewayMethod() {},
+    registerHttpRoute() {},
+    registerTool: (factory, { name }) => tools.set(name, factory),
+  });
+  const run = (name, args) =>
+    tools
+      .get(name)
+      .create({
+        agentId: "main",
+        senderIsOwner: true,
+        assertInvocationCurrent() {},
+      })
+      .execute("call", args);
+  return {
+    access,
+    operate: (schemaOnly = false) =>
+      run("gestaloka_operations", {
+        worldId: "world",
+        operation: "reports.list",
+        args: { query: { text: "秘密の本文" } },
+        schemaOnly,
+      }),
+    person: () =>
+      run("gestaloka_records", { person: "first", kind: "guidelines" }),
+    github: () => run("gestaloka_github", { action: "readIssue", number: 1 }),
+  };
+}
+
+test("運営用の接続の失敗は、決まった分類の語だけを残し、元の例外をそのまま返す", async (t) => {
+  const lines = [];
+  const logger = { warn: (...line) => lines.push(line) };
+  const { operate, person, github } = await connections(
+    t,
+    "http://秘密",
+    logger,
+  );
+  let error;
+  t.mock.method(globalThis, "fetch", async () => {
+    throw error;
+  });
+  const failed = (details) => Object.assign(new TypeError("秘密の文"), details);
+  const same = (e) => e === error;
+  const check = async (word, value) => {
+    error = value;
+    await assert.rejects(operate(), same);
+    assert.deepEqual(lines.splice(0), [["GESTALOKA connection: " + word]]);
+  };
+  for (const [word, codes] of Object.entries({
+    timeout: "UND_ERR_HEADERS_TIMEOUT UND_ERR_BODY_TIMEOUT",
+    "local-limit": "EAGAIN EMFILE ENFILE ENOMEM ENOBUFS EADDRNOTAVAIL",
+    dns: "ENOTFOUND EAI_AGAIN",
+    refused: "ECONNREFUSED",
+    unreachable: "ENETUNREACH EHOSTUNREACH ENETDOWN",
+    "connect-timeout": "ETIMEDOUT UND_ERR_CONNECT_TIMEOUT",
+    reset: "ECONNRESET EPIPE UND_ERR_SOCKET",
+    tls: "ERR_TLS_CERT_ALTNAME_INVALID ERR_SSL_WRONG_VERSION_NUMBER CERT_HAS_EXPIRED EPROTO DEPTH_ZERO_SELF_SIGNED_CERT SELF_SIGNED_CERT_IN_CHAIN UNABLE_TO_VERIFY_LEAF_SIGNATURE UNABLE_TO_GET_ISSUER_CERT UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+    unknown: "秘密の値 ECONNREFUSED_秘密 TimeoutError",
+  }))
+    for (const code of codes.split(" "))
+      await check(word, failed({ cause: failed({ code }) }));
+  await check("timeout", new DOMException("秘密", "TimeoutError"));
+  // 宛先ごとの失敗が並ぶときは、並び順でなく表の順で決める。
+  await check(
+    "local-limit",
+    failed({
+      cause: new AggregateError([
+        failed({ code: "ECONNREFUSED" }),
+        failed({ code: "EAGAIN" }),
+      ]),
+    }),
+  );
+  const loop = failed({ code: 23 });
+  loop.cause = loop;
+  for (const value of [loop, failed(), failed({ cause: "ECONNREFUSED" })])
+    await check("unknown", value);
+  for (const other of [person, github]) {
+    await assert.rejects(other(), same);
+    assert.deepEqual(lines, []);
+  }
+  for (const broken of [
+    undefined,
+    {
+      warn() {
+        throw Error("記録できない");
+      },
+    },
+  ])
+    await assert.rejects(
+      (await connections(t, "http://秘密", broken)).operate(),
+      same,
+    );
+});
+
+test("運営用の接続は、切れた要求ごとに1行だけ残し、応答が返った失敗と成功では残さない", async (t) => {
+  let respond;
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    const step =
+      req.url === "/oauth2/token" ? "token" : JSON.parse(body).method;
+    if (respond?.(step, res)) return;
+    const result = {
+      initialize: { protocolVersion: "2025-11-25" },
+      "tools/list": { tools: [{ name: "reports_list", inputSchema: {} }] },
+      "tools/call": { content: [{ type: "text", text: "{}" }] },
+    }[step];
+    res.setHeader("content-type", "application/json");
+    res.end(
+      JSON.stringify(
+        step === "token"
+          ? { access_token: "secret", expires_in: 3600 }
+          : { id: JSON.parse(body).id, result },
+      ),
+    );
+  });
+  const listen = (port) =>
+    new Promise((done) => server.listen(port, "127.0.0.1", done));
+  await listen(0);
+  t.after(() => server.close());
+  const lines = [];
+  const { access, operate } = await connections(
+    t,
+    "http://127.0.0.1:" + server.address().port,
+    { warn: (line) => lines.push(line) },
+  );
+  const logged = (...words) =>
+    assert.deepEqual(
+      lines.splice(0).sort(),
+      words.map((word) => "GESTALOKA connection: " + word),
+    );
+  const on = (target, act) => {
+    respond = (step, res) => {
+      if (step !== target) return false;
+      act(res);
+      return true;
+    };
+  };
+  const cut = (res) => res.destroy();
+  const half = (res) => {
+    res.writeHead(200, { "content-length": 100 });
+    res.write("秘密");
+    setTimeout(cut, 20, res);
+  };
+  await operate();
+  await operate(true);
+  logged();
+  for (const step of [
+    "token",
+    "initialize",
+    "notifications/initialized",
+    "tools/list",
+    "tools/call",
+  ])
+    for (const act of [cut, half]) {
+      if (step === "token") await access(0);
+      on(step, act);
+      await assert.rejects(operate(step === "tools/list"), TypeError);
+      logged("reset");
+      await access(Date.now() + 3600_000);
+    }
+  // 1つの更新を待つ呼び出しがいくつあっても、失敗した要求は1つ。
+  await access(0);
+  on("token", cut);
+  await Promise.all([operate(), operate()].map((p) => assert.rejects(p)));
+  logged("reset");
+  for (const status of [401, 500]) {
+    on("token", (res) => res.writeHead(status).end("秘密"));
+    await assert.rejects(operate(), {
+      message: "GESTALOKA認証 HTTP " + status,
+    });
+  }
+  on("token", (res) => res.end("壊れた本文"));
+  await assert.rejects(operate(), SyntaxError);
+  await access(Date.now() + 3600_000);
+  for (const status of [401, 500]) {
+    on("tools/call", (res) => res.writeHead(status).end("秘密"));
+    await assert.rejects(operate(), {
+      message: "GESTALOKA MCP HTTP " + status,
+    });
+  }
+  on("tools/call", (res) => res.end('{"id":1,"error":{"message":"断り"}}'));
+  await assert.rejects(operate(), { message: "GESTALOKA MCP 断り" });
+  logged();
+  // 同時に別の理由で失敗した要求は、それぞれの語で残る。
+  on("tools/call", cut);
+  const real = fetch;
+  t.mock.method(globalThis, "fetch", (url, init) =>
+    init.body.includes("tools/list")
+      ? Promise.reject(Object.assign(Error("秘密"), { code: "EAGAIN" }))
+      : real(url, init),
+  );
+  await Promise.all([operate(), operate(true)].map((p) => assert.rejects(p)));
+  logged("local-limit", "reset");
+  server.closeAllConnections();
+  await new Promise((done) => server.close(done));
+  await assert.rejects(operate(), TypeError);
+  logged("refused");
 });
