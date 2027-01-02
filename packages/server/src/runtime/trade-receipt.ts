@@ -410,12 +410,28 @@ const Detail = TradeReceipt.pick({
   payment: true,
 });
 // 本人確認の時刻の範囲にも使う。書式が合っていても、PostgreSQLは西暦0年を読めない。
-const CommittedAt = TradeReceipt.shape.at.refine((at) => Date.parse(at) > 0);
+export const CommittedAt = TradeReceipt.shape.at.refine(
+  (at) => Date.parse(at) > 0,
+);
+
+export class TradeRecordMismatch extends Error {}
 
 // 出品のIDは、本人確認の文にまとめて渡す。1件の不正で全体を失敗させないように、先に確かめる。
 function checkOffer({ misdirected, offer, offer_id }: Row) {
   if (misdirected || (offer && offer.id.toLowerCase() !== offer_id))
-    throw new Error("購入の記録と出品の記録が一致しません");
+    throw new TradeRecordMismatch("購入の記録と出品の記録が一致しません");
+}
+
+// 記録の形が壊れて当事者を決められないことを、DBや世界の記録の読取失敗と分ける。
+function interpret<T>(read: () => T) {
+  try {
+    return read();
+  } catch (error) {
+    if (error instanceof TradeRecordMismatch) throw error;
+    throw new TradeRecordMismatch("売買の記録を読み解けません", {
+      cause: error,
+    });
+  }
 }
 
 const settledTradeQuery = `SELECT r.command,r.actor_id,r.result,r.id,a.share,a.result->'items' AS settled,o.offer,o.id AS offer_id,c.message,
@@ -443,7 +459,7 @@ export async function settledTrade(
   pool: Pick<pg.Pool, "query">,
   world: string,
   id: string,
-  confirmRecovery?: () => Promise<Receipt | undefined>,
+  confirmRecovery?: () => Promise<Pick<Receipt, "commitId"> | undefined>,
 ) {
   const row = (
     await pool.query<Row>(
@@ -452,11 +468,13 @@ export async function settledTrade(
     )
   ).rows[0];
   if (!row) return;
-  checkOffer(row);
+  const recoverable = interpret(() => {
+    checkOffer(row);
+    return recoveredPublicExchange(row, id);
+  });
   const recoveredExchange =
-    recoveredPublicExchange(row, id) &&
-    (await confirmRecovery?.())?.commitId === id;
-  return confirmedLines(row, id, recoveredExchange);
+    recoverable && (await confirmRecovery?.())?.commitId === id;
+  return interpret(() => confirmedLines(row, id, recoveredExchange));
 }
 
 const recoveredPublicExchange = (row: Row, id: string) =>
@@ -649,6 +667,46 @@ export async function readSettledTrades(
   return trades;
 }
 
+/**
+ * 成立した売買を、その当事者本人と確かめられた場合だけ返す。明細と、申告に紐づく管理の照会で同じ条件を使う。
+ * 世界の確定記録を読めない unreadable では、本人の承認を時刻で絞らずに探す。
+ */
+export async function settledTradeParty<R extends Receipt | "unreadable">(
+  pool: Pick<pg.Pool, "query">,
+  scope: { world: string; actor: string; user: string; id: string },
+  confirm: () => Promise<R | undefined>,
+  committedAt = (receipt: Receipt) => CommittedAt.parse(receipt.committedAt),
+) {
+  const { world, actor, id } = scope;
+  let confirmed: R | undefined;
+  const found = await settledTrade(pool, world, id, async () => {
+    confirmed = await confirm();
+    return confirmed === "unreadable" ? { commitId: id } : confirmed;
+  });
+  if (!found) return;
+  const { row, buyer, seller } = found;
+  if (actor !== buyer && actor !== seller) return;
+  const receipt = confirmed ?? (await confirm());
+  const { direct, conversationApplicant } = tradeProof(row, id, actor);
+  if (!receipt || (receipt !== "unreadable" && receipt.commitId !== id)) return;
+  const at = receipt === "unreadable" ? undefined : committedAt(receipt);
+  if (!(
+    (row.command === "demand" &&
+      row.hasInstantPurchaseSeller &&
+      actor === seller &&
+      (await readInstantPurchaseSeller(pool, scope))) ||
+    (await tradeReceiptParty(
+      pool,
+      scope,
+      at ?? "unreadable",
+      direct,
+      conversationApplicant,
+    ))
+  ))
+    return;
+  return { found, receipt, at };
+}
+
 // 売買1件を、それを成立させた当事者にだけ返す。物品ID・残高・原文は返さない。
 export async function readTradeReceipt(
   pool: pg.Pool,
@@ -662,28 +720,13 @@ export async function readTradeReceipt(
   },
 ): Promise<z.infer<typeof TradeReceipt> | undefined> {
   const { world, graph, actor, id } = scope;
-  let confirmed: Receipt | undefined;
-  const found = await settledTrade(pool, world, id, async () => {
-    confirmed = await store.receipt(graph, id);
-    return confirmed;
-  });
-  if (!found) return;
-  const { row, buyer, seller } = found;
-  if (actor !== buyer && actor !== seller) return;
-  const receipt = confirmed ?? (await store.receipt(graph, id));
-  const { direct, conversationApplicant } = tradeProof(row, id, actor);
-  if (!receipt || receipt.commitId !== id) return;
-  const at = CommittedAt.parse(receipt.committedAt);
-  if (!(
-    (row.command === "demand" &&
-      row.hasInstantPurchaseSeller &&
-      actor === seller &&
-      (await readInstantPurchaseSeller(pool, scope))) ||
-    (await tradeReceiptParty(pool, scope, at, direct, conversationApplicant))
-  ))
-    return;
-  const detail = tradeDetail(found, actor, at);
-  const other = actor === buyer ? seller : buyer;
+  const settled = await settledTradeParty(pool, scope, () =>
+    store.receipt(graph, id),
+  );
+  if (!settled) return;
+  const { found, receipt, at } = settled;
+  const detail = tradeDetail(found, actor, at!);
+  const other = actor === found.buyer ? found.seller : found.buyer;
   const name = (await store.context(graph).node(other, receipt.at))?.text;
   // 退会を受け付けてから名前が置き換わるまで、旧名が残る。担当用の登録を除いた本人の登録が
   // 有効だと確かめられた相手だけ、名前を出す。
@@ -702,6 +745,7 @@ export async function readTradeReceipt(
 }
 
 // この取引を成立させた要求が、本人のものか。要求の記録がない側は確かめられない。
+// 承認を時刻で絞らないのは unreadable を渡した時だけで、時刻の欠けた控えでは該当なしにする。
 export async function tradeReceiptParty(
   pool: Pick<pg.Pool, "query">,
   scope: { world: string; actor: string; user: string; id: string },
@@ -713,20 +757,21 @@ export async function tradeReceiptParty(
   const { world, actor, user, id } = scope;
   let source = direct;
   if (!direct) {
+    const readable = committedAt !== "unreadable";
     // 承認は時刻で探す範囲を限り、申請IDと成立の結果で結び付ける。
     const { rows } = await pool.query<{ id: string }>(
       tradeApprovals(
         "$1",
         "$2",
         "$3",
-        "$4",
+        readable ? "$4" : undefined,
         historyOpenedAt ? "$5" : undefined,
       ),
       [
         id,
         world,
         actor,
-        committedAt,
+        ...(readable ? [committedAt] : []),
         ...(historyOpenedAt ? [historyOpenedAt] : []),
       ],
     );

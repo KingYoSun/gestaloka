@@ -1,11 +1,12 @@
 export { TurnSignals } from "./turn-signals.js";
-export { AccessError } from "./access-error.js";
+export { AccessError, isExpectedAccessError } from "./access-error.js";
 import { AccessError } from "./access-error.js";
 import { npcReport } from "../runtime/npc-mode.js";
 import { publishedLaws } from "../runtime/extension-laws.js";
 import { BotPlay } from "../runtime/bot-play.js";
 import { requestStages, stage } from "../runtime/request-stages.js";
 import {
+  diceReasons,
   playDiceMessages,
   unrolledReasons,
 } from "../runtime/play-dice-messages.js";
@@ -51,6 +52,7 @@ import {
   PlayerStatus,
   PlayRun,
   type FriendQuery,
+  type ReceivingSlotsQuery,
   type PlacePeoplePage,
   type SpectatingView,
   type ReceiptResult,
@@ -1015,6 +1017,23 @@ export class WorldAccess {
     );
   }
 
+  async receivingSlots(
+    subject: string,
+    id: string,
+    { actorId, applicationId }: z.infer<typeof ReceivingSlotsQuery>,
+  ) {
+    const grant = await this.authorize(
+      subject,
+      id,
+      "player",
+      this.pool,
+      actorId,
+    );
+    return reread(() =>
+      this.botPlay.receivingSlots(id, grant.actor_id!, applicationId),
+    );
+  }
+
   private async botStatusActor(
     subject: string,
     id: string,
@@ -1192,7 +1211,7 @@ export class WorldAccess {
             : [];
         })
       : [];
-    const reasons = await this.botPlay.diceReasons(this.pool, [
+    const reasons = await diceReasons(this.pool, [
       ...own.map((row) => ({
         ...row,
         text: byRequest.get(row.id)![0]!.input,

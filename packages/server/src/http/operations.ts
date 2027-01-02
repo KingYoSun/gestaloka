@@ -45,6 +45,13 @@ import {
   moderatePost,
 } from "../runtime/place-board.js";
 import { readPlayRequest } from "../runtime/play-request.js";
+import { readReportTrade } from "../runtime/report-trade.js";
+import {
+  closeOffer,
+  offerNotFound,
+  OfferRefused,
+  reopenOffer,
+} from "../runtime/withdrawn-offer.js";
 import { readReservationPatrol } from "../runtime/reservation-patrol.js";
 import { readReservationOutcomes } from "../runtime/reservation-outcomes.js";
 import { InspectionStore } from "../inspection/store.js";
@@ -148,6 +155,7 @@ type LiveRead<I> = (
 type LiveOperation =
   | "boards.list"
   | "playRequests.read"
+  | "reportTrades.read"
   | "playActivity.read"
   | "playOutcomes.read"
   | "reservationPatrol.read"
@@ -205,6 +213,13 @@ export class Operations {
         id,
         source,
         more,
+      ),
+    "reportTrades.read": (input, source) =>
+      readReportTrade(
+        this.pool,
+        this.#access(source.context).botPlay.store,
+        input,
+        source,
       ),
     "playActivity.read": ({ query }, source) =>
       readPlayActivity(
@@ -549,6 +564,10 @@ export class Operations {
   ) {
     z.uuid().parse(requestId);
     const digest = hash(JSON.stringify(input));
+    // 断った時も対象と理由の区分を監査に残す。どちらもIDと区分だけである。
+    const { operation, ...target } = input;
+    const offer = operation === "offers.close" || operation === "offers.reopen";
+    const audited = offer ? target : {};
     await this.pool.query(
       "INSERT INTO operation_request(id,actor_id,operation,input_hash) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
       [requestId, actor, input.operation, digest],
@@ -712,7 +731,7 @@ export class Operations {
           requestId,
           input.operation,
           "conflict",
-          {},
+          audited,
         );
         await database.query("COMMIT");
         throw new AccessError(
@@ -830,11 +849,18 @@ export class Operations {
         input.operation,
         failure ? "denied" : completed ? "replayed" : "accepted",
         {
+          ...audited,
           ...(context.mcp
             ? { clientId: context.mcp.clientId, grantId: context.mcp.grantId }
             : {}),
           ...(failure
-            ? { code: failure.code }
+            ? {
+                code: failure.code,
+                ...(failure instanceof OfferRefused && {
+                  before: failure.state,
+                  after: failure.state,
+                }),
+              }
             : completed ||
                 live ||
                 input.operation.endsWith(".list") ||
@@ -856,7 +882,8 @@ export class Operations {
     } finally {
       database.release();
     }
-    if (failure) throw failure;
+    if (failure)
+      throw offer && failure.status === 403 ? offerNotFound() : failure;
     // 受付停止を先に確定し、Stripeの通信中は共通の操作ロックを保持しない。
     if (input.operation === "billing.stop") {
       await this.billing.inspectCheckouts(
@@ -1205,6 +1232,15 @@ export class Operations {
           "system",
         );
         return { postId: input.postId, ...post };
+      }
+      case "offers.close":
+      case "offers.reopen": {
+        const { botPlay } = this.#access(context);
+        const { id: graph } = await botPlay.world(input.worldId, db);
+        const scope = { db, store: botPlay.store, graph, requestId };
+        return input.operation === "offers.close"
+          ? closeOffer(scope, input)
+          : reopenOffer(scope, input);
       }
       case "notices.send":
         return this.#access(context).botPlay.sendNotice(

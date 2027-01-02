@@ -785,6 +785,28 @@ export class PlayApplications {
     return true;
   }
 
+  // 本人の判断を待つ、時間差の申請の保存した内容。
+  async awaiting(world: string, actor: string, id: string) {
+    const { rows } = await this.pool.query<Row>(
+      `SELECT * FROM play_application WHERE world_id=$1 AND id=$2 AND result IS NULL
+       AND deadline>$4 AND $3=ANY(recipients) AND NOT $3=ANY(approved)`,
+      [world, id, actor, this.now()],
+    );
+    const row = rows[0];
+    return row?.share
+      ? { ...row.share, id, sender: row.sender, recipients: row.recipients }
+      : undefined;
+  }
+
+  // 本人が受領する申し出が、世界で成立したか。受領者でない人には、成立の有無を見分けさせない。
+  async received(world: string, graph: string, actor: string, id: string) {
+    const { rowCount } = await this.pool.query(
+      "SELECT 1 FROM play_application WHERE id=$1 AND world_id=$2 AND $3=ANY(recipients)",
+      [id, world, actor],
+    );
+    return !!rowCount && !!(await this.store.receipt(graph, id));
+  }
+
   async recoverTradeReceipt(
     db: Db,
     world: string,

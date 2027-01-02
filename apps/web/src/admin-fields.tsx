@@ -36,6 +36,10 @@ export const labels: Record<string, string> = {
   reviewCheckouts: "決済画面が完了し、権利の反映を要確認",
   reviewReferences: "要確認の決済（Stripeのclient_reference_id）",
   reportId: "報告ID",
+  tradeId: "取引の申請の要求ID",
+  offerId: "出品のID",
+  sellerId: "売り手の人物ID",
+  closeRequestId: "閉じた時の要求ID",
   handled: "対応済み",
   issueNumber: "GitHub Issue番号",
   decision: "運営者の決定",
@@ -263,6 +267,15 @@ const unread = {
   missing: "確認できなかった項目",
   "missing.reason": "確認できなかった理由",
 };
+const trade = {
+  trade: "売買の照合",
+  "trade.approval": "受領承認",
+  "trade.settlement": "売買の確定",
+  "trade.payment": "代価の処理",
+  "trade.destination":
+    "反映先（seller=売り手、storage=出品保管先、consumed=消費）",
+  "trade.basis": "根拠の種類",
+};
 /** 取得結果の見出しのうち、入力欄や他の操作と意味が違うもの。「親.項目」は、その中だけで優先する。
  * 「親.項目.値」は、状態の値の文を、その中だけで替える。 */
 export const resultLabels: Record<string, Record<string, string>> = {
@@ -304,18 +317,13 @@ export const resultLabels: Record<string, Record<string, string>> = {
     consumption: "手当て・置き換えで使い切る品",
     "consumption.consumed": "確定した消費数の合計（nullは不明か対象外）",
     "consumption.items": "品ごとの予定と確定（空は品の選択なし）",
-    trade: "売買の照合",
-    "trade.approval": "受領承認",
-    "trade.settlement": "売買の確定",
-    "trade.payment": "代価の処理",
-    "trade.destination":
-      "反映先（seller=売り手、storage=出品保管先、consumed=消費）",
-    "trade.basis": "根拠の種類",
+    ...trade,
     "items.planned": "消費予定",
     "items.consumed": "確定した消費数（nullは不明）",
     "reservations.state.active": "予約が残っています",
     "reservations.state.ended": "終了",
   },
+  "reportTrades.read": { ...unread, ...trade },
   "playOutcomes.read": {
     ...unread,
     judgment: "判定の成否",

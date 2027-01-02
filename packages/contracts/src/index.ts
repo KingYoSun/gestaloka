@@ -106,6 +106,7 @@ export {
   TradeRequestResult,
   PlacePeoplePage,
   CompanionDetails,
+  ReceivingSlots,
   SpectatingView,
   BelongingOp,
   type SeriesPayment,
@@ -450,6 +451,9 @@ export const EventQuery = z.object({
 });
 export const ActorQuery = z.object({ actorId: z.uuid().optional() });
 export const FriendQuery = ActorQuery.extend({ targetId: z.uuid() });
+export const ReceivingSlotsQuery = ActorQuery.extend({
+  applicationId: z.uuid(),
+});
 export const InventoryContentsQuery = ActorQuery.extend({
   containerId: z.uuid(),
   after: z.uuid().optional(),
@@ -1924,6 +1928,16 @@ export const Operation = z.discriminatedUnion("operation", [
     .strict(),
   z
     .object({
+      operation: z.literal("reportTrades.read"),
+      worldId: z.uuid(),
+      reportId: z.uuid(),
+      tradeId: z
+        .uuid()
+        .describe("取引の申請の要求ID。公開交換では買い手の交換要求ID"),
+    })
+    .strict(),
+  z
+    .object({
       operation: z.literal("playActivity.read"),
       query: PlayActivityQuery,
     })
@@ -2078,6 +2092,27 @@ export const Operation = z.discriminatedUnion("operation", [
       worldId: z.uuid(),
       postId: z.uuid(),
       reason: operationReason,
+    })
+    .strict(),
+  z
+    .object({
+      operation: z.literal("offers.close"),
+      worldId: z.uuid(),
+      offerId: z.uuid(),
+      sellerId: z.uuid(),
+      reason: z
+        .enum(["inspection", "report"])
+        .describe("inspection=点検で見つけた、report=報告を受けた"),
+    })
+    .strict(),
+  z
+    .object({
+      operation: z.literal("offers.reopen"),
+      worldId: z.uuid(),
+      closeRequestId: z.uuid().describe("offers.close の requestId"),
+      reason: z
+        .enum(["mistake", "reconsidered"])
+        .describe("mistake=対象を誤った、reconsidered=判断を改めた"),
     })
     .strict(),
   z

@@ -349,11 +349,12 @@ export const tradeApprovalRequests = (
    WHERE world_id=${world} AND actor_id=${actor} AND command='receive'
      AND ${approvalApplication}=${id}::text`;
 
+// 時刻を渡さなければ、成立した承認を受付時刻で絞らずに探す。
 export const tradeApprovals = (
   id: string,
   world: string,
   actor: string,
-  at: string,
+  at?: string,
   opened?: string,
 ) => {
   const matching = opened
@@ -367,7 +368,7 @@ export const tradeApprovals = (
            AND result#>>'{decision,applicationId}'=${id}::text
          ))`
     : `${tradeApprovalRequests(id, world, actor)}
-       AND received_at BETWEEN ${at}::timestamptz-interval '1 hour' AND ${at}`;
+       AND received_at ${at ? `BETWEEN ${at}::timestamptz-interval '1 hour' AND ${at}` : "IS NOT NULL"}`;
   // 索引の両端が同じ利用者なら、途中の承認もその利用者。利用者不明の行も両端の比較に含める。
   return `SELECT first_approval.id,first_approval.user_id
    FROM (${matching} ORDER BY user_id NULLS FIRST LIMIT 1) first_approval

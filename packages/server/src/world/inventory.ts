@@ -416,6 +416,8 @@ export async function inventoryChange(
   actors: (ids: string[]) => Promise<Set<string>>,
   limits: InventoryLimits,
   enforce: boolean,
+  // 指定した保持者だけを数え、上限を超えても断らない。
+  report?: readonly string[],
 ) {
   const isHolding = (e: WorldEdge) => e.kind === "has" && !e.role;
   const parent = new Map<string, string | undefined>();
@@ -532,17 +534,20 @@ export async function inventoryChange(
       throw new InventoryBundleError(
         `バンドルに入れられるのは通常の使用枠で${limits.bundleSlots}枠分までです`,
       );
+  const capacities: Capacity[] = [];
   if (enforce) {
     const discounts = discountDeltas(bundleChanges);
-    const growing = [...new Set([...deltas.keys(), ...discounts.keys()])]
-      .map(
-        (id) => [id, (deltas.get(id) ?? 0) - (discounts.get(id) ?? 0)] as const,
-      )
-      .filter(([, delta]) => delta > 0);
-    const people = growing.length
-      ? await actors(growing.map(([id]) => id))
+    const delta = (id: string) =>
+      (deltas.get(id) ?? 0) - (discounts.get(id) ?? 0);
+    const holders =
+      report ??
+      [...new Set([...deltas.keys(), ...discounts.keys()])].filter(
+        (id) => delta(id) > 0,
+      );
+    const people = holders.length
+      ? await actors([...holders])
       : new Set<string>();
-    for (const [holderId, delta] of growing) {
+    for (const holderId of holders) {
       const old = await read(holderId);
       const next = items.get(holderId) ?? old.item;
       const limitSlots =
@@ -560,23 +565,18 @@ export async function inventoryChange(
               )
             : undefined;
       const usedSlots = old.used - old.discount;
-      const projectedSlots = usedSlots + delta;
-      if (
-        limitSlots !== undefined &&
-        projectedSlots > Math.max(limitSlots, usedSlots)
-      )
-        throw new InventoryCapacityExceeded({
-          holderId,
-          usedSlots,
-          limitSlots,
-          projectedSlots,
-        });
+      const projectedSlots = usedSlots + delta(holderId);
+      if (limitSlots === undefined) continue;
+      const capacity = { holderId, usedSlots, limitSlots, projectedSlots };
+      if (!report && projectedSlots > Math.max(limitSlots, usedSlots))
+        throw new InventoryCapacityExceeded(capacity);
+      capacities.push(capacity);
     }
   }
   const slots = new Map<string, number>();
   for (const [id, delta] of deltas)
     if (delta) slots.set(id, (await read(id)).used + delta);
-  return { slots, entries, bundleChanges };
+  return { slots, entries, bundleChanges, capacities };
 }
 
 export async function saveInventory(

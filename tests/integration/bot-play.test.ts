@@ -113,7 +113,7 @@ import {
   respawnHomePlace,
 } from "../../packages/server/dist/runtime/death-policy.js";
 import { BotPlay } from "@gestaloka/server/play";
-import { RuntimeControl } from "@gestaloka/server";
+import { RuntimeControl, RuntimeExecutions } from "@gestaloka/server";
 import { createApp } from "../../apps/api/src/app.js";
 import { cliVersionHeader, playerCli } from "../support/player-cli.js";
 import { localTime } from "../../packages/player-cli/src/references.js";
@@ -124,11 +124,13 @@ import {
   broken,
   craftScores,
   experienceUnread,
+  explored,
   hour,
   hunger,
   mark,
   mealScores,
   setupBotPlayFixture,
+  spokes,
 } from "../support/bot-play-fixture.js";
 import { fixtureBody, modelEnvironment } from "../support/model.js";
 import { registration } from "../support/storage-registration-fixture.js";
@@ -157,6 +159,7 @@ const {
   selfStateFixture,
   giveTurn,
   mockCraft,
+  explorationMap,
   beforeQuery,
   cutReservation,
   endTurn,
@@ -222,11 +225,6 @@ async function wear(
     },
   );
 }
-const explored = {
-  route: "広場の裏手から細い小道を抜けると、新しい場所に着く。",
-  description: "木立に囲まれた静かな場所。",
-};
-
 test("対象を選ぶ観察でも、対象に結ばれた個体が現れ、昇格を申請できる", async () => {
   const f = await fixture();
   const rule = randomUUID(),
@@ -18868,196 +18866,6 @@ test("周囲の検索は、同じ場所にいる相手が手にしている物�
   );
 });
 
-test("本人が決めた閲覧範囲に従って、ほかの参加者が読める物・保管先・技能・状態が変わる", async () => {
-  const f = await fixture(),
-    [chest, state] = [randomUUID(), randomUUID()];
-  await f.store.commit(
-    await f.store.claim(f.graph, randomUUID()),
-    f.store.context(f.graph),
-    {
-      commitId: randomUUID(),
-      at: 0,
-      changes: {
-        nodes: [
-          { id: chest, kind: "existence", text: "木箱" },
-          { id: state, kind: "script", text: "背中に古い傷がある" },
-        ],
-        edges: [
-          {
-            id: randomUUID(),
-            kind: "status",
-            role: "content",
-            source: f.actors[1]!,
-            target: state,
-            period: { from: 0 },
-          },
-        ],
-        revisions: [],
-        endEdges: [],
-      },
-    },
-  );
-  await f.apply([
-    { type: "create", label: "古い鍵", holder: f.actors[1], basis: "検証" },
-    { type: "grant", person: f.actors[1], storage: chest, basis: "検証" },
-    { type: "create", label: "銀貨", count: 3, holder: chest, basis: "検証" },
-    { type: "learn", person: f.actors[1], text: "鍵開け", basis: "検証" },
-  ]);
-  const own = await readBelongings(f.store.context(f.graph), f.actors[1]!),
-    key = own.items[0]!.id,
-    skill = own.skills[0]!.id;
-  // 人物iから見た人物1。手にしている物は周囲の検索、状態・保管先・技能は人物の検索に出る。
-  const seen = async (i: number) => {
-    const { subjects } = (
-      await f.send(i, { command: "search", query: { kind: "surroundings" } })
-    ).material as { subjects: { id: string; held: { id: string }[] }[] };
-    const subject = (
-      await f.send(i, {
-        command: "search",
-        query: { kind: "subject", targetId: f.actors[1] },
-      })
-    ).material as {
-      states: { node: { id: string } }[];
-      belongings?: {
-        storages: { id: string; items: unknown[] }[];
-        skills: unknown[];
-      };
-    };
-    return {
-      held: subjects.find((s) => s.id === f.actors[1])!.held.map((h) => h.id),
-      states: subject.states.map((s) => s.node.id).includes(state),
-      belongings: subject.belongings,
-    };
-  };
-  // 設定しない間は、手にしている物と状態だけが読める。
-  expect(await seen(0)).toEqual({ held: [key], states: true });
-  // 他人の物には設定できない。
-  await expect(f.view(0, key, [])).rejects.toMatchObject({
-    code: "VIEW_TARGET_REQUIRED",
-  });
-  await f.view(1, key, []);
-  await f.view(1, state, []);
-  await f.view(1, chest, [f.actors[0]!]);
-  expect(await f.view(1, skill, "all")).toEqual({
-    targetId: skill,
-    viewers: "all",
-  });
-  await f.move(2, f.place);
-  const items = [{ id: expect.any(String), label: "銀貨", count: 3 }],
-    skills = [{ id: skill, text: "鍵開け" }];
-  // 指定された人物0は保管先の中身まで、指定されていない人物2は全員向けの技能だけを読める。
-  expect(await seen(0)).toEqual({
-    held: [],
-    states: false,
-    belongings: { storages: [{ id: chest, label: "木箱", items }], skills },
-  });
-  expect(await seen(2)).toEqual({
-    held: [],
-    states: false,
-    belongings: { storages: [], skills },
-  });
-  // 本人は全部を読め、設定した範囲も確かめられる。
-  const self = (await f.send(1, { command: "search", query: { kind: "self" } }))
-    .material as {
-    states: { node: { id: string } }[];
-    belongings: {
-      items: unknown[];
-      storages: unknown[];
-      skills: unknown[];
-    };
-  };
-  expect(self.states.map((s) => s.node.id)).toContain(state);
-  expect(self.belongings).toMatchObject({
-    items: [{ id: key, viewers: [] }],
-    storages: [{ id: chest, viewers: [f.actors[0]], items }],
-    skills: [{ id: skill, viewers: "all" }],
-  });
-});
-
-test("技能の一覧は本人が決めた順で、種類ごとにまとめて画面とselfに出る", async () => {
-  const f = await fixture();
-  await f.apply(
-    ["火を起こす", "水を探す", "星を読む"].map((text) => ({
-      type: "learn",
-      person: f.actors[0],
-      text,
-      basis: "検証",
-    })),
-  );
-  const [fire, water, star] = (
-    await readBelongings(f.store.context(f.graph), f.actors[0]!)
-  ).skills.map(({ id }) => id);
-  const arrange = (input: Record<string, unknown>, i = 0) =>
-    access.setViewers(
-      f.people[i]!.id,
-      f.world,
-      { requestId: randomUUID(), ...input },
-      f.actors[i],
-    );
-  // 画面とselfは同じ並びを返す。
-  const skills = (belongings: unknown) =>
-    (belongings as { skills: { id: string; group?: string }[] }).skills.map(
-      ({ id, group }) => ({ id, group }),
-    );
-  const listed = async () => {
-    const own = skills(
-      (
-        (await f.send(0, { command: "search", query: { kind: "self" } }))
-          .material as { belongings: unknown }
-      ).belongings,
-    );
-    expect(
-      skills(
-        (await access.botPlay.screen(f.world, f.actors[0]!, [])).belongings,
-      ),
-    ).toEqual(own);
-    return own;
-  };
-  // 保存するまでは習得した順に並ぶ。書かなかった技能は後ろに続く。
-  expect(await listed()).toEqual([{ id: fire }, { id: water }, { id: star }]);
-  expect(await arrange({ order: [star, fire] })).toEqual({
-    order: [star, fire],
-  });
-  expect(await listed()).toEqual([{ id: star }, { id: fire }, { id: water }]);
-  // 種類を付けた技能は、その種類が最初に現れた位置にまとまる。
-  await arrange({ targetId: water, group: "旅" });
-  await arrange({ targetId: star, group: "旅" });
-  expect(await listed()).toEqual([
-    { id: star, group: "旅" },
-    { id: water, group: "旅" },
-    { id: fire },
-  ]);
-  // 新しく習得した技能は後ろに加わり、保存した順と種類は保たれる。
-  await f.apply([
-    { type: "learn", person: f.actors[0], text: "縄を結ぶ", basis: "検証" },
-  ]);
-  const rope = (await listed()).at(-1)!.id;
-  expect(await listed()).toEqual([
-    { id: star, group: "旅" },
-    { id: water, group: "旅" },
-    { id: fire },
-    { id: rope },
-  ]);
-  // 空の種類で外すと、種類のない技能のまとまりに移る。
-  await arrange({ targetId: star, group: "" });
-  expect(await listed()).toEqual([
-    { id: star },
-    { id: fire },
-    { id: rope },
-    { id: water, group: "旅" },
-  ]);
-  // 並びと種類は、他人の技能や重複には付けられない。
-  await expect(arrange({ order: [fire, fire] })).rejects.toMatchObject({
-    code: "SKILL_REQUIRED",
-  });
-  await expect(arrange({ order: [fire] }, 1)).rejects.toMatchObject({
-    code: "SKILL_REQUIRED",
-  });
-  await expect(
-    arrange({ order: [fire], targetId: fire, viewers: "all" }),
-  ).rejects.toMatchObject({ code: "VIEWERS_SETTING_REQUIRED" });
-});
-
 // 検索と、操作の後に組み立てる応答が、隠密・所在・乗り物かどうかを読む回数（#1257）。
 test("その場の人物が増えても、隠密と所在の照会を人数ぶん繰り返さない", async () => {
   const f = await fixture();
@@ -22215,11 +22023,24 @@ test("出現個体の発生用ノードへ結んだ取引は同席中だけ受�
     code: "EXCHANGE_PAYMENT",
   });
   const order = exchange(coin),
-    bought = await f.send(0, order);
+    db = isolated.databases.postgres;
+  // 公開中の出品の行がないので、確定の途中でも申請に出品のIDを置かない（#1854）。
+  const commit = f.store.commit.bind(f.store);
+  let pending: unknown;
+  vi.spyOn(f.store, "commit").mockImplementationOnce(async (...args) => {
+    pending = (
+      await db.query(
+        "SELECT result,exchange_offer_id FROM bot_request WHERE id=$1",
+        [order.requestId],
+      )
+    ).rows;
+    return commit(...args);
+  });
+  const bought = await f.send(0, order);
+  expect(pending).toEqual([{ result: null, exchange_offer_id: null }]);
   expect(bought).toMatchObject({ state: "accepted", offerId });
   expect(await f.send(0, order)).toEqual(bought);
   const noticeId = instantPurchaseNoticeId(order.requestId, buyer);
-  const db = isolated.databases.postgres;
   expect(
     (
       await db.query(
@@ -24324,74 +24145,6 @@ test("同じ場所の別セッションを、プレイ操作の応答と周囲�
   expect(JSON.stringify(joined.sessionsHere)).not.toContain(traveler);
   expect(here(joined).sessions).toHaveLength(1);
 });
-
-test("同じ場所の別セッションの人物を、プレイ画面と観戦画面で20人ずつ読む", async () => {
-  // 広場には本人のほかに23人がいる。人物2は離れた場所にいる。
-  const f = await fixture(25);
-  const [viewer, host, , hidden, joinedHost, , guest] = f.actors;
-  const app = await createApp(
-    access,
-    auth.identity,
-    undefined,
-    auth.operations,
-  );
-  const read = async (query: string) => {
-    const response = await app.inject({
-      method: "GET",
-      url: `/api/worlds/${f.world}/place/people?${query}`,
-      headers: { cookie: f.people[0]!.cookie },
-    });
-    return {
-      status: response.statusCode,
-      page: response.json() as {
-        people: { actorId: string; name: string; profile: string[] }[];
-        next: string | null;
-      },
-    };
-  };
-  try {
-    const [location] = await locationRecords(f.store.context(f.graph), hidden!);
-    await isolated.databases.postgres.query(
-      "INSERT INTO bot_stealth(world_id,actor_id,id,place_id,discovered) VALUES($1,$2,$3,$4,$5)",
-      [f.world, hidden, location!.id, f.place, []],
-    );
-    await f.send(4, { command: "contact", targetId: host });
-    await f.send(0, { command: "contact", targetId: guest });
-    // 本人・同席者・離れた場所の人物・隠れた人物を除く21人が、2ページに分かれて届く。
-    const first = await read("");
-    expect(first.status).toBe(200);
-    expect(first.page.people).toHaveLength(20);
-    expect(first.page.next).toBe(first.page.people.at(-1)!.actorId);
-    const second = await read(`after=${first.page.next}`);
-    expect(second.page).toMatchObject({ next: null });
-    const shown = [...first.page.people, ...second.page.people];
-    expect(shown.map((p) => p.actorId).sort()).toEqual(
-      f.actors.filter((_, i) => ![0, 2, 3, 6].includes(i)).sort(),
-    );
-    expect(shown).toContainEqual(
-      expect.objectContaining({ actorId: joinedHost, name: "人物4" }),
-    );
-    // 観戦では観戦対象の視点で読み、観戦対象と同じセッションの人物を除く。
-    expect((await read(`view=spectate&actorId=${host}`)).status).toBe(404);
-    await auth.operations.spectating(f.people[1]!.id, true);
-    const watched = [];
-    for (let after = ""; ;) {
-      const { status, page } = await read(
-        `view=spectate&actorId=${host}${after}`,
-      );
-      expect(status).toBe(200);
-      watched.push(...page.people.map((p) => p.actorId));
-      if (!page.next) break;
-      after = `&after=${page.next}`;
-    }
-    expect(watched).toEqual(expect.arrayContaining([viewer, guest]));
-    expect(watched).not.toContain(host);
-    expect(watched).not.toContain(joinedHost);
-    expect(watched).not.toContain(hidden);
-  } finally {
-    await app.close();
-  }
-}, 120000);
 
 test("表示先は接触前後の実際の履歴と対応し、CLIは新着0件と履歴0件を区別する", async () => {
   const f = await fixture();
@@ -49423,13 +49176,67 @@ test("セッションを離れたサーバーNPCも時間差の受領を判断�
   });
 });
 
-test.each([
+const receiptFormatFailures = [
   "形式の不正",
   "形式の不正と指針の変更",
   "呼び出しを記録する前の失敗",
-] as const)(
-  "担当NPCの時間差の受領判断が%sで決まらないとき、形式の不正だけを未決で残し、後の依頼と通常の手番へ進む（#1743）",
-  async (failure) => {
+] as const;
+const receiptTransportFailures = [
+  {
+    name: "受信途中の通信断",
+    pending: true,
+    response: () =>
+      new Response(
+        new ReadableStream({
+          start(stream) {
+            stream.enqueue(new TextEncoder().encode('{"choices":'));
+          },
+          pull(stream) {
+            stream.error(new Error("応答の受信中に切断"));
+          },
+        }),
+      ),
+  },
+  {
+    name: "本文なしの503",
+    pending: true,
+    response: () => new Response(null, { status: 503 }),
+  },
+  {
+    name: "過負荷拒否の503",
+    pending: false,
+    response: () =>
+      Response.json(
+        {
+          error: {
+            code: "server_is_overloaded",
+            type: "service_unavailable_error",
+          },
+        },
+        { status: 503 },
+      ),
+  },
+] as const;
+
+test.each([
+  ...receiptFormatFailures.map((failure) => ({
+    name: `#1743 ${failure}後のNPCの受領判断と通常手番`,
+    failure,
+    transport: undefined,
+  })),
+  ...receiptTransportFailures.flatMap((failure) =>
+    (["その場", "精算前の再開", "精算後の再開"] as const)
+      .filter((resume) => failure.pending || resume !== "精算前の再開")
+      .map((resume) => ({
+        name: `#1778 ${failure.name}・${resume}で後続の受領と手番が進む`,
+        failure: undefined,
+        transport: { failure, resume },
+      })),
+  ),
+])(
+  "$name",
+  // 形式と通信の失敗を、同じ申請と手番の条件で比べる。
+  async ({ failure, transport }) => {
     const f = await serverNpcScene();
     const db = isolated.databases.postgres;
     // 送信した入力を、受領の判断は品の名前、通常の手番は「手番」として残す。
@@ -49458,6 +49265,7 @@ test.each([
             /availableOperations|workJson|argsJson/,
           );
         await answered();
+        if (text === "赤い札" && transport) return transport.failure.response();
         return Response.json({
           id: randomUUID(),
           model,
@@ -49560,6 +49368,98 @@ test.each([
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     sent.length = 0;
     f.calls.mockClear();
+    if (transport) {
+      const call = async () => {
+        const { rows } = await db.query<{
+          state: string;
+          delivery: string;
+          rejection: unknown;
+          charged: string | null;
+          reserved: string;
+        }>(
+          `SELECT state,delivery,response->'rejection' AS rejection,
+                  charged_nano AS charged,reserved_nano AS reserved
+           FROM llm_call WHERE budget_id=$1
+             AND (request->'sourceMessages'->1->>'content')::jsonb->'application'->>'id'=$2`,
+          [model.ledger.budgetId, ids[0]],
+        );
+        expect(rows).toHaveLength(1);
+        return rows[0]!;
+      };
+      const settle = async () => {
+        await db.query(
+          "UPDATE llm_call SET created_at=now()-interval '31 minutes' WHERE budget_id=$1 AND state='pending'",
+          [model.ledger.budgetId],
+        );
+        await RuntimeExecutions.reconcile(db);
+        const recorded = await call();
+        expect(recorded).toMatchObject(
+          transport.failure.pending
+            ? {
+                state: "complete",
+                rejection: "settlement-limit",
+                charged: recorded.reserved,
+              }
+            : { state: "complete", charged: "0" },
+        );
+      };
+      // 旧版と同じく、送信した呼び出しだけが保存された状態からも再開する。
+      const mark =
+        transport.resume === "その場"
+          ? undefined
+          : vi
+              .spyOn(access.botPlay.applications, "leaveUndecided")
+              .mockRejectedValueOnce(new Error("未決の記録前に中断"));
+      try {
+        await access.botPlay.tickNpcs(f.world);
+      } finally {
+        mark?.mockRestore();
+      }
+      expect(await call()).toMatchObject(
+        transport.failure.pending
+          ? { state: "pending", delivery: "unknown", charged: null }
+          : {
+              state: "complete",
+              charged: "0",
+              rejection: { error: { code: "server_is_overloaded" } },
+            },
+      );
+      if (mark) {
+        expect(await undecided()).toEqual({});
+        expect(sent).toEqual(["赤い札"]);
+        if (transport.resume === "精算後の再開") await settle();
+        await access.botPlay.tickNpcs(f.world);
+      }
+      expect(sent).toEqual(["赤い札", "手番"]);
+      expect((await f.status(0)).actorId).toBe(f.peer);
+      expect(await applications()).toEqual([
+        open,
+        { ...open, deadline: new Date(until + 1000) },
+      ]);
+      for (let i = 0; i < 3; i++) await access.botPlay.tickNpcs(f.world);
+      expect(sent).toEqual(["赤い札", "手番", "青い札"]);
+      expect(await held()).toEqual(["青い札"]);
+      expect(await applications()).toMatchObject([open, { state: "accepted" }]);
+      const asked = f.calls.mock.calls.length;
+      if (transport.resume !== "精算後の再開") await settle();
+      for (let i = 0; i < 3; i++) await access.botPlay.tickNpcs(f.world);
+      expect(f.calls.mock.calls).toHaveLength(asked);
+      expect(await held()).toEqual(["青い札"]);
+      expect(await applications()).toMatchObject([open, { state: "accepted" }]);
+      if (transport.resume === "精算後の再開") {
+        await new BotPlay(runtime, () => new Date(until)).expire(f.world);
+        expect(await applications()).toMatchObject([
+          { ...open, state: "expired" },
+          { state: "accepted" },
+        ]);
+      } else {
+        await expect(
+          f.send(0, { command: "withdraw", applicationId: ids[0] }),
+        ).resolves.toMatchObject({ state: "withdrawn" });
+      }
+      expect(await held()).toEqual(["青い札"]);
+      return;
+    }
     if (failure === "呼び出しを記録する前の失敗") {
       f.calls.mockRejectedValueOnce(new Error("記録前の失敗"));
       accept = { accept: true };
@@ -52902,96 +52802,6 @@ test("探索は接続元からつながる既知の場所を判定に渡し、�
   );
 });
 
-async function explorationMap() {
-  const f = await fixture(1);
-  const context = () => f.store.context(f.graph);
-  const ids = new Map([["広場", f.place]]);
-  // 3つ目を書くと、2つ目の場所へ入る道の条件になる。
-  const link = async (...pairs: [string, string, string?][]) => {
-    const route: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
-    for (const [from, to, requires] of pairs) {
-      const [start, end, condition] = [from, to, requires ?? ""].map((text) => {
-        if (text && !ids.has(text)) {
-          ids.set(text, randomUUID());
-          route.nodes.push({ id: ids.get(text)!, kind: "existence", text });
-        }
-        return { id: ids.get(text)!, text };
-      });
-      linkRoute(
-        route,
-        randomUUID(),
-        0,
-        [start!, end!],
-        "土の道",
-        requires && { place: end!.id, requires: condition!.id },
-      );
-    }
-    await f.store.commit(
-      await f.store.claim(f.graph, randomUUID()),
-      context(),
-      { commitId: randomUUID(), at: 0, changes: route },
-    );
-  };
-  const decide = mockCraft();
-  const beyond = "裏庭の垣根の切れ目を抜けると、街道に出る。";
-  const explore = (label: string, to?: string, links: string[] = []) => ({
-    requestId: randomUUID(),
-    command: "explore",
-    text: `${label}へ続く道がある`,
-    label,
-    fromId: f.place,
-    ...(to ? { toId: ids.get(to) ?? f.far } : {}),
-    geography: {
-      ...explored,
-      ...(to && { exit: beyond }),
-      ...(links.length && {
-        links: links.map((name) => ({
-          targetId: ids.get(name)!,
-          text: name + "へ路地を通る",
-        })),
-      }),
-    },
-    dependencies: [],
-  });
-  return { f, context, ids, link, explore, decide, beyond };
-}
-
-const spokes = (from: string, n: number) =>
-  Array.from({ length: n }, (_, i): [string, string] => [from, from + i]);
-
-test("探索の12か所は相手ごとに数え、満杯の場所は同一地点の比較だけに残す", async () => {
-  const { f, context, ids, link, explore, decide } = await explorationMap();
-  await link(...spokes("広場", 11), ["広場", "広場0"], ...spokes("広場0", 11));
-  const full = ids.get("広場0")!;
-  const refuse = async (to?: string, links?: string[]) => {
-    const before = await f.status(0);
-    const asked = decide.mock.calls.length;
-    await expect(f.send(0, explore("脇道", to, links))).rejects.toMatchObject({
-      code: "EXPLORE_ROUTE_LIMIT",
-      message: expect.stringContaining(ids.get("広場1")!),
-    });
-    expect(decide).toHaveBeenCalledTimes(asked);
-    expect(await f.status(0)).toMatchObject({
-      callsUsed: before.callsUsed,
-      dailySp: before.dailySp,
-    });
-  };
-  await refuse("広場0");
-  await refuse(undefined, ["広場0", "広場1"]);
-  const place = (await f.send(0, explore("新しい庭", undefined, ["広場1"])))
-    .placeId as string;
-  expect(decide.mock.calls[0]![2]).toMatchObject({
-    neighbors: expect.arrayContaining([
-      { id: full, label: "広場0", noExtraRoute: true },
-    ]),
-  });
-  expect(await context().routesBetween(place, full)).toHaveLength(0);
-  expect(await context().routesBetween(place, ids.get("広場1")!)).toHaveLength(
-    1,
-  );
-  await refuse();
-});
-
 test("隣接地・状態・持ち物が多くても、選択式と担当NPCの探索は1回の照会枠に収めて抽選し、拒否と再送ではSPと道を重ねない", async () => {
   const { f, context, ids, link, explore } = await explorationMap();
   await link(...spokes("広場", 10));
@@ -53353,18 +53163,6 @@ test("条件つきの道は、先につなぐ道と近道にも条件を付け�
     expect(await directPlaces(context(), cart)).toEqual([place]);
   }
   expect(decide).toHaveBeenCalledTimes(asked + 2);
-});
-
-test("探索の指定先と戻り道を含めて新地点の道は12か所まで", async () => {
-  const { f, context, link, explore } = await explorationMap();
-  await link(...spokes("広場", 11), ["街道", "港"]);
-  const links = spokes("広場", 11).map(([, name]) => name);
-  await expect(
-    f.send(0, explore("分かれ道", "街道", links)),
-  ).rejects.toMatchObject({ code: "EXPLORE_ROUTE_LIMIT" });
-  const place = (await f.send(0, explore("分かれ道", "街道", links.slice(1))))
-    .placeId as string;
-  expect(await context().routeNeighbors(place, undefined, 13)).toHaveLength(12);
 });
 
 test("探索の判定中に追加の道の相手が最後の1枠を使うと重ねて確定できない", async () => {

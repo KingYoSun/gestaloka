@@ -3990,6 +3990,144 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/worlds/{id}/receiving-slots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query: {
+                    actorId?: string;
+                    applicationId: string;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Default Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            slots: {
+                                /** @description 保管先の名前。手持ちなら省く */
+                                storage?: string;
+                                free: number | null;
+                                needed: number | null;
+                            }[];
+                        };
+                    };
+                };
+                /** @description Default Response */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/worlds/{id}/session": {
         parameters: {
             query?: never;
@@ -18898,6 +19036,18 @@ export interface paths {
                             trade?: true;
                         } | {
                             /** @enum {string} */
+                            operation: "reportTrades.read";
+                            /** Format: uuid */
+                            worldId: string;
+                            /** Format: uuid */
+                            reportId: string;
+                            /**
+                             * Format: uuid
+                             * @description 取引の申請の要求ID。公開交換では買い手の交換要求ID
+                             */
+                            tradeId: string;
+                        } | {
+                            /** @enum {string} */
                             operation: "playActivity.read";
                             query: {
                                 /** Format: uuid */
@@ -19324,6 +19474,35 @@ export interface paths {
                             /** Format: uuid */
                             postId: string;
                             reason: string;
+                        } | {
+                            /** @enum {string} */
+                            operation: "offers.close";
+                            /** Format: uuid */
+                            worldId: string;
+                            /** Format: uuid */
+                            offerId: string;
+                            /** Format: uuid */
+                            sellerId: string;
+                            /**
+                             * @description inspection=点検で見つけた、report=報告を受けた
+                             * @enum {string}
+                             */
+                            reason: "inspection" | "report";
+                        } | {
+                            /** @enum {string} */
+                            operation: "offers.reopen";
+                            /** Format: uuid */
+                            worldId: string;
+                            /**
+                             * Format: uuid
+                             * @description offers.close の requestId
+                             */
+                            closeRequestId: string;
+                            /**
+                             * @description mistake=対象を誤った、reconsidered=判断を改めた
+                             * @enum {string}
+                             */
+                            reason: "mistake" | "reconsidered";
                         } | {
                             /** @enum {string} */
                             operation: "activity.read";

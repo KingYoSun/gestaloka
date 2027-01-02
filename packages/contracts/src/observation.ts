@@ -242,6 +242,14 @@ export const PlayRequestReport = Observation.extend({
   ),
 }).strict();
 
+/** 申告に紐づく取引1件の照合。値は、同じ要求IDを trade 付きで照合した結果と同じ。 */
+export const ReportTradeReport = Observation.extend({
+  worldId: z.uuid(),
+  reportId: z.uuid(),
+  tradeId: z.uuid(),
+  trade: PlayRequestReport.shape.trade.unwrap(),
+}).strict();
+
 // 期間の判定はミリ秒で行う。細かい指定を丸めると、違う期間を同じ期間とみなすので断る。
 const Millisecond = z.iso
   .datetime({ offset: true })

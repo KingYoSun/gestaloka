@@ -1753,6 +1753,54 @@ export class Blueprints {
       return this.materialFit(context, actor, target, requirement, item);
   }
 
+  // 計画の残る提供を、保存した内容の結果で返すか。false なら、要求IDの確定記録で成立か取り消しかを決める（#1861）。
+  async settleProvided(db: Db, world: string, w: World, request: string) {
+    const read = async () =>
+      (
+        await db.query<{
+          reservation: string;
+          commit: string | null;
+          result: Result | null;
+          staged: boolean;
+        }>(
+          `SELECT reservation,mutation->>'commit' AS commit,result,
+             EXISTS(SELECT 1 FROM blueprint_quest WHERE id=reservation) AS staged
+           FROM reservation_mutation WHERE request=$1`,
+          [request],
+        )
+      ).rows[0];
+    const confirmed = !!(await this.store.receipt(w.id, request));
+    let saved = await read();
+    // 要求IDで確定する提供は、確定の前なら取り消せる。ほかは回収が確定させるので、先に同じ処理で決着させる。
+    if (saved?.commit && (confirmed || saved.commit !== request)) {
+      await this.pending(db, world, w, saved.reservation);
+      saved = await read();
+    }
+    if (!saved?.result) return false;
+    if (!("state" in saved.result)) return !confirmed;
+    // 段階を完成させる提供は別のIDで確定を試みるので、要求IDでは試みた記録が残らない。
+    return (
+      confirmed || (saved.staged && !(await this.store.claimed(w.id, request)))
+    );
+  }
+
+  // 世界で成立した提供か。後処理の前は保存した内容の確定記録で、後は結果で見分ける。
+  // 計画の残る提供は、不成立でも決着していれば、その結果を返せる。
+  async provided(db: Db, world: string, request: string, planned: boolean) {
+    const saved = (
+      await db.query<{ commit: string | null; result: Result | null }>(
+        "SELECT mutation->>'commit' AS commit,result FROM reservation_mutation WHERE request=$1",
+        [request],
+      )
+    ).rows[0];
+    return (
+      !!saved &&
+      (saved.result
+        ? planned || !("state" in saved.result)
+        : !!(await this.store.receipt(world, saved.commit!)))
+    );
+  }
+
   async fit(world: string, w: World, actor: string, input: Provide) {
     const fit = await this.fitInput(world, w, actor, input);
     if (fit) return this.ask(input.requestId, fit);

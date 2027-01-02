@@ -112,12 +112,18 @@ import {
 } from "./npc-work.js";
 import { rollDice } from "./dice.js";
 import {
-  playedDice,
+  diceReasons,
   consumedMessage,
   playDiceMessages,
   unrolledReasons,
 } from "./play-dice-messages.js";
-import { ModelCallInProgress, ResponseFormatError } from "../llm/budget.js";
+import {
+  ModelCallInProgress,
+  ModelCallWithoutAnswer,
+  ResponseFormatError,
+  UncertainResponse,
+  UnknownModelResult,
+} from "../llm/budget.js";
 import { npcWait } from "../llm/client.js";
 import { craftFits, judgeCraft, type CraftFact } from "../llm/craft.js";
 import {
@@ -184,6 +190,7 @@ import {
   type DrawTableAction,
   ExchangeTerms,
   ConversationOffer,
+  type ReceivingSlots,
   type SeriesPayment,
   NpcAction,
   InstantReduction,
@@ -240,6 +247,7 @@ import {
   type ReservationPatrol,
 } from "./reservation-patrol.js";
 import { rewardFreed, stageIds } from "./reservation-outcomes.js";
+import { recordWorkerFailure } from "./worker-failure.js";
 import { ExecutionBudget, ExecutionLimit } from "../execution-budget.js";
 import {
   WorldConflict,
@@ -313,7 +321,8 @@ import {
   locationRecords,
   returnRoute,
 } from "../world/locations.js";
-import { readPlaceSeries, recordPlaceSeries } from "../world/place-series.js";
+import { recordPlaceSeries } from "../world/place-series.js";
+import { exploreGeography } from "./explore-geography.js";
 import {
   environmentTables,
   placeEnvironment,
@@ -341,6 +350,12 @@ import {
   type BaseFee,
 } from "./base-policy.js";
 import { boardPage, boardPlayer } from "./place-board.js";
+import { placePeopleLimit, readPlacePeople } from "./place-people.js";
+import {
+  arrangeSkills,
+  readSkillLayout,
+  saveViewerSettings,
+} from "./viewer-settings.js";
 import { isNonCombatPlace, type CombatPolicy } from "../world/noncombat.js";
 import { canonical, parseOutput, stablePrefix } from "../llm/prompt.js";
 import { changeScope, matchesChangeScope } from "../world/change-scope.js";
@@ -531,11 +546,7 @@ import {
   shortId,
   type JudgmentSelection,
 } from "./judgment-materials.js";
-import {
-  factorMessages,
-  recipientFactorMessages,
-  type LearningFactor,
-} from "./learning-factors.js";
+import type { LearningFactor } from "./learning-factors.js";
 import { learningPreviewNote } from "./learning-preview.js";
 import {
   hasLearned,
@@ -788,10 +799,7 @@ async function vehicleEntry(input: VehicleCommand, plan: Plan) {
   }
 }
 type Boarding = { subjectId: string; vehicleId: string };
-type Exploration = {
-  input: Extract<Input, { command: "explore" }>;
-  neighbors: { id: string; label: string; noExtraRoute?: true }[];
-  placeSeriesByPlace: Record<string, string>;
+type Exploration = Awaited<ReturnType<typeof exploreGeography>> & {
   // 条件つきの道で、申請者が条件を満たすとした手段（ADR-237）。
   means?: PassageMeans | undefined;
 };
@@ -864,9 +872,6 @@ const isTeamCommand = (input: Input): input is TeamCommand =>
 const isCompanionCommand = (input: Input): input is CompanionCommand =>
   input.command.startsWith("companion-");
 const sessionsHereLimit = 5;
-// 同じ場所の別セッションの人物は20人ずつ示し、1回に読む所在は5ページ分までにする。
-const placePeopleLimit = 20,
-  placePeopleScans = 5;
 type TeamArrival = {
   state: "joined" | "waiting";
   sessionId: string;
@@ -2268,28 +2273,6 @@ async function reviewProposal(
         )) + "SPは消費していません。",
   );
 }
-type SkillPlace = { id: string; group?: string };
-// 本人が保存した順に並べ、保存していない技能は習得した順で後ろに続ける。
-// 種類を付けた技能は、その種類が最初に現れた位置にまとめる(ADR-167)。
-function arrangeSkills<T extends { id: string }>(
-  skills: readonly T[],
-  layout: readonly SkillPlace[],
-) {
-  const saved = new Map(layout.map((place, i) => [place.id, { ...place, i }]));
-  const ordered = skills
-    .map((skill, i) => ({
-      skill,
-      rank: saved.get(skill.id)?.i ?? layout.length + i,
-      group: saved.get(skill.id)?.group,
-    }))
-    .sort((a, b) => a.rank - b.rank);
-  const groups = [...new Set(ordered.map(({ group }) => group))];
-  return ordered
-    .sort((a, b) => groups.indexOf(a.group) - groups.indexOf(b.group))
-    .map(({ skill, group }): T & { group?: string } =>
-      group ? { ...skill, group } : skill,
-    );
-}
 class CommandRestrictionError extends AccessError {
   constructor(
     code: string,
@@ -2341,7 +2324,9 @@ function playError(error: unknown) {
   if (error instanceof FixedPlaceMovement)
     return new AccessError(409, "FIXED_PLACE", error.message);
   if (error instanceof RuntimeStopped)
-    return new AccessError(409, error.code, error.message);
+    return Object.assign(new AccessError(409, error.code, error.message), {
+      cause: error,
+    });
   if (error instanceof WorldConflict)
     return new AccessError(
       409,
@@ -3358,6 +3343,9 @@ export class BotPlay {
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS judgment jsonb;
       -- 予約との対応（ADR-243）。IDと番号と区分だけを持ち、申請の行と同時に消える。
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS reservation jsonb;
+      -- 結果がまだない購入が指す公開中の出品。結果を保存するか断れば消す（ADR-247）。消去と待ち合わないよう、外部キーにしない。
+      ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS exchange_offer_id uuid;
+      CREATE INDEX IF NOT EXISTS bot_request_exchange_offer ON bot_request(exchange_offer_id) WHERE exchange_offer_id IS NOT NULL;
       DROP INDEX IF EXISTS bot_request_ended_creation;
       CREATE INDEX IF NOT EXISTS bot_request_received ON bot_request(world_id,received_at);
       CREATE INDEX IF NOT EXISTS bot_request_recent_creation ON bot_request(world_id,actor_id,received_at DESC,id DESC)
@@ -4157,6 +4145,11 @@ export class BotPlay {
         } catch (error) {
           if (error instanceof RuntimeStopped && error.code === "MAINTENANCE")
             return;
+          recordWorkerFailure(
+            receiving ? "instant_receipt" : "instant_turn",
+            error,
+            session.world_id,
+          );
           console.error(
             receiving ? "出現個体の受領判断に失敗" : "出現個体の手番処理に失敗",
             session.world_id,
@@ -4225,6 +4218,7 @@ export class BotPlay {
         const claimMs = Math.round(performance.now() - claimStarted);
         const timing = new NpcWorkerTiming(claim.work_claim);
         let outcome = "returned";
+        let failure: unknown;
         try {
           await npcWorkerTiming.run(timing, () =>
             npcWait.run(waited, () => this.#runNpc(claim, paused)),
@@ -4237,6 +4231,7 @@ export class BotPlay {
             outcome = "paused";
             return;
           }
+          failure = error;
           console.error(
             "サーバー担当NPCの手番処理に失敗",
             due.world_id,
@@ -4252,6 +4247,8 @@ export class BotPlay {
                 outcome = "releaseError";
                 throw error;
               });
+            if (outcome === "error")
+              recordWorkerFailure("server_npc_turn", failure, due.world_id);
           } finally {
             const result = timing.finish();
             console.info(
@@ -4552,15 +4549,24 @@ export class BotPlay {
             read,
             npc,
           ).catch(async (error: unknown) => {
-            if (!(error instanceof ResponseFormatError)) throw error;
-            // 形式修正を使い切った回答は、次の巡回でも変わらない。承認にも却下にもせず、後続の依頼と本人の手番へ進む（#1743）。
+            if (
+              !(error instanceof UncertainResponse) &&
+              !(error instanceof UnknownModelResult) &&
+              !(error instanceof ModelCallWithoutAnswer)
+            )
+              throw error;
+            // 使える回答がない依頼は未決に残し、後続の依頼と本人の手番へ進む（#1743、#1778）。
             // 例外は応答の本文を持つので、分類だけを残す。
             console.error(
               "サーバー担当NPCが時間差の受領を判断できませんでした",
               world_id,
               actor_id,
               deferred.id,
-              error.missingBody ? "本文なし" : "形式の不正",
+              error instanceof ResponseFormatError
+                ? error.missingBody
+                  ? "本文なし"
+                  : "形式の不正"
+                : "呼び出しの失敗",
             );
             await RuntimeControl.runWhenActive(this.pool, async (db) => {
               await db.query(
@@ -6349,6 +6355,7 @@ export class BotPlay {
               this.#npcFailures.set(key, { turn, count });
               if (error instanceof RuntimeStopped || count < 3) throw error;
               if (unsettled) {
+                recordWorkerFailure("server_npc_turn", error, world_id);
                 console.error(
                   "サーバー担当NPCの手番を打ち切り",
                   world_id,
@@ -7206,6 +7213,7 @@ export class BotPlay {
         needStates,
       );
     } catch (error) {
+      recordWorkerFailure("instant_needs", error, world.id);
       console.error("出現個体の欲求の状態の確定に失敗", event, error);
       return;
     }
@@ -8786,7 +8794,7 @@ export class BotPlay {
           );
           // 自律NPCの公開行動には、公開範囲を設定する申請者がいない。
           const reasons = (
-            await this.diceReasons(db, [
+            await diceReasons(db, [
               {
                 id: request,
                 command: "npc-action",
@@ -11928,67 +11936,16 @@ export class BotPlay {
       })),
     };
   }
-  // 同じ場所にいる別のセッションの人物を、視点の人物から見える範囲で示す。所在を id 順に区切って読み、
-  // 21人目が見つかるか読む上限に達したところで次の起点を返す。
   async placePeople(world: string, actor: string, after?: string) {
     const context = this.store.context((await this.world(world)).id);
     const [place] = await this.#places(context, actor);
     const own = (await this.current(world, actor))?.id;
-    const found: string[] = [];
-    let cursor: string | null | undefined = after;
-    for (
-      let scan = 0;
-      place &&
-      cursor !== null &&
-      found.length <= placePeopleLimit &&
-      scan < placePeopleScans;
-      scan++
-    ) {
-      const ids = await context.locationSubjects(place, latest, {
-        after: cursor,
-        limit: placePeopleLimit,
-      });
-      cursor = ids.length < placePeopleLimit ? null : ids.at(-1);
-      const apart = new Set(
-        (await this.#otherSessions(this.pool, world, ids, own)).map(
-          (row) => row.actor_id,
-        ),
-      );
-      const hidden = await this.#unseen(
-        this.pool,
-        world,
-        context,
-        actor,
-        apart,
-      );
-      for (const [id, places] of await directPlacesOf(
-        context,
-        ids.filter((id) => apart.has(id) && !hidden.has(id)),
-      ))
-        if (places.includes(place)) found.push(id);
-    }
-    const shown = found.slice(0, placePeopleLimit);
-    const { people } = await this.#profiles(
-      world,
-      context,
-      actor,
-      undefined,
-      shown,
-      place,
-    );
-    const names = await Promise.all(
-      shown.map(async (id) => (await context.node(id))?.text ?? "参加者"),
-    );
-    await context.validate();
-    return {
-      people: people.map(({ actorId, profile, states }, i) => ({
-        actorId,
-        name: names[i]!,
-        profile,
-        states,
-      })),
-      next: found.length > placePeopleLimit ? shown.at(-1)! : (cursor ?? null),
-    };
+    return readPlacePeople(context, place, after, {
+      otherSessions: (ids) => this.#otherSessions(this.pool, world, ids, own),
+      unseen: (ids) => this.#unseen(this.pool, world, context, actor, ids),
+      profiles: (ids) =>
+        this.#profiles(world, context, actor, undefined, ids, place),
+    });
   }
   async #profiles(
     world: string,
@@ -13033,6 +12990,7 @@ export class BotPlay {
         await settle("ROLLBACK");
         if (error instanceof RuntimeStopped && error.code === "MAINTENANCE")
           return;
+        recordWorkerFailure("expire_turn", error, initial.world_id);
         console.error(
           "セッションの期限処理に失敗",
           initial.world_id,
@@ -13052,7 +13010,10 @@ export class BotPlay {
     ).rows;
     for (const row of ended)
       await this.#resumeCreation(row.world_id, row.actor_id, row.id).catch(
-        (error) => console.error("手番終了後の申請の精算に失敗", row.id, error),
+        (error: unknown) => {
+          recordWorkerFailure("settle_ended_turn", error, row.world_id);
+          console.error("手番終了後の申請の精算に失敗", row.id, error);
+        },
       );
   }
   // 自動の期限処理で手番が進む場合に、管理用操作からも進められる。
@@ -14106,6 +14067,207 @@ export class BotPlay {
     return plan;
   }
 
+  // 受領を承認すると本人に入る品の、空き枠と追加で必要な枠（#1863）。
+  // 相手の在庫は読まず、入る品は申請の画面に出ている品名と個数だけで数える。
+  async receivingSlots(
+    world: string,
+    actor: string,
+    id: string,
+  ): Promise<z.infer<typeof ReceivingSlots>> {
+    const live = (await this.#session(world, actor, this.pool))?.data.receiving;
+    const r =
+      live?.id === id && receiptOwner(live, actor) === actor
+        ? live
+        : await this.applications.awaiting(world, actor, id);
+    if (!r) return { slots: [] };
+    const exchange = r.seriesExchange as SeriesExchange | undefined;
+    const lines = exchange
+      ? [
+          { ...r.items![0]!, toId: exchange.given.to },
+          { ...exchange.payment, toId: exchange.payment.to },
+        ]
+      : (r.items ?? []).map((item) => ({ ...item, toId: item.holding?.toId }));
+    const others = [r.sender, ...r.recipients].filter((id) => id !== actor);
+    const arriving = lines.filter(({ toId }) => toId && !others.includes(toId));
+    if (!arriving.length) return { slots: [] };
+    try {
+      const w = await this.world(world);
+      const context = this.store.context(w.id);
+      if (!(await context.inventorySettings()).enabled) return { slots: [] };
+      // 枠を数える先。入れ物の中の品は、本人が登録した保管先と、それを持つ本人の両方に数える。
+      const keeping = async (id: string | null | undefined) => {
+        const found: string[] = [];
+        for (const seen = new Set<string>(); id && !seen.has(id);) {
+          if (id === actor) return [...found, id];
+          seen.add(id);
+          const held: WorldEdge[] = await context.relations(
+            id,
+            "has",
+            "in",
+            latest,
+          );
+          if (held.some((e) => e.role === "use" && e.source === actor))
+            found.push(id);
+          id = held.find((e) => !e.role)?.source;
+        }
+        return found;
+      };
+      const keepers = new Set<string>();
+      const arrivals: BelongingOp[] = [];
+      let known = true;
+      for (const line of arriving) {
+        const holders = await keeping(line.toId);
+        if (!holders.length) continue;
+        for (const holder of holders) keepers.add(holder);
+        arrivals.push({
+          type: "create",
+          label: line.label,
+          holder: line.toId!,
+          basis: r.text,
+        });
+        // 個数つきの品は、束に重なるかと1枠に入る個数が画面から分からない。
+        // 同席の譲渡は残り1個の束の個数を出さないので、個数つきかどうかも分からない。
+        const unmarked =
+          r === live && !r.trade && !("created" in line && line.created);
+        if (
+          (line.count || unmarked) &&
+          ((line.count ?? 1) > 1 ||
+            lines.some(
+              (other) =>
+                other !== line &&
+                (other.count || !line.count) &&
+                other.label === line.label,
+            ) ||
+            (await context.materialIds(line.toId!, line.label, 1, [], true))
+              .length)
+        )
+          known = false;
+      }
+      if (!keepers.size) return { slots: [] };
+      const departures: BelongingOp[] = [];
+      const give = async (
+        item: string,
+        from: string | null,
+        count?: number,
+      ) => {
+        if (!(await keeping(from)).length) return;
+        if ((await context.holding(item))?.source !== from)
+          throw new BelongingRejected("手放す品の所在が変わりました");
+        departures.push({ type: "consume", id: item, ...(count && { count }) });
+      };
+      const slots = async (operations: BelongingOp[]) =>
+        (await context.checkInventory(
+          (await planBelongings(context, id, w.at, operations)).changes,
+          { readOnly: true, deferSkills: true, report: [...keepers] },
+        ))!;
+      const capacities = await (async () => {
+        if (exchange) {
+          const { given, payment } = exchange;
+          await give(given.item, given.from, given.count);
+          const { from, seriesId, label, count } = payment;
+          if ((await keeping(from)).length) {
+            const stack = await context.paymentStack(
+              from,
+              seriesId,
+              label,
+              count,
+            );
+            if (!stack) throw new BelongingRejected("代価がありません");
+            await give(stack, from, count);
+          }
+        } else if (r.trade) {
+          const { buyerId, paymentLabel, paymentCount } = r.trade.terms;
+          if (paymentLabel !== undefined) {
+            const payment = await this.#heldStacks(
+              context,
+              buyerId,
+              paymentLabel,
+              paymentCount!,
+              r.trade.sources,
+            );
+            if (!payment) throw new BelongingRejected("代価がありません");
+            for (const { node, part } of payment)
+              await give(node.id, buyerId, part.count);
+          }
+        } else if (r.handoff)
+          for (const op of r.handoff.operations)
+            await give(op.item, op.from, op.count);
+        else {
+          for (const id of r.changes.endEdges) {
+            const edge = await context.edge(id);
+            if (edge?.kind === "has" && !edge.role)
+              await give(edge.target, edge.source);
+          }
+          for (const node of r.changes.revisions) {
+            const before = await context.node(node.id);
+            if (node.kind !== "existence" || before?.kind !== "existence")
+              continue;
+            const less = (before.count ?? 1) - (node.count ?? 1);
+            if (less > 0)
+              await give(
+                node.id,
+                (await context.holding(node.id))?.source ?? null,
+                less,
+              );
+          }
+        }
+        return slots([...arrivals, ...departures]);
+      })().catch((error: unknown) => {
+        // 代価を払えない時は、追加で必要な枠が決まらない。
+        if (
+          !(error instanceof BelongingRejected) &&
+          !(error instanceof InventoryBundleError)
+        )
+          throw error;
+        known = false;
+        return slots([]);
+      });
+      const names = await context.nodes([...keepers]);
+      await context.validate();
+      return {
+        slots: capacities.map(
+          ({ holderId, usedSlots, limitSlots, projectedSlots }) => ({
+            ...(holderId !== actor && { storage: names.get(holderId)!.text }),
+            free: Math.max(0, limitSlots - usedSlots),
+            needed: known ? Math.max(0, projectedSlots - usedSlots) : null,
+          }),
+        ),
+      };
+    } catch (error) {
+      if (error instanceof WorldConflict) throw error;
+      console.error("受領前の枠の読み取りに失敗", id, error);
+      return { slots: [{ free: null, needed: null }] };
+    }
+  }
+
+  // 同じ呼称の品を別々に持っていれば、個数の多いものから足りるまで集める（ADR-201）。
+  async #heldStacks(
+    context: WorldContext,
+    holder: string,
+    label: string,
+    units: number,
+    sources: string[] = [],
+  ) {
+    const nodes = await context.nodes(
+      await context.materialIds(holder, label, units, sources),
+    );
+    const picked = [];
+    for (const node of [...nodes.values()]
+      .filter((node) => node.kind === "existence")
+      .sort(
+        (a, b) =>
+          Number(sources.includes(b.id)) - Number(sources.includes(a.id)) ||
+          (b.count ?? 1) - (a.count ?? 1),
+      )) {
+      if (!units) break;
+      const count = Math.min(node.count ?? 1, units);
+      units -= count;
+      const part: { count?: number } = node.count ? { count } : {};
+      picked.push({ node, part });
+    }
+    return units ? undefined : picked;
+  }
+
   // 交換の品と代価を、今の手持ちから決める。受領を待つ申し出は、承認の時点でもう一度ここで決める。
   async #planTrade(
     w: { id: string; at: number },
@@ -14129,26 +14291,8 @@ export class BotPlay {
       text: words,
     } = terms;
     const context = this.store.context(w.id);
-    // 同じ呼称の品を別々に持っていれば、個数の多いものから足りるまで集める（ADR-201）。
-    const held = async (holder: string, label: string, units: number) => {
-      const nodes = await context.nodes(
-        await context.materialIds(holder, label, units, sources),
-      );
-      const picked = [];
-      for (const node of [...nodes.values()]
-        .filter((node) => node.kind === "existence")
-        .sort(
-          (a, b) =>
-            Number(sources.includes(b.id)) - Number(sources.includes(a.id)) ||
-            (b.count ?? 1) - (a.count ?? 1),
-        )) {
-        if (!units) break;
-        const count = Math.min(node.count ?? 1, units);
-        units -= count;
-        picked.push({ node, part: node.count ? { count } : {} });
-      }
-      return units ? undefined : picked;
-    };
+    const held = (holder: string, label: string, units: number) =>
+      this.#heldStacks(context, holder, label, units, sources);
     const gift = paymentLabel === undefined;
     const payment = gift
       ? undefined
@@ -14442,59 +14586,6 @@ export class BotPlay {
           await this.#placeStates(reader, placeId, actor as string, true)
         ).flatMap(({ text }) => ((room -= text.length) < 0 ? [] : [text])),
       },
-    };
-  }
-  async #exploreGeography(
-    context: WorldContext,
-    input: Exploration["input"],
-  ): Promise<Exploration> {
-    const { fromId: source, toId: to } = input;
-    const neighbors = await context.routeNeighbors(
-      source,
-      undefined,
-      exploreRouteLimit,
-    );
-    const ids = neighbors.map((n) => n.id);
-    const full = await context.fullRoutePlaces(
-      to && !ids.includes(to) ? [...ids, to] : ids,
-    );
-    // 新地点から戻る道も1か所。指定先と近道が重なるときは同じ場所として数える。
-    const links = new Set(input.geography?.links?.map((link) => link.targetId));
-    if (to) links.add(to);
-    if (links.size + 1 > exploreRouteLimit)
-      reject(
-        "EXPLORE_ROUTE_LIMIT",
-        `新しい場所からつながる先は、戻り道、指定先、近道を合わせて${exploreRouteLimit}か所までです。`,
-      );
-    if (
-      neighbors.length === exploreRouteLimit ||
-      [...links].some((id) => full.has(id))
-    ) {
-      const alternatives = neighbors
-        .filter((n) => !full.has(n.id))
-        .map((n) => `${n.label}（${n.id}）`);
-      reject(
-        "EXPLORE_ROUTE_LIMIT",
-        (neighbors.length === exploreRouteLimit ? "接続元" : "指定した接続先") +
-          `には既に${exploreRouteLimit}か所以上がつながっています。` +
-          (alternatives.length
-            ? `周辺で道を追加できる場所は${alternatives.join("、")}です。`
-            : "別の場所から探索してください。"),
-      );
-    }
-    const memberships = await readPlaceSeries(
-      context,
-      [source, ...ids],
-      this.now().getTime(),
-    );
-    return {
-      input,
-      neighbors: neighbors.map((n) =>
-        full.has(n.id) || n.id === to ? { ...n, noExtraRoute: true } : n,
-      ),
-      placeSeriesByPlace: Object.fromEntries(
-        [...memberships].map(([place, { text }]) => [place, text]),
-      ),
     };
   }
   async #routes(context: WorldContext, here: string[]) {
@@ -15664,7 +15755,7 @@ export class BotPlay {
     );
     const skills = arrangeSkills(
       belongings.skills,
-      await this.#skillLayout(world, actor, db),
+      await readSkillLayout(db, world, actor),
     );
     markLockStage(db, "belongings");
     return {
@@ -15675,105 +15766,19 @@ export class BotPlay {
       skills,
     };
   }
-  async #skillLayout(world: string, actor: string, db: Db = this.pool) {
-    return (
-      (
-        await db.query<{ skills: SkillPlace[] }>(
-          "SELECT skills FROM skill_layout WHERE world_id=$1 AND actor_id=$2",
-          [world, actor],
-        )
-      ).rows[0]?.skills ?? []
-    );
-  }
-  // 本人の物・保管先・技能・状態について、ほかの参加者が読める範囲を決める。
-  // 本人の技能の一覧の並びと種類もここで決める。世界内の行動ではなく、判定も手番も使わない。
   async setViewers(
     world: string,
     actor: string,
-    { requestId, ...input }: z.infer<typeof ViewersInput>,
+    input: z.infer<typeof ViewersInput>,
   ) {
-    if (
-      input.order
-        ? input.targetId || input.viewers || input.group !== undefined
-        : !input.targetId ||
-          (input.viewers === undefined && input.group === undefined)
-    )
-      reject(
-        "VIEWERS_SETTING_REQUIRED",
-        "対象と読める相手か種類、または技能の並びだけを指定してください",
-      );
-    return RuntimeControl.withActiveRuntime(this.pool, async (db) => {
-      if (input.viewers !== undefined) await acquireWorldLock(db, world);
-      const w = await this.world(world, db),
-        context = this.store.context(w.id);
-      await this.#requireLivingActor(context, actor);
-      let layout: SkillPlace[] | undefined;
-      if (input.order || input.group !== undefined) {
-        const skills = arrangeSkills(
-          (await readBelongings(context, actor, latest, undefined, false))
-            .skills,
-          await this.#skillLayout(world, actor, db),
-        );
-        const ids = input.order ?? [input.targetId!];
-        if (
-          new Set(ids).size < ids.length ||
-          ids.some((id) => !skills.some((skill) => skill.id === id))
-        )
-          reject(
-            "SKILL_REQUIRED",
-            "本人が習得している技能を重複なく指定してください",
-          );
-        layout = (
-          input.order
-            ? [
-                ...ids.map((id) => skills.find((skill) => skill.id === id)!),
-                ...skills.filter((skill) => !ids.includes(skill.id)),
-              ]
-            : skills.map((skill) =>
-                skill.id === input.targetId
-                  ? { ...skill, group: input.group }
-                  : skill,
-              )
-        ).map(({ id, group }) => (group ? { id, group } : { id }));
-      }
-      const viewers = input.viewers;
-      if (viewers !== undefined) {
-        const node = await context.node(input.targetId!);
-        if (
-          !node ||
-          node.kind === "event" ||
-          ![
-            ...(await context.relations(actor, "has", "out", latest)),
-            ...(await context.relations(actor, "status", "out", latest)),
-          ].some((e) => e.target === node.id && e.role !== "about")
-        )
-          reject(
-            "VIEW_TARGET_REQUIRED",
-            "本人の物・保管先・技能・状態を指定してください",
-          );
-        if (viewers !== "all")
-          for (const id of viewers)
-            if ((await context.node(id))?.kind !== "existence")
-              reject(
-                "VIEWER_NOT_FOUND",
-                "読める相手には人物を指定してください",
-              );
-        const changes = { ...empty(), revisions: [{ ...node, viewers }] };
-        const scope = directChangeScope(changes);
-        await this.#commit(
-          w.id,
-          requestId,
-          { context, at: w.at, changes },
-          scope,
-        );
-      }
-      if (layout)
-        await db.query(
-          `INSERT INTO skill_layout(world_id,actor_id,skills) VALUES($1,$2,$3)
-           ON CONFLICT (world_id,actor_id) DO UPDATE SET skills=excluded.skills`,
-          [world, actor, JSON.stringify(layout)],
-        );
-      return input;
+    return saveViewerSettings(this.pool, world, actor, input, {
+      open: async (db) => {
+        const w = await this.world(world, db),
+          context = this.store.context(w.id);
+        await this.#requireLivingActor(context, actor);
+        return { w, context };
+      },
+      commit: (...args) => this.#commit(...args),
     }).catch((error) => {
       throw playError(error);
     });
@@ -16750,7 +16755,7 @@ export class BotPlay {
     trace: ReservationTrace = {},
   ) {
     await db.query(
-      `UPDATE bot_request SET result=$2,creation_pending=NULL,
+      `UPDATE bot_request SET result=$2,creation_pending=NULL,exchange_offer_id=NULL,
         reservation=coalesce((SELECT CASE WHEN plan IS NULL THEN checkpoint->'trace' ELSE plan->'trace' END FROM bot_plan WHERE id=$1)||$3::jsonb,reservation) WHERE id=$1`,
       [id, result, trace],
     );
@@ -16899,8 +16904,18 @@ export class BotPlay {
           [request],
         )
       ).rows[0]!;
+      const w = await this.world(world, db);
       let result = row.result ?? undefined;
-      if (row.stored && !result) {
+      // 設計図の段階を完成させる提供は、要求とは別のIDで確定する。確定した提供も、予約が先に終わっていれば品が戻る。
+      // どちらも要求IDの確定記録だけでは決めず、通常の経路で実際の結果を保存する（#1859、#1861）。
+      if (
+        row.stored &&
+        !result &&
+        !(
+          row.command === "provide" &&
+          (await this.blueprints.settleProvided(db, world, w, row.id))
+        )
+      ) {
         const current = row.stored.ended
           ? undefined
           : await this.current(world, actor, db);
@@ -16911,7 +16926,7 @@ export class BotPlay {
         result = await this.#resolveCreation(
           db,
           world,
-          (await this.world(world, db)).id,
+          w.id,
           actor,
           row,
           ended,
@@ -20177,120 +20192,6 @@ export class BotPlay {
         };
     }
   }
-  async diceReasons(
-    db: Db,
-    requests: {
-      id: string;
-      command: string;
-      text: string;
-      outcome: unknown;
-      creation_rolls: CreationRoll[] | null;
-      recipient?: string;
-    }[],
-  ) {
-    const checks = requests.flatMap((request) => {
-      const creation = request.creation_rolls?.filter(
-        (roll) => roll.roll !== undefined,
-      );
-      return playedDice(request.outcome, request.text).map((die, i) => ({
-        request: request.id,
-        recipient: request.recipient,
-        die,
-        creation: creation?.[i],
-        opposition:
-          die.opponentId && request.command === "vehicle-request-control"
-            ? derivedId(`${request.id}:vehicle-opposition:${die.opponentId}`)
-            : request.command === "oppose" || request.command === "npc-action"
-              ? request.id
-              : undefined,
-      }));
-    });
-    const ids = checks.flatMap(({ opposition }) =>
-      opposition ? [opposition, derivedId(`${opposition}:stealth:action`)] : [],
-    );
-    const rows = ids.length
-      ? (
-          await db.query<{
-            id: string;
-            basis: string | null;
-            fumble_basis: string | null;
-            factors: LearningFactor[] | null;
-          }>(
-            "SELECT id,setting->>'thresholdBasis' AS basis,setting #>> '{fumble,thresholdBasis}' AS fumble_basis,factors FROM bot_dice WHERE id=ANY($1::uuid[])",
-            [ids],
-          )
-        ).rows
-      : [];
-    const opposed = new Map(rows.map((row) => [row.id, row]));
-    const results = new Map<
-      string,
-      {
-        learningReasons?: string[];
-        diceReasons?: string[];
-        thresholdReasons?: string[];
-      }
-    >();
-    for (const { request, die, creation, opposition, recipient } of checks) {
-      const reasons = results.get(request) ?? {};
-      const contest = opposition
-        ? (opposed.get(opposition) ??
-          opposed.get(derivedId(`${opposition}:stealth:action`)))
-        : undefined;
-      const field =
-        !contest && creation?.learningFactors
-          ? "learningReasons"
-          : "diceReasons";
-      const factors =
-        contest?.factors ?? creation?.learningFactors ?? creation?.diceFactors;
-      if (recipient) {
-        const messages = recipientFactorMessages(factors, recipient);
-        if (messages.length) results.set(request, { diceReasons: messages });
-        continue;
-      }
-      const messages = (reasons[field] ??= []);
-      // 対抗の申請文には実際に成立しなかった結果も書ける。履歴には出目の見出しを使う。
-      const label = opposition && !die.opponentId ? "" : (die.text ?? "");
-      const heading = label ? `「${label}」の` : "";
-      const basis = (reasons.thresholdReasons ??= []);
-      const unrecorded =
-        "この判定を行った時点の記録には、上限を決めた理由が残っていません。";
-      basis.push(
-        `${heading}成功上限 ${die.setting.successThrough} の根拠：${contest?.basis ?? creation?.setting.thresholdBasis ?? unrecorded}`,
-      );
-      if (die.fumble?.success && die.setting.fumble)
-        basis.push(
-          `${heading}ファンブル上限 ${die.setting.fumble.through} の根拠：${contest?.fumble_basis ?? creation?.setting.fumble?.thresholdBasis ?? unrecorded}`,
-        );
-      if (creation?.setting.advantage)
-        messages.push(
-          `${heading}材料か60分以上の時間をかけた予約のため2回振り、出目 ${creation.setting.advantage.join(" と ")} の低い方を使いました`,
-        );
-      messages.push(
-        ...factorMessages(label, factors, die.roll, die.setting.successThrough),
-      );
-      if (die.fumble?.success && die.setting.fumble)
-        messages.push(
-          ...factorMessages(
-            label,
-            factors,
-            die.fumble.roll,
-            die.setting.fumble.through,
-            true,
-          ),
-        );
-      results.set(request, reasons);
-    }
-    for (const request of requests) {
-      if (request.recipient) continue;
-      const refusals = unrolledReasons(request.outcome);
-      if (refusals.length) {
-        const reasons = results.get(request.id) ?? {};
-        reasons.diceReasons = [...(reasons.diceReasons ?? []), ...refusals];
-        results.set(request.id, reasons);
-      }
-    }
-    return results;
-  }
   // 申請がIDで指した記録を、種類を問わず判定資料の起点に解決する（ADR-202）。
   // 状態は付いた先の存在を、過去の申請は確定した出来事と作った記録を起点にする。
   async #pointed(
@@ -22791,7 +22692,9 @@ export class BotPlay {
       const destination =
         input.toId &&
         (await exploreDestination(context, input.fromId, input.toId));
-      exploration = await this.#exploreGeography(context, input);
+      exploration = await exploreGeography(context, input, reject, () =>
+        this.now(),
+      );
       if (
         await beyondExit(context, [
           input.fromId,
@@ -29457,6 +29360,37 @@ export class BotPlay {
     expectedSp?: number,
   ) {
     const hash = digest({ ...input, evidence: input.evidence.toSorted() });
+    const chosen = this.#choose(
+      world,
+      actor,
+      user,
+      input,
+      hash,
+      connectionId,
+      expectedSp,
+    );
+    return input.direct?.command === "exchange"
+      ? chosen.catch((error: unknown) =>
+          this.#refusePurchase(
+            world,
+            actor,
+            user,
+            input.requestId,
+            [hash, digest(input)],
+            error,
+          ),
+        )
+      : chosen;
+  }
+  async #choose(
+    world: string,
+    actor: string,
+    user: string,
+    input: ChooseCommand,
+    hash: string,
+    connectionId?: string,
+    expectedSp?: number,
+  ) {
     const settled = () =>
       this.#settledChoice(world, actor, user, input, hash, connectionId);
     const earlier = await settled();
@@ -29640,27 +29574,44 @@ export class BotPlay {
         { command: "applications", requestId: input.requestId },
         saved.result,
       );
-    if (!saved.planned) return;
-    const resumed = await this.#resumeCreation(world, actor, input.requestId);
-    if (resumed) return resumed;
-    if (
-      !saved.input ||
-      !(await this.store.receipt((await this.world(world)).id, input.requestId))
-    )
-      return;
+    if (saved.planned) {
+      const resumed = await this.#resumeCreation(world, actor, input.requestId);
+      if (resumed) return resumed;
+    }
+    const { direct } = input;
+    // 受付で組み立て済みの内容。申請の形には戻さず、そのまま使う。
+    // 購入・提供・受領は判定の計画を残さないことがあり、その時は申請の内容をそのまま使う（#1853、#1859）。
+    const command = (saved.input ??
+      (direct?.command === "exchange" ||
+      direct?.command === "provide" ||
+      direct?.command === "receive"
+        ? direct
+        : null)) as z.infer<typeof PlayerPlayCommand> | null;
+    if (!command) return;
+    const graph = (await this.world(world)).id;
+    // 提供と受領の確定記録は、要求とは別のIDに付くことがある。
+    const settled =
+      command.command === "provide"
+        ? await this.blueprints.provided(
+            this.pool,
+            graph,
+            input.requestId,
+            saved.planned,
+          )
+        : command.command === "receive"
+          ? command.accept &&
+            (await this.applications.received(
+              world,
+              graph,
+              actor,
+              command.applicationId,
+            ))
+          : await this.store.receipt(graph, input.requestId);
+    if (!settled) return;
     const { template, picks, evidence } = input;
     return selection.run(
       { hash, template, picks, selected: evidence, evidence: [], actor },
-      () =>
-        this.submit(
-          world,
-          actor,
-          // 受付で組み立て済みの内容。申請の形には戻さず、そのまま使う。
-          saved.input as z.infer<typeof PlayerPlayCommand>,
-          user,
-          undefined,
-          connectionId,
-        ),
+      () => this.submit(world, actor, command, user, undefined, connectionId),
     );
   }
 
@@ -30007,9 +29958,69 @@ export class BotPlay {
             expectedSp,
           ),
       );
+    if (submitted.command === "exchange")
+      return submit().catch((error: unknown) =>
+        this.#refusePurchase(
+          world,
+          actor,
+          user,
+          submitted.requestId,
+          [selection.getStore()?.hash ?? digest(submitted)],
+          error,
+        ),
+      );
     return submitted.command === "apply" && submitted.action.type === "generate"
       ? stage("judgment.total", submit)
       : submit();
+  }
+  // 断った購入に、買おうとした出品のIDを残さない（ADR-247）。中断した時と、世界で成立したか確かめられない時は残す。
+  // 本人の同じ内容の申請だけを対象にし、処理中の購入は世界のロックで確定を待ってから確かめる。
+  async #refusePurchase(
+    world: string,
+    actor: string,
+    user: string,
+    request: string,
+    hashes: string[],
+    error: unknown,
+  ): Promise<never> {
+    const refusal = playError(error);
+    if (
+      refusal instanceof AccessError &&
+      refusal.status !== 503 &&
+      !(refusal.cause instanceof RuntimeStopped) &&
+      !["REQUEST_IN_PROGRESS", "JUDGMENT_UNAVAILABLE"].includes(refusal.code)
+    ) {
+      const pending = async (db: Pick<pg.Pool, "query">) =>
+        !!(
+          await db.query(
+            `SELECT 1 FROM bot_request WHERE id=$1 AND world_id=$2 AND actor_id=$3 AND user_id=$4
+             AND hash=ANY($5::text[]) AND result IS NULL AND exchange_offer_id IS NOT NULL`,
+            [request, world, actor, user, hashes],
+          )
+        ).rowCount;
+      await (async () => {
+        if (!(await pending(this.pool))) return;
+        await this.#withWorldLock(
+          world,
+          async (db) => {
+            if (
+              (await pending(db)) &&
+              !(await this.store.receipt(
+                (await this.world(world, db)).id,
+                request,
+              ))
+            )
+              await db.query(
+                "UPDATE bot_request SET exchange_offer_id=NULL WHERE id=$1",
+                [request],
+              );
+          },
+          "refused-purchase",
+          "write",
+        );
+      })().catch(() => undefined);
+    }
+    throw error;
   }
   async #tradeCommitId(
     db: Db,
@@ -30908,6 +30919,18 @@ export class BotPlay {
         : {}),
       directScope: directChangeScope(preparedPlan.changes),
     };
+    // 世界で成立した直後に止まっても、退会の消去が買われた出品を見分けられるようにする（ADR-247）。
+    // 出現個体の売り物には公開中の出品の行がないので、置かない。
+    const offered =
+      input.command === "exchange" &&
+      !committed &&
+      !!(
+        await this.pool.query(
+          `UPDATE bot_request r SET exchange_offer_id=a.id FROM play_application a
+           WHERE r.id=$1 AND r.result IS NULL AND a.id=$2 AND a.world_id=r.world_id AND a.offer IS NOT NULL`,
+          [input.requestId, input.offerId],
+        )
+      ).rowCount;
     let payment: Pick<ReservationTrace, "paid"> = {};
     npcJudgmentTiming.getStore()?.("prepareConfirmation");
     const stealthCheckoutStarted = performance.now();
@@ -31000,8 +31023,9 @@ export class BotPlay {
           spent: number;
           creation_rolls: CreationRoll[] | null;
           creation_pending: PendingCreation | null;
+          exchange_offer_id: string | null;
         }>(
-          "SELECT result,creation_rolls,creation_pending,CASE WHEN sp_user IS NULL THEN 0 ELSE sp_amount END AS spent FROM bot_request WHERE id=$1 FOR UPDATE",
+          "SELECT result,exchange_offer_id,creation_rolls,creation_pending,CASE WHEN sp_user IS NULL THEN 0 ELSE sp_amount END AS spent FROM bot_request WHERE id=$1 FOR UPDATE",
           [input.requestId],
         )
       ).rows[0]!;
@@ -31009,6 +31033,12 @@ export class BotPlay {
         await settle("COMMIT");
         return this.#replay(world, actor, user, input, saved.result);
       }
+      // 置いた後に、同じ要求の別の再送が断られて消している。
+      if (offered && !saved.exchange_offer_id)
+        reject(
+          "REQUEST_IN_PROGRESS",
+          "同じ購入の別の受付を片付けました。同じ要求を再送してください",
+        );
       // 世界で確定していて結果だけが未保存でも、自動手番の設定者には明細を再現しない。
       const hidePurchaseRecovery =
         !choice?.orchestration &&
@@ -33737,7 +33767,7 @@ export class BotPlay {
       const dice = playDiceMessages(outcome);
       if (dice.length) result.dice = dice;
       const reasons = (
-        await this.diceReasons(db, [
+        await diceReasons(db, [
           {
             id: input.requestId,
             command: input.command,

@@ -912,9 +912,11 @@ export class NpcOrchestrator {
       );
     }
     // 相手が断った申請を待っていた用件は取り消し、送り直さない（ADR-154）。回復の用件は取り消さない。
+    // 先の用件が取り消されて再開する用件は、残りの段取りを外して次の判断に回す（ADR-212）。
     const { rows } = await db.query<NpcTaskRow>(
       `UPDATE npc_task SET state=CASE WHEN $7 AND wait->>'kind'='receipt' AND NOT recovery THEN 'cancelled' ELSE 'ready' END,
-         version=version+1,wait=NULL,next_at=NULL,evidence=$4
+         version=version+1,wait=NULL,next_at=NULL,evidence=$4,
+         plan=CASE WHEN $4::jsonb->>'taskState'='cancelled' THEN NULL ELSE plan END
        WHERE world_id=$1 AND state='waiting' AND ((wait->>'kind'=$2 AND wait->>'id'=$3)
          OR (wait->>'kind'='time' AND NOT wait ? 'scheduled' AND ((recovery AND actor_id=ANY($6::uuid[]))
            -- 相手が送った申請の受領が決まったら、その相手との時刻待ちの用件を再開する。自分が送った申請の受領では再開しない。
@@ -1048,7 +1050,7 @@ export class NpcOrchestrator {
             text,
           );
         }
-        if (closed && row.parent_id)
+        if (closed)
           await this.event(
             db,
             world,
@@ -1075,15 +1077,14 @@ export class NpcOrchestrator {
           derivedId(`npc-task-refused:${id}:${row.id}`),
           `「${row.purpose}」の用件は、申請が断られたため取り消されました。`,
         );
-      if (row.parent_id)
-        await this.event(
-          db,
-          world,
-          "task",
-          row.id,
-          { taskState: "cancelled", requestId: id },
-          [row.actor_id],
-        );
+      await this.event(
+        db,
+        world,
+        "task",
+        row.id,
+        { taskState: "cancelled", requestId: id },
+        [row.actor_id],
+      );
     }
     await this.wake(db, world, [...new Set(rows.map((r) => r.actor_id))]);
   }

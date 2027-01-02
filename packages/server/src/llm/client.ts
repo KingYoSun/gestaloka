@@ -15,6 +15,7 @@ import { z } from "zod";
 import {
   BudgetLedger,
   ModelCallInProgress,
+  ModelCallWithoutAnswer,
   PrimaryModelUnavailable,
   NANO_USD,
   UncertainResponse,
@@ -264,7 +265,10 @@ async function streamedMessage(response: Response, onData: () => void) {
   for await (const data of streamEvents(response, onData)) {
     const event = MessageEvent.parse(JSON.parse(data));
     if (event.type === "error")
-      throw new Error("LLM応答中にAPIエラーが発生しました。予約枠は保持します");
+      throw new UncertainResponse(
+        { type: "stream-error" },
+        "LLM応答中にAPIエラーが発生しました。予約枠は保持します",
+      );
     if (event.type === "message_start") message = event.message;
     else if (
       event.type === "content_block_start" &&
@@ -298,13 +302,17 @@ async function streamedMessage(response: Response, onData: () => void) {
         message.stop_reason = event.delta.stop_reason;
     } else if (event.type === "message_stop") {
       if (!message?.stop_reason || !finalUsage || open.size)
-        throw new Error(
+        throw new UncertainResponse(
+          { type: "stream-incomplete" },
           "LLM応答の終了または使用量を確認できません。予約枠は保持します",
         );
       return MessageResponse.parse(message);
     }
   }
-  throw new Error("LLM応答が完了前に切断されました。予約枠は保持します");
+  throw new UncertainResponse(
+    { type: "stream-incomplete" },
+    "LLM応答が完了前に切断されました。予約枠は保持します",
+  );
 }
 
 const ResponsesResponse = z.object({
@@ -1816,7 +1824,7 @@ export class LlmClient {
               );
               if (rejection) {
                 quota.used(0);
-                throw new Error(rejection);
+                throw new ModelCallWithoutAnswer(rejection);
               }
               throw new UncertainResponse(
                 {
@@ -1873,8 +1881,7 @@ export class LlmClient {
                   `${primaryLabel}の応答を受信できませんでした`,
                   { cause: error },
                 );
-              if (error instanceof Error && error.message.includes("予約枠"))
-                throw error;
+              if (error instanceof UncertainResponse) throw error;
               throw new UncertainResponse(
                 {
                   requestId: response.headers.get("request-id"),

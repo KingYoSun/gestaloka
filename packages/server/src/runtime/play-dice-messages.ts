@@ -1,5 +1,12 @@
 import { z } from "zod";
 import type { Change } from "@gestaloka/contracts";
+import type pg from "pg";
+import { derivedId } from "../world/model.js";
+import {
+  factorMessages,
+  recipientFactorMessages,
+  type LearningFactor,
+} from "./learning-factors.js";
 
 import { ConsumptionOp, consumptionByItem } from "./gm-ops.js";
 
@@ -217,4 +224,128 @@ export function unrolledReasons(
     "対象と手順を確認してください。",
   ];
   return guide(`${reason}。${next}`, `${proposal}は振っていません。${reason}`);
+}
+
+type ReasonRoll = {
+  roll: number;
+  setting: {
+    thresholdBasis?: string | undefined;
+    fumble?: { thresholdBasis?: string | undefined } | undefined;
+    advantage?: readonly [number, number];
+  };
+  learningFactors?: LearningFactor[];
+  diceFactors?: LearningFactor[];
+};
+
+export async function diceReasons(
+  db: Pick<pg.Pool, "query">,
+  requests: {
+    id: string;
+    command: string;
+    text: string;
+    outcome: unknown;
+    creation_rolls: ReasonRoll[] | null;
+    recipient?: string;
+  }[],
+) {
+  const checks = requests.flatMap((request) => {
+    const creation = request.creation_rolls?.filter(
+      (roll) => roll.roll !== undefined,
+    );
+    return playedDice(request.outcome, request.text).map((die, i) => ({
+      request: request.id,
+      recipient: request.recipient,
+      die,
+      creation: creation?.[i],
+      opposition:
+        die.opponentId && request.command === "vehicle-request-control"
+          ? derivedId(`${request.id}:vehicle-opposition:${die.opponentId}`)
+          : request.command === "oppose" || request.command === "npc-action"
+            ? request.id
+            : undefined,
+    }));
+  });
+  const ids = checks.flatMap(({ opposition }) =>
+    opposition ? [opposition, derivedId(`${opposition}:stealth:action`)] : [],
+  );
+  const rows = ids.length
+    ? (
+        await db.query<{
+          id: string;
+          basis: string | null;
+          fumble_basis: string | null;
+          factors: LearningFactor[] | null;
+        }>(
+          "SELECT id,setting->>'thresholdBasis' AS basis,setting #>> '{fumble,thresholdBasis}' AS fumble_basis,factors FROM bot_dice WHERE id=ANY($1::uuid[])",
+          [ids],
+        )
+      ).rows
+    : [];
+  const opposed = new Map(rows.map((row) => [row.id, row]));
+  const results = new Map<
+    string,
+    {
+      learningReasons?: string[];
+      diceReasons?: string[];
+      thresholdReasons?: string[];
+    }
+  >();
+  for (const { request, die, creation, opposition, recipient } of checks) {
+    const reasons = results.get(request) ?? {};
+    const contest = opposition
+      ? (opposed.get(opposition) ??
+        opposed.get(derivedId(`${opposition}:stealth:action`)))
+      : undefined;
+    const field =
+      !contest && creation?.learningFactors ? "learningReasons" : "diceReasons";
+    const factors =
+      contest?.factors ?? creation?.learningFactors ?? creation?.diceFactors;
+    if (recipient) {
+      const messages = recipientFactorMessages(factors, recipient);
+      if (messages.length) results.set(request, { diceReasons: messages });
+      continue;
+    }
+    const messages = (reasons[field] ??= []);
+    // 対抗の申請文には実際に成立しなかった結果も書ける。履歴には出目の見出しを使う。
+    const label = opposition && !die.opponentId ? "" : (die.text ?? "");
+    const heading = label ? `「${label}」の` : "";
+    const basis = (reasons.thresholdReasons ??= []);
+    const unrecorded =
+      "この判定を行った時点の記録には、上限を決めた理由が残っていません。";
+    basis.push(
+      `${heading}成功上限 ${die.setting.successThrough} の根拠：${contest?.basis ?? creation?.setting.thresholdBasis ?? unrecorded}`,
+    );
+    if (die.fumble?.success && die.setting.fumble)
+      basis.push(
+        `${heading}ファンブル上限 ${die.setting.fumble.through} の根拠：${contest?.fumble_basis ?? creation?.setting.fumble?.thresholdBasis ?? unrecorded}`,
+      );
+    if (creation?.setting.advantage)
+      messages.push(
+        `${heading}材料か60分以上の時間をかけた予約のため2回振り、出目 ${creation.setting.advantage.join(" と ")} の低い方を使いました`,
+      );
+    messages.push(
+      ...factorMessages(label, factors, die.roll, die.setting.successThrough),
+    );
+    if (die.fumble?.success && die.setting.fumble)
+      messages.push(
+        ...factorMessages(
+          label,
+          factors,
+          die.fumble.roll,
+          die.setting.fumble.through,
+          true,
+        ),
+      );
+    results.set(request, reasons);
+  }
+  for (const request of requests) {
+    if (request.recipient) continue;
+    const refusals = unrolledReasons(request.outcome);
+    if (refusals.length) {
+      const reasons = results.get(request.id) ?? {};
+      reasons.diceReasons = [...(reasons.diceReasons ?? []), ...refusals];
+      results.set(request.id, reasons);
+    }
+  }
+  return results;
 }
