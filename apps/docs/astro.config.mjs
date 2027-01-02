@@ -6,7 +6,15 @@ import { guideFiles, guideSlug } from "./guides.mjs";
 const sidebar = [
   {
     label: "はじめに",
-    items: ["index", "from-v8", "first-turn", "skill", "setup", "runtimes"],
+    items: [
+      "index",
+      "from-v8",
+      "first-turn",
+      "skill",
+      "setup",
+      "runtimes",
+      "standby-hook",
+    ],
   },
   {
     label: "遊び方を調べる",

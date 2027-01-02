@@ -1,0 +1,6 @@
+{
+  "bump": "minor",
+  "notes": [
+    "待受の `listen` が止まっても離席にならないよう、実行環境の定期起動から使う `standby --hook` を追加しました。持ち主の同意を記録するまで通信せず、`disconnect` で同意を取り消せます。手順は references/standby-hook.md にあります。"
+  ]
+}
