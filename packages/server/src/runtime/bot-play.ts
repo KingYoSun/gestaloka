@@ -205,7 +205,6 @@ import {
   type InstantReductionResult,
   type Appearance,
   type PromotionProposal,
-  type Commission,
   type InstantProfile,
   ItemOutcome,
   CompanionDetails,
@@ -254,6 +253,11 @@ import {
   reservationPatrolIndex,
   type ReservationPatrol,
 } from "./reservation-patrol.js";
+import {
+  commissionHours,
+  commissionSpawns,
+  postCommissions,
+} from "./commissions.js";
 import { rewardFreed, stageIds } from "./reservation-outcomes.js";
 import { recordWorkerFailure } from "./worker-failure.js";
 import { ExecutionBudget, ExecutionLimit } from "../execution-budget.js";
@@ -1828,10 +1832,6 @@ export type DeliveryRecord = {
   reward: "none" | "carried" | "released" | "unknown";
   before: { arrival: boolean; release: boolean };
 };
-const commissionLimit = 20,
-  commissionHours = 24;
-const aboutText = (edge: WorldEdge, text: string) =>
-  edge.kind === "status" && edge.role === "about" && edge.text === text;
 // 依頼の報酬を、照会と応答に出す形にする。count は1回・1個あたり、remaining は払っていない個数（ADR-190）。
 const rewardView = ({ label, count, remaining, ...reward }: Reward) => ({
   ...("itemId" in reward && { itemId: reward.itemId }),
@@ -6791,7 +6791,8 @@ export class BotPlay {
         drawn: drawing?.format === planFormat ? drawing.drawn : undefined,
         save: async (drawn) => save(drawId, drawn),
       },
-      (places) => this.#commissionSpawns(db, world, context, places),
+      (places) =>
+        commissionSpawns(db, world, context, places, () => this.now()),
     );
     await db.query("DELETE FROM bot_plan WHERE id=$1", [drawId]);
     if (!appearance) return;
@@ -14457,140 +14458,6 @@ export class BotPlay {
       ...(pendingStates.length && { pendingStates }),
     };
   }
-  // 掲示板に結んだ依頼の型から、開いていない型と行き先の組を無作為に選び、掲示板の上限（省くと20件）まで貼る（ADR-193）。
-  // 期日を過ぎた依頼は先に消す。読むのは掲示板の型と行き先、掲示板の開いている依頼だけである。
-  async #postCommissions(
-    db: Db,
-    world: string,
-    context: WorldContext,
-    boards: string[],
-  ) {
-    for (const board of boards) {
-      const pairs: {
-        pattern: string;
-        text: string;
-        commission: Commission;
-        place: { id: string; text: string };
-      }[] = [];
-      // 型は、発生用ノードと同じく、掲示板から status/content で結ぶ。
-      for (const edge of await context.relations(
-        board,
-        "status",
-        "out",
-        latest,
-      )) {
-        const node =
-          edge.role === "content" ? await context.node(edge.target) : undefined;
-        if (node?.kind !== "script" || !node.commission) continue;
-        for (const at of await context.relations(
-          node.id,
-          "status",
-          "out",
-          latest,
-        )) {
-          const place = aboutText(at, "commission-at")
-            ? await context.node(at.target)
-            : undefined;
-          if (place?.kind === "existence")
-            pairs.push({
-              pattern: node.id,
-              text: node.text,
-              commission: node.commission,
-              place: { id: place.id, text: place.text },
-            });
-        }
-      }
-      if (!pairs.length) continue;
-      await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,226))", [
-        `${world}:${board}`,
-      ]);
-      await db.query(
-        `DELETE FROM bot_reservation WHERE world_id=$1 AND place_id=$2 AND due<=$3 AND ${commissionRow}`,
-        [world, board, this.now()],
-      );
-      const open = (
-        await db.query<{ actor_id: string; target_ids: string[] }>(
-          `SELECT actor_id,target_ids FROM bot_reservation WHERE world_id=$1 AND place_id=$2 AND ${commissionRow}`,
-          [world, board],
-        )
-      ).rows.map((row) => `${row.actor_id}:${row.target_ids[0]}`);
-      await db.query(
-        "DELETE FROM commission_cooldown WHERE world_id=$1 AND place_id=$2 AND until_at<=$3",
-        [world, board, this.now()],
-      );
-      const blocked = new Set(open);
-      for (const row of (
-        await db.query<{ pattern: string; destination: string }>(
-          "SELECT pattern,destination FROM commission_cooldown WHERE world_id=$1 AND place_id=$2",
-          [world, board],
-        )
-      ).rows)
-        blocked.add(`${row.pattern}:${row.destination}`);
-      const free = pairs.filter(
-        (pair) => !blocked.has(`${pair.pattern}:${pair.place.id}`),
-      );
-      const place = await context.node(board);
-      const limit =
-        (place?.kind === "existence" && place.commissionLimit) ||
-        commissionLimit;
-      for (let n = open.length; n < limit && free.length; n++) {
-        const [{ pattern, text, commission, place }] = free.splice(
-          randomInt(free.length),
-          1,
-        ) as [(typeof pairs)[number]];
-        const { item, reward } = commission;
-        await db.query(
-          "INSERT INTO bot_reservation(id,world_id,actor_id,due,text,place_id,target_ids,requirements,missing,reward) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
-          [
-            randomUUID(),
-            world,
-            pattern,
-            new Date(+this.now() + commissionHours * 3600000),
-            `${text}（行き先：${place.text}）`,
-            board,
-            [place.id],
-            JSON.stringify([
-              {
-                label: item.label,
-                count: item.count,
-                usage: "consume",
-                provided: 0,
-              },
-            ]),
-            item.count,
-            JSON.stringify({
-              ...reward,
-              minted: true,
-              remaining: reward.count * item.count,
-            }),
-          ],
-        );
-      }
-    }
-  }
-  // 行き先の場所を行き先にした、開いている掲示板の依頼に結ばれた発生用ノード（ADR-193）。
-  async #commissionSpawns(
-    db: Db,
-    world: string,
-    context: WorldContext,
-    places: string[],
-  ) {
-    if (!places.length) return [];
-    const { rows } = await db.query<{ actor_id: string }>(
-      `SELECT DISTINCT actor_id FROM bot_reservation WHERE world_id=$1 AND target_ids && $2::uuid[] AND due>$3 AND ${commissionRow}`,
-      [world, places, this.now()],
-    );
-    const rules: string[] = [];
-    for (const { actor_id } of rows)
-      for (const edge of await context.relations(
-        actor_id,
-        "status",
-        "out",
-        latest,
-      ))
-        if (aboutText(edge, "commission-spawn")) rules.push(edge.target);
-    return rules;
-  }
   async #reservations(db: Db, where: string, params: unknown[], limit = 0) {
     return (
       await db.query<ReservationRow>(
@@ -14878,7 +14745,7 @@ export class BotPlay {
         return page.filter((id) => !hidden.has(id));
       };
       // 掲示板では、一覧を作る前に依頼を補充する（ADR-193）。
-      await this.#postCommissions(db, world, context, here);
+      await postCommissions(db, world, context, here, () => this.now());
       // 現在地で時刻に成立を待つ状態は、居合わせた全員に見せる（ADR-144）。
       const pendingStates = pendingStateRows(
         here.length

@@ -6,7 +6,7 @@ import type {
 import { visibleTo } from "../world/belongings.js";
 import type { WorldContext } from "../world/store.js";
 
-const latest = Number.MAX_SAFE_INTEGER;
+export const latest = Number.MAX_SAFE_INTEGER;
 
 // 記録の時刻を、読む人やモデルが時差を取り違えないよう、日本時間と明記した文にする。
 export const japanTime = (at: string | number) =>
