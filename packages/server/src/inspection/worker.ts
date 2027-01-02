@@ -4,6 +4,7 @@ import { InspectionSchedule } from "@gestaloka/contracts";
 import { InspectionStore, digest } from "./store.js";
 import { runEvaluation } from "./evaluate.js";
 import { sceneId } from "../runtime/scene-data.js";
+import { recordWorkerFailure } from "../runtime/worker-failure.js";
 
 export class InspectionWorker {
   readonly queueName = "narrative-inspection";
@@ -25,7 +26,12 @@ export class InspectionWorker {
   }
   async work() {
     return this.queue.work(this.queueName, async () => {
-      await this.tick();
+      try {
+        await this.tick();
+      } catch (error) {
+        recordWorkerFailure("narrative_inspection", error);
+        throw error;
+      }
     });
   }
   async tick(now = new Date()) {
