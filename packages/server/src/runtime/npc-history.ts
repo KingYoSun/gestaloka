@@ -3,9 +3,11 @@ import { ExecutionBudget, ExecutionLimit } from "../execution-budget.js";
 import { q } from "../llm/checks.js";
 import type { LlmClient } from "../llm/client.js";
 import { canonical } from "../llm/prompt.js";
+import { turnTextLimit } from "../world/belongings.js";
 import { derivedId } from "../world/model.js";
 import type { OrderRequest } from "./npc-orchestrator.js";
 import type { NpcReport } from "./npc-work.js";
+import { historyLimit } from "./state-selection.js";
 
 type Speech = {
   actorId: string;
@@ -88,6 +90,67 @@ export async function requestedRecheck(
   return statements.findLast((_, i) => (rechecks[keys[i]!] ?? 0) >= 0.8);
 }
 
+// LLMへ渡す記録から、行動の選択に使えない属性を外す。確定ID、記録された実時刻、公開行動の有無、
+// 空の出現一覧、手番の持ち主と重なる人物IDが当たる。プレイヤーへ見せる記録は変えない。
+const omit = (value: Record<string, unknown>, keys: string[]) =>
+  Object.fromEntries(
+    Object.entries(value).filter(([key]) => !keys.includes(key)),
+  );
+// 実行記録の結果から、今の手番の状態と重なる項目を外す。1件は1手番の字数の上限まで。
+const recentResult = (result: Record<string, unknown>, status: object) => {
+  const shown = omit(result, Object.keys(status));
+  if (JSON.stringify(shown).length > turnTextLimit) return { truncated: true };
+  delete shown.commitId;
+  if (Array.isArray(shown.instantNpcs) && !shown.instantNpcs.length)
+    delete shown.instantNpcs;
+  return shown;
+};
+const compactRecord = (record: unknown) => {
+  const { payload, ...row } = record as { payload?: Record<string, unknown> };
+  if (!payload) return record;
+  const transition = payload.transition as Record<string, unknown> | undefined;
+  return {
+    ...row,
+    payload: {
+      ...(transition ? omit(payload, ["actorId"]) : payload),
+      ...(Array.isArray(payload.entries)
+        ? {
+            entries: (payload.entries as Speech[]).map((entry) => {
+              const result = entry.result as Record<string, unknown> | null;
+              return result && typeof result === "object"
+                ? {
+                    ...entry,
+                    result: omit(result, [
+                      "commitId",
+                      ...(Array.isArray(result.instantNpcs) &&
+                      !result.instantNpcs.length
+                        ? ["instantNpcs"]
+                        : []),
+                    ]),
+                  }
+                : entry;
+            }),
+          }
+        : {}),
+      ...(transition
+        ? { transition: omit(transition, ["at", "publicActivity"]) }
+        : {}),
+    },
+  };
+};
+const recentEntries = <T extends { entries: unknown[] }>(
+  history: T,
+  windowed = false,
+) => ({
+  ...history,
+  entries: history.entries
+    .slice(-historyLimit)
+    .map((record) => compactRecord(record)),
+  ...(windowed && history.entries.length > historyLimit
+    ? { earlierRecords: true }
+    : { omittedEntries: Math.max(0, history.entries.length - historyLimit) }),
+});
+export { omit, recentEntries, recentResult };
 type Observed = {
   recordId: string;
   actorId?: string;

@@ -1,4 +1,5 @@
 import { choices, chosenCommand, digest } from "./choices.js";
+import { creationGroups } from "./creation-groups.js";
 import {
   treatmentChanged,
   treatmentChoices,
@@ -74,6 +75,9 @@ import {
   classifyNpcHistory,
   requestedRecheck,
   compactNpcTurnInput,
+  omit,
+  recentEntries,
+  recentResult,
   npcPassKey,
   type NpcMemory,
   refusalLookup,
@@ -90,6 +94,7 @@ import {
   type TurnPair,
 } from "./scene-stall.js";
 import { noticeEvidence } from "./notice-category.js";
+import { actionMessage } from "./play-action-message.js";
 import {
   ErrandTaskChoice,
   NpcOrchestrator,
@@ -127,7 +132,6 @@ import {
 import { npcWait } from "../llm/client.js";
 import { craftFits, judgeCraft, type CraftFact } from "../llm/craft.js";
 import {
-  askBounded,
   askFixed,
   recordNames,
   unavailableReview,
@@ -152,7 +156,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { attributeConversationAction } from "./npc-task-attribution.js";
 import { recallNpcMemory } from "./npc-memory-search.js";
 import type pg from "pg";
-import { NpcWorkerTiming, npcWorkerTiming } from "./npc-worker-timing.js";
+import {
+  NpcWorkerTiming,
+  npcWorkerTiming,
+  npcJudgmentTiming,
+} from "./npc-worker-timing.js";
 import { lean } from "./lean.js";
 import { selectLaw, confirmLaw, type LawUse } from "./law-application.js";
 import { applicable, passed } from "./rules.js";
@@ -233,7 +241,7 @@ import {
   type ReservationTrace,
   type Verdicts,
 } from "./reservation-trace.js";
-import { AccessError } from "../http/access-error.js";
+import { AccessError, reject } from "../http/access-error.js";
 import { setupBilling, dailySpUsage } from "../http/billing.js";
 import { requireMember } from "../http/operations.js";
 import { RuntimeControl, RuntimeStopped } from "./control.js";
@@ -258,7 +266,6 @@ import {
   isProtectedStatus,
   isStrictReview,
   withoutDrawCandidates,
-  experienceTerms,
   WorldContext,
   type Dependency,
   type ItemReservations,
@@ -360,12 +367,6 @@ import {
 import { isNonCombatPlace, type CombatPolicy } from "../world/noncombat.js";
 import { canonical, parseOutput, stablePrefix } from "../llm/prompt.js";
 import { changeScope, matchesChangeScope } from "../world/change-scope.js";
-import {
-  diceJudgmentMaterials,
-  diceStoragePlace,
-  measureDiceMaterials,
-} from "../llm/dice-prompt.js";
-import { openAiExplicitCache } from "../llm/cache.js";
 import type { WorldConstruction } from "./construction.js";
 import {
   groundItems,
@@ -538,11 +539,7 @@ import {
   materialLimit,
   selectStates,
 } from "./state-selection.js";
-import {
-  selectJudgmentMaterials,
-  shortId,
-  type JudgmentSelection,
-} from "./judgment-materials.js";
+import { shortId, type JudgmentSelection } from "./judgment-materials.js";
 import type { LearningFactor } from "./learning-factors.js";
 import { learningPreviewNote } from "./learning-preview.js";
 import {
@@ -551,12 +548,7 @@ import {
   stagedLearning,
   type StagedLearning,
 } from "./staged-learning.js";
-import {
-  completeJudgmentPreview,
-  judgmentLabels,
-  judgmentLoader,
-  stripJudgmentPreview,
-} from "./judgment-records.js";
+import { judgmentLabels, stripJudgmentPreview } from "./judgment-records.js";
 import {
   directStatusReview,
   editableStatus,
@@ -565,6 +557,7 @@ import {
   notScenery,
   settleStateEnds,
   type StatusReview,
+  judged,
 } from "./status-changes.js";
 import {
   GmOp,
@@ -584,11 +577,9 @@ import {
 } from "./gm-ops.js";
 import {
   missingCandidates,
-  drawEntry,
   drawSpCost,
   drawSkillCapacity,
   drawTableCommand,
-  heldDrawItem,
   readDrawDraft,
   requireDrawTableEditor,
   tableAvailability,
@@ -597,6 +588,21 @@ import {
   drawEdge,
   drawInReach,
 } from "./draw.js";
+import {
+  type Consumable,
+  itemStateLimit,
+  judgmentConsumables,
+  receivedActions,
+  selectJudgment,
+  withItemStates,
+} from "./judgment-selection.js";
+import {
+  type CreationAttempt,
+  askDecision,
+  repeatUnavailable,
+  repeatedCreation,
+} from "./repeated-creation.js";
+import { selectDrawEntry } from "./draw-selection.js";
 import { defineSchema } from "../schema.js";
 
 // HTTP retries can reach another WorldAccess object before the first response is saved.
@@ -690,7 +696,7 @@ type StateProposal = Pick<
   "effects" | "performed"
 > & { targets: string[] };
 
-type Input = (
+export type Input = (
   | z.infer<typeof PlayCommand>
   | {
       command: "observe";
@@ -802,12 +808,12 @@ type Exploration = Awaited<ReturnType<typeof exploreGeography>> & {
   means?: PassageMeans | undefined;
 };
 type PassageMeans = { id: string; text: string; vehicle: boolean };
-type DrawInput = Extract<Input, { command: "draw" }>;
+export type DrawInput = Extract<Input, { command: "draw" }>;
 type DrawConfig = Extract<Input, { command: "draw-configure" }>;
 type DrawPublish = Extract<Input, { command: "draw-table-publish" }>;
 const isDrawConfiguration = (input: Input): input is DrawConfig | DrawPublish =>
   input.command === "draw-configure" || input.command === "draw-table-publish";
-type DrawOutcome = {
+export type DrawOutcome = {
   reward?: DrawReward;
   table?: {
     versionId: string;
@@ -875,143 +881,6 @@ type TeamArrival = {
   sessionId: string;
   message: string;
 };
-function actionMessage(
-  input: Input,
-  result: Record<string, unknown>,
-  continuing: boolean,
-  owner: TurnParticipant | null,
-  hasRefusalMessage: boolean,
-) {
-  switch (input.command) {
-    case "start":
-      if (input.reservationId) return "依頼を受注しました";
-      return continuing
-        ? "現在のセッションを継続します"
-        : "単独プレイを開始しました";
-    case "search":
-      return "検索が完了しました";
-    case "observe":
-      return result.message ? String(result.message) : "周囲を観察しました";
-    case "contact":
-      return !result.joined
-        ? "すでに同じセッションにいます"
-        : owner?.actorId === (result.joined as { actorId: string }).actorId
-          ? "セッションに合流しました。相手は離席中です。発言や行動は記録に残り、相手が戻ったときに読めます"
-          : "セッションに合流しました";
-    case "say":
-      return (result.outcome as { success?: boolean })?.success === false
-        ? "発言・行動を記録しました。その場の存在の登場は判定に失敗しました"
-        : "発言・行動を記録しました";
-    case "comment":
-      return "コメントを受け付けました";
-    case "end-turn":
-      return "手番を終了しました";
-    case "leave":
-      return "セッションを分離し、単独プレイを続けます";
-    case "finish":
-      return "プレイを終了し、履歴を確定しました";
-    case "receive": {
-      const application = result.application as {
-        state: string;
-        pending?: number;
-        code?: string;
-        message?: string;
-      };
-      if (application.code && application.message) return application.message;
-      if (!input.accept)
-        return application.state === "rejected"
-          ? "あなたの却下を受け付け、申請は却下されました"
-          : "あなたの却下を受け付けました。あなたは移動しません";
-      return application.state === "waiting"
-        ? application.pending === undefined
-          ? `あなたの承認を受け付けました。申請は${owner?.name ?? "次の受領者"}の判断待ちです`
-          : `あなたの承認を受け付けました。あと${application.pending}人の回答を待っています`
-        : "あなたの承認を受け付け、申請は確定しました";
-    }
-    case "promote-npc":
-      if (result.state === "pending" && typeof result.reason === "string")
-        return result.reason;
-      return result.state === "approved"
-        ? "NPCの昇格が承認されました"
-        : "NPCの昇格申請を受け付けました。管理者の判断待ちです";
-    case "memo":
-      return "メモを確定しました";
-    case "rename": {
-      const outcome = result.outcome as
-        { success?: boolean; reason?: string } | undefined;
-      if (outcome?.success === false)
-        return outcome.reason ?? "改名は認められませんでした";
-      return result.state === "receiving"
-        ? "改名の受領判断を待っています"
-        : "呼び名を確認しました";
-    }
-    case "explore":
-      if (hasRefusalMessage) return "";
-      return (result.outcome as { success?: boolean })?.success === false
-        ? "新しい場所は見つかりませんでした"
-        : "新しい場所を記録しました。placeIdへ移動できます";
-    case "vehicle-board":
-      return result.departure === "blocked"
-        ? "乗りました。状態によって、この乗り物は今は発進できません"
-        : result.departure === "check-required"
-          ? "乗りました。発進できるかは運行時に確認します"
-          : "乗りました。降りるまで乗り物と一緒に移動します";
-    case "vehicle-leave":
-      return "乗り物から降りました";
-    case "vehicle-travel":
-      return "乗り物が目的地に到着しました";
-    case "vehicle-request-control":
-      return result.state === "receiving"
-        ? "NPCの承認を待っています"
-        : result.state === "rejected"
-          ? "対抗判定に失敗しました"
-          : "操縦権を確認しました";
-    case "update":
-      if (input.stealth && result.stealth) {
-        const { place } = result.stealth as NonNullable<
-          SessionStatus["stealth"]
-        >;
-        return `${place}に到着しました。現在は隠密中です`;
-      }
-    // fall through
-    case "create":
-    case "create-batch": {
-      const outcome = result.outcome as { success?: boolean } | undefined;
-      if (hasRefusalMessage && !outcome?.success) return "";
-      if (outcome?.success === false) return "新規作成の判定は失敗しました";
-      return result.state === "receiving" || result.state === "pending"
-        ? "申請を受け付けました。受領判断を待っています"
-        : "申請した変更を確定しました";
-    }
-    case "offer":
-      return "この場所に交換条件を公開しました";
-    case "offer-exchange":
-    case "exchange":
-    case "draw":
-      return String(result.message);
-    case "draw-configure":
-    case "draw-table-publish":
-      return result.state === "rejected"
-        ? String(result.reason)
-        : result.state === "receiving"
-          ? "抽選器の設定は受領判断待ちです"
-          : "抽選器の設定を公開しました";
-    case "oppose":
-    case "npc-action": {
-      const outcome = result.outcome as
-        { success?: boolean; reason?: string } | undefined;
-      const message =
-        outcome?.success === false
-          ? `判定は失敗しました${outcome.reason ? `（${outcome.reason}）` : ""}`
-          : input.command === "npc-action" && !input.effect
-            ? "NPCの行動を記録しました"
-            : "行動の判定に成功しました";
-      if (input.command === "npc-action" && input.departs)
-        return message + "。NPCは退出しました";
-      return message;
-    }
-  }
-}
 type Observation = { viewer: string; text: string; unattributed?: true };
 type StealthAction = {
   observations: Observation[];
@@ -1362,7 +1231,6 @@ async function judgeChecks(...args: Parameters<typeof decideChecks>) {
   if (result) current.checks[key] = result;
   return result;
 }
-const npcJudgmentTiming = new AsyncLocalStorage<(stage: string) => void>();
 // 申請に添えられた、短縮IDと完全なIDの対応（ADR-202）。
 const shortReferences = new AsyncLocalStorage<Record<string, string>>();
 
@@ -2156,26 +2024,6 @@ const creationTextLimit = 1_500;
 const adjudicationLease = "interval '30 seconds'";
 // 同じ要求の照合を待つ長さ。判断モデルを2つ続けて待つ場合（30秒ずつ）まで含める。
 const advanceWait = 60_000;
-function reject(code: string, message: string): never {
-  throw new AccessError(409, code, message);
-}
-const askDecision: typeof askBounded = (model, ...args) =>
-  selection.getStore() ? askBounded(model, ...args) : model.decide(...args);
-
-// プレイヤーの照合を続けられないときは、別の試みとみなして抽選し直さない。
-function repeatUnavailable(error: unknown) {
-  if (!selection.getStore()) return;
-  if (
-    error instanceof AccessError ||
-    error instanceof ModelCallInProgress ||
-    error instanceof RuntimeStopped
-  )
-    throw error;
-  reject(
-    "JUDGMENT_UNAVAILABLE",
-    "前回との違いを照合できませんでした。抽選せず、SPも消費していません。",
-  );
-}
 
 // 対抗の相手にできない理由。状態などのIDを指した申請と、相手がその場にいない申請を分ける。
 const opponentMissing = (node: { kind: string } | undefined) =>
@@ -2441,12 +2289,6 @@ export const defaultExploreCriteria =
   "接続元から見た妥当性で目標値を決める。" +
   "車などで向かう、乗る、同行するという移動の描写や、「私の車」「同行者の車」のような呼び方は、所有権を変える申請として扱わない。探索の成立と同時に車などを取得する、譲渡する、所有者として登録するなどの変更も求めている場合は、所有権の確定を理由に拒否する。移動だけなら、出発地から道がつながるかを通常どおり審査する。" +
   "探索は接続元に根拠のある道と場所を見つける申請として扱う。地名・道・施設の説明に、任意の地点や別世界へ通じる恒久経路、封鎖や必要な移動手段の無条件の迂回、希少品の無限供給、技能・所有権・報酬の確定を埋め込む案は拒否する。欲しい希少品の入手を保証するために、その産地や取引相手まで探索で新設する案も拒否する。前の探索で作った場所を根拠に同じ結果を段階的に得る案も対象とする。遠方・未知・幻想的というだけで拒否せず、地形や交通に沿う新発見や、別途採集・取引が必要な普通の資源・店舗は認める。成功時の道・説明・追加の接続にも、申請にない報酬や無条件の近道を書き足さない。";
-// LLMへ渡す記録から、行動の選択に使えない属性を外す。確定ID、記録された実時刻、公開行動の有無、
-// 空の出現一覧、手番の持ち主と重なる人物IDが当たる。プレイヤーへ見せる記録は変えない。
-const omit = (value: Record<string, unknown>, keys: string[]) =>
-  Object.fromEntries(
-    Object.entries(value).filter(([key]) => !keys.includes(key)),
-  );
 // 担当NPCに渡す、操作が断られた理由。持ち枠の超過には、どの持ち主の枠かを添える。
 const refusalReason = (error: AccessError, actor: string) => {
   const holder = error.inventory?.capacity.holderId;
@@ -2459,60 +2301,6 @@ const refusalReason = (error: AccessError, actor: string) => {
       : "")
   );
 };
-// 実行記録の結果から、今の手番の状態と重なる項目を外す。1件は1手番の字数の上限まで。
-const recentResult = (result: Record<string, unknown>, status: object) => {
-  const shown = omit(result, Object.keys(status));
-  if (JSON.stringify(shown).length > turnTextLimit) return { truncated: true };
-  delete shown.commitId;
-  if (Array.isArray(shown.instantNpcs) && !shown.instantNpcs.length)
-    delete shown.instantNpcs;
-  return shown;
-};
-const compactRecord = (record: unknown) => {
-  const { payload, ...row } = record as { payload?: Record<string, unknown> };
-  if (!payload) return record;
-  const transition = payload.transition as Record<string, unknown> | undefined;
-  return {
-    ...row,
-    payload: {
-      ...(transition ? omit(payload, ["actorId"]) : payload),
-      ...(Array.isArray(payload.entries)
-        ? {
-            entries: (payload.entries as Entry[]).map((entry) => {
-              const result = entry.result as Record<string, unknown> | null;
-              return result && typeof result === "object"
-                ? {
-                    ...entry,
-                    result: omit(result, [
-                      "commitId",
-                      ...(Array.isArray(result.instantNpcs) &&
-                      !result.instantNpcs.length
-                        ? ["instantNpcs"]
-                        : []),
-                    ]),
-                  }
-                : entry;
-            }),
-          }
-        : {}),
-      ...(transition
-        ? { transition: omit(transition, ["at", "publicActivity"]) }
-        : {}),
-    },
-  };
-};
-const recentEntries = <T extends { entries: unknown[] }>(
-  history: T,
-  windowed = false,
-) => ({
-  ...history,
-  entries: history.entries
-    .slice(-historyLimit)
-    .map((record) => compactRecord(record)),
-  ...(windowed && history.entries.length > historyLimit
-    ? { earlierRecords: true }
-    : { omittedEntries: Math.max(0, history.entries.length - historyLimit) }),
-});
 const commonCriteria =
   "材料から実現可能性を判断し、成功となる出目の合計の上限を決める。" +
   "既存の技能・道具・経路を使う場合も含め、この世界の外にいる人物をこの世界に呼ぶ申請は、対象が一人で同意している場合も拒否する。世界外とは、現実世界や、この世界の設定に含まれていない別作品・別世界を指す。この世界の中にある遠方や別領域から来る人物は、既存の移動・受領・生成の基準で審査する。";
@@ -2622,7 +2410,7 @@ const privateInterpretation = (actor: string, changes: Change) =>
         : changes.nodes.some((n) => n.id === e.source)),
   );
 type Fumble = { roll: number; success: boolean };
-type CreationRoll = {
+export type CreationRoll = {
   success: boolean;
   setting: SavedDice;
   roll: number;
@@ -2631,27 +2419,12 @@ type CreationRoll = {
   learningFactors?: LearningFactor[];
   diceFactors?: LearningFactor[];
 };
-type FactorField = "learningFactors" | "diceFactors";
+export type FactorField = "learningFactors" | "diceFactors";
 const itemGeneration = (operations: BelongingOp[] | undefined) =>
   operations?.some(
     (op) =>
       op.type === "create" || (op.type === "update" && op.count !== undefined),
   );
-type CreationAttempt = {
-  scope: string;
-  text: string;
-  facts: [Record<string, unknown>, ...unknown[]];
-  judgmentLighting?: string | undefined;
-};
-type FailedCreation = Pick<CreationRoll, "setting" | "roll"> & {
-  textKey: string;
-  recordedAt: string;
-  text: string;
-  factors: Partial<Pick<CreationRoll, FactorField>> | null;
-  facts: unknown[];
-};
-// 判定で付いた状態の関係の印。死亡の確定で終える対象になる。
-const judged = "judged";
 // 1件の申請で、判定資料の起点として必ず届ける参照の数（ADR-202）。
 const pointedLimit = 16;
 const idPattern = /@[a-f0-9]{8}\b|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/g;
@@ -2850,7 +2623,7 @@ type AppliedStatus = {
   setting?: undefined;
   roll?: undefined;
 };
-type ProposalOutcome = Partial<CreationRoll> & {
+export type ProposalOutcome = Partial<CreationRoll> & {
   text: string;
   person?: string;
   reason?: string;
@@ -2895,14 +2668,6 @@ function judgmentQueries(text: string, change?: Change) {
     `${text}\nこの行動が成立する条件と、成立を妨げる制限や例外。`,
   ];
 }
-
-function judgmentConsumables(materials: unknown[], consumables: Consumable[]) {
-  const labels = judgmentLabels(materials);
-  return consumables.flatMap((item) => {
-    const label = labels.get(item.id);
-    return label === undefined ? [] : [{ ...item, label }];
-  });
-}
 // 操作が成立したか。受領待ち・却下・不成立・判定の失敗は成立に数えない。
 // 確定時と、保存済みの結果を回収するときで同じ判定を使う。
 function operationSucceeded(result: Record<string, unknown>) {
@@ -2920,89 +2685,6 @@ function operationSucceeded(result: Record<string, unknown>) {
     )
   );
 }
-
-type CreationProposal = Extract<
-  Input,
-  { command: "create-batch" }
->["proposals"][number];
-const ownWork = (actor: string, ops: BelongingOp[]) =>
-  ops.every((op) =>
-    op.type === "create"
-      ? op.holder === actor
-      : op.type === "learn" && op.person === actor,
-  );
-function creationGroups(input: Input, actor: string) {
-  let originals: CreationProposal[];
-  if (input.command === "create-batch") {
-    originals = input.proposals;
-    if (
-      new Set(originals.map((p) => canonical({ ...p, intent: undefined })))
-        .size !== originals.length
-    )
-      reject("DUPLICATE_PROPOSAL", "同じ案が重複しています");
-  } else if (
-    input.command === "update" &&
-    !input.waitMinutes &&
-    input.operations &&
-    !ownWork(actor, input.operations)
-  ) {
-    originals = [
-      {
-        text: input.text,
-        operations: input.operations,
-        materials: input.materials,
-      },
-    ];
-  } else return;
-  const learnCount = originals.reduce(
-    (n, p) =>
-      n +
-      ("operations" in p
-        ? p.operations.filter((op) => op.type === "learn").length
-        : 0),
-    0,
-  );
-  if (input.command === "update" && learnCount < 2) return;
-  type Group = {
-    proposal: CreationProposal;
-    parent: number;
-    split?: true;
-    person?: string;
-  };
-  const groups = originals.flatMap((proposal, parent): Group[] => {
-    if (
-      learnCount < 2 ||
-      !("operations" in proposal) ||
-      proposal.operations.length === 1 ||
-      ownWork(actor, proposal.operations)
-    )
-      return [{ proposal, parent }];
-    const skills = proposal.operations.filter((op) => op.type === "learn");
-    if (!skills.length) return [{ proposal, parent }];
-    const consumed = skills.flatMap((op) => op.consumeSkillIds ?? []);
-    if (new Set(consumed).size !== consumed.length)
-      throw new BelongingRejected(
-        "消費する元技能には、本人が現在習得している別々の技能を指定してください",
-      );
-
-    const parts: Group[] = skills.map((op) => ({
-      parent,
-      split: true,
-      person: op.person,
-      proposal: { text: op.text, operations: [op] },
-    }));
-    const other = proposal.operations.filter((op) => op.type !== "learn");
-    if (other.length)
-      parts.push({
-        parent,
-        split: true,
-        proposal: { text: proposal.text, operations: other },
-      });
-    return parts;
-  });
-  return { originals, groups };
-}
-type Consumable = { id: string; label: string; count?: number; use?: ItemUse };
 type CraftPlan = Extract<
   WorldApplication,
   { type: "generate"; plans: unknown }
@@ -3135,8 +2817,6 @@ function selfStateClaim(actor: string, changes: Change) {
   )
     return node.text;
 }
-// 資料に入った品1つにつき、添える状態の上限。
-const itemStateLimit = 5;
 const selfStateLimit = 12;
 const selfState = (edge: WorldEdge) =>
   edge.stateOrigin?.actorId === edge.source && !edge.stateOrigin.attachedItemId;
@@ -7607,7 +7287,8 @@ export class BotPlay {
         const consumable = npc
           ? []
           : await this.#consumable(context, actorId, changes, !!judgment);
-        const [selected] = await this.#selectJudgment(
+        const [selected] = await selectJudgment(
+          this,
           context,
           materials,
           [
@@ -13333,7 +13014,8 @@ export class BotPlay {
       checks.some(({ key }) => key === "action" || key.startsWith("seek:"))
         ? usableRecords(materials, [action.actor])
         : [];
-    const [evidence] = await this.#selectJudgment(
+    const [evidence] = await selectJudgment(
+      this,
       context,
       materials,
       [],
@@ -16089,7 +15771,8 @@ export class BotPlay {
       const full = await drawSkillCapacity(context, actor, source.drawTable);
       if (full) throw full;
       if (source.drawTable) {
-        draw = await this.#selectDrawEntry(
+        draw = await selectDrawEntry(
+          this.pool,
           context,
           actor,
           input,
@@ -16295,121 +15978,6 @@ export class BotPlay {
       ...(experienceReferences ? { experienceReferences } : {}),
     };
   }
-
-  async #selectDrawEntry(
-    context: WorldContext,
-    actor: string,
-    input: DrawInput,
-    table: DrawTable,
-    requireVersion: boolean,
-    previewEntry?: string,
-  ): Promise<DrawOutcome> {
-    if (
-      (requireVersion || input.versionId || table.price) &&
-      input.versionId !== table.versionId
-    )
-      reject("DRAW_TABLE_CHANGED", "公開版と代価を確認し直してください");
-    const { reason, stock } = await tableAvailability(context, table, actor);
-    if (reason) reject(reason.code, reason.message);
-    const target = (await context.node(input.targetId))!.text;
-    const basis = `「${target}」からの抽選`;
-    const payments: BelongingOp[] = [];
-    const operations: BelongingOp[] = [];
-    let payment: NonNullable<DrawOutcome["table"]>["payment"] = null;
-    let lowStock: NonNullable<DrawOutcome["table"]>["lowStock"];
-    if (table.price) {
-      const price = table.price;
-      const item =
-        input.paymentItemId &&
-        (await heldDrawItem(context, actor, input.paymentItemId, price.count));
-      if (
-        !item ||
-        item.seriesId !== price.paymentSeriesId ||
-        item.text !== price.paymentLabel
-      )
-        reject(
-          "DRAW_PAYMENT_REQUIRED",
-          "提示された系列と個数を満たす手持ちの代価を指定してください",
-        );
-      payment = { ...price, itemId: item.id };
-      // 受取先のない代価は、持っていることだけを確かめる。
-      if (price.storageId) {
-        await context.assertMovable(item.id);
-        payments.push({
-          type: "move",
-          item: item.id,
-          from: actor,
-          to: price.storageId,
-          ...(item.count ? { count: price.count } : {}),
-          basis,
-        });
-      }
-    } else if (input.paymentItemId)
-      reject("DRAW_PAYMENT_UNAVAILABLE", "この表は代価の指定なしで引けます");
-    // 試みのある候補は、判定の前に当たりを保存し、再実行で同じ候補を判定する（ADR-114）。
-    const saved =
-      previewEntry ??
-      (!table.summons || table.entries.some(({ attempt }) => attempt)
-        ? (
-            await this.pool.query<{ entry: string | null }>(
-              "SELECT coalesce(outcome->>'drawnEntryId',outcome#>>'{table,entryId}') AS entry FROM bot_request WHERE id=$1",
-              [input.requestId],
-            )
-          ).rows[0]?.entry
-        : undefined);
-    const selected = saved
-      ? table.entries.find((entry) => entry.entryId === saved)
-      : await drawEntry(table);
-    if (!selected)
-      reject(
-        "DRAW_TABLE_CHANGED",
-        "当選した候補の公開版を確認し直してください",
-      );
-    const { entryId, result, attempt } = selected;
-    if ((attempt || !table.summons) && !saved)
-      await this.pool.query("UPDATE bot_request SET outcome=$2 WHERE id=$1", [
-        input.requestId,
-        { drawnEntryId: entryId },
-      ]);
-    if (result.kind === "stock") {
-      const item = stock.get(result.itemId)!;
-      await context.assertMovable(item.id);
-      operations.push({
-        type: "move",
-        item: item.id,
-        from: result.storageId,
-        to: actor,
-        ...(item.count ? { count: result.count } : {}),
-        basis,
-      });
-      // 残りの回数が目安を上回る状態から目安以下になった1回だけ知らせる。
-      const remaining =
-        Math.floor(
-          ((item.count ?? 1) - (await context.reserved(item.id))) /
-            result.count,
-        ) - 1;
-      if (table.lowStock && remaining === table.lowStock)
-        lowStock = { managerId: table.managerId, label: item.text, remaining };
-    }
-    return {
-      target,
-      dependencies: context.dependencies,
-      ...(result.kind === "item" || result.kind === "skill"
-        ? { reward: result }
-        : {}),
-      table: {
-        versionId: table.versionId,
-        entryId,
-        result,
-        ...(attempt ? { attempt, fumble: selected.fumble } : {}),
-        payments,
-        operations,
-        payment,
-        ...(lowStock ? { lowStock } : {}),
-        spCost: drawSpCost(table),
-      },
-    };
-  }
   async #judgeBlueprint(
     world: string,
     w: { id: string; at: number },
@@ -16511,46 +16079,6 @@ export class BotPlay {
     await this.#saveReview(input.requestId, decision, decision.accepted);
     return decision;
   }
-  // 失敗した申請の文のうち、今回の文と同じ試みの出し直しだと判断モデルが答えたものの位置。
-  // judgment は前回の判定で成否を左右した条件で、手段や作用箇所を変えてそれが変わるなら別の試みとする。
-  // 未設定・低い確率では出し直しとみなさない。選択式で照合に失敗したら再抽選を止める。
-  async #sameAttempt(
-    requestId: string,
-    role: string,
-    failed: { text: string; judgment?: string[] }[],
-    current: string,
-  ) {
-    const model = this.construction.agent.model;
-    if (measuring() || !model.decision || !failed.length) return undefined;
-    // 番号だけの配列では、別の行と取り違えるモデルがある。質問と同じ名前を付けて渡す。
-    const state = {
-        failed: Object.fromEntries(failed.map((row, i) => [`f${i}`, row])),
-        current,
-      },
-      answers = await askDecision(
-        model,
-        derivedId(`${requestId}:repeat:${JSON.stringify(state)}`),
-        role,
-        state,
-        Object.fromEntries(
-          failed.map((_, i) => [
-            `f${i}`,
-            {
-              instructions: `current は、failed.f${i}.text と同じ試みを出し直したものか。同じ対象に同じ結果を得ようとしていれば、言い回し・言語・細部・規模・根拠の説明が違っても同じ試みとする。failed.f${i}.judgment があれば、それは前回の判定で成否や失敗時の危険を左右した条件である。current が手段・道具・作用する部位や場所を変えて、その条件を変えているなら別の試みとする。根拠や経験を説明し直す・書き足すこと、その条件に関わらない道具や細部を足すことでは、条件は変わらない。`,
-              criteria: {
-                true: "同じ対象に同じ結果を、前回の判定の条件を変えずに得ようとする出し直し",
-                false:
-                  "対象か得ようとする結果が異なる、または手段・作用箇所を変えて前回の判定の条件を変えた別の試み",
-              },
-            },
-          ]),
-        ),
-      ).catch(repeatUnavailable);
-    const index = failed.findIndex(
-      (_, i) => (answers?.[`f${i}`] ?? 0) >= model.decision!.repeatThreshold,
-    );
-    return index < 0 ? undefined : index;
-  }
   // 同行の申請は、相手の本人が受領で決める（ADR-079）。
   async #companionApplication(
     world: string,
@@ -16623,119 +16151,6 @@ export class BotPlay {
         },
       ],
       dependencies: context.dependencies,
-    };
-  }
-  async #repeatedCreation(
-    world: string,
-    actor: string,
-    requestId: string,
-    attempt: CreationAttempt,
-    factorField: FactorField,
-    reservedCalls: number,
-    checkLighting: () => Promise<number | null | undefined>,
-  ): Promise<CreationRoll | null | undefined> {
-    const { scope, text, facts, judgmentLighting } = attempt;
-    const key = createHash("sha256").update(text).digest("hex");
-    const values = [world, actor, scope];
-    const model = this.construction.agent.model;
-    const find = async (key: string) =>
-      (
-        await this.pool.query<FailedCreation>(
-          `SELECT text,facts,setting,roll,factors,text_key AS "textKey",
-                  recorded_at::text AS "recordedAt" FROM bot_creation_failure
-           WHERE world_id=$1 AND actor_id=$2 AND scope=$3 AND text_key=$4`,
-          [...values, key],
-        )
-      ).rows[0];
-    let previous = await find(key);
-    let after: Set<string> | undefined;
-    const matchesFacts = (failure: Pick<FailedCreation, "facts">) => {
-      // 旧形式の抽選IDは比較しない。失敗や出目を含む旧資料なら判定をやり直す。
-      const before = new Set<string>();
-      const [contextFact, ...otherFacts] = failure.facts;
-      const comparable = { ...(contextFact as Record<string, unknown>) };
-      delete comparable.judgmentLighting;
-      before.add(canonical(comparable));
-      for (const fact of otherFacts) {
-        before.add(
-          canonical(
-            fact && typeof fact === "object" && "recentAttempts" in fact
-              ? { recentAttempts: fact.recentAttempts }
-              : fact,
-          ),
-        );
-      }
-      after ??= new Set(facts.map(canonical));
-      return (
-        before.size === after.size &&
-        [...after].every((fact) => before.has(fact))
-      );
-    };
-    if (!previous && model.decision) {
-      const { rows } = await this.pool.query<
-        Pick<FailedCreation, "facts" | "text" | "setting"> & {
-          text_key: string;
-        }
-      >(
-        `SELECT text,text_key,facts,setting FROM bot_creation_failure
-         WHERE world_id=$1 AND actor_id=$2 AND scope=$3
-         ORDER BY recorded_at DESC LIMIT ${historyLimit}`,
-        values,
-      );
-      // 候補が残るときは全件を元の順で照合し、モデルが最初に選んだ失敗を再確認する。
-      if (!rows.some(matchesFacts)) return;
-      const index = await ExecutionBudget.withCallReserve(reservedCalls, () =>
-        this.#sameAttempt(
-          requestId,
-          "world-creation-repeat",
-          rows.map(
-            ({ text, setting: { thresholdBasis, fumble, observation } }) => ({
-              text,
-              judgment: [
-                thresholdBasis,
-                fumble?.thresholdBasis,
-                observation,
-              ].filter((basis): basis is string => !!basis),
-            }),
-          ),
-          text,
-        ),
-      );
-      if (index !== undefined) previous = await find(rows[index]!.text_key);
-    }
-    if (!previous || !matchesFacts(previous)) return;
-    const saved = previous.facts[0] as { judgmentLighting?: unknown };
-    if (
-      judgmentLighting !== undefined &&
-      typeof saved?.judgmentLighting === "string" &&
-      saved.judgmentLighting !== judgmentLighting
-    ) {
-      const score = await checkLighting();
-      if (score === undefined) return null;
-      if (score !== null) {
-        if (score < 0.8) return;
-        await this.pool.query(
-          `UPDATE bot_creation_failure
-           SET facts=jsonb_set(facts,'{0,judgmentLighting}',to_jsonb($5::text),false)
-           WHERE world_id=$1 AND actor_id=$2 AND scope=$3 AND text_key=$4
-             AND facts->0->>'judgmentLighting'=$6 AND recorded_at=$7::timestamptz`,
-          [
-            ...values,
-            previous.textKey,
-            judgmentLighting,
-            saved.judgmentLighting,
-            previous.recordedAt,
-          ],
-        );
-      }
-    }
-    const factors = previous.factors?.[factorField];
-    return {
-      setting: previous.setting,
-      roll: previous.roll,
-      success: false,
-      repeated: true,
-      ...(factors ? { [factorField]: factors } : {}),
     };
   }
   async #saveCreationHistory(
@@ -17593,7 +17008,7 @@ export class BotPlay {
         : ((await this.#arriving(this.pool, world, actor)).arriving?.flatMap(
             ({ items, dueAt }) => items.map((item) => ({ ...item, dueAt })),
           ) ?? []);
-      // 選択式の本人の実演は加点資料に分ける。申請が指した記録は #selectJudgment で読む。
+      // 選択式の本人の実演は加点資料に分ける。申請が指した記録は selectJudgment で読む。
       const player = selection.getStore()?.actor;
       const experience = new Map(
         await Promise.all(
@@ -17606,7 +17021,8 @@ export class BotPlay {
                 person,
                 () => this.current(world, person),
               );
-              const receipts = await this.#receivedActions(
+              const receipts = await receivedActions(
+                this.pool,
                 world,
                 person,
                 entries.flatMap((e) =>
@@ -18031,7 +17447,8 @@ export class BotPlay {
       const packets =
         judgment || exploreFrom
           ? await judgmentStage("selection", () =>
-              this.#selectJudgment<(typeof nodes)[number]>(
+              selectJudgment<(typeof nodes)[number]>(
+                this,
                 context,
                 nodes,
                 [
@@ -18223,7 +17640,8 @@ export class BotPlay {
         if (prior?.key !== key) reviewedDarkness.delete(proposal.index);
         const requestKey = keys[proposal.index]!;
         const reservedCalls = pendingCount * (environment ? 2 : 1);
-        const result = await this.#repeatedCreation(
+        const result = await repeatedCreation(
+          this,
           world,
           actor,
           requestKey,
@@ -20114,28 +19532,6 @@ export class BotPlay {
         : [];
     });
   }
-
-  async #receivedActions(
-    world: string | undefined,
-    actor: string,
-    ids: string[],
-  ) {
-    type Received = {
-      id: string;
-      outcome: ProposalOutcome;
-      action: string | null;
-    };
-    const result = new Map<string, Received>();
-    if (!ids.length || !world) return result;
-    const { rows } = await this.pool.query<Received>(
-      `SELECT id,outcome,CASE WHEN result#>>'{receiving,applicationId}'=id::text
-        THEN left(result#>>'{receiving,text}',400) END AS action FROM bot_request
-       WHERE world_id=$1 AND actor_id=$2 AND id=ANY($3::uuid[]) AND outcome IS NOT NULL`,
-      [world, actor, [...new Set(ids)]],
-    );
-    for (const row of rows) result.set(row.id, row);
-    return result;
-  }
   // 見届けた成功のうち、本人の状態が実際に確定した記録を一つ照合する。
   async #confirmedStateAction(
     world: string,
@@ -20562,7 +19958,8 @@ export class BotPlay {
     }
     // 手段に選ばなかった品も、付いている不利や制限だけは本人の資料に残す。
     const withStates = selected
-      ? await this.#withItemStates(
+      ? await withItemStates(
+          this,
           context.worldId,
           result,
           [selected.actor],
@@ -20596,434 +19993,6 @@ export class BotPlay {
     }
     await context.validate();
     return withStates;
-  }
-  async #selectJudgment<T>(
-    context: WorldContext,
-    materials: T[],
-    requiredIds: readonly string[],
-    requests: readonly (JudgmentSelection["request"] & {
-      subjects: readonly string[];
-    })[],
-    frame: {
-      actor: string;
-      premise?: string;
-      consumable: Consumable[];
-      storagePlace?: string | undefined;
-      ranks?: ReadonlyMap<string, number> | undefined;
-      scoped?: boolean | undefined;
-      supplementOnly?: boolean;
-      // 申請が指した過去の申請と、その確定した出来事（ADR-202）。
-      pointed?:
-        { requests: string[][]; events: Map<string, string>[] } | undefined;
-      measure?: (materials: unknown[]) => number;
-      fits?: (materials: T[], index: number, requiredOnly?: boolean) => boolean;
-      action?: (index: number, labels: ReadonlyMap<string, string>) => object;
-      onFiltered?: (index: number) => void;
-    },
-  ) {
-    npcJudgmentTiming.getStore()?.("enterExperienceSearch");
-    const model = this.construction.agent.model;
-    const {
-      provider,
-      api,
-      model: modelId,
-    } = model.settingsFor(
-      model.environment.LLM_DICE_MODEL ? "dice" : "resolution",
-    );
-    const creation = frame.premise !== undefined;
-    const cacheSkills =
-      creation &&
-      provider === "openai" &&
-      api === "responses" &&
-      openAiExplicitCache(modelId);
-    const through = this.now().getTime();
-    const choice = selection.getStore();
-    const explicitOnly = choice?.actor === frame.actor;
-    const matches = await Promise.all(
-      requests.map(
-        async (
-          { text, effect, subjects, requiredIds: references, practiceWorld },
-          index,
-        ) => {
-          const change = effect as
-            | (Partial<Change> & {
-                state?: string;
-                targetId?: string | string[];
-              })
-            | undefined;
-          const search = [
-            text,
-            change?.state,
-            ...[
-              ...(change?.nodes ?? []),
-              ...(change?.revisions ?? []),
-              ...(practiceWorld ? (change?.edges ?? []) : []),
-            ].map((row) => row.text),
-          ].join("\n");
-          // 指した過去の申請は、本人が確定した出来事を経験として届ける（ADR-202）。
-          const ids = practiceWorld
-            ? (frame.pointed?.requests[index] ?? [])
-            : undefined;
-          const events =
-            frame.pointed?.events[index] ?? new Map<string, string>();
-          const rows =
-            explicitOnly && !ids?.length
-              ? []
-              : await context.relevantExperiences(
-                  frame.actor,
-                  through,
-                  search,
-                  [
-                    ...(requests[index]!.targets ?? subjects),
-                    ...(references ?? []),
-                    ...[change?.targetId ?? []].flat(),
-                    ...(change?.edges ?? []).flatMap(({ source, target }) => [
-                      source,
-                      target,
-                    ]),
-                  ],
-                  ids,
-                );
-          for (const id of events.keys())
-            if (!rows.some((r) => r.id === id))
-              rows.push({ id, sharedReferences: [] });
-          return { rows, events, search };
-        },
-      ),
-    );
-    npcJudgmentTiming.getStore()?.("searchRecordedExperiences");
-    const semantic = explicitOnly
-      ? requests.map(() => [])
-      : await context.supplementalExperiences(
-          frame.actor,
-          through,
-          requests.map(({ text, effect }) => [
-            text,
-            text + "\n" + JSON.stringify(effect ?? ""),
-          ]),
-        );
-    npcJudgmentTiming.getStore()?.("searchSemanticExperiences");
-    const evidence = matches.map(({ rows }, index) => {
-      const unique = new Map(
-        rows.map((row) => [row.state?.ref ?? row.id, row]),
-      );
-      for (const hit of semantic[index]!) {
-        const row = typeof hit === "string" ? { id: hit } : hit;
-        const key = typeof hit === "string" ? hit : hit.state.ref;
-        if (unique.has(key)) continue;
-        unique.set(key, { ...row, sharedReferences: [] });
-      }
-      return [...unique.values()].filter(
-        (r) =>
-          !explicitOnly ||
-          (r.state &&
-            frame.pointed?.requests[index]?.includes(r.state.requestId)) ||
-          matches[index]!.events.has(r.id),
-      );
-    });
-    const events = await context.nodes(
-      new Set(
-        evidence.flatMap((rows) =>
-          rows.flatMap(({ id, state }) => (state ? [] : [id])),
-        ),
-      ),
-    );
-    // The graph proves whose action was committed and what changed. The saved
-    // request supplies the rolled action, including receipts from older scenes.
-    const practiceIds = evidence.flatMap((rows, i) =>
-      requests[i]!.practiceWorld
-        ? rows.flatMap((r) => (r.state ? [r.state.requestId] : []))
-        : [],
-    );
-    const receipts = await this.#receivedActions(
-      requests.find((r) => r.practiceWorld)?.practiceWorld,
-      frame.actor,
-      practiceIds,
-    );
-    // 同じ対象を参照しただけの実演が他の根拠を押し出さないよう、
-    // 語や意味の一致、明示、個数変化、系列・状態の記録を残し、残りは対象別に直近を補う。
-    for (const [i, rows] of evidence.entries()) {
-      const request = requests[i]!;
-      if (!request.craft || rows.length < 2) continue;
-      const match = matches[i]!;
-      const words = new Set(experienceTerms(match.search));
-      const hits = new Set(
-        semantic[i]!.map((h) => (typeof h === "string" ? h : h.id)),
-      );
-      const recent = new Map<string, { id: string; at: number }>();
-      const skip = new Set<string>();
-      for (const { id, state, sharedReferences: refs } of rows) {
-        const node = events.get(id);
-        if (
-          state ||
-          !refs.length ||
-          node?.kind !== "event" ||
-          match.events.has(id) ||
-          hits.has(id) ||
-          request.pointed?.has(id) ||
-          request.requiredIds?.has(id) ||
-          refs.some(
-            (r) => r.match !== "sameId" || r.countBefore !== undefined,
-          ) ||
-          experienceTerms(node.text).some((word) => words.has(word))
-        )
-          continue;
-        const key = refs.map((r) => r.id).join(":"),
-          last = recent.get(key),
-          at = node.period.from;
-        if (!last || at > last.at) {
-          if (last) skip.add(last.id);
-          recent.set(key, { id, at });
-        } else skip.add(id);
-      }
-      evidence[i] = rows.filter((r) => r.state || !skip.has(r.id));
-    }
-    const experiences = evidence.map((rows, i) =>
-      rows.flatMap(({ id, state, sharedReferences }) => {
-        const receipt =
-          state && requests[i]!.practiceWorld
-            ? receipts.get(state.requestId)
-            : undefined;
-        const node = state
-          ? { id, kind: "script" as const, text: state.text }
-          : events.get(id);
-        return node && (state || node.kind === "event")
-          ? [
-              {
-                // 対抗の記録は、倒した相手の死体が現れても本文をGMが確定している。
-                node:
-                  node.kind === "event" &&
-                  node.appearances?.length &&
-                  !node.instantTarget
-                    ? {
-                        id,
-                        kind: node.kind,
-                        text: `出現した個体：${node.appearances.map((a) => a.species).join("、")}。その場の記録（発言中の主張は未確認）：${node.text}`,
-                      }
-                    : node,
-                experiencedBy: frame.actor,
-                ...(matches[i]!.events.has(id)
-                  ? { experienceRequest: matches[i]!.events.get(id) }
-                  : {}),
-                ...(state
-                  ? {
-                      stateExperience: state.ref,
-                      experienceRequest: state.requestId,
-                      ...(receipt?.action &&
-                      receipt.outcome.success &&
-                      receipt.outcome.roll !== undefined &&
-                      !receipt.outcome.repeated
-                        ? {
-                            confirmedAction: {
-                              action: receipt.action,
-                              success: true,
-                            },
-                          }
-                        : {}),
-                    }
-                  : {}),
-                ...(sharedReferences.length ? { sharedReferences } : {}),
-              },
-            ]
-          : [];
-      }),
-    );
-    npcJudgmentTiming.getStore()?.("assembleExperienceRecords");
-    // 未指定の道具でも現在の状態が作業を妨げ得る。製作では計量と選別の前に読む。
-    const craftSubjects = choice
-      ? []
-      : requests.flatMap((r) => (r.craft ? r.subjects : []));
-    const itemStates = craftSubjects.length
-      ? (
-          await this.#withItemStates(context.worldId, materials, craftSubjects)
-        ).slice(materials.length)
-      : [];
-    const required = new Set(requiredIds);
-    if (choice) {
-      for (const value of Object.values(choice.picks))
-        if (z.uuid().safeParse(value).success) required.add(value);
-    }
-    const selected = (await selectJudgmentMaterials({
-      ...(frame.ranks?.size ? { ranks: frame.ranks } : {}),
-      ...(frame.scoped ? { wholeFiltered: true } : {}),
-      experiences: experiences.map((rows, i) =>
-        requests[i]!.craft ? [...rows, ...itemStates] : rows,
-      ),
-      materials: frame.supplementOnly ? [] : materials,
-      requiredIds: required,
-      requests,
-      previewComplete: completeJudgmentPreview(materials),
-      hydrate: judgmentLoader(context),
-      ...(frame.onFiltered ? { onFiltered: frame.onFiltered } : {}),
-      measure: (rows, index, filtered, requiredOnly) => {
-        const value = stripJudgmentPreview(
-          frame.supplementOnly ? [...materials, ...rows] : rows,
-        );
-        if (frame.fits && !frame.fits(value as T[], index, requiredOnly))
-          return Infinity;
-        // 選択式は craftFits と judgeChecks が実際の質問・手段を含めて計量する。
-        if (choice && model.decision) return 0;
-        if (frame.measure) return frame.measure(value);
-        return measureDiceMaterials(
-          {
-            role: "user",
-            [diceJudgmentMaterials]: !creation || filtered,
-            [diceStoragePlace]: filtered ? undefined : frame.storagePlace,
-            content: JSON.stringify({
-              actor: frame.actor,
-              premise: frame.premise,
-              [creation ? "nodes" : "materials"]: value,
-              ...(frame.action?.(index, judgmentLabels(value)) ?? {
-                action: requests[index]!.text,
-                changes: requests[index]!.effect,
-              }),
-              consumable: judgmentConsumables(value, frame.consumable),
-            }),
-          },
-          cacheSkills,
-        );
-      },
-    })) as (T[] | undefined)[];
-    // 正本に戻すと judgmentLocation が外れる。送信時の再選別でも所在地を必須にする。
-    for (const row of materials as {
-      states?: { judgmentLocation?: boolean; node?: { id: string } }[];
-    }[])
-      for (const state of row.states ?? [])
-        if (state.judgmentLocation && state.node) required.add(state.node.id);
-    return Promise.all(
-      selected.map(async (rows, i) => {
-        if (!rows && !frame.supplementOnly) return;
-        const request = requests[i]!;
-        const packet = frame.supplementOnly
-          ? [...materials, ...(rows ?? [])]
-          : rows!;
-        return {
-          rows: request.craft
-            ? packet
-            : await this.#withItemStates(
-                context.worldId,
-                packet,
-                request.subjects,
-                undefined,
-                !!request.opponents?.length,
-              ),
-          selection: {
-            request,
-            requiredIds: required,
-            ranks: frame.ranks,
-            fixed: frame.supplementOnly ? materials.length : 0,
-          },
-        };
-      }),
-    );
-  }
-  // 資料に入った当事者の品に、今付いている状態を添える。使った後に足した状態を、
-  // 品の説明と並べて次の判定へ渡す（ADR-203）。確定の前提にはしない。
-  async #withItemStates<T>(
-    worldId: string,
-    rows: T[],
-    subjects: readonly string[],
-    holder?: string,
-    // 死体に残る「倒した行為の記録」は、今回の相手の現状と紛れるので、相手のいる行為には渡さない。
-    opposing = false,
-  ): Promise<T[]> {
-    const facts = rows as {
-      node?: { id: string };
-      belongings?: { items?: { id: string; label: string }[] };
-    }[];
-    const known = new Set(facts.flatMap((f) => (f.node ? [f.node.id] : [])));
-    const items = new Map(
-      facts.flatMap((f) =>
-        f.node && subjects.includes(f.node.id)
-          ? (f.belongings?.items ?? [])
-              .filter(({ id }) => !known.has(id))
-              .map(({ id, label }) => [id, label] as const)
-          : [],
-      ),
-    );
-    if (!items.size) return rows;
-    const context = this.store.context(worldId),
-      at = this.now().getTime();
-    const edges = await context.outgoingRelations(
-      [...items.keys()],
-      "status",
-      at,
-      at,
-      true,
-    );
-    const nodes = await context.nodes(
-      [...edges.values()].flat().map((edge) => edge.target),
-      true,
-    );
-    // 個体を倒して死体を残した出来事の記録。対抗で付いた状態や使った補助の状態と違い、その品の今の働きを表さない。
-    const slain = new Set<string>();
-    const records = opposing
-      ? [...edges.values()]
-          .flat()
-          .filter((edge) => edge.text === judged && !edge.stateOrigin)
-          .map((edge) => edge.target)
-      : [];
-    if (records.length) {
-      const about = await context.outgoingRelations(
-        records,
-        "status",
-        at,
-        at,
-        true,
-      );
-      const events = await context.nodes(
-        [...about.values()].flat().map((edge) => edge.target),
-        true,
-      );
-      for (const [record, links] of about)
-        if (
-          links.some((edge) => {
-            const event = events.get(edge.target);
-            return (
-              edge.role === "about" &&
-              event?.kind === "event" &&
-              event.instantTarget &&
-              event.appearances?.length
-            );
-          })
-        )
-          slain.add(record);
-    }
-    const added = [...items].flatMap(([id, text]) => {
-      const states = (edges.get(id) ?? [])
-        .flatMap((relation) => {
-          const node = nodes.get(relation.target);
-          return node &&
-            editableStatus(relation, node) &&
-            !slain.has(relation.target)
-            ? [
-                {
-                  node: { id: node.id, kind: node.kind, text: node.text },
-                  since: relation.period.from,
-                  ...(relation.period.until === undefined
-                    ? {}
-                    : { until: relation.period.until }),
-                  ...(relation.release ? { release: relation.release } : {}),
-                  relationId: relation.id,
-                  about: [],
-                },
-              ]
-            : [];
-        })
-        .sort((a, b) => a.since - b.since)
-        .slice(-itemStateLimit);
-      return states.length
-        ? [
-            {
-              node: { id, kind: "existence", text },
-              states,
-              omittedStates: 0,
-              ...(holder && { holder }),
-            },
-          ]
-        : [];
-    });
-    return added.length ? [...rows, ...(added as T[])] : rows;
   }
   async #validate(
     context: WorldContext,
@@ -21318,7 +20287,8 @@ export class BotPlay {
         );
         const action =
           "乗り物の専用操縦権を取得するため、指定された相手の所持または操縦に対抗する";
-        const [materials] = await this.#selectJudgment(
+        const [materials] = await selectJudgment(
+          this,
           context,
           facts,
           [],
@@ -21577,7 +20547,8 @@ export class BotPlay {
       ),
       ...(offer && { offer: conversation(offer, turnTextLimit / 2) }),
     };
-    const [materials] = await this.#selectJudgment(
+    const [materials] = await selectJudgment(
+      this,
       context,
       facts,
       target.instant ? [actor] : parties,
@@ -24504,7 +23475,8 @@ export class BotPlay {
           statusReview?.scripts,
           judgment,
         );
-        const [selected] = await this.#selectJudgment(
+        const [selected] = await selectJudgment(
+          this,
           context,
           materials,
           [...participants, ...places.flat(), ...judgmentReferences(changes)],

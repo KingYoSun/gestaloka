@@ -6,7 +6,7 @@ import {
   type DrawTableAction,
 } from "@gestaloka/contracts";
 import type pg from "pg";
-import { AccessError } from "../http/access.js";
+import { AccessError } from "../http/access-error.js";
 import { visibleTo } from "../world/belongings.js";
 import { directPlaces } from "../world/locations.js";
 import { derivedId } from "../world/model.js";
