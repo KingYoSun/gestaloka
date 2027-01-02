@@ -7,6 +7,7 @@ import {
 } from "./runtime-log-format.mjs";
 
 const minute = 60_000;
+const restartConfirmationDelay = 5_000;
 export const trialLimits = Object.freeze({
   repeatAfter: 60 * minute,
   unclassifiedWithin: 5 * minute,
@@ -104,7 +105,7 @@ function collectLiveness(state, batch, now, limits) {
     );
 
   for (const control of batch.lifecycle.toSorted((a, b) => a.at - b.at)) {
-    const { slot, generation, kind, at } = control;
+    const { slot, generation, kind, at, savedAt = at } = control;
     if (
       !slots.includes(slot) ||
       !["start", "heartbeat", "stop"].includes(kind) ||
@@ -122,23 +123,40 @@ function collectLiveness(state, batch, now, limits) {
         !state.unhealthy[outage] &&
         !plannedBetween(slot, old.at, at)
       )
-        recordException(
-          state,
-          {
-            world: unknownWorld,
-            service: "worker",
-            category: "unexpected-restart",
-            at,
-          },
-          now,
-          limits,
-        );
+        (state.restartCandidates ??= []).push({
+          from: old.at,
+          at,
+          readyAt: savedAt + restartConfirmationDelay,
+        });
     } else if (kind === "stop" && old && old.generation !== generation) {
       // Late records from a retired generation cannot update the current one.
       continue;
     }
     state.sources[slot] = { generation, at, stopped: kind === "stop" };
   }
+
+  // A planned stop may be saved just after its worker's startup. Apply
+  // all available plans before deciding which mature startups to report.
+  const waiting = [];
+  for (const candidate of state.restartCandidates ?? []) {
+    if (plannedBetween("worker", candidate.from, candidate.at)) continue;
+    if (now < candidate.readyAt) {
+      waiting.push(candidate);
+      continue;
+    }
+    recordException(
+      state,
+      {
+        world: unknownWorld,
+        service: "worker",
+        category: "unexpected-restart",
+        at: candidate.at,
+      },
+      now,
+      limits,
+    );
+  }
+  state.restartCandidates = waiting;
 
   const missing = [];
   for (const service of services) {
@@ -218,8 +236,10 @@ export async function pollExceptionAlerts({
   state.sources ??= {};
   state.unhealthy ??= {};
   if (batch) {
-    if (state.cursor && batch.cursor.generation !== state.cursor.generation)
+    if (state.cursor && batch.cursor.generation !== state.cursor.generation) {
       state.sources = {};
+      state.restartCandidates = [];
+    }
     for (const event of batch.events.toSorted((a, b) => a.at - b.at)) {
       if (
         validWorld(event.world) &&

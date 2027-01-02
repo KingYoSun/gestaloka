@@ -72,9 +72,10 @@ function readSegment(directory, { id, bytes }, offset, lines) {
     if (data[i] !== 10) continue;
     try {
       const line = JSON.parse(data.toString("utf8", begin, i));
-      if (!line.entry || !Number.isFinite(Date.parse(line.savedAt)))
+      const savedAt = Date.parse(line.savedAt);
+      if (!line.entry || !Number.isFinite(savedAt))
         throw Error("invalid runtime log line");
-      lines.push(line.entry);
+      lines.push({ entry: line.entry, savedAt });
     } catch {
       complete = false;
     }
@@ -156,12 +157,13 @@ export function readExceptionBatch(root, state, now) {
   const plans = new Map(
     (replaced ? [] : (state.plans ?? [])).map((plan) => [plan.id, { ...plan }]),
   );
-  for (const item of monitor.lines) {
+  for (const { entry: item, savedAt } of monitor.lines) {
     const at = Date.parse(item.at);
     if (["start", "stop", "heartbeat"].includes(item.kind)) {
       batch.lifecycle.push({
         kind: item.kind,
         at,
+        savedAt,
         slot: item.source?.slot,
         generation: item.source?.generation,
       });
@@ -240,7 +242,7 @@ export function readExceptionBatch(root, state, now) {
         gap(world, service);
       if (result.position?.segment || previous?.positions[stream])
         positions[stream] = result.position;
-      for (const item of result.lines) {
+      for (const { entry: item } of result.lines) {
         const at = Date.parse(item.at);
         if (
           !Number.isFinite(at) ||

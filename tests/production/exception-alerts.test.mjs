@@ -350,10 +350,10 @@ async function logFixture(t) {
       },
       at(minutes + 0.25),
     );
-  const control = (kind, minutes, fields = {}) =>
+  const control = (kind, minutes, fields = {}, savedMinutes = minutes) =>
     saved(
       { kind, at: new Date(at(minutes)).toISOString(), ...fields },
-      at(minutes),
+      at(savedMinutes),
     );
   return { root, stream, control, stored };
 }
@@ -691,4 +691,81 @@ test("A11　計画停止後に稼働していたワーカーの異常な再起�
     m.sent.map(({ details }) => [details.category, details.count]),
     [["unexpected-restart", 1]],
   );
+});
+
+async function restartFixture(t) {
+  const log = await logFixture(t);
+  const m = monitor();
+  const entries = [];
+  return {
+    sent: m.sent,
+    control(kind, seconds, fields, savedSeconds = seconds) {
+      entries.push(log.control(kind, seconds / 60, fields, savedSeconds / 60));
+    },
+    start(seconds, savedSeconds = seconds) {
+      this.control(
+        "start",
+        seconds,
+        {
+          source: { slot: "worker", generation: randomUUID() },
+        },
+        savedSeconds,
+      );
+    },
+    async tick(seconds) {
+      await log.stream("monitor", [{ id: 1, entries }]);
+      const minutes = seconds / 60;
+      await m.tick(minutes, readExceptionBatch(log.root, m.state, at(minutes)));
+    },
+  };
+}
+
+test("A11　起動の直後に確認しても、後から揃う計画停止の控えで再起動通知を抑える", async (t) => {
+  for (const initialPoll of [10.1, 15.1]) {
+    await t.test(
+      `起動の保存後 ${(initialPoll - 10).toFixed(1)} 秒に確認`,
+      async (t) => {
+        const f = await restartFixture(t);
+        f.start(0);
+        await f.tick(0);
+        f.start(9, 10);
+        if (initialPoll < 11) {
+          await f.tick(initialPoll);
+          assert.deepEqual(f.sent, []);
+        }
+        const id = randomUUID();
+        f.control(
+          "planned_stop_start",
+          1,
+          {
+            id,
+            reason: "deploy",
+            plannedUntil: new Date(at(0.5)).toISOString(),
+            slots: ["worker"],
+          },
+          11,
+        );
+        f.control("planned_stop_end", 11, { id }, 11.1);
+        await f.tick(initialPoll + (initialPoll < 11 ? 60 : 0));
+        assert.deepEqual(f.sent, []);
+      },
+    );
+  }
+});
+
+test("A8　計画のない再起動は、保存から2分以内に1件知らせる", async (t) => {
+  const f = await restartFixture(t);
+  f.start(0);
+  await f.tick(0);
+  f.start(9, 10);
+  await f.tick(10.1);
+  assert.deepEqual(f.sent, []);
+  await f.tick(70.1);
+  await f.tick(130.1);
+  assert.equal(f.sent.length, 1);
+  const [{ at: createdAt, details }] = f.sent;
+  assert.equal(details.category, "unexpected-restart");
+  assert.equal(details.count, 1);
+  assert.equal(details.period.from, new Date(at(9 / 60)).toISOString());
+  assert(Date.parse(createdAt) - at(10 / 60) <= 120_000);
 });
