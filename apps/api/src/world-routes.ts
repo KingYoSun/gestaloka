@@ -27,6 +27,8 @@ import {
   PlayRequestResult,
   PlacePeoplePage,
   CompanionDetails,
+  ReceivingSlots,
+  ReceivingSlotsQuery,
   SpectatingView,
   InventoryContents,
   InventoryContentsQuery,
@@ -838,6 +840,22 @@ export async function worldRoutes(
     },
     async (request) =>
       service().companionDetails(
+        await subject(request),
+        request.params.id,
+        request.query,
+      ),
+  );
+  app.get(
+    "/api/worlds/:id/receiving-slots",
+    {
+      schema: {
+        params: ResourceId,
+        querystring: ReceivingSlotsQuery,
+        response: { 200: ReceivingSlots, ...errors },
+      },
+    },
+    async (request) =>
+      service().receivingSlots(
         await subject(request),
         request.params.id,
         request.query,
