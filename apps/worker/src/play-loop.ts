@@ -3,6 +3,12 @@ import { once } from "node:events";
 import { unlink } from "node:fs/promises";
 import type { BotPlay } from "@gestaloka/server/play";
 import { workerSocket } from "./deployment.js";
+import { recordWorkerFailure } from "@gestaloka/server";
+
+export const logWorkerFailure = (operation: string) => (error: unknown) => {
+  recordWorkerFailure(operation, error);
+  console.error(error);
+};
 
 type QueueWorker = {
   stop: () => Promise<void>;
@@ -42,7 +48,7 @@ export async function startPlayLoop(
             worker.starting = worker.start();
             return worker.starting;
           })
-          .catch(console.error);
+          .catch(logWorkerFailure("resume_queue"));
       }
     });
     socket.resume();
@@ -76,28 +82,28 @@ export async function startPlayLoop(
     // 手番の上限時間はNPCの判断中にも過ぎるので、期限処理はNPCの手番の完了を待たない。
     expiring ??= play
       .expire()
-      .catch(console.error)
+      .catch(logWorkerFailure("expire"))
       .finally(() => {
         expiring = undefined;
       });
     // 1件の判断が長引いても、空いている枠は次の巡回で使う。
     const tick = play
       .tickNpcs(undefined, paused)
-      .catch(console.error)
+      .catch(logWorkerFailure("tick_npcs"))
       .finally(() => {
         ticks.delete(tick);
       });
     ticks.add(tick);
     arrivals ??= play
       .deliverReservations()
-      .catch(console.error)
+      .catch(logWorkerFailure("deliver_reservations"))
       .finally(() => {
         arrivals = undefined;
       });
     if (background && !backgroundWork)
       backgroundWork = Promise.resolve()
         .then(background)
-        .catch(console.error)
+        .catch(logWorkerFailure("background"))
         .finally(() => {
           backgroundWork = undefined;
         });

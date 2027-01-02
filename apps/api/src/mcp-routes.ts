@@ -6,6 +6,7 @@ import type { Operations } from "@gestaloka/server/operations";
 import { MCP_CONNECT } from "@gestaloka/server/mcp";
 import { AccessError } from "@gestaloka/server/access";
 import type { WorldAccess } from "@gestaloka/server/access";
+import { recordApiFailure } from "./runtime-log.js";
 
 const descriptions: Record<string, string> = {
   "creationPolicy.read":
@@ -37,6 +38,10 @@ const descriptions: Record<string, string> = {
     "残っている共有伝言の本文を書き換える。伝言には運営が書き換えたことが残り、投稿者に通知が届く。理由は監査記録だけに残り、投稿者には届かない。",
   "boards.remove":
     "残っている共有伝言を撤去する。本文は誰にも見えなくなり、撤去の記録だけがその場所の一覧に残る。投稿者に通知が届く。取り消せない。理由は監査記録だけに残り、投稿者には届かない。",
+  "offers.close":
+    "退会した人の受付中の出品を1件だけ閉じる。世界・出品・売り手の人物が一致し、売り手が退会済みで、処理中の購入も結果が未保存の購入もない時だけ変える。過去に売れた出品も閉じられる。過去の取引・品・代価・NPCの記憶は変えない。断った時は何も変えず、OFFER_TRADING（購入の処理中）・OFFER_TRADE_UNSAVED（世界では成立し結果が未保存）・OFFER_CLOSED（すでに閉じた）・OFFER_SELLER_MISMATCH（売り手違い）・OFFER_SELLER_NOT_WITHDRAWN（在籍中・担当NPC・見分けられない）・OFFER_NOT_FOUND（出品がないか権限がない）のどれかを返す。同じrequestIdの再送は同じ結果を返すので、確かめ直すときは新しいrequestIdを使う。",
+  "offers.reopen":
+    "offers.close で閉じた出品を、閉じる前の状態に戻す。closeRequestIdに閉じた時のrequestIdを渡す。その操作で閉じたままの出品だけを戻し、後から変わっていればOFFER_CHANGEDで断る。",
   "notices.send":
     "運営からのお知らせを、人物ごとの通知としてプレイヤーへ届ける。actorIdsを省くと、サーバー担当のNPCを除く操作中の人物全員に届く。プレイヤーはstatusのunreadNoticesで気づき、noticesで読む。同じrequestIdの再送では通知を増やさない。",
   "stories.list":
@@ -150,6 +155,11 @@ export async function mcpRoutes(
               ...(access ? { players: access.players } : {}),
             });
           } catch (error) {
+            recordApiFailure(
+              request,
+              error,
+              "worldId" in parsed.data ? parsed.data.worldId : undefined,
+            );
             if (!(error instanceof AccessError)) throw error;
           }
         }
@@ -202,6 +212,11 @@ export async function mcpRoutes(
                   content: [{ type: "text", text: JSON.stringify(result) }],
                 };
               } catch (error) {
+                recordApiFailure(
+                  request,
+                  error,
+                  "worldId" in input ? input.worldId : undefined,
+                );
                 if (!(error instanceof AccessError)) throw error;
                 return {
                   isError: true,
@@ -241,6 +256,7 @@ export async function mcpRoutes(
       }
     } catch (error) {
       if (!(error instanceof AccessError)) throw error;
+      recordApiFailure(request, error);
       if (error.status === 401)
         reply.header(
           "WWW-Authenticate",

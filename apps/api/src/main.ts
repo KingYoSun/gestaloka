@@ -8,10 +8,19 @@ import { WorldAccess } from "@gestaloka/server/access";
 import { OryIdentity } from "@gestaloka/server/identity";
 import { Operations } from "@gestaloka/server/operations";
 import { copyLegacyImages, images } from "@gestaloka/server/images";
+import {
+  beginRuntimeLog,
+  recordRuntimeError,
+  stopRuntimeLog,
+} from "../../../infra/production/monitor/runtime-log-client.mjs";
 
+beginRuntimeLog("api");
 const databases = connectDatabases();
 let app: Awaited<ReturnType<typeof createApp>> | undefined;
-databases.queue.on("error", (error) => console.error(error));
+databases.queue.on("error", (error) => {
+  recordRuntimeError("queue", "internal_error");
+  console.error(error);
+});
 try {
   await databases.verify();
   const identity = process.env.ORY_KRATOS_PUBLIC_URL
@@ -67,9 +76,10 @@ try {
   });
   console.log("API ready");
   if (access)
-    void copyLegacyImages(databases.postgres).catch((error: unknown) =>
-      console.error("旧版の画像の移行を中断しました", error),
-    );
+    void copyLegacyImages(databases.postgres).catch((error: unknown) => {
+      recordRuntimeError("copy_legacy_images", "internal_error");
+      console.error("旧版の画像の移行を中断しました", error);
+    });
 } catch (error) {
   await app?.close();
   await databases.queue.stop();
@@ -82,6 +92,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
       await app?.close();
       await databases.queue.stop();
       await databases.close();
+      await stopRuntimeLog();
     })();
   });
 }

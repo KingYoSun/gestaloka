@@ -90,6 +90,13 @@ export const operations = {
       "boards.remove": "共有伝言を運営として撤去する",
     },
   ],
+  offers: [
+    "退会した人の出品",
+    {
+      "offers.close": "退会した人の受付中の出品を1件閉じる",
+      "offers.reopen": "閉じた出品を元の状態に戻す",
+    },
+  ],
   invites: [
     "招待",
     {

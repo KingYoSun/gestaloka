@@ -17,6 +17,7 @@ import { worldNow } from "../world/model.js";
 import type { PlayerCharacter, JoinWorld } from "@gestaloka/contracts";
 import { z } from "zod";
 import { defineSchema } from "../schema.js";
+import { recordWorkerFailure } from "./worker-failure.js";
 
 export type CharacterEvidence = {
   ids: string[];
@@ -550,12 +551,16 @@ export class WorldPlayers {
       db.release();
     }
   }
-  async tick(id: string, jobId?: string) {
+  async tick(
+    id: string,
+    jobId?: string,
+    resolvedWorld?: (world: string) => void,
+  ) {
     return RuntimeExecutions.run(this.pool, "join", id, jobId, () =>
-      this.#tick(id),
+      this.#tick(id, resolvedWorld),
     );
   }
-  async #tick(id: string) {
+  async #tick(id: string, resolvedWorld?: (world: string) => void) {
     const claim = randomUUID();
     const row = await this.#transaction(async (db) => {
       const row = (
@@ -569,6 +574,7 @@ export class WorldPlayers {
       await db.query("UPDATE world_join SET claim=$2 WHERE id=$1", [id, claim]);
       return { ...row, claim };
     });
+    resolvedWorld?.(row.construction_id);
     if (row.claim !== claim) return;
     try {
       await RuntimeControl.check(this.pool, {
@@ -630,14 +636,19 @@ export class WorldPlayers {
       this.queueName,
       { localConcurrency: 2, pollingIntervalSeconds: 0.5 },
       async (jobs) => {
-        for (const job of jobs)
+        for (const job of jobs) {
+          let world: string | undefined;
           try {
-            await this.tick(job.data.id, job.id);
-          } catch {
+            await this.tick(job.data.id, job.id, (id) => {
+              world = id;
+            });
+          } catch (error) {
+            recordWorkerFailure("world_join", error, world);
             console.error(
               JSON.stringify({ joinId: job.data.id, state: "paused" }),
             );
           }
+        }
       },
     );
   }

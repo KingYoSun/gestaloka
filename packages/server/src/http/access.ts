@@ -1,5 +1,5 @@
 export { TurnSignals } from "./turn-signals.js";
-export { AccessError } from "./access-error.js";
+export { AccessError, isExpectedAccessError } from "./access-error.js";
 import { AccessError } from "./access-error.js";
 import { npcReport } from "../runtime/npc-mode.js";
 import { publishedLaws } from "../runtime/extension-laws.js";
@@ -51,6 +51,7 @@ import {
   PlayerStatus,
   PlayRun,
   type FriendQuery,
+  type ReceivingSlotsQuery,
   type PlacePeoplePage,
   type SpectatingView,
   type ReceiptResult,
@@ -1012,6 +1013,23 @@ export class WorldAccess {
     );
     return reread(() =>
       this.botPlay.companionDetails(id, grant.actor_id!, targetId),
+    );
+  }
+
+  async receivingSlots(
+    subject: string,
+    id: string,
+    { actorId, applicationId }: z.infer<typeof ReceivingSlotsQuery>,
+  ) {
+    const grant = await this.authorize(
+      subject,
+      id,
+      "player",
+      this.pool,
+      actorId,
+    );
+    return reread(() =>
+      this.botPlay.receivingSlots(id, grant.actor_id!, applicationId),
     );
   }
 

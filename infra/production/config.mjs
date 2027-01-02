@@ -302,3 +302,8 @@ export async function initializeDeployment(directory, input) {
   );
   return renderDeployment(root);
 }
+export function runtimeLogComposeArgs(mode, overlay) {
+  return mode === "testing" && process.env.GESTALOKA_RUNTIME_LOG_SOCKET_DIR
+    ? ["-f", overlay]
+    : [];
+}
