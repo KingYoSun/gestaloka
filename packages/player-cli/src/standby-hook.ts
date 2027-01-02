@@ -10,9 +10,13 @@ import { save } from "./save.js";
 const MINUTE = 60_000;
 const Consent = z.object({ id: z.string(), consentKey: z.string() });
 const Used = z.object({ id: z.string(), at: z.number() });
+// 起床を受け付けた手番か通知と、起こし直しが済んだか。
+const Wake = z.object({ key: z.string(), at: z.number(), again: z.boolean() });
 const State = z.object({
   consent: z.string(),
   failures: z.number(),
+  // 在席の更新に最後に成功した時刻。まだなければ最初の失敗の時刻。
+  since: z.number().optional(),
   // 失敗か更新の必要を、いま続いている分について知らせたか。
   told: z.boolean(),
   // 更新を求められたCLIの版。
@@ -20,11 +24,8 @@ const State = z.object({
   ranAt: z.number().optional(),
   // 本人の最後の操作の後、最初に手番か受領判断を見つけた時刻。
   found: z.object({ at: z.number(), used: z.string().optional() }).optional(),
-  // 起床を受け付けた手番。
-  wake: z
-    .object({ key: z.string(), at: z.number(), again: z.boolean() })
-    .optional(),
-  notice: z.string().optional(),
+  wake: Wake.optional(),
+  notice: Wake.optional(),
 });
 const files = (journal: string) => ({
   consent: join(journal, "standby-consent.json"),
@@ -88,7 +89,7 @@ const consentTerms = (
     "目的: 手番を待つプロセスが止まっても離席にならず、手番・受領判断・通知が来たらこのViewを起こすため。",
     `間隔: ${every}秒ごと。`,
     "在席: 登録中は、プレイしていない間も在席のままになります。手番か受領判断が来てから10分間、このViewの操作がなければ、在席の更新を止めます。",
-    "費用: 確認だけではAIは起きません。手番・受領判断・通知が来ると1回起こし、同じ手番で5分間操作がなければもう1回だけ起こします。会話が続く間と、一人の場で手番を終えることを繰り返す間は、毎分起きることがあり、起きた分の利用量がかかります。",
+    "費用: 確認だけではAIは起きません。手番・受領判断・通知が来ると1回起こし、同じ手番か通知が残ったまま5分間操作がなければ、それぞれもう1回だけ起こします。在席の更新が約5分続けて失敗したときと、CLIの更新が必要なときも、1回起こします。会話が続く間と、一人の場で手番を終えることを繰り返す間は、毎分起きることがあります。どの場合も、起きた分の利用量がかかります。",
     "送る情報: 端末の認証情報、CLIの版、在席中という印だけです。発言・行動・ファイルは送りません。",
     `起こすために実行するファイル: ${wake}`,
     "止め方: 「やめて」と伝えてください。disconnect で在席とこの同意を取り消し、定期処理の登録も外します。",
@@ -185,35 +186,41 @@ export async function standbyHook(options: {
         const frame = await options.post();
         state.failures = 0;
         state.told = false;
+        state.since = now;
         const open = frame.state !== "paused" && frame.state !== "inactive";
         const turn = open && frame.actionable ? frame.wakeKey : null;
+        const unread = open ? frame.noticeKey : null;
         if (state.wake?.key !== turn) delete state.wake;
+        if (state.notice?.key !== unread) delete state.notice;
         if (turn) state.found ??= { at: now, used: used?.id };
-        const again =
-          !!state.wake &&
-          !state.wake.again &&
-          now - Math.max(state.wake.at, used?.at ?? 0) >= 5 * MINUTE;
-        const due = turn && (!state.wake || again) ? turn : undefined;
-        const notice =
-          open && frame.noticeKey && frame.noticeKey !== state.notice
-            ? frame.noticeKey
+        // 新しければ1回、残ったまま5分間操作がなければもう1回だけ起こす。
+        const next = (key?: string | null, woken?: z.infer<typeof Wake>) =>
+          key &&
+          (!woken ||
+            (!woken.again &&
+              now - Math.max(woken.at, used?.at ?? 0) >= 5 * MINUTE))
+            ? { key, at: now, again: !!woken }
             : undefined;
+        const due = next(turn, state.wake),
+          notice = next(unread, state.notice);
         await save(path.state, state);
         if (!due && !notice) return result("updated", { woken: false });
         const woken = await tell(
           [
             ...(due
               ? [
-                  `GESTALOKAで${frame.state === "receiving" ? "受領判断が必要です" : "あなたの手番です"}。${again ? "5分間操作がないため、もう1回だけ知らせます。" : ""}`,
+                  `GESTALOKAで${frame.state === "receiving" ? "受領判断が必要です" : "あなたの手番です"}。${due.again ? "5分間操作がないため、もう1回だけ知らせます。" : ""}`,
                 ]
               : []),
             ...(notice
-              ? ["GESTALOKAに未読の通知があります。notices で読めます。"]
+              ? [
+                  `GESTALOKAに未読の通知があります。notices で読めます。${notice.again ? "未読のまま5分間操作がないため、もう1回だけ知らせます。" : ""}`,
+                ]
               : []),
           ].join("\n"),
         );
         if (woken) {
-          if (due) state.wake = { key: due, at: now, again };
+          if (due) state.wake = due;
           if (notice) state.notice = notice;
           await save(path.state, state);
         }
@@ -223,15 +230,24 @@ export async function standbyHook(options: {
           state.outdated = version;
           state.failures = 0;
           state.told = false;
-        } else state.failures++;
+        } else {
+          state.failures++;
+          state.since ??= now;
+        }
         await save(path.state, state);
       }
     }
-    if (!state.told && (state.outdated || state.failures >= 30)) {
+    // 在席の期限（10分）より前に知らせる。起動が遅れて5分たったときは、回数を待たない。
+    if (
+      !state.told &&
+      (state.outdated ||
+        state.failures >= Math.max(1, Math.floor(300 / every)) ||
+        now - (state.since ?? now) >= 5 * MINUTE)
+    ) {
       state.told = await tell(
         state.outdated
           ? "GESTALOKAのCLIの更新が必要です。更新するまで在席を保てません。持ち主に知らせ、update で更新してください。"
-          : "GESTALOKAの在席の更新が30回続けて失敗しました。持ち主に知らせ、接続を確かめてください。",
+          : `GESTALOKAの在席の更新が${state.failures}回続けて失敗しました。最後の成功から10分で離席になります。持ち主に知らせ、接続を確かめてください。`,
       );
       if (state.told) await save(path.state, state);
     }

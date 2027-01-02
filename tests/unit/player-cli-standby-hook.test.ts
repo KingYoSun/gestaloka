@@ -60,6 +60,9 @@ async function view(name = "view", shared?: string) {
     wakeKey: null as string | null,
     noticeKey: null as string | null,
     log: [] as string[],
+    every: 60,
+    // サーバーに届かない間。
+    down: false,
     says: new Map<string, string>(),
     // 次の応答だけを差し替える。
     reply: undefined as ((response: ServerResponse) => unknown) | undefined,
@@ -80,6 +83,10 @@ async function view(name = "view", shared?: string) {
     for await (const chunk of request) text += chunk;
     const body = text && JSON.parse(text);
     const path = request.url!.replace(/\?.*/, "").split("/").slice(4).join("/");
+    if (game.down) {
+      game.log.push("down");
+      return response.destroy();
+    }
     const json = (data: unknown) => {
       response.setHeader("content-type", "application/json");
       response.end(JSON.stringify(data));
@@ -101,6 +108,10 @@ async function view(name = "view", shared?: string) {
     game.reply = undefined;
     if (reply) return reply(response);
     if (path === "waiting") return json(frame());
+    if (path === "notices") {
+      game.noticeKey = null;
+      return json({ notices: [] });
+    }
     if (body)
       return json({
         state: "accepted",
@@ -169,7 +180,19 @@ async function view(name = "view", shared?: string) {
     return out ? JSON.parse(out) : undefined;
   };
   const hook = (...args: string[]) =>
-    run("standby", "--hook", "--every", "60", "--wake", wake, ...args);
+    run(
+      "standby",
+      "--hook",
+      "--every",
+      String(game.every),
+      "--wake",
+      wake,
+      ...args,
+    );
+  const woken = () =>
+    existsSync(wakes)
+      ? readFileSync(wakes, "utf8").split("\0").slice(0, -1)
+      : [];
   return {
     game,
     home,
@@ -187,20 +210,27 @@ async function view(name = "view", shared?: string) {
         result: "agreed",
       });
     },
-    // 時計を進めながら、毎分1回ずつ定期起動する。
-    async ticks(minutes: number, each?: () => unknown) {
+    // 時計を進めながら、間隔どおりに1回ずつ定期起動する。
+    async ticks(times: number, each?: (index: number) => unknown) {
       let last;
-      for (let i = 0; i < minutes; i++) {
-        game.now += 60_000;
+      for (let i = 0; i < times; i++) {
+        game.now += game.every * 1000;
         last = await hook();
-        await each?.();
+        await each?.(i);
       }
       return last;
     },
-    wakes: () =>
-      existsSync(wakes)
-        ? readFileSync(wakes, "utf8").split("\0").slice(0, -1)
-        : [],
+    // ticks と同じに動かし、最初の回を0分として、起こした時刻を分で返す。
+    async wokenAt(times: number, each?: (index: number) => unknown) {
+      const at: number[] = [];
+      let seen = woken().length;
+      await this.ticks(times, async (i) => {
+        for (; seen < woken().length; seen++) at.push((i * game.every) / 60);
+        await each?.(i);
+      });
+      return at;
+    },
+    wakes: woken,
     online: () => game.active && game.now - game.seen <= 600_000,
     async close() {
       server.closeAllConnections();
@@ -220,7 +250,7 @@ const scenario = (name: string, play: (view: View) => Promise<void>) =>
         await it.close();
       }
     },
-    60000,
+    120000,
   );
 // 起床の文のとおりに動く本人。status を読み、結果を見ていない操作は recover で確かめる。
 async function obey(it: View) {
@@ -267,7 +297,7 @@ scenario("2・14: listen を止めた後は定期処理だけが起こす", asyn
   expect(it.wakes()).toHaveLength(1);
   expect(it.wakes()[0]).toContain("あなたの手番です");
   expect(it.wakes()[0]).toContain("未読の通知");
-  it.game.wakeKey = null;
+  Object.assign(it.game, { wakeKey: null, noticeKey: null });
   await it.ticks(11);
   expect(it.online()).toBe(true);
   expect(it.wakes()).toHaveLength(1);
@@ -328,7 +358,7 @@ scenario("7: 操作を続けている間は起こし直さない", async (it) =>
   expect(it.wakes()).toHaveLength(2);
 });
 
-scenario("6・8: 通知は1回起こし、停止中は起こさない", async (it) => {
+scenario("6・8: 通知でも起こし、停止中は起こさない", async (it) => {
   await it.agree();
   Object.assign(it.game, { state: "paused", wakeKey: "a", noticeKey: "n" });
   await it.ticks(2);
@@ -336,8 +366,7 @@ scenario("6・8: 通知は1回起こし、停止中は起こさない", async (i
   await it.ticks(2);
   expect(it.wakes()).toEqual([]);
   Object.assign(it.game, { state: undefined, wakeKey: null });
-  await it.ticks(7);
-  expect(it.wakes()).toHaveLength(1);
+  expect(await it.wokenAt(5)).toEqual([0]);
 });
 
 scenario("9・10: 撤回の後は、登録が残っていても通信しない", async (it) => {
@@ -391,7 +420,7 @@ test.concurrent.each(["通信", "起床の受付"])(
       await it.close();
     }
   },
-  60000,
+  120000,
 );
 
 scenario(
@@ -439,7 +468,7 @@ test.concurrent.each([0, 0.5])(
       await it.close();
     }
   },
-  60000,
+  120000,
 );
 
 test.concurrent.each([
@@ -463,29 +492,128 @@ test.concurrent.each([
       await it.close();
     }
   },
-  60000,
+  120000,
 );
 
-scenario("16: 失敗が30回続いた時に1回だけ知らせる", async (it) => {
-  await it.agree();
+// 失敗の種類を混ぜて続ける。
+const failing = (it: View) => {
   const replies = [
     (response: ServerResponse) => response.end(),
     (response: ServerResponse) => response.end('{"state":"turn"}'),
     (response: ServerResponse) => response.destroy(),
   ];
-  const fail = async (times: number) => {
-    for (let i = 0; i < times; i++) {
-      it.game.reply = replies[i % 3];
+  let count = 0;
+  const next = () => (it.game.reply = replies[count++ % 3]);
+  next();
+  return next;
+};
+test.concurrent.each([
+  [60, 5],
+  [90, 3],
+  [120, 2],
+  [180, 1],
+  [240, 1],
+  [300, 1],
+])(
+  "16・A1・A7: %s秒間隔では、失敗が%s回続いた時に1回だけ知らせる",
+  async (every, count) => {
+    const it = await view();
+    try {
+      it.game.every = every;
+      await it.agree();
       await it.ticks(1);
+      const at = await it.wokenAt(count + 600 / every, failing(it));
+      expect(at).toEqual([((count - 1) * every) / 60]);
+      expect(it.wakes()[0]).toContain(`${count}回続けて失敗`);
+      expect(it.wakes()[0]).toContain("先に status");
+    } finally {
+      await it.close();
     }
+  },
+  120000,
+);
+
+scenario("A2・C2: 起動が遅れても、最後の成功から5分で知らせる", async (it) => {
+  await it.agree();
+  const fail = async (seconds: number) => {
+    it.game.now += seconds * 1000;
+    it.game.down = true;
+    await it.hook();
+    return it.wakes().length;
   };
-  await fail(2);
+  const succeed = async () => {
+    it.game.down = false;
+    await it.ticks(1);
+  };
+  await succeed();
+  expect(await fail(60)).toBe(0);
+  expect(await fail(239)).toBe(0);
+  await succeed();
+  expect(await fail(60)).toBe(0);
+  expect(await fail(240)).toBe(1);
+  // 止まっていた端末が再開した最初の回。
+  await succeed();
+  expect(await fail(1800)).toBe(2);
+  await succeed();
+  it.game.now += 1800_000;
+  await succeed();
+  expect(it.wakes()).toHaveLength(2);
+});
+
+scenario("A3〜A6: 成功で数え直し、受け付けられるまで知らせる", async (it) => {
+  await it.agree();
+  it.game.down = true;
+  expect(await it.wokenAt(7)).toEqual([4]);
+  const recover = async () => {
+    it.game.down = false;
+    await it.ticks(1);
+    it.game.down = true;
+  };
+  await recover();
+  expect(await it.wokenAt(4)).toEqual([]);
+  await recover();
+  expect(await it.wokenAt(7)).toEqual([4]);
+  await recover();
+  it.during("before", "exit 1");
+  expect(await it.wokenAt(8)).toEqual([5]);
+  await recover();
+  it.during("before", "exit 1");
+  expect(await it.wokenAt(5)).toEqual([]);
+  await recover();
+  expect(it.wakes()).toHaveLength(3);
+});
+
+scenario("A8・A9: 更新・撤回・無効・応答なしでは警告しない", async (it) => {
+  await it.agree();
   await it.ticks(1);
-  await fail(29);
-  expect(it.wakes()).toEqual([]);
-  await fail(2);
-  expect(it.wakes()).toHaveLength(1);
-  expect(it.wakes()[0]).toContain("30回続けて失敗");
+  it.game.down = true;
+  await it.ticks(3);
+  await it.run("disconnect");
+  const silent = async () => {
+    const sent = it.game.log.length;
+    expect(await it.wokenAt(7)).toEqual([]);
+    expect(it.game.log).toHaveLength(sent);
+  };
+  await silent();
+  await it.agree();
+  await it.ticks(3);
+  await it.script("# 変更");
+  await silent();
+  await it.agree();
+  await it.ticks(3);
+  it.game.down = false;
+  it.game.reply = (response) => {
+    response.statusCode = 426;
+    response.end('{"code":"PLAYER_CLI_UPDATE_REQUIRED","message":"更新"}');
+  };
+  expect(await it.wokenAt(7)).toEqual([0]);
+  expect(it.wakes()[0]).toContain("CLIの更新が必要");
+  await it.run("disconnect");
+  await it.agree();
+  it.game.wakeKey = "a";
+  expect(await it.wokenAt(10)).toEqual([0, 5]);
+  it.game.down = true;
+  await silent();
 });
 
 scenario("17: CLIの更新が必要なら、1回知らせて通信を止める", async (it) => {
@@ -538,3 +666,156 @@ scenario("19: 片方のViewの撤回は、もう片方に影響しない", async
     await other.close();
   }
 });
+
+scenario(
+  "B1: 未読のまま操作がなければ、5分後にもう1回だけ起こす",
+  async (it) => {
+    await it.agree();
+    it.game.noticeKey = "n";
+    expect(await it.wokenAt(31)).toEqual([0, 5]);
+    expect(it.wakes()[1]).toMatch(/未読の通知.*もう1回だけ/);
+    expect(it.game.log).toEqual(Array(31).fill("active:true"));
+  },
+);
+
+scenario(
+  "B2〜B4: 操作から数え、読めば終わり、新しい通知は別に数える",
+  async (it) => {
+    await it.agree();
+    it.game.noticeKey = "n";
+    const status = (i: number) => i % 10 === 3 && it.run("status");
+    expect(await it.wokenAt(25, status)).toEqual([0, 8]);
+    it.game.noticeKey = "m";
+    expect(await it.wokenAt(8, (i) => i === 2 && it.run("notices"))).toEqual([
+      0,
+    ]);
+    it.game.noticeKey = "a";
+    const arrive = (i: number) => i === 2 && (it.game.noticeKey = "b");
+    expect(await it.wokenAt(20, arrive)).toEqual([0, 3, 8]);
+  },
+);
+
+test.concurrent.each(["既読", "paused", "inactive", "撤回"])(
+  "B5: %sの後に同じキーが来たら、新しい通知として起こす",
+  async (by) => {
+    const it = await view();
+    try {
+      await it.agree();
+      it.game.noticeKey = "n";
+      expect(await it.wokenAt(7)).toEqual([0, 5]);
+      if (by === "撤回") {
+        await it.run("disconnect");
+        await it.agree();
+      } else {
+        if (by === "既読") it.game.noticeKey = null;
+        else it.game.state = by;
+        await it.ticks(1);
+        Object.assign(it.game, { noticeKey: "n", state: undefined });
+      }
+      expect(await it.wokenAt(7)).toEqual([0, 5]);
+    } finally {
+      await it.close();
+    }
+  },
+  120000,
+);
+
+scenario("B6・B9: 失敗では数え直さず、受け付けた分だけを数える", async (it) => {
+  await it.agree();
+  it.game.noticeKey = "n";
+  it.during("before", "exit 1");
+  const disturb = (i: number) => {
+    it.game.down = i === 1 || i === 2;
+    if (i === 5) it.during("before", "exit 1");
+  };
+  expect(await it.wokenAt(20, disturb)).toEqual([1, 7]);
+});
+
+scenario("B7: 手番と通知が同じ回なら、まとめて起こす", async (it) => {
+  await it.agree();
+  Object.assign(it.game, { wakeKey: "a", noticeKey: "n" });
+  expect(await it.wokenAt(9)).toEqual([0, 5]);
+  for (const text of it.wakes()) expect(text).toMatch(/手番です[^]*未読の通知/);
+});
+
+scenario(
+  "B8・5: 通知では在席を延ばさず、止めた後も数え直さない",
+  async (it) => {
+    await it.agree();
+    it.game.wakeKey = "a";
+    const arrive = (i: number) => i === 1 && (it.game.noticeKey = "n");
+    expect(await it.wokenAt(15, arrive)).toEqual([0, 2, 5, 7]);
+    expect(it.game.log).toHaveLength(10);
+    await it.run("status");
+    expect(await it.wokenAt(9)).toEqual([]);
+    expect(it.game.log.slice(-9)).toEqual(Array(9).fill("active:true"));
+  },
+);
+
+test.concurrent.each([
+  ["通知", 0, [0, 1, 6]],
+  ["再通知", 5, [0, 5, 6]],
+  ["警告", 4, [4, 5]],
+] as const)(
+  "B10: %sの受付の直後に強制終了しても、余計な起床は1回",
+  async (kind, at, times) => {
+    const it = await view();
+    try {
+      await it.agree();
+      if (kind === "警告") it.game.down = true;
+      else it.game.noticeKey = "n";
+      const kill = () => it.during("after", "kill -9 $PPID");
+      if (!at) kill();
+      expect(await it.wokenAt(15, (i) => i === at - 1 && kill())).toEqual(
+        times,
+      );
+    } finally {
+      await it.close();
+    }
+  },
+  120000,
+);
+
+scenario(
+  "C1・C3: 端末が止まった後、通知は起こし直し、手番は止めたままにする",
+  async (it) => {
+    await it.agree();
+    it.game.noticeKey = "n";
+    await it.ticks(1);
+    it.game.now += 1800_000;
+    expect(it.online()).toBe(false);
+    expect(await it.wokenAt(10)).toEqual([0]);
+    expect(it.online()).toBe(true);
+    Object.assign(it.game, { wakeKey: "a", noticeKey: null });
+    await it.ticks(1);
+    it.game.now += 1800_000;
+    expect(await it.wokenAt(3)).toEqual([]);
+    expect(it.online()).toBe(false);
+    await it.run("status");
+    await it.ticks(1);
+    expect(it.online()).toBe(true);
+  },
+);
+
+scenario("C4: 用件がなければ起こさない", async (it) => {
+  await it.agree();
+  expect(await it.wokenAt(60)).toEqual([]);
+  expect(it.game.log).toEqual(Array(60).fill("active:true"));
+});
+
+scenario(
+  "C6: 再通知の後も、文のとおりに動けば発言は1件のまま終わる",
+  async (it) => {
+    await it.agree();
+    await it.ticks(1);
+    it.game.noticeKey = "n";
+    await it.ticks(1);
+    it.game.reply = (response) => response.destroy();
+    await it.run("say", "--text", "やあ");
+    expect(await it.wokenAt(6)).toEqual([4]);
+    await obey(it);
+    await it.run("notices");
+    expect(await it.wokenAt(10)).toEqual([]);
+    expect([...it.game.says.values()]).toEqual(["やあ"]);
+  },
+);
