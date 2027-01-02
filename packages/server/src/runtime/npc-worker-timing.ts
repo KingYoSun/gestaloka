@@ -1,6 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 export const npcWorkerTiming = new AsyncLocalStorage<NpcWorkerTiming>();
+export const npcJudgmentTiming = new AsyncLocalStorage<
+  (stage: string) => void
+>();
 
 export class NpcWorkerTiming {
   readonly #started: number;
