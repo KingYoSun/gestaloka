@@ -17,15 +17,15 @@ import {
 import { InventoryBundleError } from "../world/inventory-bundles.js";
 import type { Change } from "../world/model.js";
 import { WorldConflict, type WorldContext } from "../world/store.js";
-import type { BotPlay, Receipt, SeriesExchange, Session } from "./bot-play.js";
+import type { BotPlay, SeriesExchange, Session } from "./bot-play.js";
 import type { ReceiptTrade } from "./play-applications.js";
 import { directChangeScope } from "./play-change-scope.js";
+import { receiptOwner, type Receipt } from "./receipt-view.js";
 import { latest } from "./state-lifetime.js";
 
 type Db = Pick<pg.Pool, "query">;
 export type TradeReads = {
   bot: Pick<BotPlay, "pool" | "store" | "applications" | "world">;
-  receiptOwner: (receipt: Receipt, viewer?: string) => string | undefined;
   session: (
     world: string,
     actor: string,
@@ -70,7 +70,7 @@ export async function receivingSlots(
   const { bot } = reads;
   const live = (await reads.session(world, actor, bot.pool))?.data.receiving;
   const r =
-    live?.id === id && reads.receiptOwner(live, actor) === actor
+    live?.id === id && receiptOwner(live, actor) === actor
       ? live
       : await bot.applications.awaiting(world, actor, id);
   if (!r) return { slots: [] };
