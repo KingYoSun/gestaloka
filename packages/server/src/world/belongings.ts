@@ -294,13 +294,10 @@ export async function withItemTexts<T extends { id: string; since: number }>(
   );
 }
 
-export function moveOutcomeKey({
-  item,
-  to,
-  count,
-}: Pick<Extract<BelongingOp, { type: "move" }>, "item" | "to" | "count">) {
-  return `${item}:${to}:${count ?? ""}`;
-}
+export type MoveDetails = Map<
+  string,
+  Map<string, { itemId: string; count: number }>
+>;
 
 // 操作を差分へ変える。進行中のシーンは世界内の時点が互いにずれるため、終了・改訂する
 // 記録より前の時点を指定された場合は、その記録の時点まで確定時点を進める。
@@ -315,7 +312,7 @@ export async function planBelongings(
   })[],
   destinations?: Map<string, string>,
   privateSource?: string,
-  destinationsByMove?: Map<string, string>,
+  moveDetails?: MoveDetails,
 ) {
   const change: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
   const released = new Set<string>();
@@ -444,7 +441,6 @@ export async function planBelongings(
   // 移す物品の取り分。最後に差分へ変える。
   const parts: {
     key: string;
-    outcomeKey?: string;
     item: string;
     count?: number;
     to: string;
@@ -632,7 +628,6 @@ export async function planBelongings(
         }
         parts.push({
           key: `${index}:${op.item}`,
-          ...(destinationsByMove && { outcomeKey: moveOutcomeKey(op) }),
           item: op.item,
           ...((await take(op.item, op.count)) ? {} : { count: op.count! }),
           to: op.to,
@@ -739,21 +734,30 @@ export async function planBelongings(
   }
   const moving = new Set(parts.map((part) => part.item));
   for (const part of parts) {
-    const recordDestination = (id: string) => {
-      destinations?.set(part.item, id);
-      if (part.outcomeKey) destinationsByMove?.set(part.outcomeKey, id);
-    };
     const privatePayment = part.item === privateSource;
     const source = (await current(part.item))!,
       held = (await incoming(part.item)).filter((edge) => !edge.role),
       count =
         part.count ?? (source.kind === "existence" ? source.count : undefined);
+    const recordDestination = (itemId: string) => {
+      destinations?.set(part.item, itemId);
+      if (!moveDetails) return;
+      let recipients = moveDetails.get(part.item);
+      if (!recipients) {
+        recipients = new Map();
+        moveDetails.set(part.item, recipients);
+      }
+      recipients.set(part.to, {
+        itemId,
+        count: (recipients.get(part.to)?.count ?? 0) + (count ?? 1),
+      });
+    };
     if (part.into) {
       const into = (await current(part.into)) as Extract<
         WorldNode,
         { kind: "existence" }
       >;
-      if (destinations || destinationsByMove)
+      if (destinations || moveDetails)
         recordDestination(await grow(into, count ?? 1));
       if (!part.count) end(held);
       continue;

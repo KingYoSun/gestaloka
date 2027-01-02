@@ -7,7 +7,11 @@ import { setupBotPlayFixture } from "../support/bot-play-fixture.js";
 const play = setupBotPlayFixture();
 const herb = "薬草";
 
-async function stage(timing: "同席" | "後から", recipientCount = 2) {
+async function stage(
+  timing: "同席" | "後から",
+  recipientCount = 2,
+  bundleCount = 10,
+) {
   const f = await play.fixture(recipientCount + 1);
   const [sender, ...recipients] = f.actors as [string, ...string[]];
   const create = async (holder: string, label: string, count?: number) => {
@@ -16,7 +20,7 @@ async function stage(timing: "同席" | "後から", recipientCount = 2) {
     ]);
     return changes.nodes.find((node) => node.text === label)!.id;
   };
-  const bundle = await create(sender, herb, 10);
+  const bundle = await create(sender, herb, bundleCount);
   if (timing === "同席") {
     for (const i of recipients.keys()) {
       await f.move(i + 1, f.place);
@@ -26,8 +30,9 @@ async function stage(timing: "同席" | "後から", recipientCount = 2) {
   }
   const requestId = randomUUID();
   const distribute = async (
-    counts: readonly number[],
+    counts: readonly (number | undefined)[],
     sourceItems = Array<string>(counts.length).fill(bundle),
+    targetIndexes: readonly number[] = counts.map((_, i) => i),
   ) => {
     const result = await f.send(0, {
       command: "update",
@@ -38,8 +43,8 @@ async function stage(timing: "同席" | "後から", recipientCount = 2) {
         type: "move",
         item: sourceItems[i],
         from: sender,
-        to: recipients[i],
-        count,
+        to: recipients[targetIndexes[i]!],
+        ...(count === undefined ? {} : { count }),
         basis: "手渡す",
       })),
     });
@@ -71,6 +76,89 @@ async function stage(timing: "同席" | "後から", recipientCount = 2) {
     settle,
   };
 }
+
+test.each(
+  (["同席", "後から"] as const).flatMap(
+    (timing) =>
+      [
+        {
+          timing,
+          counts: [1, 1, 1],
+          targets: [0, 0, 1],
+          bundleCount: 10,
+          expected: [
+            [0, 2],
+            [1, 1],
+          ],
+        },
+        {
+          timing,
+          counts: [1, 2, 1],
+          targets: [0, 0, 1],
+          bundleCount: 10,
+          expected: [
+            [0, 3],
+            [1, 1],
+          ],
+        },
+        {
+          timing,
+          counts: [1, undefined],
+          targets: [0, 1],
+          bundleCount: 2,
+          expected: [
+            [0, 1],
+            [1, 1],
+          ],
+        },
+        {
+          timing,
+          counts: [1, 2],
+          targets: [0, 0],
+          bundleCount: 10,
+          expected: [
+            [0, 1],
+            [0, 2],
+          ],
+        },
+      ] as const,
+  ),
+)(
+  "差戻し対応：$timing、$counts を $targets の順に渡す",
+  async ({ timing, counts, targets, bundleCount, expected }) => {
+    const f = await stage(timing, new Set(targets).size, bundleCount);
+    await f.distribute(counts, undefined, targets);
+    const preview = expected.map(
+      ([i, count]) => `薬草 × ${count} / 人物0 → 人物${i + 1}`,
+    );
+    expect
+      .soft(await f.send(1, { command: "applications" }), "承認前の明細")
+      .toMatchObject({
+        applications: [{ id: f.requestId, preview }],
+      });
+
+    const result = await f.settle();
+    const actual = await Promise.all(
+      f.recipients.map(async (toId, i) => {
+        const { items } = await readBelongings(f.store.context(f.graph), toId);
+        const count = expected.reduce<number>(
+          (total, [target, amount]) => (target === i ? total + amount : total),
+          0,
+        );
+        expect(items).toMatchObject([{ label: herb, count }]);
+        return items[0]!.id;
+      }),
+    );
+    expect.soft(result.items, "成立の明細").toEqual(
+      expected.map(([i, count]) => ({
+        itemId: actual[i],
+        label: herb,
+        count,
+        holding: { fromId: f.sender, toId: f.recipients[i] },
+      })),
+    );
+  },
+);
 
 async function fillFirstRecipient(f: Awaited<ReturnType<typeof stage>>) {
   await f.apply(
@@ -330,11 +418,17 @@ test.each([false, true])(
     await f.distribute([1, 1]);
     if (full) await fillFirstRecipient(f);
     await f.receive(2);
-    expect(await f.receive(1, full)).toMatchObject(
-      full
-        ? { state: "changed", message: expect.stringContaining("持てます") }
-        : { state: "rejected", message: "受領者が申請を却下しました" },
-    );
+    if (full) {
+      await expect(f.receive(1)).rejects.toMatchObject({
+        code: "INVENTORY_CAPACITY_EXCEEDED",
+        message: "薬草はあと0個まで持てます。",
+      });
+    } else {
+      expect(await f.receive(1, false)).toMatchObject({
+        state: "rejected",
+        message: "受領者が申請を却下しました",
+      });
+    }
     expect(await f.store.receipt(f.graph, f.requestId)).toBeUndefined();
     expect(await f.store.context(f.graph).node(f.bundle)).toMatchObject({
       count: 10,
