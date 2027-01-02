@@ -17066,14 +17066,18 @@ export class BotPlay {
           [request],
         )
       ).rows[0]!;
-      const { id: graph } = await this.world(world, db);
-      // 設計図の段階を完成させた提供は、要求とは別のIDで確定している。取り消しとみなさず、通常の経路で結果を保存する（#1859）。
-      const provided =
-        row.command === "provide" &&
-        !(await this.store.receipt(graph, row.id)) &&
-        (await this.blueprints.provided(db, graph, row.id));
+      const w = await this.world(world, db);
       let result = row.result ?? undefined;
-      if (row.stored && !result && !provided) {
+      // 設計図の段階を完成させる提供は、要求とは別のIDで確定する。確定した提供も、予約が先に終わっていれば品が戻る。
+      // どちらも要求IDの確定記録だけでは決めず、通常の経路で実際の結果を保存する（#1859、#1861）。
+      if (
+        row.stored &&
+        !result &&
+        !(
+          row.command === "provide" &&
+          (await this.blueprints.settleProvided(db, world, w, row.id))
+        )
+      ) {
         const current = row.stored.ended
           ? undefined
           : await this.current(world, actor, db);
@@ -17084,7 +17088,7 @@ export class BotPlay {
         result = await this.#resolveCreation(
           db,
           world,
-          graph,
+          w.id,
           actor,
           row,
           ended,
@@ -29862,7 +29866,12 @@ export class BotPlay {
     // 提供と受領の確定記録は、要求とは別のIDに付くことがある。
     const settled =
       command.command === "provide"
-        ? await this.blueprints.provided(this.pool, graph, input.requestId)
+        ? await this.blueprints.provided(
+            this.pool,
+            graph,
+            input.requestId,
+            saved.planned,
+          )
         : command.command === "receive"
           ? command.accept &&
             (await this.applications.received(
