@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
@@ -9,6 +9,13 @@ import { z } from "zod";
 import { cliVersion, update } from "./update.js";
 import { fileURLToPath } from "node:url";
 import { PlayerReferences, localTime, utcTime } from "./references.js";
+import { save } from "./save.js";
+import {
+  hookConsent,
+  markUsed,
+  revokeHook,
+  standbyHook,
+} from "./standby-hook.js";
 import { playerWelcome } from "./welcome.js";
 import {
   BlockingState,
@@ -131,12 +138,6 @@ const render = (value: unknown) =>
     (!values["full-ids"] && keep(() => references?.convert(value))) || value,
     localTime,
   );
-async function save(path: string, data: unknown) {
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const temporary = `${path}.${randomUUID()}.tmp`;
-  await writeFile(temporary, JSON.stringify(data) + "\n", { mode: 0o600 });
-  await rename(temporary, path);
-}
 async function load() {
   return Profile.parse(JSON.parse(await readFile(profilePath, "utf8")));
 }
@@ -216,6 +217,7 @@ async function http(
         new Error(data.message ?? `HTTP ${response.status}`),
         {
           code: data.code ?? "HTTP_ERROR",
+          status: response.status,
           callsUsed: data.callsUsed,
           capacity: data.capacity,
           item: data.item,
@@ -230,8 +232,8 @@ async function http(
     }
     return data;
   };
-  // 判定はサーバーで続くので、同じ要求のまま3分まで応答を待ち直す。
-  for (const until = Date.now() + 180000; ;)
+  // 判定はサーバーで続くので、同じ要求のまま3分まで応答を待ち直す。定期処理は次の回に任せる。
+  for (const until = Date.now() + (values.hook ? 0 : 180000); ;)
     try {
       return await attempt();
     } catch (error) {
@@ -384,7 +386,17 @@ function waitingNotice(
       : {}),
   };
 }
+async function denyHookedListen() {
+  if (await hookConsent(journal))
+    throw Object.assign(
+      new Error(
+        "離席を防ぐ定期処理に同意済みです。同じViewを二重に起こさないため、listen は使えません。待受へ戻すときは disconnect で同意を取り消してください",
+      ),
+      { code: "STANDBY_HOOK_ACTIVE" },
+    );
+}
 async function listen(profile: Profile) {
+  await denyHookedListen();
   const registered = await standby(profile, !!values.resume);
   if (!registered.active) return waitingNotice(registered);
   let last = "",
@@ -392,6 +404,7 @@ async function listen(profile: Profile) {
     retry = 1000,
     after = references!.cursor();
   for (;;) {
+    await denyHookedListen();
     if (!(await waitingControl(profile)).enabled)
       return waitingNotice(await standby(profile));
     try {
@@ -1043,6 +1056,8 @@ async function run() {
     );
   }
   const profile = await load();
+  if (!["standby", "listen", "disconnect"].includes(command))
+    await markUsed(journal);
   if (command === "stories") {
     const action = z
       .enum([
@@ -1360,6 +1375,19 @@ async function run() {
       ),
     };
   }
+  if (command === "standby" && values.hook)
+    return standbyHook({
+      journal,
+      scope: statusScope(profile),
+      view: instance ?? resolve(profilePath),
+      server: profile.server,
+      every: z.coerce.number().int().min(60).max(300).parse(values.every),
+      wake: z.string().min(1).parse(values.wake),
+      agree: values.agree,
+      enabled: async () => (await waitingControl(profile)).enabled,
+      version: cliVersion,
+      post: () => standby(profile),
+    });
   if (command === "standby")
     return waitingNotice(
       await standby(profile, !!values.resume, !!values.resume),
@@ -1367,6 +1395,7 @@ async function run() {
   if (command === "listen") return listen(profile);
   if (command === "disconnect") {
     await save(join(journal, "waiting.json"), { enabled: false });
+    await revokeHook(journal);
     return WaitingStatus.parse(
       await http(profile, `/api/worlds/${profile.worldId}/waiting`, {
         active: false,

@@ -22,6 +22,7 @@ const referenceGuide = z.enum([
   "player-guides.md",
   "setup.md",
   "runtimes.md",
+  "standby-hook.md",
   "commands.md",
   "cli.md",
   "dice.md",
