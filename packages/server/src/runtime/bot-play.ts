@@ -282,6 +282,7 @@ import {
   BelongingRejected,
   checkBelongingCapacity,
   planBelongings,
+  moveOutcomeKey,
   stoneLabel,
   craftedProperty,
   belongingEdges,
@@ -21395,9 +21396,14 @@ export class BotPlay {
   // 移した品が別の物品として渡ったり、移った先の物品に合わさったりしたら、その物品を示す。
   async #itemOutcomes(
     context: WorldContext,
-    input: { requestId: string; operations?: BelongingOp[] | undefined },
+    input: {
+      requestId: string;
+      operations?: BelongingOp[] | undefined;
+      handoffItems?: Handoff["items"] | undefined;
+    },
     changes: Change,
     destinations?: ReadonlyMap<string, string>,
+    destinationsByMove?: ReadonlyMap<string, string>,
   ): Promise<ItemOutcome[]> {
     if (!input.operations) return [];
     const applied = changes.edges.length || changes.revisions.length,
@@ -21464,13 +21470,20 @@ export class BotPlay {
         continue;
       }
       if (op.type !== "move") continue;
-      const key = `${op.item}:${op.count ?? ""}`,
+      const key = moveOutcomeKey(op),
+        destination = destinationsByMove
+          ? destinationsByMove.get(key)
+          : destinations?.get(op.item),
+        count =
+          op.count ??
+          input.handoffItems?.find((fact) => fact.itemId === op.item)
+            ?.wholeCount,
         item = items.get(key) ?? {
-          itemId: (applied && destinations?.get(op.item)) || op.item,
+          itemId: (applied && destination) || op.item,
           label:
             changes.revisions.find((node) => node.id === op.item)?.text ??
             (await context.node(op.item))!.text,
-          ...(op.count ? { count: op.count } : {}),
+          ...(count != null ? { count } : {}),
         };
       items.set(key, item);
       if (applied) item.holding = { fromId: op.from, toId: op.to };
@@ -22279,7 +22292,9 @@ export class BotPlay {
     const concealed =
       input.command === "oppose" &&
       (hidden || !!(await this.#hidden(db, world, context, actor)));
+    // 物品単位の参照は確定の照合に使い、明細では受け渡しごとの行き先を使う。
     const moveDestinations = new Map<string, string>();
+    const destinationsByMove = new Map<string, string>();
     if (input.command === "oppose" && input.effect) {
       const plan = await this.#instantAction(
         (await this.current(world, actor))!,
@@ -23541,6 +23556,8 @@ export class BotPlay {
             ...feeMoves(baseFees),
           ],
           moveDestinations,
+          undefined,
+          destinationsByMove,
         );
         changes = plan.changes;
         changes.nodes.push(...passages.nodes);
@@ -24329,6 +24346,7 @@ export class BotPlay {
           input,
           changes,
           moveDestinations,
+          destinationsByMove,
         ),
       };
     }
@@ -24362,6 +24380,7 @@ export class BotPlay {
           input,
           changes,
           moveDestinations,
+          destinationsByMove,
         ),
         ...(baseFees.length && { baseFees }),
       };
@@ -24939,19 +24958,11 @@ export class BotPlay {
     }
     const items = await this.#itemOutcomes(
       context,
-      input,
+      { ...input, handoffItems: handoff?.items },
       changes,
       moveDestinations,
+      destinationsByMove,
     );
-    if (handoff) {
-      for (const item of items) {
-        const count = handoff.items.find(
-          (fact) =>
-            (moveDestinations.get(fact.itemId) ?? fact.itemId) === item.itemId,
-        )?.wholeCount;
-        if (item.count === undefined && count != null) item.count = count;
-      }
-    }
     return {
       context,
       changes,

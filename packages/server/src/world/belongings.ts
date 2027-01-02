@@ -294,6 +294,14 @@ export async function withItemTexts<T extends { id: string; since: number }>(
   );
 }
 
+export function moveOutcomeKey({
+  item,
+  to,
+  count,
+}: Pick<Extract<BelongingOp, { type: "move" }>, "item" | "to" | "count">) {
+  return `${item}:${to}:${count ?? ""}`;
+}
+
 // 操作を差分へ変える。進行中のシーンは世界内の時点が互いにずれるため、終了・改訂する
 // 記録より前の時点を指定された場合は、その記録の時点まで確定時点を進める。
 export async function planBelongings(
@@ -307,6 +315,7 @@ export async function planBelongings(
   })[],
   destinations?: Map<string, string>,
   privateSource?: string,
+  destinationsByMove?: Map<string, string>,
 ) {
   const change: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
   const released = new Set<string>();
@@ -435,6 +444,7 @@ export async function planBelongings(
   // 移す物品の取り分。最後に差分へ変える。
   const parts: {
     key: string;
+    outcomeKey?: string;
     item: string;
     count?: number;
     to: string;
@@ -622,6 +632,7 @@ export async function planBelongings(
         }
         parts.push({
           key: `${index}:${op.item}`,
+          ...(destinationsByMove && { outcomeKey: moveOutcomeKey(op) }),
           item: op.item,
           ...((await take(op.item, op.count)) ? {} : { count: op.count! }),
           to: op.to,
@@ -728,6 +739,10 @@ export async function planBelongings(
   }
   const moving = new Set(parts.map((part) => part.item));
   for (const part of parts) {
+    const recordDestination = (id: string) => {
+      destinations?.set(part.item, id);
+      if (part.outcomeKey) destinationsByMove?.set(part.outcomeKey, id);
+    };
     const privatePayment = part.item === privateSource;
     const source = (await current(part.item))!,
       held = (await incoming(part.item)).filter((edge) => !edge.role),
@@ -738,7 +753,8 @@ export async function planBelongings(
         WorldNode,
         { kind: "existence" }
       >;
-      destinations?.set(part.item, await grow(into, count ?? 1));
+      if (destinations || destinationsByMove)
+        recordDestination(await grow(into, count ?? 1));
       if (!part.count) end(held);
       continue;
     }
@@ -764,13 +780,13 @@ export async function planBelongings(
         : undefined;
     if (stack) {
       const mergedId = await grow(stack, count!);
-      destinations?.set(part.item, mergedId);
+      recordDestination(mergedId);
       if (!part.count) end(await incoming(part.item));
     } else if (part.count || privatePayment) {
       // 非公開の支払元と受け取り側の物品は、全数が移るときも別のIDにする。
       const node = derivedId(`${commitId}:${part.key}:part`);
       if (described) partTexts.set(node, described.text);
-      destinations?.set(part.item, node);
+      recordDestination(node);
       change.nodes.push({
         id: node,
         kind: "existence",
@@ -814,7 +830,7 @@ export async function planBelongings(
       );
       if (!part.count) end(held);
     } else {
-      destinations?.set(part.item, part.item);
+      recordDestination(part.item);
       end(held);
       has(`${part.key}:hold`, part.to, part.item, undefined, part.basis);
     }
