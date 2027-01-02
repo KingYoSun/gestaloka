@@ -1073,6 +1073,7 @@ export type Session = {
       moveScope?: string;
       at: number;
       items?: ItemOutcome[];
+      mergedItemIds?: readonly string[];
       seriesExchange?: SeriesExchange;
       // 承認の時点の手持ちから計画し直す受け渡しと売買（ADR-117）。
       handoff?: Handoff;
@@ -1118,6 +1119,7 @@ type Plan = {
   drawReview?: DrawJudgement;
   storageEffect?: Awaited<ReturnType<typeof planRelocation>>["storageEffect"];
   items?: ItemOutcome[];
+  mergedItemIds?: readonly string[];
   localConsumption?: { place: string; item: string };
   // 時刻に成立させる状態（ADR-144）。申請時の確定からは外してある。
   reservedState?: Change;
@@ -2642,6 +2644,10 @@ type JudgmentScope = {
 const judgmentMaterialLimit = "JUDGMENT_MATERIAL_LIMIT";
 const judgmentMaterialMessage =
   "判定に必要な資料が収まらないため抽選できません";
+const unavailableSubject = "本人へ提供されている対象を指定してください";
+const itemLookupGuidance =
+  "品は同じ品の束にまとまった、使い切られた、ほかの人が動かしたなどの可能性があります。確定時の結果の明細、本人検索（search --kind self）、周囲の検索（search --kind surroundings）で確かめてください。ほかの人が登録した保管先の中は、登録した人だけが確認できます。";
+const unavailableSubjectWithGuidance = `${unavailableSubject}。${itemLookupGuidance}`;
 
 function judgmentReferences(change: Change) {
   return [
@@ -9893,7 +9899,12 @@ export class BotPlay {
     db: Db,
     session: Session,
     outcome: z.infer<typeof ReceiptResult>["outcome"],
-    extra: Record<string, unknown> = {},
+    {
+      mergedItemIds,
+      ...extra
+    }: Record<string, unknown> & {
+      mergedItemIds?: readonly string[] | undefined;
+    } = {},
     rejectingActor?: string,
   ) {
     const r = session.data.receiving!;
@@ -9989,7 +10000,7 @@ export class BotPlay {
                 : ""
             }${
               state === "accepted" && items?.length
-                ? `。${await itemOutcomeMessage(this.store.context((await this.world(session.world_id, db)).id), items)}`
+                ? `。${await itemOutcomeMessage(this.store.context((await this.world(session.world_id, db)).id), items, undefined, mergedItemIds)}`
                 : ""
             }`,
     };
@@ -10055,7 +10066,7 @@ export class BotPlay {
       { outcome, items, payment: r.seriesExchange?.payment },
       [r.sender, ...r.recipients],
     );
-    return { items, result };
+    return { items, result, mergedItemIds };
   }
   // 世界で確定した後に止まった売買は、期限切れや退出で不成立にせず、成立で決着させる。
   // 人物の履歴と直近の受領結果は後任の担当も読むので、成立を書かない。裏付けのある申請した本人だけに、利用者で絞る通知で知らせる。
@@ -10189,6 +10200,7 @@ export class BotPlay {
     const senderUser = session.data.members.find((m) => m.actorId === r.sender)
       ?.userId as string;
     let receipt = prior;
+    let mergedItemIds: readonly string[] | undefined;
     for (let attempt = 0; !receipt; attempt++) {
       // 承認時の前提は、変更が触る記録を今の状態で確かめ直したものだけにする（ADR-117）。
       const context = this.store.context(w.id);
@@ -10273,6 +10285,14 @@ export class BotPlay {
           r.parallel ? staying : [],
           beforeWrite,
         );
+        mergedItemIds = plan ? plan.mergedItemIds : r.mergedItemIds;
+        if (mergedItemIds && kept !== r.changes) {
+          const { nodes, revisions } = receipt.changes;
+          const changed = [...nodes, ...revisions];
+          mergedItemIds = mergedItemIds.filter((id) =>
+            changed.some((node) => node.id === id),
+          );
+        }
       } catch (error) {
         if (error instanceof RuntimeStopped) throw error;
         const exchange = r.seriesExchange ?? r.trade?.terms.paymentLabel;
@@ -10355,6 +10375,7 @@ export class BotPlay {
           : undefined,
       settled: await this.#settle(db, session, "accepted", {
         commitId: receipt.commitId,
+        mergedItemIds,
         ...(r.vehicleControl
           ? {
               vehicleId: r.vehicleControl.vehicleId,
@@ -13686,7 +13707,7 @@ export class BotPlay {
     user: string,
     deferredUntil?: string,
   ): Promise<
-    | (Pick<Plan, "context" | "changes" | "at" | "items"> &
+    | (Pick<Plan, "context" | "changes" | "at" | "items" | "mergedItemIds"> &
         Pick<Receipt, "menu">)
     | undefined
   > {
@@ -14978,7 +14999,9 @@ export class BotPlay {
       )
         reject(
           "MATERIAL_NOT_AVAILABLE",
-          "本人へ提供されている対象を指定してください",
+          query.kind === "subject"
+            ? unavailableSubjectWithGuidance
+            : unavailableSubject,
         );
       markLockStage(db, "access");
       material = {
@@ -15079,7 +15102,9 @@ export class BotPlay {
     if (!visible)
       reject(
         "MATERIAL_NOT_AVAILABLE",
-        "本人へ提供されている対象を指定してください",
+        query.kind === "subject"
+          ? unavailableSubjectWithGuidance
+          : unavailableSubject,
       );
     await context.validate();
     markLockStage(db, "validate");
@@ -20057,6 +20082,7 @@ export class BotPlay {
     changes: Change,
     destinations?: ReadonlyMap<string, string>,
     moveDetails?: MoveDetails,
+    mergedItemIds?: string[],
   ): Promise<ItemOutcome[]> {
     if (!input.operations) return [];
     const applied = changes.edges.length || changes.revisions.length,
@@ -20124,8 +20150,8 @@ export class BotPlay {
       }
       if (op.type !== "move") continue;
       const recipients = applied ? moveDetails?.get(op.item) : undefined;
-      const share =
-        recipients && recipients.size > 1 ? recipients.get(op.to) : undefined;
+      const move = recipients?.get(op.to);
+      const share = recipients && recipients.size > 1 ? move : undefined;
       const key = `${op.item}:${share ? op.to : (op.count ?? "")}`,
         count = share?.count ?? op.count,
         item = items.get(key) ?? {
@@ -20139,6 +20165,12 @@ export class BotPlay {
         };
       items.set(key, item);
       if (applied) item.holding = { fromId: op.from, toId: op.to };
+      if (
+        move?.merged &&
+        item.itemId === move.itemId &&
+        !mergedItemIds?.includes(item.itemId)
+      )
+        mergedItemIds?.push(item.itemId);
     }
     return [...items.values()];
   }
@@ -20949,6 +20981,8 @@ export class BotPlay {
     // 物品単位の参照は確定の照合に使い、明細では受け渡しごとの行き先を使う。
     const moveDestinations = new Map<string, string>();
     const moveDetails: MoveDetails = new Map();
+    const mergedItemIds: string[] | undefined =
+      input.command === "update" ? [] : undefined;
     if (input.command === "oppose" && input.effect) {
       const plan = await this.#instantAction(
         (await this.current(world, actor))!,
@@ -21351,6 +21385,7 @@ export class BotPlay {
         })),
       );
       const items = successful.flatMap((p) => p.items ?? []);
+      const merged = successful.flatMap((p) => p.mergedItemIds ?? []);
       for (const item of items) {
         const node = changes.nodes.find((n) => n.id === item.itemId);
         if (node) item.label = node.text;
@@ -21376,6 +21411,7 @@ export class BotPlay {
       const distribution = {
         outcome,
         items,
+        ...(merged.length && { mergedItemIds: merged }),
         mixedMoves: successful.flatMap((p) => p.mixedMoves ?? []),
         boardings: successful.flatMap((p) => p.boardings ?? []),
       };
@@ -21965,7 +22001,7 @@ export class BotPlay {
               } else
                 reject(
                   "HOLD_NOT_RECORDED",
-                  "指定された保持者の関係は未記録です",
+                  `指定された保持者の関係は未記録です。${itemLookupGuidance}`,
                 );
             }
             const ground =
@@ -22981,6 +23017,14 @@ export class BotPlay {
           "CREATION_REQUIRED",
           "各案に生成の判定が必要な操作を指定してください",
         );
+      const items = await this.#itemOutcomes(
+        context,
+        input,
+        changes,
+        moveDestinations,
+        moveDetails,
+        mergedItemIds,
+      );
       return {
         context,
         changes,
@@ -22997,13 +23041,8 @@ export class BotPlay {
               boardings,
             }
           : {}),
-        items: await this.#itemOutcomes(
-          context,
-          input,
-          changes,
-          moveDestinations,
-          moveDetails,
-        ),
+        items,
+        ...(mergedItemIds?.length && { mergedItemIds }),
       };
     }
     if (hidden) {
@@ -23024,6 +23063,14 @@ export class BotPlay {
           adjudicated.outcome.setting,
           adjudicated.outcome.success,
         );
+      const items = await this.#itemOutcomes(
+        context,
+        input,
+        changes,
+        moveDestinations,
+        moveDetails,
+        mergedItemIds,
+      );
       return {
         context,
         changes,
@@ -23031,13 +23078,8 @@ export class BotPlay {
         recipients: [],
         ...adjudicated,
         ...(policy && { combatPolicy: policy.combat.combat_mode }),
-        items: await this.#itemOutcomes(
-          context,
-          input,
-          changes,
-          moveDestinations,
-          moveDetails,
-        ),
+        items,
+        ...(mergedItemIds?.length && { mergedItemIds }),
         ...(baseFees.length && { baseFees }),
       };
     }
@@ -23619,6 +23661,7 @@ export class BotPlay {
       changes,
       moveDestinations,
       moveDetails,
+      mergedItemIds,
     );
     if (handoff) {
       for (const item of items) {
@@ -23636,6 +23679,7 @@ export class BotPlay {
       at,
       recipients: input.command === "oppose" ? [] : recipients,
       items,
+      ...(mergedItemIds?.length && { mergedItemIds }),
       ...(input.command === "update" &&
         madeInHand(actor, items, input.materials, roll) && {
           madeInHand: true as const,
@@ -26201,7 +26245,9 @@ export class BotPlay {
     if (!visible)
       reject(
         "MATERIAL_NOT_AVAILABLE",
-        "本人へ提供されている対象を指定してください",
+        query.kind === "subject"
+          ? unavailableSubjectWithGuidance
+          : unavailableSubject,
       );
     return { ...result, ...visible };
   }
@@ -30707,6 +30753,7 @@ export class BotPlay {
           await this.#expire(db, session);
       }
       let result: Record<string, unknown> = {};
+      let mergedItemIds: readonly string[] | undefined;
       let consumption = "";
       let teamArrival: TeamArrival | undefined;
       const continuing = !!session;
@@ -30939,6 +30986,7 @@ export class BotPlay {
           }
           const { settled } = completion;
           confirmedChanges = completion.changes;
+          mergedItemIds = settled?.mergedItemIds;
           if (completion.locateMessage)
             result.action = { message: completion.locateMessage };
           together = completion.together;
@@ -31814,6 +31862,9 @@ export class BotPlay {
                     directScope: plan.directScope,
                     dependencies: plan.context.dependencies,
                     ...(plan.items?.length ? { items: plan.items } : {}),
+                    ...(plan.mergedItemIds && {
+                      mergedItemIds: plan.mergedItemIds,
+                    }),
                     ...(plan.handoff ? { handoff: plan.handoff } : {}),
                     ...(plan.seriesExchange
                       ? { seriesExchange: plan.seriesExchange }
@@ -31891,6 +31942,9 @@ export class BotPlay {
                     ...(plan.handoff ? { handoff: plan.handoff } : {}),
                     ...(plan.trade ? { trade: plan.trade } : {}),
                     ...(plan.items?.length ? { items: plan.items } : {}),
+                    ...(plan.mergedItemIds && {
+                      mergedItemIds: plan.mergedItemIds,
+                    }),
                     ...(plan.seriesExchange
                       ? { seriesExchange: plan.seriesExchange }
                       : {}),
@@ -32084,6 +32138,7 @@ export class BotPlay {
                     [input.requestId, sellerAccess],
                   );
                 confirmedChanges = receipt.changes;
+                if (write.created) mergedItemIds = plan.mergedItemIds;
                 consumption = creationMessage(
                   plan.outcome,
                   receipt.changes,
@@ -32679,6 +32734,7 @@ export class BotPlay {
             this.store.context(w.id),
             result.items,
             actor,
+            mergedItemIds,
           )
         : "";
       // 依頼の貼られた場所へ自分の品を置いても納品にならない。受注と納品の操作を本人に伝える（ADR-193）。
