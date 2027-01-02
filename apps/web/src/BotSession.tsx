@@ -26,6 +26,7 @@ import { Textarea } from "./components/ui/textarea.js";
 import { Notice, Problem } from "./presentation.js";
 import { PlayCommandEditor, templates } from "./PlayCommandEditor.js";
 import { PlayApplications } from "./PlayApplications.js";
+import { ReceivingSlots } from "./ReceivingSlots.js";
 import { RichText } from "./RichText.js";
 import { History, type HistoryHandle } from "./History.js";
 import { Link, useRouter } from "@tanstack/react-router";
@@ -1168,6 +1169,7 @@ export function BotSession({
                   <>
                     {feedback}
                     <PlayApplications
+                      world={id}
                       actorId={view.viewerId}
                       screen={view.screen}
                       canAct={!!view.sessionId && mine && !view.receiving}
@@ -1315,6 +1317,12 @@ export function BotSession({
                             {view.receiving.preview?.map((line, i) => (
                               <p key={i}>{line}</p>
                             ))}
+                            <ReceivingSlots
+                              world={id}
+                              actor={view.viewerId}
+                              application={view.receiving.applicationId}
+                              belongings={view.screen.belongings}
+                            />
                             <p>
                               受領判断の期限：
                               {new Date(

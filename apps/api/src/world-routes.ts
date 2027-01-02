@@ -27,6 +27,8 @@ import {
   PlayRequestResult,
   PlacePeoplePage,
   CompanionDetails,
+  ReceivingSlots,
+  ReceivingSlotsQuery,
   SpectatingView,
   InventoryContents,
   InventoryContentsQuery,
@@ -109,6 +111,7 @@ import {
 import { IdentityError, type OryIdentity } from "@gestaloka/server/identity";
 import { images, storyCardImage } from "@gestaloka/server/images";
 import type { Operations } from "@gestaloka/server/operations";
+import { recordRuntimeError } from "../../../infra/production/monitor/runtime-log-client.mjs";
 
 const chatCursor = z
   .string()
@@ -844,6 +847,22 @@ export async function worldRoutes(
       ),
   );
   app.get(
+    "/api/worlds/:id/receiving-slots",
+    {
+      schema: {
+        params: ResourceId,
+        querystring: ReceivingSlotsQuery,
+        response: { 200: ReceivingSlots, ...errors },
+      },
+    },
+    async (request) =>
+      service().receivingSlots(
+        await subject(request),
+        request.params.id,
+        request.query,
+      ),
+  );
+  app.get(
     "/api/worlds/:id/session",
     {
       schema: {
@@ -1025,8 +1044,10 @@ export async function worldRoutes(
         request.query.actorId,
       ),
   );
+  const choicesRoute = "/api/worlds/:id/session/choices";
+  const unavailableChoices = new WeakSet<FastifyRequest>();
   app.post(
-    "/api/worlds/:id/session/choices",
+    choicesRoute,
     {
       schema: {
         params: ResourceId,
@@ -1034,15 +1055,26 @@ export async function worldRoutes(
         body: PlaySelection,
         response: { 200: SelectionPreview, ...errors, 409: PlayError },
       },
+      onResponse: async (request, reply) => {
+        if (reply.statusCode === 200 && unavailableChoices.has(request))
+          recordRuntimeError(choicesRoute, "dependency_read_failed", {
+            world: request.params.id,
+            code: "EXPERIENCE_UNAVAILABLE",
+          });
+      },
     },
-    async (request) =>
-      service().botChoices(
+    async (request) => {
+      const preview = await service().botChoices(
         await subject(request),
         request.params.id,
         request.body,
         request.query.actorId,
         request.query,
-      ),
+      );
+      if (preview.experienceState === "unavailable")
+        unavailableChoices.add(request);
+      return preview;
+    },
   );
   app.post(
     "/api/worlds/:id/session/quote",

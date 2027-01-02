@@ -16,3 +16,23 @@ export class AccessError extends Error {
     super(message);
   }
 }
+
+const expectedUnavailable = new Set([
+  "API_DRAINING",
+  "BACKUPS_NOT_CONFIGURED",
+  "BILLING_NOT_CONFIGURED",
+  "IDENTITY_NOT_CONFIGURED",
+  "LEGAL_NOT_CONFIGURED",
+  "MAINTENANCE",
+  "MCP_NOT_CONFIGURED",
+  "MODEL_NOT_CONFIGURED",
+  "READ_BUSY",
+  "RUNTIME_NOT_CONFIGURED",
+]);
+
+export function isExpectedAccessError(error: unknown) {
+  return (
+    error instanceof AccessError &&
+    (error.status < 500 || expectedUnavailable.has(error.code))
+  );
+}
