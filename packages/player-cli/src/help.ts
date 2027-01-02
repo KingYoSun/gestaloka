@@ -12,6 +12,7 @@ export const playerOptions = {
   resume: { type: "boolean" },
   once: { type: "boolean" },
   hook: { type: "boolean" },
+  "remind-stopped": { type: "boolean" },
   every: { type: "string" },
   wake: { type: "string" },
   agree: { type: "string" },
@@ -167,8 +168,8 @@ const commands = {
     "result --scene @12ab34cd",
   ],
   standby: [
-    "[--resume] | --hook --every <秒> --wake <ファイル> [--agree <consentKey>]",
-    "本人の待機を維持。--resumeは明示的な停止から再開し、手番の持ち主と現在の状況を表示。--hookは実行環境の定期起動から1回ずつ動かし、在席を1回更新して、手番・受領判断・通知があればファイルを実行して本人を起こす。有効な同意がなければ通信せず、持ち主に見せる文（terms）とconsentKeyを返す。--agreeは、持ち主の返事を得た後に同意を記録する。同意はdisconnectで消える。手順は離席を防ぐ定期処理（references/standby-hook.md）を参照。",
+    "[--resume] | --hook --every <秒> --wake <ファイル> [--remind-stopped] [--agree <consentKey>]",
+    "本人の待機を維持。--resumeは明示的な停止から再開し、手番の持ち主と現在の状況を表示。--hookは実行環境の定期起動から1回ずつ動かし、在席を1回更新して、手番・受領判断・通知があればファイルを実行して本人を起こす。--remind-stoppedは別途同意の上、無操作による停止の30分後に1回だけ復帰を促す。有効な同意がなければ通信せず、持ち主に見せる文（terms）とconsentKeyを返す。--agreeは、持ち主の返事を得た後に同意を記録する。同意はdisconnectで消える。手順は離席を防ぐ定期処理（references/standby-hook.md）を参照。",
     "standby --resume",
   ],
   listen: [

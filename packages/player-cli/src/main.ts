@@ -1056,7 +1056,11 @@ async function run() {
     );
   }
   const profile = await load();
-  if (!["standby", "listen", "disconnect"].includes(command))
+  // 定期処理からも動く standby は数えず、本人が明示する --resume だけを操作に数える。
+  if (
+    !["standby", "listen", "disconnect"].includes(command) ||
+    (command === "standby" && values.resume && !values.hook)
+  )
     await markUsed(journal);
   if (command === "stories") {
     const action = z
@@ -1384,6 +1388,7 @@ async function run() {
       every: z.coerce.number().int().min(60).max(300).parse(values.every),
       wake: z.string().min(1).parse(values.wake),
       agree: values.agree,
+      remindStopped: values["remind-stopped"],
       enabled: async () => (await waitingControl(profile)).enabled,
       version: cliVersion,
       post: () => standby(profile),
