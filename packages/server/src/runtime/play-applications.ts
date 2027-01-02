@@ -7,7 +7,7 @@ import type {
   StockExchangeOffer,
   ItemOutcome,
 } from "@gestaloka/contracts";
-import { AccessError } from "../http/access.js";
+import { AccessError } from "../http/access-error.js";
 import { RuntimeControl } from "./control.js";
 import { homeApprovalMs, type HomeRequest } from "./death-policy.js";
 import {

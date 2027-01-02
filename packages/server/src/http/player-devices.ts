@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type pg from "pg";
-import { AccessError } from "./access.js";
+import { AccessError } from "./access-error.js";
 import { requireMember } from "./operations.js";
 import { hasLegalConsent } from "./legal.js";
 import type { WorldPlayers } from "../runtime/players.js";

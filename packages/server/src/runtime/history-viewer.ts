@@ -1,6 +1,6 @@
 import { ItemOutcome, type WorldEdge } from "@gestaloka/contracts";
 import { z } from "zod";
-import type { BotPlay } from "./bot-play.js";
+import type { BotPlay, Entry } from "./bot-play.js";
 import { notifiedTradeParty } from "./exchange-notice.js";
 import { itemOutcomeMessage } from "./play-applications.js";
 import {
@@ -33,6 +33,13 @@ import {
 } from "./trade-receipt.js";
 
 type Bot = Pick<BotPlay, "pool" | "store" | "world">;
+
+export function entryVisible(entry: Entry, actor: string) {
+  return (
+    entry.recordedFor !== actor &&
+    (!entry.speechWitnesses || entry.speechWitnesses.includes(actor))
+  );
+}
 
 // 旧い申し出は利用者の発言ではなく、受領画面にシステムが追記した条件で判別する。公開交換の出品の印は、会話売買の申請を示さない。
 export const storedTradeApplicantPredicate = `(
