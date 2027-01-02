@@ -191,10 +191,11 @@ export async function standbyHook(options: {
         // 起床直後に強制終了しても再送しない。停止中は在席を更新せず、通常の手番案内も付けない。
         state.found.reminderAttempted = true;
         await save(path.state, state);
+        // 操作の記録は最後に読む。ほかを先に確かめる間に本人が操作したら、案内しない。
         if (
-          (await read(path.used, Used))?.id === state.found.used &&
           (await options.enabled()) &&
-          (await hookConsent(journal))?.id === consent.id
+          (await hookConsent(journal))?.id === consent.id &&
+          (await read(path.used, Used))?.id === state.found.used
         ) {
           await accepted(
             wake,

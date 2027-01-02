@@ -896,3 +896,14 @@ scenario("復帰案内の時刻より前に撤回したら起こさない", asyn
   expect(await it.hook(reminder)).toMatchObject({ result: "consent_required" });
   expect(it.wakes()).toHaveLength(1);
 });
+scenario(
+  "停止後に standby --resume で本人が戻ったら、復帰案内を出さない",
+  async (it) => {
+    await agreeReminder(it);
+    it.game.now += 39 * 60000;
+    await it.run("standby", "--resume");
+    it.game.now += 60000;
+    expect(await it.hook(reminder)).toMatchObject({ result: "updated" });
+    expect(it.wakes()).toHaveLength(1);
+  },
+);

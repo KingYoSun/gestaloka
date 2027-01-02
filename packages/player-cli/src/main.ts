@@ -1056,7 +1056,11 @@ async function run() {
     );
   }
   const profile = await load();
-  if (!["standby", "listen", "disconnect"].includes(command))
+  // 定期処理からも動く standby は数えず、本人が明示する --resume だけを操作に数える。
+  if (
+    !["standby", "listen", "disconnect"].includes(command) ||
+    (command === "standby" && values.resume && !values.hook)
+  )
     await markUsed(journal);
   if (command === "stories") {
     const action = z
