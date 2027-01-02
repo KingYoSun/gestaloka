@@ -7,7 +7,7 @@ import type {
   BlueprintPublication,
   StockExchangeOffer,
 } from "@gestaloka/contracts";
-import { AccessError } from "../http/access.js";
+import { AccessError } from "../http/access-error.js";
 import { Measured } from "../llm/selection.js";
 import { atTime, derivedId, type Change } from "../world/model.js";
 import { addRoute, directPlaces } from "../world/locations.js";

@@ -1,7 +1,7 @@
 import type pg from "pg";
 import type { z } from "zod";
 import { JobQuery, JobKind } from "@gestaloka/contracts";
-import { AccessError } from "../http/access.js";
+import { AccessError } from "../http/access-error.js";
 import { RuntimeExecutions } from "./executions.js";
 import { sceneId } from "./scene-data.js";
 import type { WorldPlayers } from "./players.js";

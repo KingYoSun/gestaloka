@@ -4,7 +4,7 @@ import {
   InspectionSchedule,
   InspectionHistoryQuery,
 } from "@gestaloka/contracts";
-import { AccessError } from "../http/access.js";
+import { AccessError } from "../http/access-error.js";
 import { unitWeights, type Measurement } from "./measure.js";
 import { digest, InspectionStore } from "./store.js";
 
