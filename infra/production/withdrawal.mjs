@@ -32,6 +32,12 @@ export const withdrawPosts = (db, user, erase = false) =>
 // 退会した人物は世界から去ったものとして、相手の要る用件と取引を閉じる（ADR-247）。
 // 用件の通常の取り消しは、記憶帳への写しと相手への通知を作るので使わない。
 async function leaveWorld(db, actors, receipts) {
+  // 店主を務める未完了の計画を止める。開店の確定と順番を決めるため、出品を閉じる前に計画の行を押さえる。
+  await db.query(
+    `UPDATE blueprint_quest SET data=data||'{"keeperLeft":true}' WHERE data#>>'{plan,keeperId}'=ANY($1::text[])
+       AND data#>>'{template,mode}'<>'craft' AND data->>'phase' IN ('draft','build','open')`,
+    [actors],
+  );
   const closed = (
     await db.query(
       `UPDATE npc_task SET state='cancelled',wait=NULL,next_at=NULL,version=version+1
@@ -69,6 +75,47 @@ async function leaveWorld(db, actors, receipts) {
     `UPDATE play_application SET result=jsonb_build_object('applicationId',id,'state','withdrawn','message','相手が退会しました')
      WHERE result IS NULL AND ((offer IS NOT NULL AND sender=ANY($1::uuid[])) OR id=ANY($2::uuid[]))`,
     [actors, waiting.map(({ id }) => id).filter((id) => !settled.includes(id))],
+  );
+}
+
+// 店主の退会で止まる計画の発案者に、理由と手続きを計画ごとに一度だけ知らせる（ADR-247）。
+// 受付の時だけ呼ぶ。消去と復元後の再適用には、この知らせを始める前に受け付けた退会も含まれる。
+async function noticePlans(db, actors, receipts) {
+  const { rows } = await db.query(
+    `SELECT q.id,m.mutation->>'commit' AS commit,m.mutation#>>'{quest,phase}' AS next,c.world_id AS graph
+     FROM blueprint_quest q JOIN world_construction c ON c.id=q.world
+     LEFT JOIN reservation_mutation m ON m.world=q.world AND m.reservation=q.id AND m.mutation IS NOT NULL
+     WHERE q.data#>>'{plan,keeperId}'=ANY($1::text[]) AND q.data ? 'keeperLeft'
+       AND q.data->>'phase' IN ('draft','build','open')`,
+    [actors],
+  );
+  // 途中で止まった提供が世界で確定していれば、計画はその後の段階にある。中止は退会の後も進む。
+  const pending = rows.filter((row) => row.commit);
+  const settled = pending.length
+    ? (
+        await receipts(
+          pending.map(({ commit, graph }) => ({ id: commit, graph })),
+        )
+      ).map(({ id }) => id)
+    : [];
+  const stopped = rows.filter(
+    ({ commit, next }) =>
+      next !== "cancelled" && !(next === "done" && settled.includes(commit)),
+  );
+  await db.query(
+    `WITH inserted AS (
+       INSERT INTO player_notice(id,world_id,actor_id,created_at,text,kind)
+       SELECT application_notice_id(q.id,'keeper-left',p.author),q.world,p.author,now(),
+         '店主が退会したため、設計図 '||q.id||CASE q.data->>'phase' WHEN 'draft' THEN ' は着工できません。手続きは不要です'
+           ELSE ' は進められません。blueprint-cancel で中止すると、まだ使っていない材料が提供者に戻ります' END,'system'
+       FROM blueprint_quest q, LATERAL (SELECT (q.data->>'author')::uuid AS author) p
+       WHERE q.id=ANY($1::uuid[]) AND p.author<>ALL($2::uuid[]) AND (
+         EXISTS (SELECT 1 FROM world_access a JOIN world_subject s ON s.id=a.subject_id AND s.active
+           WHERE a.construction_id=q.world AND a.actor_id=p.author)
+         OR EXISTS (SELECT 1 FROM bot_npc WHERE world_id=q.world AND actor_id=p.author))
+       ON CONFLICT DO NOTHING RETURNING world_id,actor_id)
+     SELECT pg_notify('gestaloka_turn',world_id::text||':'||actor_id::text) FROM inserted`,
+    [stopped.map(({ id }) => id), actors],
   );
 }
 
@@ -349,7 +396,12 @@ export class Withdrawals {
         retention,
         this.engine.project,
       ]);
-      await this.hide(db, user, row.keep);
+      const left = await this.hide(db, user, row.keep);
+      await noticePlans(
+        db,
+        left.map((r) => r.actor),
+        (requests) => this.receipts(requests),
+      );
       await db.query("COMMIT");
       return row;
     } catch (error) {
