@@ -13,6 +13,8 @@ artifacts/
 /infra/production/monitor/*
 !/infra/production/monitor/monitor.mjs
 !/infra/production/monitor/record-check.py
+!/infra/production/monitor/runtime-log-format.mjs
+!/infra/production/monitor/runtime-log-format.md
 !/infra/production/monitor/precedent_index.py
 !/infra/production/monitor/gestaloka-precedent-index.path
 !/infra/production/monitor/gestaloka-precedent-index.service
