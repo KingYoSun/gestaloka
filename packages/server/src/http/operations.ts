@@ -6,6 +6,7 @@ import {
   defaultExploreCriteria,
 } from "../runtime/bot-play.js";
 import type { PromotionProfile } from "../runtime/player-tools.js";
+import { prepareManualProfile } from "../runtime/promotion-profile.js";
 import { RuntimeMonitor } from "../runtime/monitor.js";
 import { NpcOrchestrator } from "../runtime/npc-orchestrator.js";
 import { Backups } from "../runtime/backups.js";
@@ -639,7 +640,8 @@ export class Operations {
         await this.authorize(actor, true);
         await this.#mcpCheck(this.pool, actor, input, context);
         await RuntimeControl.check(this.pool, {});
-        profile = await this.#access(context).botPlay.prepareManualProfile(
+        profile = await prepareManualProfile(
+          this.#access(context).botPlay,
           input.worldId,
           input.promotionId,
           actor,
