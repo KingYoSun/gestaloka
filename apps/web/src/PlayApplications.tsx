@@ -6,7 +6,17 @@ import { Button } from "./components/ui/button.js";
 import { Textarea } from "./components/ui/textarea.js";
 import { Notice } from "./presentation.js";
 import { RichText } from "./RichText.js";
-import { itemText, realTime, type PlayScreen } from "./play-panels.js";
+import { itemText, realTime, useNow, type PlayScreen } from "./play-panels.js";
+
+function Remaining({ until }: { until: string }) {
+  const left = Date.parse(until) - useNow();
+  if (left <= 0) return "期限を過ぎました";
+  const minutes = Math.floor(left / 60_000),
+    hours = Math.floor(minutes / 60);
+  if (hours >= 24) return `残り${Math.floor(hours / 24)}日${hours % 24}時間`;
+  if (hours) return `残り${hours}時間${minutes % 60}分`;
+  return minutes ? `残り${minutes}分` : "残り1分未満";
+}
 
 export function PlayApplications({
   actorId,
@@ -68,6 +78,7 @@ export function PlayApplications({
             <time dateTime={application.deadline}>
               {realTime(application.deadline)}
             </time>
+            （<Remaining until={application.deadline} />）
           </p>
           <div className="flex flex-wrap gap-3">
             {application.awaitingYou ? (

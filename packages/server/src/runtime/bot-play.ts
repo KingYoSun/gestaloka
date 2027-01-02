@@ -2348,7 +2348,9 @@ function playError(error: unknown) {
   if (error instanceof FixedPlaceMovement)
     return new AccessError(409, "FIXED_PLACE", error.message);
   if (error instanceof RuntimeStopped)
-    return new AccessError(409, error.code, error.message);
+    return Object.assign(new AccessError(409, error.code, error.message), {
+      cause: error,
+    });
   if (error instanceof WorldConflict)
     return new AccessError(
       409,
@@ -3365,6 +3367,9 @@ export class BotPlay {
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS judgment jsonb;
       -- 予約との対応（ADR-243）。IDと番号と区分だけを持ち、申請の行と同時に消える。
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS reservation jsonb;
+      -- 結果がまだない購入が指す公開中の出品。結果を保存するか断れば消す（ADR-247）。消去と待ち合わないよう、外部キーにしない。
+      ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS exchange_offer_id uuid;
+      CREATE INDEX IF NOT EXISTS bot_request_exchange_offer ON bot_request(exchange_offer_id) WHERE exchange_offer_id IS NOT NULL;
       DROP INDEX IF EXISTS bot_request_ended_creation;
       CREATE INDEX IF NOT EXISTS bot_request_received ON bot_request(world_id,received_at);
       CREATE INDEX IF NOT EXISTS bot_request_recent_creation ON bot_request(world_id,actor_id,received_at DESC,id DESC)
@@ -16949,7 +16954,7 @@ export class BotPlay {
     trace: ReservationTrace = {},
   ) {
     await db.query(
-      `UPDATE bot_request SET result=$2,creation_pending=NULL,
+      `UPDATE bot_request SET result=$2,creation_pending=NULL,exchange_offer_id=NULL,
         reservation=coalesce((SELECT CASE WHEN plan IS NULL THEN checkpoint->'trace' ELSE plan->'trace' END FROM bot_plan WHERE id=$1)||$3::jsonb,reservation) WHERE id=$1`,
       [id, result, trace],
     );
@@ -29662,6 +29667,37 @@ export class BotPlay {
     expectedSp?: number,
   ) {
     const hash = digest({ ...input, evidence: input.evidence.toSorted() });
+    const chosen = this.#choose(
+      world,
+      actor,
+      user,
+      input,
+      hash,
+      connectionId,
+      expectedSp,
+    );
+    return input.direct?.command === "exchange"
+      ? chosen.catch((error: unknown) =>
+          this.#refusePurchase(
+            world,
+            actor,
+            user,
+            input.requestId,
+            [hash, digest(input)],
+            error,
+          ),
+        )
+      : chosen;
+  }
+  async #choose(
+    world: string,
+    actor: string,
+    user: string,
+    input: ChooseCommand,
+    hash: string,
+    connectionId?: string,
+    expectedSp?: number,
+  ) {
     const settled = () =>
       this.#settledChoice(world, actor, user, input, hash, connectionId);
     const earlier = await settled();
@@ -30224,9 +30260,69 @@ export class BotPlay {
             expectedSp,
           ),
       );
+    if (submitted.command === "exchange")
+      return submit().catch((error: unknown) =>
+        this.#refusePurchase(
+          world,
+          actor,
+          user,
+          submitted.requestId,
+          [selection.getStore()?.hash ?? digest(submitted)],
+          error,
+        ),
+      );
     return submitted.command === "apply" && submitted.action.type === "generate"
       ? stage("judgment.total", submit)
       : submit();
+  }
+  // 断った購入に、買おうとした出品のIDを残さない（ADR-247）。中断した時と、世界で成立したか確かめられない時は残す。
+  // 本人の同じ内容の申請だけを対象にし、処理中の購入は世界のロックで確定を待ってから確かめる。
+  async #refusePurchase(
+    world: string,
+    actor: string,
+    user: string,
+    request: string,
+    hashes: string[],
+    error: unknown,
+  ): Promise<never> {
+    const refusal = playError(error);
+    if (
+      refusal instanceof AccessError &&
+      refusal.status !== 503 &&
+      !(refusal.cause instanceof RuntimeStopped) &&
+      !["REQUEST_IN_PROGRESS", "JUDGMENT_UNAVAILABLE"].includes(refusal.code)
+    ) {
+      const pending = async (db: Pick<pg.Pool, "query">) =>
+        !!(
+          await db.query(
+            `SELECT 1 FROM bot_request WHERE id=$1 AND world_id=$2 AND actor_id=$3 AND user_id=$4
+             AND hash=ANY($5::text[]) AND result IS NULL AND exchange_offer_id IS NOT NULL`,
+            [request, world, actor, user, hashes],
+          )
+        ).rowCount;
+      await (async () => {
+        if (!(await pending(this.pool))) return;
+        await this.#withWorldLock(
+          world,
+          async (db) => {
+            if (
+              (await pending(db)) &&
+              !(await this.store.receipt(
+                (await this.world(world, db)).id,
+                request,
+              ))
+            )
+              await db.query(
+                "UPDATE bot_request SET exchange_offer_id=NULL WHERE id=$1",
+                [request],
+              );
+          },
+          "refused-purchase",
+          "write",
+        );
+      })().catch(() => undefined);
+    }
+    throw error;
   }
   async #tradeCommitId(
     db: Db,
@@ -31125,6 +31221,18 @@ export class BotPlay {
         : {}),
       directScope: directChangeScope(preparedPlan.changes),
     };
+    // 世界で成立した直後に止まっても、退会の消去が買われた出品を見分けられるようにする（ADR-247）。
+    // 出現個体の売り物には公開中の出品の行がないので、置かない。
+    const offered =
+      input.command === "exchange" &&
+      !committed &&
+      !!(
+        await this.pool.query(
+          `UPDATE bot_request r SET exchange_offer_id=a.id FROM play_application a
+           WHERE r.id=$1 AND r.result IS NULL AND a.id=$2 AND a.world_id=r.world_id AND a.offer IS NOT NULL`,
+          [input.requestId, input.offerId],
+        )
+      ).rowCount;
     let payment: Pick<ReservationTrace, "paid"> = {};
     npcJudgmentTiming.getStore()?.("prepareConfirmation");
     const stealthCheckoutStarted = performance.now();
@@ -31217,8 +31325,9 @@ export class BotPlay {
           spent: number;
           creation_rolls: CreationRoll[] | null;
           creation_pending: PendingCreation | null;
+          exchange_offer_id: string | null;
         }>(
-          "SELECT result,creation_rolls,creation_pending,CASE WHEN sp_user IS NULL THEN 0 ELSE sp_amount END AS spent FROM bot_request WHERE id=$1 FOR UPDATE",
+          "SELECT result,exchange_offer_id,creation_rolls,creation_pending,CASE WHEN sp_user IS NULL THEN 0 ELSE sp_amount END AS spent FROM bot_request WHERE id=$1 FOR UPDATE",
           [input.requestId],
         )
       ).rows[0]!;
@@ -31226,6 +31335,12 @@ export class BotPlay {
         await settle("COMMIT");
         return this.#replay(world, actor, user, input, saved.result);
       }
+      // 置いた後に、同じ要求の別の再送が断られて消している。
+      if (offered && !saved.exchange_offer_id)
+        reject(
+          "REQUEST_IN_PROGRESS",
+          "同じ購入の別の受付を片付けました。同じ要求を再送してください",
+        );
       // 世界で確定していて結果だけが未保存でも、自動手番の設定者には明細を再現しない。
       const hidePurchaseRecovery =
         !choice?.orchestration &&

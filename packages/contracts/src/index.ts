@@ -2096,6 +2096,27 @@ export const Operation = z.discriminatedUnion("operation", [
     .strict(),
   z
     .object({
+      operation: z.literal("offers.close"),
+      worldId: z.uuid(),
+      offerId: z.uuid(),
+      sellerId: z.uuid(),
+      reason: z
+        .enum(["inspection", "report"])
+        .describe("inspection=点検で見つけた、report=報告を受けた"),
+    })
+    .strict(),
+  z
+    .object({
+      operation: z.literal("offers.reopen"),
+      worldId: z.uuid(),
+      closeRequestId: z.uuid().describe("offers.close の requestId"),
+      reason: z
+        .enum(["mistake", "reconsidered"])
+        .describe("mistake=対象を誤った、reconsidered=判断を改めた"),
+    })
+    .strict(),
+  z
+    .object({
       operation: z.literal("activity.read"),
       worldId: z.uuid(),
       days: z.array(z.iso.date()).min(1).max(2),
