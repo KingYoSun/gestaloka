@@ -1,8 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import {
+  directPlaces,
+  linkRoute,
+} from "../../packages/server/src/world/locations.js";
 import { setupBotPlayFixture } from "../support/bot-play-fixture.js";
 
-const { fixture, giveTurn, registerStorage, access } = setupBotPlayFixture();
+const botPlay = setupBotPlayFixture();
+const { fixture, giveTurn, registerStorage } = botPlay;
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
 const move = (item: string, from: string, to: string, count = 1) => ({
@@ -145,7 +150,7 @@ test("#1872 ほかの人の保管先へ置く時間差の受領では、双方�
   expect
     .soft(accepted.action)
     .toMatchObject({ message: expect.stringContaining(guidance(shelf)) });
-  const { notices } = await access.notices(f.people[0]!.id, f.world, a);
+  const { notices } = await botPlay.access.notices(f.people[0]!.id, f.world, a);
   const settled = notices.find(({ text }) =>
     text.includes(String(pending.applicationId)),
   );
@@ -215,7 +220,8 @@ test("#1872 同席の受領で一人の束だけにまとまり、第三者の�
   expect
     .soft(result.action)
     .toMatchObject({ message: expect.stringContaining(guidance(returnTo)) });
-  const archive = await access.botPlay.history(f.world, a);
+  const runtime = botPlay.access.botPlay;
+  const archive = await runtime.history(f.world, a);
   const receipts = (history: typeof archive) =>
     history.entries.find(
       ({ payload }) =>
@@ -225,7 +231,7 @@ test("#1872 同席の受領で一人の束だけにまとまり、第三者の�
     .soft(receipts(archive)?.payload.receiptResult?.message)
     .toContain(guidance(returnTo));
   // 閲覧者ごとの明細の伏せ方は、同じ確定記録を使って確認する。
-  const view = await access.botPlay.historyForViewer(
+  const view = await runtime.historyForViewer(
     f.world,
     c,
     f.people[2]!.id,
@@ -237,4 +243,90 @@ test("#1872 同席の受領で一人の束だけにまとまり、第三者の�
     /まとまりました|品ID/,
   );
   expect(JSON.stringify(receipt)).not.toContain(returnTo);
+});
+
+test("#1872 確定前に止まった申請を再送すると、保存した計画から確定後のIDを案内する", async () => {
+  const f = await fixture();
+  const a = f.actors[0]!;
+  await registerStorage(f, a, f.place);
+  const source = await sugar(f, a, 4);
+  const shelf = await split(f, source, a, f.place, 3);
+  await giveTurn(f, 0);
+  const requestId = randomUUID();
+  const put = () =>
+    f.send(0, {
+      command: "update",
+      requestId,
+      text: "棚へ砂糖を置く",
+      dependencies: [],
+      operations: [move(source, a, f.place)],
+    });
+  const write = vi
+    .spyOn(f.store, "commit")
+    .mockRejectedValueOnce(new Error("確定前に接続が切れた"));
+  await expect(put()).rejects.toThrow("確定前に接続が切れた");
+  expect(write).toHaveBeenCalledOnce();
+  write.mockRestore();
+  expect(await f.store.receipt(f.graph, requestId)).toBeUndefined();
+  const { rows } = await botPlay.isolated.databases.postgres.query<{
+    plan: unknown;
+  }>("SELECT plan->'plan' AS plan FROM bot_plan WHERE id=$1", [requestId]);
+  expect(rows[0]?.plan).toMatchObject({ items: [{ itemId: shelf }] });
+
+  const accepted = await put();
+  expect(accepted).toMatchObject({
+    state: "accepted",
+    items: [{ itemId: shelf }],
+  });
+  expect(await f.store.context(f.graph).node(shelf)).toMatchObject({
+    count: 4,
+  });
+  expect(accepted.action).toMatchObject({
+    message: expect.stringContaining(guidance(shelf)),
+  });
+});
+
+test("#1872 場所の移動とmoveを一緒に確定すると、まとまった品のIDを案内する", async () => {
+  const f = await fixture();
+  const a = f.actors[0]!;
+  const context = () => f.store.context(f.graph);
+  const changes = { nodes: [], revisions: [], edges: [], endEdges: [] };
+  const commitId = randomUUID();
+  linkRoute(
+    changes,
+    randomUUID(),
+    0,
+    [
+      { id: f.place, text: "広場" },
+      { id: f.far, text: "離れた場所" },
+    ],
+    "広場から離れた場所へ続く道",
+  );
+  await f.store.commit(await f.store.claim(f.graph, commitId), context(), {
+    commitId,
+    at: 0,
+    changes,
+  });
+  await registerStorage(f, a, f.place);
+  const source = await sugar(f, a, 4);
+  const shelf = await split(f, source, a, f.place, 3);
+  await giveTurn(f, 0);
+  const accepted = await f.send(0, {
+    command: "update",
+    text: "棚へ砂糖を置いて、離れた場所へ行く",
+    dependencies: [],
+    operations: [
+      move(source, a, f.place),
+      { type: "locate", subjectId: a, text: "離れた場所", aboutIds: [f.far] },
+    ],
+  });
+  expect(accepted).toMatchObject({
+    state: "accepted",
+    items: [{ itemId: shelf }],
+  });
+  expect(await directPlaces(context(), a)).toEqual([f.far]);
+  expect(await context().node(shelf)).toMatchObject({ count: 4 });
+  expect(accepted.action).toMatchObject({
+    message: expect.stringContaining(guidance(shelf)),
+  });
 });
