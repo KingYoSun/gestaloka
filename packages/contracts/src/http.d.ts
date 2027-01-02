@@ -19701,14 +19701,13 @@ export interface paths {
                                 counterpartId?: string;
                                 /** Format: uuid */
                                 parentId?: string;
-                                /** @description 決めた時刻まで後回しにする。作業日などその時刻より前には実施できない場合はscheduled:true。通常の時刻待ちは相手との接触でも再開する。 */
+                                /** @description 決めた時刻まで後回しにする。作業日や毎月の期日など、その時刻より前には始めない場合はscheduled:true。相手との接触で早く再開してよい場合はscheduled:false。 */
                                 wait?: {
                                     /** @enum {string} */
                                     kind: "time";
                                     /** Format: date-time */
                                     at: string;
-                                    /** @enum {boolean} */
-                                    scheduled?: true;
+                                    scheduled?: boolean;
                                 };
                                 /** @description この用件を、同席者がいなくなった後に進める手順。上から順に1つずつ実行される。同席者のいない間は判断の機会がなく、ここに書いた手順だけが進む。planがnullの用件は、同席者のいない間は進まない。書き直すと最初の手順からやり直す。 */
                                 plan?: ({
@@ -19804,14 +19803,13 @@ export interface paths {
                                 note: string;
                                 /** @enum {string} */
                                 state: "ready" | "waiting" | "completed" | "cancelled";
-                                /** @description 決めた時刻まで後回しにする。作業日などその時刻より前には実施できない場合はscheduled:true。通常の時刻待ちは相手との接触でも再開する。 */
+                                /** @description 決めた時刻まで後回しにする。作業日や毎月の期日など、その時刻より前には始めない場合はscheduled:true。相手との接触で早く再開してよい場合はscheduled:false。 */
                                 wait?: {
                                     /** @enum {string} */
                                     kind: "time";
                                     /** Format: date-time */
                                     at: string;
-                                    /** @enum {boolean} */
-                                    scheduled?: true;
+                                    scheduled?: boolean;
                                 };
                                 /** @description この用件を、同席者がいなくなった後に進める手順。上から順に1つずつ実行される。同席者のいない間は判断の機会がなく、ここに書いた手順だけが進む。planがnullの用件は、同席者のいない間は進まない。書き直すと最初の手順からやり直す。 */
                                 plan?: ({

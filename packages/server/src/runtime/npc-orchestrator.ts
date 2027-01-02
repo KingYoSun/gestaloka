@@ -29,6 +29,11 @@ import {
 import { defineSchema } from "../schema.js";
 
 type Db = Pick<pg.Pool, "query">;
+// 待ち条件の scheduled は項目の有無で読むので、付けるのは true のときだけにする。
+const savedWait = (wait: Wait | undefined) =>
+  wait?.kind === "time" && !wait.scheduled
+    ? { kind: wait.kind, at: wait.at }
+    : (wait ?? null);
 const replyDeadline = (now: Date) =>
   new Date(+now + 7 * 86_400_000).toISOString();
 type MemoryChange = z.infer<typeof NpcMemoryChoice>;
@@ -1325,7 +1330,7 @@ export class NpcOrchestrator {
         contents.completion,
         contents.counterpartId ?? null,
         contents.parentId ?? null,
-        contents.wait ?? null,
+        savedWait(contents.wait),
         contents.wait?.kind === "time" ? contents.wait.at : null,
         contents.proof ?? null,
         order ?? null,
@@ -1388,7 +1393,7 @@ export class NpcOrchestrator {
       [
         row.id,
         state,
-        wait ?? null,
+        savedWait(wait),
         at ?? null,
         evidence,
         plan ? { steps: plan, next: 0 } : null,

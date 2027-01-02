@@ -938,6 +938,28 @@ test("人物の台帳操作は宛先を固定し、同じ直接指示を一つ�
   await factory.create({ ...ctx, runId: "retry" }).execute("call2", args);
   assert.equal(calls[0].actorId, "actor-1");
   assert.equal(calls[0].requestId, calls[1].requestId);
+  assert.equal("wait" in calls[0].command, false);
+  // 時刻だけの依頼は送る前に止め、選び直しを同じ会話のまま一件だけ登録する。
+  const timed = { ...args, waitUntil: "2099-01-01T00:00:00Z" },
+    direct = (scheduled, currentMessageId) =>
+      factory
+        .create({ ...ctx, currentMessageId, sessionKey: currentMessageId })
+        .execute("call", { ...timed, scheduled });
+  await assert.rejects(
+    direct(undefined, "chosen"),
+    /scheduledがないため、まだ登録していません.*true.*false/,
+  );
+  assert.equal(calls.length, 2);
+  await direct(true, "chosen");
+  await direct(false, "early");
+  assert.deepEqual(
+    calls.slice(2).map((call) => call.command.wait),
+    [true, false].map((scheduled) => ({
+      kind: "time",
+      at: timed.waitUntil,
+      scheduled,
+    })),
+  );
   const db = new DatabaseSync(join(dir, "operations-state.sqlite"));
   try {
     assert.deepEqual(
@@ -945,7 +967,7 @@ test("人物の台帳操作は宛先を固定し、同じ直接指示を一つ�
         .prepare("SELECT session FROM direct")
         .all()
         .map((x) => x.session),
-      ["conversation"],
+      ["conversation", "chosen", "early"],
     );
   } finally {
     db.close();
