@@ -19338,6 +19338,35 @@ export interface paths {
                             reason: string;
                         } | {
                             /** @enum {string} */
+                            operation: "offers.close";
+                            /** Format: uuid */
+                            worldId: string;
+                            /** Format: uuid */
+                            offerId: string;
+                            /** Format: uuid */
+                            sellerId: string;
+                            /**
+                             * @description inspection=点検で見つけた、report=報告を受けた
+                             * @enum {string}
+                             */
+                            reason: "inspection" | "report";
+                        } | {
+                            /** @enum {string} */
+                            operation: "offers.reopen";
+                            /** Format: uuid */
+                            worldId: string;
+                            /**
+                             * Format: uuid
+                             * @description offers.close の requestId
+                             */
+                            closeRequestId: string;
+                            /**
+                             * @description mistake=対象を誤った、reconsidered=判断を改めた
+                             * @enum {string}
+                             */
+                            reason: "mistake" | "reconsidered";
+                        } | {
+                            /** @enum {string} */
                             operation: "activity.read";
                             /** Format: uuid */
                             worldId: string;

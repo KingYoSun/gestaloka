@@ -22215,11 +22215,24 @@ test("出現個体の発生用ノードへ結んだ取引は同席中だけ受�
     code: "EXCHANGE_PAYMENT",
   });
   const order = exchange(coin),
-    bought = await f.send(0, order);
+    db = isolated.databases.postgres;
+  // 公開中の出品の行がないので、確定の途中でも申請に出品のIDを置かない（#1854）。
+  const commit = f.store.commit.bind(f.store);
+  let pending: unknown;
+  vi.spyOn(f.store, "commit").mockImplementationOnce(async (...args) => {
+    pending = (
+      await db.query(
+        "SELECT result,exchange_offer_id FROM bot_request WHERE id=$1",
+        [order.requestId],
+      )
+    ).rows;
+    return commit(...args);
+  });
+  const bought = await f.send(0, order);
+  expect(pending).toEqual([{ result: null, exchange_offer_id: null }]);
   expect(bought).toMatchObject({ state: "accepted", offerId });
   expect(await f.send(0, order)).toEqual(bought);
   const noticeId = instantPurchaseNoticeId(order.requestId, buyer);
-  const db = isolated.databases.postgres;
   expect(
     (
       await db.query(
