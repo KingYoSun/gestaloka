@@ -1384,6 +1384,7 @@ async function run() {
       every: z.coerce.number().int().min(60).max(300).parse(values.every),
       wake: z.string().min(1).parse(values.wake),
       agree: values.agree,
+      remindStopped: values["remind-stopped"],
       enabled: async () => (await waitingControl(profile)).enabled,
       version: cliVersion,
       post: () => standby(profile),
