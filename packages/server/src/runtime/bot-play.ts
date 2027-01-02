@@ -17,7 +17,6 @@ import {
   newStorageTargets,
   prepareStorageSlots,
   readStorageRegistrationEvidence,
-  settleStorageSlots,
 } from "./storage-registration.js";
 import {
   bookMaterials,
@@ -337,7 +336,6 @@ import {
   locationRecords,
   returnRoute,
 } from "../world/locations.js";
-import { recordPlaceSeries } from "../world/place-series.js";
 import { exploreGeography } from "./explore-geography.js";
 import {
   environmentTables,
@@ -548,7 +546,6 @@ import {
   GmOp,
   StateText,
   usableRecords,
-  usedStates,
   usedAids,
   withOps,
   consumeOp,
@@ -560,6 +557,13 @@ import {
   type OpScope,
   type SavedOp,
 } from "./gm-ops.js";
+import {
+  addState,
+  addStateCondition,
+  appendOps,
+  applyOps,
+  settleAids,
+} from "./dice-changes.js";
 import {
   missingCandidates,
   drawSpCost,
@@ -2297,7 +2301,7 @@ export const defaultSkillCriteria =
   "本人に記録された経験と習得済みの技能から、今回新しくできるようになることを見極め、世界のダイスの成功範囲を決める。発展・統合では元技能から引き継げる範囲を確かめる。現在地や周囲の状態、手元で使える道具、成功時に消費する品が、習得にどう役立つかを照合する。習得に不可欠な経験や道具が申請文にしか現れず、それを補う根拠もなければ、成功上限を出目の最小値に近づける。裏付けられた経験から遠く、求める効力が広いほど難しくする。制約や宣誓は、対象・場所・回数・代価によって使い道が実際に狭まる分だけ考慮する。限定を約束しても、稽古の実績や道具を得たことにはならない。" +
   "発展・統合は今回の増分と、習得後に元技能や所持品と組み合わせてできることの両方を審査する。過去に許された効果や申請を小分けにした実績だけで、別の対象・桁違いの規模・無制限の回数へ広げない。何でも生成・取得・切断・無効化できる、結果や相手の意思を確定する、距離・防御・死・代価を常に無視できるなど、後の選択や対抗が成立しなくなる技能は拒否する。名前だけの制約、容易に回収できる代価、自作の品との循環は限定に数えない。強力でも対象・使用条件・代価・対抗手段によって実効範囲が限られる能力は通常のダイスで扱う。";
 // 旧判定の個数省略、条件、段取り、要件の番号を読み直せる形を維持する。
-type SavedDice = {
+export type SavedDice = {
   sides: number;
   count?: number | undefined;
   successThrough: number;
@@ -2488,98 +2492,6 @@ function addProfile(changes: Change, id: string, text: string, at: number) {
   });
 }
 
-// 人物に残る状態を加える。続く時間があれば、その時点で終わる関係にする。
-function addState(
-  changes: Change,
-  key: string,
-  person: string,
-  at: number,
-  {
-    text,
-    minutes,
-    commandRestrictions,
-    release,
-  }: z.infer<z.ZodObject<typeof StateText>>,
-  placeDescriptionOrigin?: string,
-  until = minutes ? stateUntil(at, minutes) : undefined,
-) {
-  const state = derivedId(key);
-  const stateId = derivedId(`${state}:content`);
-  changes.nodes.push({ id: state, kind: "script", text });
-  changes.edges.push({
-    id: stateId,
-    kind: "status",
-    role: "content",
-    text: judged,
-    source: person,
-    target: state,
-    period: {
-      from: at,
-      ...(until !== undefined && { until }),
-    },
-    ...(placeDescriptionOrigin ? { placeDescriptionOrigin } : {}),
-    ...(commandRestrictions === undefined ? {} : { commandRestrictions }),
-    ...(release ? { release } : {}),
-  });
-  return stateId;
-}
-
-// 状態の継続条件か、予約の成立の条件（ADR-144）を付ける。
-function addStateCondition(
-  changes: Change,
-  owner: string | { reservationId: string; until: number },
-  condition: ConditionExpression,
-  actor: string | undefined,
-  target: string,
-  effect?: WorldEdge,
-  locationSubjects?: Set<string>,
-) {
-  const refs: Readonly<Record<string, string | undefined>> = {
-    $actor: actor,
-    $target: target,
-    $effect: effect?.source,
-  };
-  const resolve = (value: string, edge = false): string => {
-    if (!value.startsWith("$")) return value;
-    const id = edge && value === "$effect" ? effect?.id : refs[value];
-    if (!id)
-      throw new UnresolvedCondition(
-        "状態の継続条件に使える参照を指定してください",
-      );
-    return id;
-  };
-  const bind = (expression: ConditionExpression): ConditionExpression => {
-    if ("all" in expression) return { all: expression.all.map(bind) };
-    if ("any" in expression) return { any: expression.any.map(bind) };
-    if ("not" in expression) return { not: bind(expression.not) };
-    if ("eq" in expression) {
-      const operand = (value: string) => {
-        const reference = /^([^.]+)\.directPlaceId$/.exec(value)?.[1];
-        if (!reference) return value;
-        const subject = resolve(reference);
-        locationSubjects?.add(subject);
-        return subject + ".directPlaceId";
-      };
-      return { eq: [operand(expression.eq[0]), operand(expression.eq[1])] };
-    }
-    const { id, source, target, ...selector } = expression;
-    return {
-      ...selector,
-      ...(id === undefined ? {} : { id: resolve(id, true) }),
-      ...(source === undefined ? {} : { source: resolve(source) }),
-      ...(target === undefined ? {} : { target: resolve(target) }),
-    };
-  };
-  changes.nodes.push({
-    id: derivedId(
-      `${typeof owner === "string" ? owner : owner.reservationId}:condition`,
-    ),
-    kind: "condition",
-    text: "",
-    ...(typeof owner === "string" ? { stateId: owner } : owner),
-    expression: bind(condition),
-  });
-}
 // ファンブルした判定の状態を本人に残す。出し直しで返した前回の結果では重ねない。
 function addFumble(
   changes: Change,
@@ -7441,7 +7353,7 @@ export class BotPlay {
           ...(saved.fumble ? { fumble: saved.fumble } : {}),
         };
         if (!outcome.success)
-          await this.#settleAids(context, at, changes, actorId, saved.setting);
+          await settleAids(context, at, changes, actorId, saved.setting);
         if (!npc) addFumble(changes, request, actorId, at, outcome);
         narrated = outcome.success ? saved.performed : saved.failed;
         if (outcome.success) {
@@ -7457,7 +7369,8 @@ export class BotPlay {
               saved.perception,
             );
           fatal = saved.setting.fatal ?? [];
-          at = await this.#applyOps(
+          at = await applyOps(
+            this.pool,
             session.world_id,
             context,
             request,
@@ -13161,7 +13074,7 @@ export class BotPlay {
       );
       if ("message" in planned) throw new BelongingRejected(planned.message);
       if (aids)
-        await this.#settleAids(
+        await settleAids(
           planned.context,
           planned.at,
           planned.changes,
@@ -15128,7 +15041,7 @@ export class BotPlay {
     );
     const paid = empty();
     const paidAt = attempt
-      ? await this.#append(context, `${requestId}:price`, at, paid, payments)
+      ? await appendOps(context, `${requestId}:price`, at, paid, payments)
       : at;
     const add = (to: Change, from: Change) => {
       for (const key of ["nodes", "revisions", "edges", "endEdges"] as const)
@@ -19341,14 +19254,7 @@ export class BotPlay {
           setting: roll.setting,
           roll: roll.roll,
         });
-        await this.#settleAids(
-          context,
-          at,
-          aidChanges,
-          actor,
-          roll.setting,
-          success,
-        );
+        await settleAids(context, at, aidChanges, actor, roll.setting, success);
         if (!success) continue;
         for (const { id, count } of consumed(roll.setting.ops)) {
           const index = items.findIndex((item) => item.id === id);
@@ -19372,7 +19278,7 @@ export class BotPlay {
           vehicleResult: { state: "rejected", vehicleId },
         };
       changes.endEdges.push(...aidChanges.endEdges);
-      at = await this.#append(
+      at = await appendOps(
         context,
         `${requestId}:consume`,
         at,
@@ -19635,7 +19541,7 @@ export class BotPlay {
             : ""));
     const at = trade?.at ?? w.at,
       changes = success ? (trade?.changes ?? empty()) : empty();
-    await this.#settleAids(context, at, changes, actor, setting, success);
+    await settleAids(context, at, changes, actor, setting, success);
     return {
       context,
       at,
@@ -20028,7 +19934,8 @@ export class BotPlay {
         decidingRequest.getStore()?.strict ? strictReviewPrompt : undefined,
       );
       const revised = { ops };
-      const at = await this.#applyOps(
+      const at = await applyOps(
+        this.pool,
         world,
         context,
         input.requestId,
@@ -20362,7 +20269,8 @@ export class BotPlay {
           rest = {
             ops: (judged.ops ?? []).filter((op) => op.label === undefined),
           };
-        finalAt = await this.#applyOps(
+        finalAt = await applyOps(
+          this.pool,
           world,
           context,
           `${input.requestId}:${i}`,
@@ -20377,11 +20285,11 @@ export class BotPlay {
       const changes = combine(successful);
       for (const [i, roll] of rolls.entries()) {
         if (!roll.success && "setting" in roll && !roll.repeated)
-          await this.#settleAids(context, at, changes, actor, roll.setting);
+          await settleAids(context, at, changes, actor, roll.setting);
         if ("fumble" in roll)
           addFumble(changes, `${input.requestId}:${i}`, actor, at, roll);
       }
-      finalAt = await this.#append(
+      finalAt = await appendOps(
         context,
         input.requestId + ":consume",
         finalAt,
@@ -21246,7 +21154,7 @@ export class BotPlay {
             ...plannedOps
               .filter((op) => !supplied.has(op))
               .map((op) => {
-                // 申請に添えた効果は照合後にだけ #applyOps で確定する。
+                // 申請に添えた効果は照合後にだけ applyOps で確定する。
                 if (op.type === "create") {
                   const { type, label, holder, count, basis } = op;
                   return { type, label, holder, count, basis };
@@ -22004,7 +21912,7 @@ export class BotPlay {
         if (!usesSite) {
           if (!consumable.length) throw error;
           const afterConsumption = structuredClone(changes);
-          await this.#append(
+          await appendOps(
             context,
             input.requestId + ":capacity",
             at,
@@ -22064,7 +21972,7 @@ export class BotPlay {
       );
       if (!adjudicated.outcome.success) changes = empty();
       if ("setting" in adjudicated.outcome)
-        await this.#settleAids(
+        await settleAids(
           context,
           at,
           changes,
@@ -22210,7 +22118,7 @@ export class BotPlay {
       if (!dice.success) {
         changes = empty();
         if (!dice.repeated)
-          await this.#settleAids(context, at, changes, actor, dice.setting);
+          await settleAids(context, at, changes, actor, dice.setting);
         if (!input.endStateTargets)
           addFumble(changes, input.requestId, actor, at, dice);
         return {
@@ -22279,7 +22187,8 @@ export class BotPlay {
               Math.min(old.period.until, treated.get(old.source) ?? Infinity),
             );
         }
-      at = await this.#applyOps(
+      at = await applyOps(
+        this.pool,
         world,
         context,
         input.requestId,
@@ -22620,7 +22529,8 @@ export class BotPlay {
             (n) => !dropped.has(n.id),
           );
           fatal = saved.setting.fatal ?? [];
-          at = await this.#applyOps(
+          at = await applyOps(
+            this.pool,
             world,
             context,
             input.requestId,
@@ -22655,7 +22565,7 @@ export class BotPlay {
         };
       if (!success) {
         changes = empty();
-        await this.#settleAids(context, at, changes, actor, failed?.setting);
+        await settleAids(context, at, changes, actor, failed?.setting);
         addFumble(changes, input.requestId, actor, at, failed);
       }
       if (measuring()) throw new Measured();
@@ -23300,7 +23210,7 @@ export class BotPlay {
           aboutIds: [place.id],
         });
     }
-    return this.#append(context, request + ":death", at, changes, ops);
+    return appendOps(context, request + ":death", at, changes, ops);
   }
   // 申請者が手に持つ物品のうち、申請自身が操作していないもの。GMが成功時の消費を選ぶ候補になる。
   async #consumable(
@@ -23326,263 +23236,7 @@ export class BotPlay {
       ...ended.map((e) => e?.target),
     ]);
   }
-  // ダイスの成功で決まった所在・物品の操作を、申請と同じ確定に加える。
-  async #append(
-    context: WorldContext,
-    key: string,
-    at: number,
-    changes: Change,
-    ops: (BelongingOp & { leaves?: string })[],
-  ) {
-    if (!ops.length) return at;
-    const added = await planBelongings(context, derivedId(key), at, ops);
-    changes.nodes.push(...added.changes.nodes);
-    changes.revisions.push(...added.changes.revisions);
-    changes.edges.push(...added.changes.edges);
-    changes.endEdges.push(...added.changes.endEdges);
-    return added.at;
-  }
-  // 成功した判定の操作を、申請と同じ確定の差分に加える。変換は操作の種類ごとに一つだけ持つ。
-  // 確定しなかった改訂は、応答に見せないよう操作の並びから外す。
-  async #settleAids(
-    context: WorldContext,
-    at: number,
-    changes: Change,
-    actor: string,
-    setting?: SavedDice,
-    success = false,
-  ) {
-    // 行為が外れても、使った品にはその後の状態を残す（ADR-203）。成功時は操作の確定が残す。
-    const selected = await applicable(setting?.ops, success);
-    if (!success)
-      for (const op of usedStates(selected))
-        addState(changes, `used:${op.target}:${at}`, op.target, at, op);
-    const ids = usedAids(selected, true);
-    if (!ids.length) return;
-    // 使い切る状態は判定の範囲で絞ってあるので、手持ちの品や受ける側に付いた状態も終える（ADR-202）。
-    const edges = await Promise.all(ids.map((id) => context.edge(id)));
-    changes.endEdges = (
-      await settleStateEnds(context, at, changes, ids, [
-        actor,
-        ...edges.flatMap((edge) => (edge ? [edge.source] : [])),
-      ])
-    ).endEdges;
-  }
 
-  async #applyOps(
-    world: string,
-    context: WorldContext,
-    key: string,
-    at: number,
-    changes: Change,
-    setting: Pick<SavedDice, "ops"> | undefined,
-    {
-      actor,
-      subjects,
-      review,
-      skip,
-    }: {
-      actor?: string;
-      // 状態を終えてよい人物。指定したときは、申請の終了候補をGMが選んだ関係に置き換える。
-      subjects?: readonly string[];
-      review?: StatusReview | undefined;
-      // ここでは確定しない記述。
-      skip?: (op: Extract<SavedOp, { op: "describe" }>) => boolean;
-    } = {},
-  ) {
-    const ops = await applicable(setting?.ops, true);
-    const proposed = (id: string) => changes.nodes.find((n) => n.id === id);
-    const learned = changes.edges.filter((e) => e.role === "skill");
-    const ends: string[] = [],
-      aided: string[] = [];
-    const removes: (BelongingOp & { leaves?: string })[] = [];
-    const dropped = new Set<SavedOp>();
-    for (const op of ops) {
-      if (op.label !== undefined && op.op !== "describe" && op.op !== "create")
-        removes.push({
-          type: "consume",
-          id: op.id,
-          ...(op.used === undefined ? {} : { count: op.used }),
-          ...(op.leaves ? { leaves: op.leaves } : {}),
-        });
-      else if (op.op === "end") {
-        const ending = await context.edge(op.id);
-        if (ending) {
-          ends.push(op.id);
-          // 使い切る状態は判定の範囲で絞ってあるので、付いた先も終えてよい対象にする（ADR-202）。
-          if (op.when) aided.push(ending.source);
-          continue;
-        }
-        // 申請が新しい技能で置き換えると述べた本人の技能を終え、新しい技能の元として残す。
-        const skill = learned.length === 1 && proposed(learned[0]!.target);
-        const edge =
-          skill &&
-          (await context.relations(op.id, "has", "in", latest)).find(
-            (e) => e.source === actor && e.role === "skill",
-          );
-        if (
-          !edge ||
-          skill.kind !== "script" ||
-          changes.endEdges.includes(edge.id)
-        )
-          continue;
-        changes.endEdges.push(edge.id);
-        (skill.derivedFromSkills ??= []).push(op.id);
-      } else if (op.op === "revise") {
-        const node = proposed(op.id);
-        if (node) {
-          if (op.text !== undefined) node.text = op.text;
-          const state = changes.edges.find(
-            (e) => e.role === "content" && e.target === node.id,
-          );
-          if (state && op.release) state.release = op.release;
-          // 申請者が指定した期限を優先する。
-          if (state && op.minutes)
-            state.period.until ??= stateUntil(state.period.from, op.minutes);
-          if (op.summons !== undefined && node.kind === "existence") {
-            node.summons = op.summons;
-            node.text = stoneLabel(op.summons);
-          }
-          if (op.use && node.kind === "existence") node.use = op.use;
-          if (op.carrySlots !== undefined && node.kind === "existence")
-            node.carrySlots = Math.min(
-              op.carrySlots,
-              (await context.inventoryLimits()).attachCarrySlots,
-            );
-          continue;
-        }
-        if (op.limitSlots !== undefined || op.text === undefined) continue;
-        // 説明は、関係のIDか記述のIDで指す。人物の状態と、終える説明は改訂しない。
-        const edge =
-          (await context.edge(op.id)) ??
-          (await context.relations(op.id, "status", "in", latest)).find(
-            (e) => e.role === "content",
-          );
-        const script = edge && (await context.node(edge.target));
-        if (
-          edge?.kind !== "status" ||
-          edge.role !== "content" ||
-          edge.period.until !== undefined ||
-          script?.kind !== "script" ||
-          changes.endEdges.includes(edge.id) ||
-          (
-            await this.pool.query(
-              "SELECT 1 FROM world_controlled_actor WHERE world_id=$1 AND actor_id=$2 UNION ALL SELECT 1 FROM bot_npc WHERE world_id=$3 AND actor_id=$2",
-              [context.worldId, edge.source, world],
-            )
-          ).rowCount
-        ) {
-          dropped.add(op);
-          continue;
-        }
-        at = Math.max(at, (await context.latestTime(script.id)) ?? 0);
-        changes.revisions = [
-          ...changes.revisions.filter((n) => n.id !== script.id),
-          { ...script, text: op.text },
-        ];
-      }
-    }
-    if (subjects)
-      changes.endEdges = (
-        await settleStateEnds(
-          context,
-          at,
-          changes,
-          ends,
-          [...subjects, ...aided],
-          review,
-        )
-      ).endEdges;
-    for (const op of ops) {
-      if (op.op !== "describe" || skip?.(op)) continue;
-      const place = proposed(op.target);
-      if (op.mark === "location") {
-        await context.assertMovable(op.target);
-        const [existing, ...same] =
-          op.about ?? (await context.namedPlaces(op.text));
-        const known =
-          existing && !same.length ? await context.node(existing) : undefined;
-        if (
-          (existing && !same.length && known?.kind !== "existence") ||
-          (!op.about && known && known.text !== op.text)
-        )
-          reject("WORLD_CHANGED", "確定する移動先が見つかりません");
-        const destination = known ?? {
-          id: derivedId(key + ":displacement-place"),
-          kind: "existence" as const,
-          text: op.text,
-        };
-        if (!known) changes.nodes.push(destination);
-        at = await this.#append(context, key + ":displacement", at, changes, [
-          {
-            type: "locate",
-            subjectId: op.target,
-            text: destination.text,
-            aboutIds: [destination.id],
-          },
-        ]);
-      } else if (op.mark === "place-series")
-        await recordPlaceSeries(context, changes, op.target, op.text, at);
-      else if (op.mark === "route") {
-        const to = op.about![0]!;
-        const requires = changes.edges.find(
-          (e) => e.text === "route-requires",
-        )?.target;
-        linkRoute(
-          changes,
-          derivedId(`${key}:route:${to}`),
-          at,
-          [
-            { id: op.target, text: place!.text },
-            { id: to, text: (await context.node(to))!.text },
-          ],
-          op.text,
-          requires && { place: op.target, requires },
-        );
-      } else if (place?.kind === "existence") {
-        // 新しい場所の説明。接続元の一部なら印を付ける。
-        const script = derivedId(`${op.target}:description`);
-        changes.nodes.push({ id: script, kind: "script", text: op.text });
-        changes.edges.push({
-          id: derivedId(`${script}:content`),
-          kind: "status",
-          role: "content",
-          source: op.target,
-          target: script,
-          period: { from: at },
-        });
-        if (op.mark === "part-of")
-          changes.edges.push({
-            id: derivedId(`${script}:part-of`),
-            kind: "status",
-            role: "about",
-            text: "part-of",
-            source: script,
-            target: op.about![0]!,
-            period: { from: at },
-          });
-      } else {
-        const { while: condition, ...state } = op;
-        // 同じ対象に残る2件目からの状態は、順番でIDを分ける。
-        const nth = stateOps(ops.slice(0, ops.indexOf(op))).filter(
-          ({ target }) => target === op.target,
-        ).length;
-        const stateId = addState(
-          changes,
-          `${key}:state:${op.target}${nth ? ":" + nth : ""}`,
-          op.target,
-          at,
-          state,
-        );
-        if (condition)
-          addStateCondition(changes, stateId, condition, actor, op.target);
-      }
-    }
-    await settleStorageSlots(context, changes, ops);
-    if (dropped.size && setting)
-      setting.ops = ops.filter((op) => !dropped.has(op));
-    return this.#append(context, key + ":consume", at, changes, removes);
-  }
   async #checkCompanionDeparture(
     db: Db,
     world: string,
@@ -23779,7 +23433,7 @@ export class BotPlay {
           fees.push(...(location.fees ?? []));
         }
       }
-      plan.at = await this.#append(
+      plan.at = await appendOps(
         plan.context,
         request + ":follow",
         plan.at,
@@ -29956,7 +29610,7 @@ export class BotPlay {
                     die.roll,
                     die.setting.successThrough,
                   );
-                  await this.#settleAids(
+                  await settleAids(
                     seeking.context,
                     w.at,
                     consumedAids,
@@ -30453,7 +30107,7 @@ export class BotPlay {
                   "結果を伝える相手がこの場にいません",
                 );
               if (appearing && !appearing.repeated)
-                await this.#settleAids(
+                await settleAids(
                   location,
                   w.at,
                   changes,
