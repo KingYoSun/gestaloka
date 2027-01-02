@@ -1,5 +1,5 @@
 export { TurnSignals } from "./turn-signals.js";
-export { AccessError } from "./access-error.js";
+export { AccessError, isExpectedAccessError } from "./access-error.js";
 import { AccessError } from "./access-error.js";
 import { npcReport } from "../runtime/npc-mode.js";
 import { publishedLaws } from "../runtime/extension-laws.js";

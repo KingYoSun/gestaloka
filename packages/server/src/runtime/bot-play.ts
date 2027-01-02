@@ -247,6 +247,7 @@ import {
   type ReservationPatrol,
 } from "./reservation-patrol.js";
 import { rewardFreed, stageIds } from "./reservation-outcomes.js";
+import { recordWorkerFailure } from "./worker-failure.js";
 import { ExecutionBudget, ExecutionLimit } from "../execution-budget.js";
 import {
   WorldConflict,
@@ -348,6 +349,7 @@ import {
   type BaseFee,
 } from "./base-policy.js";
 import { boardPage, boardPlayer } from "./place-board.js";
+import { placePeopleLimit, readPlacePeople } from "./place-people.js";
 import { isNonCombatPlace, type CombatPolicy } from "../world/noncombat.js";
 import { canonical, parseOutput, stablePrefix } from "../llm/prompt.js";
 import { changeScope, matchesChangeScope } from "../world/change-scope.js";
@@ -871,9 +873,6 @@ const isTeamCommand = (input: Input): input is TeamCommand =>
 const isCompanionCommand = (input: Input): input is CompanionCommand =>
   input.command.startsWith("companion-");
 const sessionsHereLimit = 5;
-// 同じ場所の別セッションの人物は20人ずつ示し、1回に読む所在は5ページ分までにする。
-const placePeopleLimit = 20,
-  placePeopleScans = 5;
 type TeamArrival = {
   state: "joined" | "waiting";
   sessionId: string;
@@ -4169,6 +4168,11 @@ export class BotPlay {
         } catch (error) {
           if (error instanceof RuntimeStopped && error.code === "MAINTENANCE")
             return;
+          recordWorkerFailure(
+            receiving ? "instant_receipt" : "instant_turn",
+            error,
+            session.world_id,
+          );
           console.error(
             receiving ? "出現個体の受領判断に失敗" : "出現個体の手番処理に失敗",
             session.world_id,
@@ -4237,6 +4241,7 @@ export class BotPlay {
         const claimMs = Math.round(performance.now() - claimStarted);
         const timing = new NpcWorkerTiming(claim.work_claim);
         let outcome = "returned";
+        let failure: unknown;
         try {
           await npcWorkerTiming.run(timing, () =>
             npcWait.run(waited, () => this.#runNpc(claim, paused)),
@@ -4249,6 +4254,7 @@ export class BotPlay {
             outcome = "paused";
             return;
           }
+          failure = error;
           console.error(
             "サーバー担当NPCの手番処理に失敗",
             due.world_id,
@@ -4264,6 +4270,8 @@ export class BotPlay {
                 outcome = "releaseError";
                 throw error;
               });
+            if (outcome === "error")
+              recordWorkerFailure("server_npc_turn", failure, due.world_id);
           } finally {
             const result = timing.finish();
             console.info(
@@ -6370,6 +6378,7 @@ export class BotPlay {
               this.#npcFailures.set(key, { turn, count });
               if (error instanceof RuntimeStopped || count < 3) throw error;
               if (unsettled) {
+                recordWorkerFailure("server_npc_turn", error, world_id);
                 console.error(
                   "サーバー担当NPCの手番を打ち切り",
                   world_id,
@@ -7227,6 +7236,7 @@ export class BotPlay {
         needStates,
       );
     } catch (error) {
+      recordWorkerFailure("instant_needs", error, world.id);
       console.error("出現個体の欲求の状態の確定に失敗", event, error);
       return;
     }
@@ -11949,67 +11959,16 @@ export class BotPlay {
       })),
     };
   }
-  // 同じ場所にいる別のセッションの人物を、視点の人物から見える範囲で示す。所在を id 順に区切って読み、
-  // 21人目が見つかるか読む上限に達したところで次の起点を返す。
   async placePeople(world: string, actor: string, after?: string) {
     const context = this.store.context((await this.world(world)).id);
     const [place] = await this.#places(context, actor);
     const own = (await this.current(world, actor))?.id;
-    const found: string[] = [];
-    let cursor: string | null | undefined = after;
-    for (
-      let scan = 0;
-      place &&
-      cursor !== null &&
-      found.length <= placePeopleLimit &&
-      scan < placePeopleScans;
-      scan++
-    ) {
-      const ids = await context.locationSubjects(place, latest, {
-        after: cursor,
-        limit: placePeopleLimit,
-      });
-      cursor = ids.length < placePeopleLimit ? null : ids.at(-1);
-      const apart = new Set(
-        (await this.#otherSessions(this.pool, world, ids, own)).map(
-          (row) => row.actor_id,
-        ),
-      );
-      const hidden = await this.#unseen(
-        this.pool,
-        world,
-        context,
-        actor,
-        apart,
-      );
-      for (const [id, places] of await directPlacesOf(
-        context,
-        ids.filter((id) => apart.has(id) && !hidden.has(id)),
-      ))
-        if (places.includes(place)) found.push(id);
-    }
-    const shown = found.slice(0, placePeopleLimit);
-    const { people } = await this.#profiles(
-      world,
-      context,
-      actor,
-      undefined,
-      shown,
-      place,
-    );
-    const names = await Promise.all(
-      shown.map(async (id) => (await context.node(id))?.text ?? "参加者"),
-    );
-    await context.validate();
-    return {
-      people: people.map(({ actorId, profile, states }, i) => ({
-        actorId,
-        name: names[i]!,
-        profile,
-        states,
-      })),
-      next: found.length > placePeopleLimit ? shown.at(-1)! : (cursor ?? null),
-    };
+    return readPlacePeople(context, place, after, {
+      otherSessions: (ids) => this.#otherSessions(this.pool, world, ids, own),
+      unseen: (ids) => this.#unseen(this.pool, world, context, actor, ids),
+      profiles: (ids) =>
+        this.#profiles(world, context, actor, undefined, ids, place),
+    });
   }
   async #profiles(
     world: string,
@@ -13054,6 +13013,7 @@ export class BotPlay {
         await settle("ROLLBACK");
         if (error instanceof RuntimeStopped && error.code === "MAINTENANCE")
           return;
+        recordWorkerFailure("expire_turn", error, initial.world_id);
         console.error(
           "セッションの期限処理に失敗",
           initial.world_id,
@@ -13073,7 +13033,10 @@ export class BotPlay {
     ).rows;
     for (const row of ended)
       await this.#resumeCreation(row.world_id, row.actor_id, row.id).catch(
-        (error) => console.error("手番終了後の申請の精算に失敗", row.id, error),
+        (error: unknown) => {
+          recordWorkerFailure("settle_ended_turn", error, row.world_id);
+          console.error("手番終了後の申請の精算に失敗", row.id, error);
+        },
       );
   }
   // 自動の期限処理で手番が進む場合に、管理用操作からも進められる。
