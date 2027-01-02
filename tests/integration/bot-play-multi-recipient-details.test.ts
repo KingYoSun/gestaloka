@@ -332,18 +332,39 @@ test.each([
     expect
       .soft(result.items, "受領者と実際に受け取った品の対応")
       .toEqual(expected);
-    const { notices } = await play.access.notices(
-      f.people[0]!.id,
-      f.world,
-      f.sender,
-    );
-    expect.soft(notices, "申請者に届く成立の知らせ").toContainEqual(
-      expect.objectContaining({
-        text: expect.stringMatching(
-          /人物1が持っています。.*人物2が持っています。/s,
+    if (timing === "同席") {
+      const { entries } = await f.status(0);
+      expect(
+        entries.filter(
+          ({ payload }) => payload.receiptResult?.applicationId === f.requestId,
         ),
-      }),
-    );
+        "申請者が読む場面の成立結果",
+      ).toEqual([
+        expect.objectContaining({
+          payload: expect.objectContaining({
+            receiptResult: expect.objectContaining({
+              outcome: "accepted",
+              message: expect.stringMatching(
+                /人物1が持っています。.*人物2が持っています。/s,
+              ),
+            }),
+          }),
+        }),
+      ]);
+    } else {
+      const { notices } = await play.access.notices(
+        f.people[0]!.id,
+        f.world,
+        f.sender,
+      );
+      expect(notices, "申請者に届く成立の知らせ").toContainEqual(
+        expect.objectContaining({
+          text: expect.stringMatching(
+            /人物1が持っています。.*人物2が持っています。/s,
+          ),
+        }),
+      );
+    }
   },
 );
 
