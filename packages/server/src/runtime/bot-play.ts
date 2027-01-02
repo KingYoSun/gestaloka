@@ -16919,8 +16919,14 @@ export class BotPlay {
           [request],
         )
       ).rows[0]!;
+      const { id: graph } = await this.world(world, db);
+      // 設計図の段階を完成させた提供は、要求とは別のIDで確定している。取り消しとみなさず、通常の経路で結果を保存する（#1859）。
+      const provided =
+        row.command === "provide" &&
+        !(await this.store.receipt(graph, row.id)) &&
+        (await this.blueprints.provided(db, graph, row.id));
       let result = row.result ?? undefined;
-      if (row.stored && !result) {
+      if (row.stored && !result && !provided) {
         const current = row.stored.ended
           ? undefined
           : await this.current(world, actor, db);
@@ -16931,7 +16937,7 @@ export class BotPlay {
         result = await this.#resolveCreation(
           db,
           world,
-          (await this.world(world, db)).id,
+          graph,
           actor,
           row,
           ended,
@@ -29691,19 +29697,35 @@ export class BotPlay {
         { command: "applications", requestId: input.requestId },
         saved.result,
       );
-    // 受付で組み立て済みの内容。申請の形には戻さず、そのまま使う。
-    let command = saved.input as z.infer<typeof PlayerPlayCommand> | null;
     if (saved.planned) {
       const resumed = await this.#resumeCreation(world, actor, input.requestId);
       if (resumed) return resumed;
     }
-    // 購入は判定の計画を残さないので、申請の内容をそのまま使う（#1853）。
-    else if (input.direct?.command === "exchange") command = input.direct;
-    if (
-      !command ||
-      !(await this.store.receipt((await this.world(world)).id, input.requestId))
-    )
-      return;
+    const { direct } = input;
+    // 受付で組み立て済みの内容。申請の形には戻さず、そのまま使う。
+    // 購入・提供・受領は判定の計画を残さないことがあり、その時は申請の内容をそのまま使う（#1853、#1859）。
+    const command = (saved.input ??
+      (direct?.command === "exchange" ||
+      direct?.command === "provide" ||
+      direct?.command === "receive"
+        ? direct
+        : null)) as z.infer<typeof PlayerPlayCommand> | null;
+    if (!command) return;
+    const graph = (await this.world(world)).id;
+    // 提供と受領の確定記録は、要求とは別のIDに付くことがある。
+    const settled =
+      command.command === "provide"
+        ? await this.blueprints.provided(this.pool, graph, input.requestId)
+        : command.command === "receive"
+          ? command.accept &&
+            (await this.applications.received(
+              world,
+              graph,
+              actor,
+              command.applicationId,
+            ))
+          : await this.store.receipt(graph, input.requestId);
+    if (!settled) return;
     const { template, picks, evidence } = input;
     return selection.run(
       { hash, template, picks, selected: evidence, evidence: [], actor },
