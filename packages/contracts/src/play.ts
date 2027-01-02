@@ -2417,6 +2417,16 @@ export const CompanionDetails = z.object({
     z.object({ id, name: z.string().optional(), text: z.string() }),
   ),
 });
+// 受領を承認する前に本人が読む、受け取る先ごとの空き枠と追加で必要な枠（#1863）。nullは不明。
+export const ReceivingSlots = z.object({
+  slots: z.array(
+    z.object({
+      storage: z.string().optional().describe("保管先の名前。手持ちなら省く"),
+      free: z.number().nullable(),
+      needed: z.number().nullable(),
+    }),
+  ),
+});
 export const WaitingCommand = z.object({ active: z.boolean() }).strict();
 const TurnTransition = z.object({
   type: z.enum([

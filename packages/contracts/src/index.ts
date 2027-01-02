@@ -106,6 +106,7 @@ export {
   TradeRequestResult,
   PlacePeoplePage,
   CompanionDetails,
+  ReceivingSlots,
   SpectatingView,
   BelongingOp,
   type SeriesPayment,
@@ -450,6 +451,9 @@ export const EventQuery = z.object({
 });
 export const ActorQuery = z.object({ actorId: z.uuid().optional() });
 export const FriendQuery = ActorQuery.extend({ targetId: z.uuid() });
+export const ReceivingSlotsQuery = ActorQuery.extend({
+  applicationId: z.uuid(),
+});
 export const InventoryContentsQuery = ActorQuery.extend({
   containerId: z.uuid(),
   after: z.uuid().optional(),

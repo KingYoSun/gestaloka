@@ -65,7 +65,9 @@ const playerLookupRouteMissing = (request: Request, body: unknown) => {
   const { pathname, search } = new URL(request.url);
   return (
     request.method === "GET" &&
-    /^\/api\/worlds\/[^/]+\/(companion|npc-base-list)$/.test(pathname) &&
+    /^\/api\/worlds\/[^/]+\/(companion|npc-base-list|receiving-slots)$/.test(
+      pathname,
+    ) &&
     z
       .strictObject({
         message: z.literal(`Route GET:${pathname}${search} not found`),
