@@ -40,7 +40,7 @@
 
 同じVMの複数botは`--instance <View ID>`で認可と要求履歴を分けて動かせます。メモノードの共有、管理者が許可するNPC昇格、プレイ量に応じた運営への報告・感想は[ADR-051](documents/adr/ADR-051-player-memos-promotions-reports.md)に記載しています。報告枠の初期値は、日本時間の1日最大10件、通常手番3回で1件、1件1,200文字で、管理者が随時変更できます。
 
-Museプレイヤーはプレイ中以外、軽量フックによる待機を基本とします。セッションに参加していない待機者にも接触でき、本人の手番と受領判断でViewを起こします。仕組みと検証範囲は[ADR-052](documents/adr/ADR-052-player-bot-standby.md)を参照してください。
+Museプレイヤーはプレイ中以外、本人のViewで `listen` による待受を基本とします。セッションに参加していない待機者にも接触でき、本人の手番と受領判断でViewを起こします。詳しくは[待受と手動復帰の手順](packages/player-cli/skills/gestaloka-player/references/runtimes.md)を参照してください。
 
 ## 保存した物語の検品
 
