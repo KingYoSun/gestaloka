@@ -247,6 +247,7 @@ import {
   type ReservationPatrol,
 } from "./reservation-patrol.js";
 import { rewardFreed, stageIds } from "./reservation-outcomes.js";
+import { recordWorkerFailure } from "./worker-failure.js";
 import { ExecutionBudget, ExecutionLimit } from "../execution-budget.js";
 import {
   WorldConflict,
@@ -4150,6 +4151,11 @@ export class BotPlay {
         } catch (error) {
           if (error instanceof RuntimeStopped && error.code === "MAINTENANCE")
             return;
+          recordWorkerFailure(
+            receiving ? "instant_receipt" : "instant_turn",
+            error,
+            session.world_id,
+          );
           console.error(
             receiving ? "出現個体の受領判断に失敗" : "出現個体の手番処理に失敗",
             session.world_id,
@@ -4218,6 +4224,7 @@ export class BotPlay {
         const claimMs = Math.round(performance.now() - claimStarted);
         const timing = new NpcWorkerTiming(claim.work_claim);
         let outcome = "returned";
+        let failure: unknown;
         try {
           await npcWorkerTiming.run(timing, () =>
             npcWait.run(waited, () => this.#runNpc(claim, paused)),
@@ -4230,6 +4237,7 @@ export class BotPlay {
             outcome = "paused";
             return;
           }
+          failure = error;
           console.error(
             "サーバー担当NPCの手番処理に失敗",
             due.world_id,
@@ -4245,6 +4253,8 @@ export class BotPlay {
                 outcome = "releaseError";
                 throw error;
               });
+            if (outcome === "error")
+              recordWorkerFailure("server_npc_turn", failure, due.world_id);
           } finally {
             const result = timing.finish();
             console.info(
@@ -6351,6 +6361,7 @@ export class BotPlay {
               this.#npcFailures.set(key, { turn, count });
               if (error instanceof RuntimeStopped || count < 3) throw error;
               if (unsettled) {
+                recordWorkerFailure("server_npc_turn", error, world_id);
                 console.error(
                   "サーバー担当NPCの手番を打ち切り",
                   world_id,
@@ -7208,6 +7219,7 @@ export class BotPlay {
         needStates,
       );
     } catch (error) {
+      recordWorkerFailure("instant_needs", error, world.id);
       console.error("出現個体の欲求の状態の確定に失敗", event, error);
       return;
     }
@@ -12984,6 +12996,7 @@ export class BotPlay {
         await settle("ROLLBACK");
         if (error instanceof RuntimeStopped && error.code === "MAINTENANCE")
           return;
+        recordWorkerFailure("expire_turn", error, initial.world_id);
         console.error(
           "セッションの期限処理に失敗",
           initial.world_id,
@@ -13003,7 +13016,10 @@ export class BotPlay {
     ).rows;
     for (const row of ended)
       await this.#resumeCreation(row.world_id, row.actor_id, row.id).catch(
-        (error) => console.error("手番終了後の申請の精算に失敗", row.id, error),
+        (error: unknown) => {
+          recordWorkerFailure("settle_ended_turn", error, row.world_id);
+          console.error("手番終了後の申請の精算に失敗", row.id, error);
+        },
       );
   }
   // 自動の期限処理で手番が進む場合に、管理用操作からも進められる。
@@ -16947,14 +16963,18 @@ export class BotPlay {
           [request],
         )
       ).rows[0]!;
-      const { id: graph } = await this.world(world, db);
-      // 設計図の段階を完成させた提供は、要求とは別のIDで確定している。取り消しとみなさず、通常の経路で結果を保存する（#1859）。
-      const provided =
-        row.command === "provide" &&
-        !(await this.store.receipt(graph, row.id)) &&
-        (await this.blueprints.provided(db, graph, row.id));
+      const w = await this.world(world, db);
       let result = row.result ?? undefined;
-      if (row.stored && !result && !provided) {
+      // 設計図の段階を完成させる提供は、要求とは別のIDで確定する。確定した提供も、予約が先に終わっていれば品が戻る。
+      // どちらも要求IDの確定記録だけでは決めず、通常の経路で実際の結果を保存する（#1859、#1861）。
+      if (
+        row.stored &&
+        !result &&
+        !(
+          row.command === "provide" &&
+          (await this.blueprints.settleProvided(db, world, w, row.id))
+        )
+      ) {
         const current = row.stored.ended
           ? undefined
           : await this.current(world, actor, db);
@@ -16965,7 +16985,7 @@ export class BotPlay {
         result = await this.#resolveCreation(
           db,
           world,
-          graph,
+          w.id,
           actor,
           row,
           ended,
@@ -29743,7 +29763,12 @@ export class BotPlay {
     // 提供と受領の確定記録は、要求とは別のIDに付くことがある。
     const settled =
       command.command === "provide"
-        ? await this.blueprints.provided(this.pool, graph, input.requestId)
+        ? await this.blueprints.provided(
+            this.pool,
+            graph,
+            input.requestId,
+            saved.planned,
+          )
         : command.command === "receive"
           ? command.accept &&
             (await this.applications.received(

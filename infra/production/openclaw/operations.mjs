@@ -20,6 +20,7 @@ const operations = [
   "npcs.guidelines.put",
   "reports.list",
   "reports.evidence",
+  "runtime.logs",
   "reports.put",
   "reportTrades.read",
   "npcs.promotions",
@@ -337,6 +338,17 @@ export function registerOperations(
         !operations.includes(p.operation)
       )
         throw Error("対象外の運営操作");
+      if (p.operation === "runtime.logs") {
+        if (!cfg.recordCheck) throw Error("運用記録の照会が無効です");
+        if (p.schemaOnly)
+          return object({ since: str, until: str }, ["since", "until"]);
+        return checkRecords(cfg, {
+          operation: p.operation,
+          worldId: p.worldId,
+          since: p.args.since,
+          until: p.args.until,
+        });
+      }
       if (p.operation === "reports.evidence") {
         if (!cfg.recordCheck) throw Error("報告の原記録照合が無効です");
         if (p.schemaOnly) return object(evidenceFields, ["reportId"]);

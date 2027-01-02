@@ -83,6 +83,17 @@ npx wrangler@4.168.0 deploy --config <設定ファイル>
 
 同じ異常が続く間は重複送信しない。メール送信に失敗した場合は状態を確定せず、同じ状態が続けば次回に再試行する。取得開始だけではバックアップの回復としない。Cloudflare側で監視Worker自体やメール送信基盤が停止した場合は、この経路からは通知できない。
 
+## API・ワーカーの例外通知を隔離環境で確かめる
+
+[#1866](https://github.com/KingYoSun/gestaloka/issues/1866) は、[#1865](https://github.com/KingYoSun/gestaloka/issues/1865) の運用記録をホスト側で読み、毎分の `monitor.mjs critical` から通知します。通知先は既存の監視と共通で、`openclaw.json` の受付が有効な場合は運用AI、そうでなければ既存のWebhookです。Webhookでは同じ通知の再送に同じ `Idempotency-Key` が付きます。応答が失われた場合に受信側で一件にまとまるかは、受信側の設定によります。
+
+監視を後から入れると、保持期限や容量上限で未読のまま消えた記録について、初回の確認で監視欠測が出ることがあります。
+
+1. 隔離環境の監視用ディレクトリに `monitor.mjs`、`exception-alerts.mjs`、`exception-log-reader.mjs` と共有の `runtime-log-format.mjs` を用意します。既存の `state/` と通知先の設定を使います。 `exception-alerts.json` に `enabled: true` と、架空の運用記録の絶対パスを `root` に指定します。
+2. 隔離試験値は継続通知60分、原因未確認は5分に3件、稼働の途絶は3分です。設定の `limits` で `repeatAfter`、`unclassifiedWithin`、`heartbeatTimeout` をミリ秒、`unclassifiedCount` を件数で指定できます。内部エラーなどの1件からの初報と、毎分の確認は固定条件です。
+3. 疎通だけを確かめるときは、`node --test --test-name-pattern=疎通 tests/production/exception-alerts.test.mjs` を実行します。試験が架空の例外を1件書き、模擬送信先で世界、サービス、時間帯、分類、件数を照合します。隔離環境の記録を手元で読む場合は `node monitor.mjs exception-alerts --dry` で通知内容を確認できます。送信と状態の更新は行いません。
+4. 停止は `exception-alerts.json` の `enabled` を `false` にします。処理中の実行が終わったことを確認してから切り戻します。旧版の `monitor.mjs` に戻すと、従来の監視だけが動きます。再開時に同じ通知を照合できるよう、隔離環境の `state/exception-alerts.json` は保全します。
+
 ## サービスを稼働させたままデプロイする
 
 1. 前回の反映後にたまったCLIの変更を、`pnpm player:version` で1つの版にまとめてマージする（[手順](../packages/player-cli/changes/README.md)）。同じ版のまま配布物の中身が変わると、新しいAPIが起動時に止まる。

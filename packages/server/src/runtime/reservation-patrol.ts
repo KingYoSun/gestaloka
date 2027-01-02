@@ -9,6 +9,7 @@ import { derivedId } from "../world/model.js";
 import type { WorldStore } from "../world/store.js";
 import { RuntimeControl, RuntimeStopped } from "./control.js";
 import { readSnapshot, type ReadWithin } from "./observation.js";
+import { recordWorkerFailure } from "./worker-failure.js";
 
 // 成立の条件を待つ予約は、期日から7日で取りやめる（ADR-144）。
 export const conditionWaitMs = 7 * 86400000;
@@ -202,6 +203,7 @@ export async function recordReservationPatrol(
       }),
     ]);
   } catch (error) {
+    recordWorkerFailure("reservation_patrol", error);
     if (!(error instanceof RuntimeStopped))
       console.error("期限巡回を記録できませんでした", failureCode(error));
   } finally {
