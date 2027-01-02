@@ -945,3 +945,35 @@ test("条件8　初回や状態消失後も削除を検知し、次回に1度だ
     });
   }
 });
+
+test("条件4　途絶前の遅着は復旧にせず、後の稼働で一度だけ復旧する", async (t) => {
+  for (const recovered of [false, true]) {
+    await t.test(
+      recovered ? "遅着の後に新しい稼働が届く" : "遅着の後も停止",
+      async () => {
+        const m = monitor();
+        const categories = () => m.sent.map(({ details }) => details.category);
+        await m.tick(0, { lifecycle: [life(0, "start")] });
+        await m.tick(3);
+        assert.deepEqual(categories(), ["interruption"]);
+
+        // Even if this older heartbeat is less than three minutes old when read,
+        // it predates the outage already reported.
+        await m.tick(recovered ? 3.25 : 3.5, {
+          lifecycle: [life(0.5, "heartbeat")],
+        });
+        await m.tick(4);
+        assert.deepEqual(categories(), ["interruption"]);
+
+        if (recovered) await m.tick(5, { lifecycle: [life(4.5, "heartbeat")] });
+        await m.tick(6);
+        assert.deepEqual(
+          categories(),
+          recovered
+            ? ["interruption", "interruption-recovered"]
+            : ["interruption"],
+        );
+      },
+    );
+  }
+});

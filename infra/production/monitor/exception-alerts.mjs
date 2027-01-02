@@ -121,6 +121,7 @@ function collectLiveness(state, batch, now, limits) {
     )
       continue;
     const outage = slot === "worker" ? state.unhealthy[workerOutageKey] : null;
+    if (outage && kind !== "stop" && at < outage.at) continue;
     if (old && old.generation !== generation) {
       if (kind === "stop") continue;
       if (
