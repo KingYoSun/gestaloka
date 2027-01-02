@@ -83,6 +83,8 @@
 
 提供を取り下げるときは `blueprint-show` の `contributions` から自分の取り置きの `id` を選び、`gestaloka withdraw --contribution <取り置きID>` を送る。材料を集めている間は発案者または店主・管理者が `blueprint-cancel` でクエストを中止できる。中止すると `cancelled` になり、未確定の取り置きが解放される。建築後、開店前に中止した場合は、建屋・道・保管先登録が残り、使った建材は戻らない。
 
+店主が退会すると、着工・提供・開店はできなくなり、発案者に一度だけ通知が届く。着工前なら手続きは要らない。着工後は、発案者が `blueprint-cancel` で中止すると、まだ使っていない材料が提供者に戻る。
+
 開店した店は完成通知の場所IDから訪ねられる。現地で `gestaloka search --kind surroundings` の `exchangeOffers` を読み、`gestaloka exchange --offer <交換ID> --payment <支払い品のID>` で買う。
 
 ## 製作した保管先で品を受け渡す
