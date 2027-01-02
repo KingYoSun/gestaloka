@@ -75,6 +75,9 @@ import {
   classifyNpcHistory,
   requestedRecheck,
   compactNpcTurnInput,
+  omit,
+  recentEntries,
+  recentResult,
   npcPassKey,
   type NpcMemory,
   refusalLookup,
@@ -2301,12 +2304,6 @@ export const defaultExploreCriteria =
   "接続元から見た妥当性で目標値を決める。" +
   "車などで向かう、乗る、同行するという移動の描写や、「私の車」「同行者の車」のような呼び方は、所有権を変える申請として扱わない。探索の成立と同時に車などを取得する、譲渡する、所有者として登録するなどの変更も求めている場合は、所有権の確定を理由に拒否する。移動だけなら、出発地から道がつながるかを通常どおり審査する。" +
   "探索は接続元に根拠のある道と場所を見つける申請として扱う。地名・道・施設の説明に、任意の地点や別世界へ通じる恒久経路、封鎖や必要な移動手段の無条件の迂回、希少品の無限供給、技能・所有権・報酬の確定を埋め込む案は拒否する。欲しい希少品の入手を保証するために、その産地や取引相手まで探索で新設する案も拒否する。前の探索で作った場所を根拠に同じ結果を段階的に得る案も対象とする。遠方・未知・幻想的というだけで拒否せず、地形や交通に沿う新発見や、別途採集・取引が必要な普通の資源・店舗は認める。成功時の道・説明・追加の接続にも、申請にない報酬や無条件の近道を書き足さない。";
-// LLMへ渡す記録から、行動の選択に使えない属性を外す。確定ID、記録された実時刻、公開行動の有無、
-// 空の出現一覧、手番の持ち主と重なる人物IDが当たる。プレイヤーへ見せる記録は変えない。
-const omit = (value: Record<string, unknown>, keys: string[]) =>
-  Object.fromEntries(
-    Object.entries(value).filter(([key]) => !keys.includes(key)),
-  );
 // 担当NPCに渡す、操作が断られた理由。持ち枠の超過には、どの持ち主の枠かを添える。
 const refusalReason = (error: AccessError, actor: string) => {
   const holder = error.inventory?.capacity.holderId;
@@ -2319,60 +2316,6 @@ const refusalReason = (error: AccessError, actor: string) => {
       : "")
   );
 };
-// 実行記録の結果から、今の手番の状態と重なる項目を外す。1件は1手番の字数の上限まで。
-const recentResult = (result: Record<string, unknown>, status: object) => {
-  const shown = omit(result, Object.keys(status));
-  if (JSON.stringify(shown).length > turnTextLimit) return { truncated: true };
-  delete shown.commitId;
-  if (Array.isArray(shown.instantNpcs) && !shown.instantNpcs.length)
-    delete shown.instantNpcs;
-  return shown;
-};
-const compactRecord = (record: unknown) => {
-  const { payload, ...row } = record as { payload?: Record<string, unknown> };
-  if (!payload) return record;
-  const transition = payload.transition as Record<string, unknown> | undefined;
-  return {
-    ...row,
-    payload: {
-      ...(transition ? omit(payload, ["actorId"]) : payload),
-      ...(Array.isArray(payload.entries)
-        ? {
-            entries: (payload.entries as Entry[]).map((entry) => {
-              const result = entry.result as Record<string, unknown> | null;
-              return result && typeof result === "object"
-                ? {
-                    ...entry,
-                    result: omit(result, [
-                      "commitId",
-                      ...(Array.isArray(result.instantNpcs) &&
-                      !result.instantNpcs.length
-                        ? ["instantNpcs"]
-                        : []),
-                    ]),
-                  }
-                : entry;
-            }),
-          }
-        : {}),
-      ...(transition
-        ? { transition: omit(transition, ["at", "publicActivity"]) }
-        : {}),
-    },
-  };
-};
-const recentEntries = <T extends { entries: unknown[] }>(
-  history: T,
-  windowed = false,
-) => ({
-  ...history,
-  entries: history.entries
-    .slice(-historyLimit)
-    .map((record) => compactRecord(record)),
-  ...(windowed && history.entries.length > historyLimit
-    ? { earlierRecords: true }
-    : { omittedEntries: Math.max(0, history.entries.length - historyLimit) }),
-});
 const commonCriteria =
   "材料から実現可能性を判断し、成功となる出目の合計の上限を決める。" +
   "既存の技能・道具・経路を使う場合も含め、この世界の外にいる人物をこの世界に呼ぶ申請は、対象が一人で同意している場合も拒否する。世界外とは、現実世界や、この世界の設定に含まれていない別作品・別世界を指す。この世界の中にある遠方や別領域から来る人物は、既存の移動・受領・生成の基準で審査する。";
