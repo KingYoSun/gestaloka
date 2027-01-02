@@ -104,6 +104,7 @@ function collectLiveness(state, batch, now, limits) {
       -Infinity,
     );
 
+  const workerOutageKey = groupKey(unknownWorld, "worker", "interruption");
   for (const control of batch.lifecycle.toSorted((a, b) => a.at - b.at)) {
     const { slot, generation, kind, at, savedAt = at } = control;
     if (
@@ -114,13 +115,19 @@ function collectLiveness(state, batch, now, limits) {
     )
       continue;
     const old = state.sources[slot];
-    if (old && at < old.at) continue;
-    if (kind === "start" && old && old.generation !== generation) {
-      const outage = groupKey(unknownWorld, "worker", "interruption");
+    if (
+      (old && at < old.at) ||
+      state.retiredSources[slot]?.includes(generation)
+    )
+      continue;
+    const outage = slot === "worker" ? state.unhealthy[workerOutageKey] : null;
+    if (old && old.generation !== generation) {
+      if (kind === "stop") continue;
       if (
         slot === "worker" &&
+        kind === "start" &&
         !old.stopped &&
-        !state.unhealthy[outage] &&
+        !outage &&
         !plannedBetween(slot, old.at, at)
       )
         (state.restartCandidates ??= []).push({
@@ -128,9 +135,11 @@ function collectLiveness(state, batch, now, limits) {
           at,
           readyAt: savedAt + restartConfirmationDelay,
         });
-    } else if (kind === "stop" && old && old.generation !== generation) {
-      // Late records from a retired generation cannot update the current one.
-      continue;
+      (state.retiredSources[slot] ??= []).push(old.generation);
+    }
+    if (outage && kind !== "stop") {
+      recordRecovery(state, outage, now);
+      delete state.unhealthy[workerOutageKey];
     }
     state.sources[slot] = { generation, at, stopped: kind === "stop" };
   }
@@ -201,6 +210,13 @@ function collectLiveness(state, batch, now, limits) {
   return missing;
 }
 
+function recordRecovery(state, signal, now) {
+  count(
+    groupFor(state, { ...signal, category: signal.category + "-recovered" }),
+    now,
+  );
+}
+
 function transitionHealth(state, signals, now) {
   const current = {};
   for (const signal of signals) {
@@ -210,14 +226,7 @@ function transitionHealth(state, signals, now) {
     if (!state.unhealthy[key]) count(groupFor(state, signal), signal.at);
   }
   for (const [key, signal] of Object.entries(state.unhealthy)) {
-    if (!current[key])
-      count(
-        groupFor(state, {
-          ...signal,
-          category: signal.category + "-recovered",
-        }),
-        now,
-      );
+    if (!current[key]) recordRecovery(state, signal, now);
   }
   state.unhealthy = current;
 }
@@ -234,10 +243,12 @@ export async function pollExceptionAlerts({
 }) {
   state.groups ??= {};
   state.sources ??= {};
+  state.retiredSources ??= {};
   state.unhealthy ??= {};
   if (batch) {
     if (state.cursor && batch.cursor.generation !== state.cursor.generation) {
       state.sources = {};
+      state.retiredSources = {};
       state.restartCandidates = [];
     }
     for (const event of batch.events.toSorted((a, b) => a.at - b.at)) {

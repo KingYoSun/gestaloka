@@ -92,8 +92,6 @@ function readStream(root, stream, old, generation) {
   const directory = join(root, stream);
   const lines = [];
   let position = old ?? { generation, segment: 0, offset: 0 };
-  let missing = false;
-  let missingLastSegment = false;
   try {
     const index = readIndex(directory);
     if (!index) return { lines, position: old, missing: Boolean(old) };
@@ -107,11 +105,9 @@ function readStream(root, stream, old, generation) {
 
     const later = segments.filter(({ id }) => id > position.segment);
 
-    if (old) {
-      missing = lastSegment > position.segment + later.length;
-      missingLastSegment =
-        position.segment > 0 && position.segment <= lastSegment && !current;
-    }
+    let missing = lastSegment > position.segment + later.length;
+    const missingLastSegment =
+      position.segment > 0 && position.segment <= lastSegment && !current;
 
     for (const segment of [...(current ? [current] : []), ...later]) {
       const offset = position.segment === segment.id ? position.offset : 0;

@@ -769,3 +769,179 @@ test("A8　計画のない再起動は、保存から2分以内に1件知らせ�
   assert.equal(details.period.from, new Date(at(9 / 60)).toISOString());
   assert(Date.parse(createdAt) - at(10 / 60) <= 120_000);
 });
+
+test("条件4　1回の途絶が後続の異常再起動を隠さない", async (t) => {
+  const cases = [
+    {
+      name: "起動から別の起動",
+      records: [life(10, "start", 2), life(10.5, "start", 3)],
+      restarts: 1,
+    },
+    {
+      name: "稼働から別の起動",
+      records: [life(10, "heartbeat"), life(10.5, "start", 2)],
+      restarts: 1,
+    },
+    {
+      name: "起動から正常停止と起動",
+      records: [
+        life(10, "start", 2),
+        life(10.25, "stop", 2),
+        life(10.5, "start", 3),
+      ],
+      restarts: 0,
+    },
+    {
+      name: "起動から計画停止中の起動",
+      records: [life(10, "start", 2), life(10.5, "start", 3)],
+      plans: [maintenance(10.25, 10.75)],
+      restarts: 0,
+    },
+  ];
+  for (const { name, records, plans = [], restarts } of cases) {
+    for (const split of [false, true]) {
+      await t.test(
+        name + (split ? "を別々に読む" : "を一度に読む"),
+        async () => {
+          const m = monitor();
+          await m.tick(0, { lifecycle: [life(0, "start")] });
+          await m.tick(3);
+          if (split) await m.tick(10, { lifecycle: records.slice(0, 1) });
+          await m.tick(11, {
+            lifecycle: split ? records.slice(1) : records,
+            plans,
+          });
+          await m.tick(12, { plans });
+          const categories = m.sent.map(({ details }) => details.category);
+          assert.equal(
+            categories.filter((x) => x === "interruption").length,
+            1,
+          );
+          assert.equal(
+            categories.filter((x) => x === "interruption-recovered").length,
+            1,
+          );
+          assert.equal(
+            categories.filter((x) => x === "unexpected-restart").length,
+            restarts,
+          );
+        },
+      );
+    }
+  }
+});
+
+test("条件6　稼働元を交代後の世代で追い、起動が欠けた新しい世代を受け入れる", async (t) => {
+  for (const slot of ["api", "worker"]) {
+    for (const delivery of [
+      "同じ巡回",
+      "次の巡回",
+      "旧世代の稼働継続",
+      "新世代の起動欠測",
+    ]) {
+      await t.test(slot + " " + delivery, async () => {
+        const m = monitor();
+        const newKind = delivery === "新世代の起動欠測" ? "heartbeat" : "start";
+        const next = life(1, newKind, 2, slot);
+        const oldBeat = life(1.5, "heartbeat", 1, slot);
+        const companion = (minutes) =>
+          slot === "api" ? [life(minutes, "heartbeat", 1, "api-next")] : [];
+        await m.tick(0, {
+          lifecycle: [life(0, "start", 1, slot), ...companion(0)],
+        });
+        if (delivery === "同じ巡回") {
+          await m.tick(2, { lifecycle: [next, oldBeat, ...companion(2)] });
+        } else {
+          await m.tick(1, { lifecycle: [next] });
+          if (delivery !== "新世代の起動欠測")
+            await m.tick(2, { lifecycle: [oldBeat, ...companion(2)] });
+        }
+        if (delivery === "旧世代の稼働継続")
+          await m.tick(3, {
+            lifecycle: [life(3, "heartbeat", 1, slot), ...companion(3)],
+          });
+        const category = slot === "api" ? "monitor-gap" : "interruption";
+        const outages = () =>
+          m.sent.filter(({ details }) => details.category === category);
+        await m.tick(3.9, { lifecycle: companion(3.9) });
+        assert.equal(outages().length, 0);
+        await m.tick(4, { lifecycle: companion(4) });
+        assert.equal(m.state.sources[slot].generation, 2);
+        assert.equal(outages().length, 1);
+        assert.equal(
+          outages()[0].details.period.from,
+          new Date(at(4)).toISOString(),
+        );
+      });
+    }
+  }
+});
+
+test("条件8　初回や状態消失後も削除を検知し、次回に1度だけ復旧する", async (t) => {
+  for (const scenario of [
+    "世界の記録",
+    "監視用の控え",
+    "削除なし",
+    "監視状態を消失",
+  ]) {
+    await t.test(scenario, async (t) => {
+      const log = await logFixture(t);
+      const stream = worlds[0] + "/api";
+      const removedWorld =
+        scenario === "世界の記録" || scenario === "監視状態を消失";
+      const removedMonitor = scenario === "監視用の控え";
+      if (scenario === "監視状態を消失") {
+        await log.stream("monitor", []);
+        await log.stream(stream, [{ id: 1, entries: [log.stored(0)] }]);
+        const previous = monitor();
+        await previous.tick(0.5, readExceptionBatch(log.root, {}, at(0.5)));
+        assert.deepEqual(
+          previous.sent.map(({ details }) => details.category),
+          ["internal_error"],
+        );
+      }
+      await log.stream(
+        "monitor",
+        removedMonitor
+          ? []
+          : removedWorld
+            ? [
+                {
+                  id: 1,
+                  entries: [
+                    log.control("deleted", 1, {
+                      stream,
+                      segment: 1,
+                      bytes: 100,
+                    }),
+                  ],
+                },
+              ]
+            : [],
+        removedMonitor ? 2 : undefined,
+      );
+      await log.stream(
+        stream,
+        scenario === "削除なし"
+          ? []
+          : [
+              {
+                id: removedWorld ? 2 : 1,
+                entries: [log.stored(1)],
+              },
+            ],
+      );
+      const m = monitor();
+      const count = (category) =>
+        m.sent.filter(({ details }) => details.category === category).length;
+      const expected = removedMonitor ? 2 : Number(removedWorld);
+      await m.tick(2, readExceptionBatch(log.root, {}, at(2)));
+      assert.equal(count("monitor-gap"), expected);
+      assert.equal(count("internal_error"), scenario === "削除なし" ? 0 : 1);
+      await m.tick(3, readExceptionBatch(log.root, m.state, at(3)));
+      await m.tick(4, readExceptionBatch(log.root, m.state, at(4)));
+      assert.equal(count("monitor-gap"), expected);
+      assert.equal(count("monitor-gap-recovered"), expected);
+    });
+  }
+});
