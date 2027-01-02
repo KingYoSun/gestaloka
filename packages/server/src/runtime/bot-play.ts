@@ -19,11 +19,11 @@ import {
   settleStorageSlots,
 } from "./storage-registration.js";
 import {
+  bookMaterials,
   experienceTimeout,
   experienceUnavailable,
   researchChoices,
   saveNote,
-  type BookFacts,
   type ExperienceScope,
 } from "./evidence.js";
 import {
@@ -90,6 +90,7 @@ import {
   type TurnPair,
 } from "./scene-stall.js";
 import { noticeEvidence } from "./notice-category.js";
+import { actionMessage } from "./play-action-message.js";
 import {
   ErrandTaskChoice,
   NpcOrchestrator,
@@ -283,6 +284,7 @@ import {
   BelongingRejected,
   checkBelongingCapacity,
   planBelongings,
+  type MoveDetails,
   stoneLabel,
   craftedProperty,
   belongingEdges,
@@ -490,11 +492,7 @@ import {
 import { PlayTeams, type TeamCommand } from "./play-teams.js";
 import { NpcBaseLists } from "./npc-base-list.js";
 import { PlayCompanions, type CompanionCommand } from "./play-companions.js";
-import {
-  notScenery,
-  planPlaceItem,
-  type PlaceItemInput,
-} from "./place-items.js";
+import { planPlaceItem, type PlaceItemInput } from "./place-items.js";
 import {
   assertDirectChanges,
   receiptDecision,
@@ -565,6 +563,7 @@ import {
   editableStatus,
   endingStates,
   isOppositionResult,
+  notScenery,
   settleStateEnds,
   type StatusReview,
 } from "./status-changes.js";
@@ -877,143 +876,6 @@ type TeamArrival = {
   sessionId: string;
   message: string;
 };
-function actionMessage(
-  input: Input,
-  result: Record<string, unknown>,
-  continuing: boolean,
-  owner: TurnParticipant | null,
-  hasRefusalMessage: boolean,
-) {
-  switch (input.command) {
-    case "start":
-      if (input.reservationId) return "依頼を受注しました";
-      return continuing
-        ? "現在のセッションを継続します"
-        : "単独プレイを開始しました";
-    case "search":
-      return "検索が完了しました";
-    case "observe":
-      return result.message ? String(result.message) : "周囲を観察しました";
-    case "contact":
-      return !result.joined
-        ? "すでに同じセッションにいます"
-        : owner?.actorId === (result.joined as { actorId: string }).actorId
-          ? "セッションに合流しました。相手は離席中です。発言や行動は記録に残り、相手が戻ったときに読めます"
-          : "セッションに合流しました";
-    case "say":
-      return (result.outcome as { success?: boolean })?.success === false
-        ? "発言・行動を記録しました。その場の存在の登場は判定に失敗しました"
-        : "発言・行動を記録しました";
-    case "comment":
-      return "コメントを受け付けました";
-    case "end-turn":
-      return "手番を終了しました";
-    case "leave":
-      return "セッションを分離し、単独プレイを続けます";
-    case "finish":
-      return "プレイを終了し、履歴を確定しました";
-    case "receive": {
-      const application = result.application as {
-        state: string;
-        pending?: number;
-        code?: string;
-        message?: string;
-      };
-      if (application.code && application.message) return application.message;
-      if (!input.accept)
-        return application.state === "rejected"
-          ? "あなたの却下を受け付け、申請は却下されました"
-          : "あなたの却下を受け付けました。あなたは移動しません";
-      return application.state === "waiting"
-        ? application.pending === undefined
-          ? `あなたの承認を受け付けました。申請は${owner?.name ?? "次の受領者"}の判断待ちです`
-          : `あなたの承認を受け付けました。あと${application.pending}人の回答を待っています`
-        : "あなたの承認を受け付け、申請は確定しました";
-    }
-    case "promote-npc":
-      if (result.state === "pending" && typeof result.reason === "string")
-        return result.reason;
-      return result.state === "approved"
-        ? "NPCの昇格が承認されました"
-        : "NPCの昇格申請を受け付けました。管理者の判断待ちです";
-    case "memo":
-      return "メモを確定しました";
-    case "rename": {
-      const outcome = result.outcome as
-        { success?: boolean; reason?: string } | undefined;
-      if (outcome?.success === false)
-        return outcome.reason ?? "改名は認められませんでした";
-      return result.state === "receiving"
-        ? "改名の受領判断を待っています"
-        : "呼び名を確認しました";
-    }
-    case "explore":
-      if (hasRefusalMessage) return "";
-      return (result.outcome as { success?: boolean })?.success === false
-        ? "新しい場所は見つかりませんでした"
-        : "新しい場所を記録しました。placeIdへ移動できます";
-    case "vehicle-board":
-      return result.departure === "blocked"
-        ? "乗りました。状態によって、この乗り物は今は発進できません"
-        : result.departure === "check-required"
-          ? "乗りました。発進できるかは運行時に確認します"
-          : "乗りました。降りるまで乗り物と一緒に移動します";
-    case "vehicle-leave":
-      return "乗り物から降りました";
-    case "vehicle-travel":
-      return "乗り物が目的地に到着しました";
-    case "vehicle-request-control":
-      return result.state === "receiving"
-        ? "NPCの承認を待っています"
-        : result.state === "rejected"
-          ? "対抗判定に失敗しました"
-          : "操縦権を確認しました";
-    case "update":
-      if (input.stealth && result.stealth) {
-        const { place } = result.stealth as NonNullable<
-          SessionStatus["stealth"]
-        >;
-        return `${place}に到着しました。現在は隠密中です`;
-      }
-    // fall through
-    case "create":
-    case "create-batch": {
-      const outcome = result.outcome as { success?: boolean } | undefined;
-      if (hasRefusalMessage && !outcome?.success) return "";
-      if (outcome?.success === false) return "新規作成の判定は失敗しました";
-      return result.state === "receiving" || result.state === "pending"
-        ? "申請を受け付けました。受領判断を待っています"
-        : "申請した変更を確定しました";
-    }
-    case "offer":
-      return "この場所に交換条件を公開しました";
-    case "offer-exchange":
-    case "exchange":
-    case "draw":
-      return String(result.message);
-    case "draw-configure":
-    case "draw-table-publish":
-      return result.state === "rejected"
-        ? String(result.reason)
-        : result.state === "receiving"
-          ? "抽選器の設定は受領判断待ちです"
-          : "抽選器の設定を公開しました";
-    case "oppose":
-    case "npc-action": {
-      const outcome = result.outcome as
-        { success?: boolean; reason?: string } | undefined;
-      const message =
-        outcome?.success === false
-          ? `判定は失敗しました${outcome.reason ? `（${outcome.reason}）` : ""}`
-          : input.command === "npc-action" && !input.effect
-            ? "NPCの行動を記録しました"
-            : "行動の判定に成功しました";
-      if (input.command === "npc-action" && input.departs)
-        return message + "。NPCは退出しました";
-      return message;
-    }
-  }
-}
 type Observation = { viewer: string; text: string; unattributed?: true };
 type StealthAction = {
   observations: Observation[];
@@ -21089,6 +20951,7 @@ export class BotPlay {
     input: { requestId: string; operations?: BelongingOp[] | undefined },
     changes: Change,
     destinations?: ReadonlyMap<string, string>,
+    moveDetails?: MoveDetails,
   ): Promise<ItemOutcome[]> {
     if (!input.operations) return [];
     const applied = changes.edges.length || changes.revisions.length,
@@ -21155,13 +21018,19 @@ export class BotPlay {
         continue;
       }
       if (op.type !== "move") continue;
-      const key = `${op.item}:${op.count ?? ""}`,
+      const recipients = applied ? moveDetails?.get(op.item) : undefined;
+      const share =
+        recipients && recipients.size > 1 ? recipients.get(op.to) : undefined;
+      const key = `${op.item}:${share ? op.to : (op.count ?? "")}`,
+        count = share?.count ?? op.count,
         item = items.get(key) ?? {
-          itemId: (applied && destinations?.get(op.item)) || op.item,
+          itemId:
+            share?.itemId ??
+            ((applied && destinations?.get(op.item)) || op.item),
           label:
             changes.revisions.find((node) => node.id === op.item)?.text ??
             (await context.node(op.item))!.text,
-          ...(op.count ? { count: op.count } : {}),
+          ...(count ? { count } : {}),
         };
       items.set(key, item);
       if (applied) item.holding = { fromId: op.from, toId: op.to };
@@ -21970,7 +21839,9 @@ export class BotPlay {
     const concealed =
       input.command === "oppose" &&
       (hidden || !!(await this.#hidden(db, world, context, actor)));
+    // 物品単位の参照は確定の照合に使い、明細では受け渡しごとの行き先を使う。
     const moveDestinations = new Map<string, string>();
+    const moveDetails: MoveDetails = new Map();
     if (input.command === "oppose" && input.effect) {
       const plan = await this.#instantAction(
         (await this.current(world, actor))!,
@@ -23234,6 +23105,8 @@ export class BotPlay {
             ...feeMoves(baseFees),
           ],
           moveDestinations,
+          undefined,
+          moveDetails,
         );
         changes = plan.changes;
         changes.nodes.push(...passages.nodes);
@@ -24022,6 +23895,7 @@ export class BotPlay {
           input,
           changes,
           moveDestinations,
+          moveDetails,
         ),
       };
     }
@@ -24055,6 +23929,7 @@ export class BotPlay {
           input,
           changes,
           moveDestinations,
+          moveDetails,
         ),
         ...(baseFees.length && { baseFees }),
       };
@@ -24635,14 +24510,16 @@ export class BotPlay {
       input,
       changes,
       moveDestinations,
+      moveDetails,
     );
     if (handoff) {
       for (const item of items) {
+        if (item.count !== undefined) continue;
         const count = handoff.items.find(
           (fact) =>
             (moveDestinations.get(fact.itemId) ?? fact.itemId) === item.itemId,
         )?.wholeCount;
-        if (item.count === undefined && count != null) item.count = count;
+        if (count != null) item.count = count;
       }
     }
     return {
@@ -28264,68 +28141,22 @@ export class BotPlay {
     ]);
     const own = scope.get(actor)!;
     const held = await ctx.reservedItems(own.items.map((i) => i.id));
-    const states = placeStates?.states ?? [];
-    const facts: BookFacts = {
-      actor,
-      items: own.items.map(
-        ({ id, label, count, basis, use, carrySlots, seriesId }) => ({
-          id,
-          label,
-          ...(seriesId && { seriesId }),
-          before: count ?? 0,
-          count: count ?? 1,
-          reserved: held.get(id) ?? 0,
-          detail: [
-            basis,
-            `所持数 ${count ?? 1}`,
-            held.get(id) && `取り置き ${held.get(id)}`,
-            use && JSON.stringify(use),
-          ]
-            .filter(Boolean)
-            .join(" / "),
-          ...(use && { use }),
-          ...(carrySlots !== undefined && { carrySlots }),
-        }),
-      ),
-      skills: own.skills.map(({ id, text, name }) => ({
-        id,
-        label: name || text,
-        detail: text,
-      })),
-      states: physical.states.map(({ relationId, text, relation }) => ({
-        id: relationId,
-        label: text,
-        detail: stateNote(relation),
-      })),
-      places: placeNode
-        ? [
-            {
-              id: placeNode.id,
-              label: placeNode.text,
-              states: states
-                .filter((s) => !notScenery.includes(s.relation.text ?? ""))
-                .map((s) => ({ id: s.relationId, label: s.text })),
-              detail: states.map((s) => s.text).join("、"),
-            },
-          ]
-        : [],
+    const current = {
+      items: own.items,
+      skills: own.skills,
+      states: physical.states,
+      placeStates: placeStates?.states ?? [],
     };
+    const { facts, definitions } = bookMaterials(
+      actor,
+      current,
+      held,
+      placeNode,
+    );
     const recent = () =>
       readRecentExperiences(this.pool, world, actor, (db) =>
         this.#session(world, actor, db),
       );
-    const definitions = new Map(
-      own.skills.filter((s) => s.text.trim()).map((s) => [s.id, s.text]),
-    );
-    for (const item of own.items)
-      if (item.definition?.trim()) definitions.set(item.id, item.definition);
-    for (const { relation, text, id } of physical.states)
-      if (
-        relation.stateOrigin?.actorId === actor &&
-        editableStatus(relation, { id, kind: "script", text }) &&
-        text.trim()
-      )
-        definitions.set(relation.id, text);
     const proof = this.store.context(w.id, [], experienceTimeout);
     const research = await researchChoices(
       this.pool,
@@ -28337,12 +28168,7 @@ export class BotPlay {
       recent,
       definitions,
       browse,
-      {
-        items: own.items,
-        skills: own.skills,
-        states: physical.states,
-        placeStates: states,
-      },
+      current,
       proof,
       experiences,
     );
