@@ -347,6 +347,7 @@ import {
   type BaseFee,
 } from "./base-policy.js";
 import { boardPage, boardPlayer } from "./place-board.js";
+import { placePeopleLimit, readPlacePeople } from "./place-people.js";
 import { isNonCombatPlace, type CombatPolicy } from "../world/noncombat.js";
 import { canonical, parseOutput, stablePrefix } from "../llm/prompt.js";
 import { changeScope, matchesChangeScope } from "../world/change-scope.js";
@@ -870,9 +871,6 @@ const isTeamCommand = (input: Input): input is TeamCommand =>
 const isCompanionCommand = (input: Input): input is CompanionCommand =>
   input.command.startsWith("companion-");
 const sessionsHereLimit = 5;
-// 同じ場所の別セッションの人物は20人ずつ示し、1回に読む所在は5ページ分までにする。
-const placePeopleLimit = 20,
-  placePeopleScans = 5;
 type TeamArrival = {
   state: "joined" | "waiting";
   sessionId: string;
@@ -11943,67 +11941,16 @@ export class BotPlay {
       })),
     };
   }
-  // 同じ場所にいる別のセッションの人物を、視点の人物から見える範囲で示す。所在を id 順に区切って読み、
-  // 21人目が見つかるか読む上限に達したところで次の起点を返す。
   async placePeople(world: string, actor: string, after?: string) {
     const context = this.store.context((await this.world(world)).id);
     const [place] = await this.#places(context, actor);
     const own = (await this.current(world, actor))?.id;
-    const found: string[] = [];
-    let cursor: string | null | undefined = after;
-    for (
-      let scan = 0;
-      place &&
-      cursor !== null &&
-      found.length <= placePeopleLimit &&
-      scan < placePeopleScans;
-      scan++
-    ) {
-      const ids = await context.locationSubjects(place, latest, {
-        after: cursor,
-        limit: placePeopleLimit,
-      });
-      cursor = ids.length < placePeopleLimit ? null : ids.at(-1);
-      const apart = new Set(
-        (await this.#otherSessions(this.pool, world, ids, own)).map(
-          (row) => row.actor_id,
-        ),
-      );
-      const hidden = await this.#unseen(
-        this.pool,
-        world,
-        context,
-        actor,
-        apart,
-      );
-      for (const [id, places] of await directPlacesOf(
-        context,
-        ids.filter((id) => apart.has(id) && !hidden.has(id)),
-      ))
-        if (places.includes(place)) found.push(id);
-    }
-    const shown = found.slice(0, placePeopleLimit);
-    const { people } = await this.#profiles(
-      world,
-      context,
-      actor,
-      undefined,
-      shown,
-      place,
-    );
-    const names = await Promise.all(
-      shown.map(async (id) => (await context.node(id))?.text ?? "参加者"),
-    );
-    await context.validate();
-    return {
-      people: people.map(({ actorId, profile, states }, i) => ({
-        actorId,
-        name: names[i]!,
-        profile,
-        states,
-      })),
-      next: found.length > placePeopleLimit ? shown.at(-1)! : (cursor ?? null),
-    };
+    return readPlacePeople(context, place, after, {
+      otherSessions: (ids) => this.#otherSessions(this.pool, world, ids, own),
+      unseen: (ids) => this.#unseen(this.pool, world, context, actor, ids),
+      profiles: (ids) =>
+        this.#profiles(world, context, actor, undefined, ids, place),
+    });
   }
   async #profiles(
     world: string,
