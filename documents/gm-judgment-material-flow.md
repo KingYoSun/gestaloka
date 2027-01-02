@@ -331,7 +331,7 @@ flowchart TD
 
 ### 申請がIDで指した記録
 
-作成・状態の判定では、申請文と変更案の本文に書かれた完全IDと、変化を持つ法則の枠で選んだ相手のID、申請の `references` に完全IDが添えられた短縮ID（`@` と8桁）を `#pointed` が1か所で解決し、記録の種類を問わず資料の起点にする（[ADR-202](adr/ADR-202-referenced-records-reach-gm.md)）。探索と、確認済みの単独の本人状態の終了では解決しない。
+作成・状態の判定では、申請文と変更案の本文に書かれた完全IDと、変化を持つ法則の枠で選んだ相手のID、申請の `references` に完全IDが添えられた短縮ID（`@` と8桁）を `pointedRecords` が1か所で解決し、記録の種類を問わず資料の起点にする（[ADR-202](adr/ADR-202-referenced-records-reach-gm.md)）。探索と、確認済みの単独の本人状態の終了では解決しない。
 
 ```mermaid
 flowchart TD
