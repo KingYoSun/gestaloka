@@ -13420,8 +13420,12 @@ export class BotPlay {
       row.id,
       turnEnded,
     );
-    // 元の手番なら通常の経路でシーンの記録まで確定する。
-    if (receipt === undefined || (receipt && !turnEnded)) return;
+    // 元の手番なら通常の経路でシーンの記録まで確定する。購入は手番によらず、同じ経路で通知と明細まで残す（#1912）。
+    if (
+      receipt === undefined ||
+      (receipt && (!turnEnded || row.command === "exchange"))
+    )
+      return;
     const plan = row.stored?.plan?.plan;
     if (receipt && row.creation_pending)
       await this.#saveCreationHistory(
@@ -23898,7 +23902,7 @@ export class BotPlay {
                     actor,
                     input,
                   );
-                if (input.command === "exchange") {
+                if (input.command === "exchange" && !committed) {
                   const fit = await this.applications.paymentFit(
                     world,
                     w,
