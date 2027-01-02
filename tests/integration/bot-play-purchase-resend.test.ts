@@ -13,8 +13,8 @@ import { withdrawals } from "../support/withdrawals.js";
 const botPlay = setupBotPlayFixture();
 const withWithdrawals = withdrawals(botPlay.isolated);
 type Reply = Record<string, unknown>;
-// 担当NPCは、自動手番と同じく内容を直接送る。1番が担当する。
-type Form = "画面" | "CLI" | "担当NPC";
+// 直接は、選択を通さず内容だけを送る（公開の窓口は受け付けない）。担当NPCも自動手番と同じく直接送り、1番が担当する。
+type Form = "画面" | "CLI" | "直接" | "担当NPC";
 // 品書きは品のない出品、別の呼び名は代価の品の名前が条件と違う出品。
 type Goods = "在庫" | "品書き" | "別の呼び名";
 
@@ -39,7 +39,8 @@ async function shop(goods: Goods = "在庫") {
   const offers: string[] = [randomUUID(), randomUUID()];
   let nuts: string = randomUUID(),
     shelf = seller,
-    stock: string | undefined;
+    stock: string | undefined,
+    asked = () => 0;
   const offer = async (requestId: string, count = 1) => {
     await f.send(0, {
       command: "offer",
@@ -131,7 +132,9 @@ async function shop(goods: Goods = "在庫") {
       decisionSettings({ LLM_DECISION_MODEL: "fixture/decide" }),
     );
     vi.spyOn(model, "apiKey").mockResolvedValue("unused");
-    vi.spyOn(model, "transport").mockImplementation((async (
+    const transport = vi.spyOn(model, "transport");
+    asked = () => transport.mock.calls.length;
+    transport.mockImplementation((async (
       _url: unknown,
       { body }: { body: string },
     ) =>
@@ -236,10 +239,11 @@ async function shop(goods: Goods = "在庫") {
             ...["recover", "--request", bought.requestId, "--full-ids"],
           ),
       });
-    if (form === "担当NPC") {
+    if (form === "直接" || form === "担当NPC") {
+      const sender = f.people[form === "直接" ? 2 : 1]!.id;
       const send = () =>
         access
-          .botCommand(f.people[1]!.id, f.world, direct, buyer)
+          .botCommand(sender, f.world, direct, buyer)
           .catch((error: { code?: string; message: string }) => ({
             code: error.code ?? error.message,
           })) as Promise<Reply>;
@@ -306,6 +310,7 @@ async function shop(goods: Goods = "在庫") {
     buyer,
     offers,
     offer,
+    asked,
     post,
     get,
     state,
@@ -345,10 +350,10 @@ async function shop(goods: Goods = "在庫") {
 }
 type Shop = Awaited<ReturnType<typeof shop>>;
 
-async function withShop(run: (s: Shop) => Promise<void>, goods?: Goods) {
+async function withShop<T>(run: (s: Shop) => Promise<T>, goods?: Goods) {
   const s = await shop(goods);
   try {
-    await run(s);
+    return await run(s);
   } finally {
     await s.close();
   }
@@ -434,9 +439,10 @@ test.each(changes)(
   90000,
 );
 
-test(
-  "成立して未保存の購入と同じ要求IDでも、出品・人物・利用者のどれかが違えば断り、何も保存せず、出品のIDも消さない（#1853、#1854）",
-  async () =>
+const both: Goods[] = ["在庫", "別の呼び名"];
+test.each(both)(
+  "成立して未保存の購入（%s）と同じ要求IDでも、出品・人物・利用者のどれかが違えば断り、何も保存せず、出品のIDも消さない（#1853、#1854、#1912）",
+  async (goods) =>
     withShop(async (s) => {
       const { requestId, offerId, resend, body, query } = await s.interrupted();
       await s.nextTurn();
@@ -480,7 +486,7 @@ test(
       ])
         expect(reply).toMatchObject({ http: 409, code: "REQUEST_CONFLICT" });
       expect(await s.placed(open.requestId)).toBe(open.offerId);
-    }),
+    }, goods),
   90000,
 );
 
@@ -511,17 +517,19 @@ test(
   90000,
 );
 
-test(
-  "世界の記録を読めない間は、成立した購入の再送を断って何も変えず、読めるようになれば同じ再送で保存する（#1853）",
-  async () =>
+test.each(both)(
+  "世界の記録を読めない間は、成立した購入（%s）の再送を断って何も変えず、読めるようになれば同じ再送で保存する（#1853、#1912）",
+  async (goods) =>
     withShop(async (s) => {
       const { requestId, offerId, resend } = await s.interrupted();
       await s.nextTurn();
       const before = await s.state(),
         known = await s.notices();
       const unread = vi
-        .spyOn(s.store, "receipts")
-        .mockRejectedValue(new Error("世界の記録を読めない"));
+        .spyOn(s.store.driver, "session")
+        .mockImplementation(() => {
+          throw new Error("世界の記録を読めない");
+        });
       const commit = vi.spyOn(s.store, "commit");
       // 4xxで断ると、画面は控えた申請を消し、同じ再送を送れなくなる。
       expect(await resend()).toMatchObject({ http: 500 });
@@ -535,7 +543,8 @@ test(
       expect(commit).not.toHaveBeenCalled();
       expect(await s.placed(requestId)).toBeNull();
       expect(await s.state()).toEqual(before);
-    }),
+      expect(await s.notices()).toEqual([...known, requestId, requestId]);
+    }, goods),
   90000,
 );
 
@@ -565,17 +574,17 @@ const withErasure = (s: Shop, run: (leave: Erase, erase: Erase) => unknown) =>
       expect((await rows()).rows).toEqual(first);
     }, erase);
   });
-// 2番の人物を担当NPCにし、1番に担当させる。
-const appoint = (s: Shop) =>
+// 人物を担当NPCにし、担当させる。何も渡さなければ、買い手を1番に任せる。
+const appoint = (s: Shop, actorId = s.buyer, user = 1) =>
   botPlay.auth.operations.execute(
     s.admin.id,
     randomUUID(),
     {
       operation: "npcs.put",
       worldId: s.world,
-      actorId: s.buyer,
+      actorId,
       controller: "bot",
-      userId: s.people[1]!.id,
+      userId: s.people[user]!.id,
       reason: "担当の試験",
     },
     { players: botPlay.access.players },
@@ -689,32 +698,268 @@ test.each<Form>(["画面", "CLI", "担当NPC"])(
   90000,
 );
 
+// ここから、代価の呼び名が条件と違い、判断モデルが合うと答えた購入（#1912）。
+// 1人の利用者から見た、ある人物の通知と取引の照会。IDと時刻は、成立の時刻だと確かめてから伏せる。
+const seen = async (
+  s: Shop,
+  requestId: string,
+  user: number,
+  actor: string,
+) => {
+  const person = s.people[user]!;
+  const notices = await s.get(`/notices?actorId=${actor}`, person),
+    trade = await s.get(
+      `/session/requests/${requestId}?actorId=${actor}&trade=true`,
+      person,
+    );
+  const listed = (
+    (notices.body as { notices?: { text: string }[] }).notices ?? []
+  )
+    .map(({ text }) => text)
+    .filter((text) => text.includes(requestId));
+  const at = new Date((await s.store.receipt(s.graph, requestId))!.committedAt);
+  const local = at.toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" });
+  for (const text of listed) expect(text).toContain(`成立時刻：${local}（`);
+  if (trade.http === 200)
+    expect(trade.body).toMatchObject({ trade: { at: at.toISOString() } });
+  return JSON.parse(
+    JSON.stringify({ http: notices.http, listed, trade })
+      .replaceAll(requestId, "要求")
+      .replaceAll(local, "時刻")
+      .replaceAll(at.toISOString(), "時刻"),
+  ) as { listed: string[]; trade: { http: number } };
+};
+
+// 後から来た再送が成立の確認へ進む間に、先の再送が保存を終える。
+const overtake = async (s: Shop, resend: () => Promise<Reply>) => {
+  const query = s.db.query.bind(s.db);
+  let first: Reply | undefined;
+  const spy = vi.spyOn(s.db, "query").mockImplementation((async (
+    ...args: Parameters<typeof query>
+  ) => {
+    if (!first && String(args[0]).startsWith("SELECT p.plan,p.checkpoint")) {
+      first = {};
+      first = await resend();
+    }
+    return query(...args);
+  }) as never);
+  const last = await resend();
+  spy.mockRestore();
+  return [first!, last];
+};
+
+// 買い手の担当が替わった後、前の担当と後任が順に同じ内容を送る。後任は2回送る。
+const succeed = async (
+  s: Shop,
+  resend: () => Promise<Reply>,
+  direct: Reply,
+) => {
+  const former = await resend();
+  expect(former).toMatchObject({ code: expect.any(String) });
+  expect(await s.result(direct.requestId as string)).toBeNull();
+  const replies = [former];
+  for (let i = 0; i < 2; i++)
+    replies.push(
+      (await botPlay.access
+        .botCommand(s.people[2]!.id, s.world, direct as never, s.buyer)
+        .catch(({ code }: { code: string }) => ({ code }))) as Reply,
+    );
+  return replies;
+};
+
+test.each<
+  [
+    name: string,
+    // 成立の通知が届く人。
+    told: string[],
+    options?: {
+      form?: Form;
+      change?: (s: Shop) => Promise<unknown>;
+      erased?: boolean;
+      send?: (
+        s: Shop,
+        resend: () => Promise<Reply>,
+        body: Reply,
+      ) => Promise<Reply[]>;
+    },
+  ]
+>([
+  ["同じ手番で再送した時", ["買い手", "売り手"]],
+  [
+    "手番が進んだ後に再送した時",
+    ["買い手", "売り手"],
+    { change: (s) => s.nextTurn() },
+  ],
+  [
+    "同時に2回再送した時",
+    ["買い手", "売り手"],
+    { send: (_s, resend) => Promise.all([resend(), resend()]) },
+  ],
+  [
+    "再送の間に別の再送が保存を終えた時",
+    ["買い手", "売り手"],
+    { send: overtake },
+  ],
+  [
+    "CLIで手番が進んだ後に再送した時",
+    ["買い手", "売り手"],
+    { form: "CLI", change: (s) => s.nextTurn() },
+  ],
+  ["直接送った時", ["買い手", "売り手"], { form: "直接" }],
+  [
+    "直接送って手番が進んだ時",
+    ["買い手", "売り手"],
+    { form: "直接", change: (s) => s.nextTurn() },
+  ],
+  [
+    "場面を抜けて巡回が済んだ後に再送した時",
+    ["買い手", "売り手"],
+    {
+      change: async (s) => {
+        await leave(s);
+        await botPlay.access.botPlay.expire(s.world);
+      },
+    },
+  ],
+  ["担当NPCが送った時", ["売り手"], { form: "担当NPC" }],
+  [
+    "買い手の担当が替わり、前の担当と後任が送った時",
+    ["売り手"],
+    { form: "担当NPC", change: (s) => appoint(s, s.buyer, 2), send: succeed },
+  ],
+  [
+    "売り手の担当が替わった時",
+    ["買い手"],
+    { change: (s) => appoint(s, s.seller) },
+  ],
+  ["売り手が退会し、消去も済んだ時", ["買い手"], { erased: true }],
+])(
+  "世界で成立した後に止まった購入は、代価の呼び名が違っても、%s、一致する購入と同じ結果・通知・照会になる（#1912、ADR-067）",
+  async (_name, told, { form = "画面", change, erased, send } = {}) => {
+    const observe = async (s: Shop) => {
+      if (form === "CLI") await s.connect();
+      if (form === "担当NPC") await appoint(s);
+      const { requestId, offerId, resend, body } = await s.interrupted(form);
+      await change?.(s);
+      let observed: unknown;
+      const run = async () => {
+        const before = await s.state(),
+          known = await s.notices(),
+          asked = s.asked();
+        const replies = send
+          ? await send(s, resend, body)
+          : [await resend(), await resend()];
+        expect(await s.state()).toEqual(before);
+        expect(s.asked()).toBe(asked);
+        expect(await s.placed(requestId)).toBeNull();
+        const { rows } = await s.db.query(
+          "SELECT 1 FROM bot_plan WHERE id=$1",
+          [requestId],
+        );
+        expect(rows).toEqual([]);
+        const result = (await s.result(requestId))!;
+        expect(result).toMatchObject({
+          state: "accepted",
+          commitId: requestId,
+          offerId,
+        });
+        expect(await s.notices()).toEqual([
+          ...known,
+          ...told.map(() => requestId),
+        ]);
+        const views = {
+          買い手: await seen(s, requestId, 2, s.buyer),
+          売り手: await seen(s, requestId, 0, s.seller),
+          買い手の担当: await seen(s, requestId, 1, s.buyer),
+          売り手の後任: await seen(s, requestId, 1, s.seller),
+          第三者: await seen(s, requestId, 1, s.other),
+        };
+        for (const [name, { listed, trade }] of Object.entries(views)) {
+          expect([name, listed.length]).toEqual([
+            name,
+            told.includes(name) ? 1 : 0,
+          ]);
+          if (told.includes(name)) expect(trade.http).toBe(200);
+          else expect(trade.http).not.toBe(200);
+        }
+        observed = [
+          ...replies.map((reply) => same(reply, requestId)),
+          same(result, requestId),
+          views,
+        ].map((value) => {
+          let text = JSON.stringify(value).replaceAll(offerId, "出品");
+          for (const name of ["buyer", "seller", "other"] as const)
+            text = text.replaceAll(s[name], name);
+          return JSON.parse(text) as unknown;
+        });
+      };
+      if (erased)
+        await withErasure(s, async (leave) => {
+          await leave(0);
+          await run();
+        });
+      else await run();
+      return observed;
+    };
+    const usual = await withShop(observe);
+    expect(await withShop(observe, "別の呼び名")).toEqual(usual);
+  },
+  120000,
+);
+
 test(
-  "判断モデルが代価を合うと答えた購入は、売り手が消去された後の再送でも今までと同じ結果を保存し、取り消した時も出品のIDを消す（#1854）",
+  "代価の呼び名が違う購入は、止まった後の再送でも、止まらずに成立した時と同じ通知と明細が双方に届く（#1912）",
   async () =>
     withShop(async (s) => {
-      // 比べる元。消去の前に再送する。
-      const first = await s.interrupted();
-      const expected = same(await first.resend(), first.requestId);
-      expect(expected).toMatchObject({ state: "accepted", commitId: "要求" });
-      expect(expected).not.toHaveProperty("offerId");
+      const whole = await s.purchase("画面", s.offers[1]);
+      expect(await whole.buy()).toMatchObject({ state: "accepted" });
+      const cut = await s.interrupted();
+      expect(await cut.resend()).toMatchObject({ state: "accepted" });
+      for (const [user, actor] of [
+        [2, s.buyer],
+        [0, s.seller],
+      ] as const) {
+        const view = await seen(s, cut.requestId, user, actor);
+        expect(view.listed).toHaveLength(1);
+        expect(view).toEqual(await seen(s, whole.requestId, user, actor));
+      }
+    }, "別の呼び名"),
+  90000,
+);
 
-      const open = await s.interrupted("画面", false);
-      expect(await s.placed(open.requestId)).toBe(open.offerId);
-      expect(await open.resend()).toMatchObject({ state: "cancelled" });
-      expect(await s.placed(open.requestId)).toBeNull();
-
-      const { requestId, offerId, resend } = await s.interrupted();
-      expect(await s.placed(requestId)).toBe(offerId);
-      await withErasure(s, async (leave) => {
-        await leave(0);
-        expect((await offerRows(s)).map(({ id }) => id)).toEqual([offerId]);
+test(
+  "代価の呼び名が違う購入は、世界で成立していなければ今までどおり取り消し、前の版が保存した結果はそのまま返し、どちらも通知しない（#1854、#1912）",
+  async () =>
+    withShop(async (s) => {
+      for (const later of [false, true]) {
+        const open = await s.interrupted("画面", false);
+        expect(await s.placed(open.requestId)).toBe(open.offerId);
+        if (later) await s.nextTurn();
         const before = await s.state();
-        for (let i = 0; i < 2; i++)
-          expect(same(await resend(), requestId)).toEqual(expected);
+        expect(await open.resend()).toMatchObject({ state: "cancelled" });
+        expect(await s.placed(open.requestId)).toBeNull();
         expect(await s.state()).toEqual(before);
-        expect(await s.placed(requestId)).toBeNull();
-      });
+      }
+      const { requestId, resend } = await s.interrupted();
+      const saved = {
+        state: "accepted",
+        commitId: requestId,
+        outcome: null,
+        spentSp: 0,
+        dailySp: null,
+        action: {
+          command: "exchange",
+          message: "保存済みの確定結果を回収しました",
+        },
+      };
+      await s.db.query(
+        "UPDATE bot_request SET result=$2,exchange_offer_id=NULL WHERE id=$1",
+        [requestId, saved],
+      );
+      await s.db.query("DELETE FROM bot_plan WHERE id=$1", [requestId]);
+      expect(await resend()).toMatchObject(saved);
+      expect(await s.result(requestId)).toEqual(saved);
+      expect(await s.notices()).toEqual([]);
     }, "別の呼び名"),
   90000,
 );
