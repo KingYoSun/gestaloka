@@ -19,6 +19,7 @@ import { operationsRoutes } from "./operations-routes.js";
 import { mcpRoutes } from "./mcp-routes.js";
 import { playerDeviceRoutes } from "./player-device-routes.js";
 import { playerDistributionRoutes } from "./player-distribution-routes.js";
+import { recordApiFailure } from "./runtime-log.js";
 
 export async function createApp(
   access?: WorldAccess,
@@ -30,6 +31,9 @@ export async function createApp(
   const app = Fastify({ trustProxy }).withTypeProvider<ZodTypeProvider>();
   registerPlayerCliVersion(app);
   const stages = new WeakMap<object, Record<string, number>>();
+  app.addHook("onError", async (request, _reply, error) => {
+    recordApiFailure(request, error);
+  });
   app.addHook("onRequest", (request, _reply, done) => {
     const record = {};
     stages.set(request, record);

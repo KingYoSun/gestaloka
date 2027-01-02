@@ -11,6 +11,7 @@ from pathlib import Path
 from uuid import UUID
 
 from precedent_index import stamp
+from runtime_log_query import runtime_logs
 
 ROOT = Path.home() / "gestaloka-local2"
 # Values enter psql as quoted variables; the client cannot supply SQL or Cypher.
@@ -664,6 +665,8 @@ def report_evidence(p, cfg):
 
 def check(p):
     cfg = json.loads((ROOT / "monitor/openclaw.json").read_text())
+    if p.get("operation") == "runtime.logs":
+        return runtime_logs(p, cfg["worldIds"])
     if "reportId" in p:
         return report_evidence(p, cfg)
     world, actor, case = (
