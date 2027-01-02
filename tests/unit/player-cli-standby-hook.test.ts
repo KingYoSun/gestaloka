@@ -826,3 +826,73 @@ scenario(
     expect([...it.game.says.values()]).toEqual(["やあ"]);
   },
 );
+
+const reminder = "--remind-stopped";
+async function agreeReminder(it: View) {
+  const { consentKey, terms } = await it.hook(reminder);
+  expect(terms).toContain("追加の利用量");
+  expect(await it.hook(reminder, "--agree", consentKey)).toMatchObject({
+    result: "agreed",
+  });
+  it.game.wakeKey = "a";
+  await it.hook(reminder);
+}
+scenario(
+  "復帰案内は別同意。従来の登録では長く止まっても起こさない",
+  async (it) => {
+    await it.agree();
+    it.game.wakeKey = "a";
+    await it.hook();
+    const sent = it.game.log.length;
+    it.game.now += 60 * 60000;
+    expect(await it.hook(reminder)).toMatchObject({
+      result: "consent_required",
+    });
+    expect(await it.hook()).toMatchObject({ result: "stopped" });
+    expect(it.wakes()).toHaveLength(1);
+    expect(it.game.log).toHaveLength(sent);
+  },
+);
+scenario(
+  "無操作10分で停止、停止30分後に重複起動しても復帰案内は1回。通信せず手動復帰を待つ",
+  async (it) => {
+    await agreeReminder(it);
+    it.game.now += 5 * 60000;
+    await it.hook(reminder);
+    expect(it.wakes()).toHaveLength(2);
+    const sent = it.game.log.length;
+    it.game.now += 5 * 60000;
+    expect(await it.hook(reminder)).toMatchObject({ result: "stopped" });
+    it.game.now += 30 * 60000 - 1;
+    await it.hook(reminder);
+    expect(it.wakes()).toHaveLength(2);
+    it.game.now++;
+    await Promise.all([it.hook(reminder), it.hook(reminder)]);
+    it.game.now += 60 * 60000;
+    expect(await it.hook(reminder)).toMatchObject({ result: "stopped" });
+    expect(it.wakes()).toHaveLength(3);
+    expect(it.wakes()[2]).toContain("持ち主に続けるか");
+    expect(it.wakes()[2]).not.toContain("あなたの手番です");
+    expect(it.game.log).toHaveLength(sent);
+    expect(it.online()).toBe(false);
+    await it.run("status");
+    await it.hook(reminder);
+    expect(it.online()).toBe(true);
+  },
+);
+scenario("長時間中断後の案内は受付失敗でも再試行しない", async (it) => {
+  await agreeReminder(it);
+  it.game.now += 50 * 60000;
+  it.during("before", "exit 1");
+  await it.hook(reminder);
+  it.game.now += 60000;
+  await it.hook(reminder);
+  expect(it.wakes()).toHaveLength(1);
+});
+scenario("復帰案内の時刻より前に撤回したら起こさない", async (it) => {
+  await agreeReminder(it);
+  await it.run("disconnect");
+  it.game.now += 50 * 60000;
+  expect(await it.hook(reminder)).toMatchObject({ result: "consent_required" });
+  expect(it.wakes()).toHaveLength(1);
+});
