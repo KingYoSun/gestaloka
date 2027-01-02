@@ -126,7 +126,7 @@ export async function standbyHook(options: {
   every: number;
   wake: string;
   agree: string | undefined;
-  remindStopped?: boolean;
+  remindStopped: boolean | undefined;
   enabled: () => Promise<boolean>;
   version: string;
   post: () => Promise<z.infer<typeof WaitingStatus>>;
