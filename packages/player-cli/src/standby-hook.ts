@@ -221,7 +221,8 @@ export async function standbyHook(options: {
         );
         if (woken) {
           if (due) state.wake = due;
-          if (notice) state.notice = notice;
+          // 通知は受付から数える。手番もそうすると、300秒間隔では起こし直しが10分の停止に間に合わない。
+          if (notice) state.notice = { ...notice, at: Date.now() };
           await save(path.state, state);
         }
         return result("updated", { woken });

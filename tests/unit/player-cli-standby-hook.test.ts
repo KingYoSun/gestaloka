@@ -678,6 +678,13 @@ scenario(
   },
 );
 
+scenario("B1: 受付に時間がかかったら、受け付けた時刻から数える", async (it) => {
+  await it.agree();
+  it.game.noticeKey = "n";
+  it.during("before", 'echo $(($(cat "$TEST_CLOCK") + 20000)) > "$TEST_CLOCK"');
+  expect(await it.wokenAt(8)).toEqual([0, 6]);
+});
+
 scenario(
   "B2〜B4: 操作から数え、読めば終わり、新しい通知は別に数える",
   async (it) => {
