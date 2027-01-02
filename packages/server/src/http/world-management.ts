@@ -6,7 +6,7 @@ import { WorldStore, WorldConflict } from "../world/store.js";
 import { inventoryAudit, SkillCapacityExceeded } from "../world/inventory.js";
 import { atTime, inGeneration, worldNow } from "../world/model.js";
 import { placeSeriesId } from "../world/place-series.js";
-import { AccessError } from "./access.js";
+import { AccessError } from "./access-error.js";
 import type { WorldPlayers } from "../runtime/players.js";
 import { readWithin } from "../runtime/observation.js";
 // 照会の間はほかの運用操作が待つので、出現設定の検索をこの時間（ミリ秒）で打ち切る。

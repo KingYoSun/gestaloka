@@ -1,7 +1,7 @@
 import type pg from "pg";
 import type { z } from "zod";
 import type { PlayCommand } from "@gestaloka/contracts";
-import { AccessError } from "../http/access.js";
+import { AccessError } from "../http/access-error.js";
 import { directPlaces } from "../world/locations.js";
 import { derivedId, type Change } from "../world/model.js";
 import type { WorldContext } from "../world/store.js";

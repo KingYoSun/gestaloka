@@ -1,7 +1,7 @@
 import type pg from "pg";
 import type { z } from "zod";
 import { PlayRequestReport, type MissingReason } from "@gestaloka/contracts";
-import { AccessError } from "../http/access.js";
+import { AccessError } from "../http/access-error.js";
 import { derivedId } from "../world/model.js";
 import type { WorldStore } from "../world/store.js";
 import type { EscrowedReward, Reward } from "./blueprints.js";

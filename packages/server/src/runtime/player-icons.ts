@@ -1,6 +1,6 @@
 import sharp from "sharp";
 import { PLAYER_ICON_MAX_BYTES } from "@gestaloka/contracts";
-import { AccessError } from "../http/access.js";
+import { AccessError } from "../http/access-error.js";
 import { images } from "./images.js";
 
 export async function staticWebp(

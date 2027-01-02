@@ -1,6 +1,6 @@
 import type pg from "pg";
 import type { StorageAction } from "@gestaloka/contracts";
-import { AccessError } from "../http/access.js";
+import { AccessError } from "../http/access-error.js";
 import {
   checkBelongingCapacity,
   planBelongings,

@@ -1,7 +1,7 @@
 import type { BasePolicy, Change, PlayCommand } from "@gestaloka/contracts";
 import type pg from "pg";
 import type { z } from "zod";
-import { AccessError } from "../http/access.js";
+import { AccessError } from "../http/access-error.js";
 import type { BelongingOp } from "../world/belongings.js";
 import { directPlaces } from "../world/locations.js";
 import { derivedId } from "../world/model.js";

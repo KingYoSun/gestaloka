@@ -1,4 +1,4 @@
-import { AccessError } from "../http/access.js";
+import { AccessError } from "../http/access-error.js";
 
 /** The controller survives replacement of the application database. */
 export class Backups {

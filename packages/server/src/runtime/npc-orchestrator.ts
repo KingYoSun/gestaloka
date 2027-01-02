@@ -15,7 +15,7 @@ import {
   type NpcTaskWait,
 } from "@gestaloka/contracts";
 import { z } from "zod";
-import { AccessError } from "../http/access.js";
+import { AccessError } from "../http/access-error.js";
 import { derivedId } from "../world/model.js";
 import { indexNpcMemory, memorySearchSchema } from "./npc-memory-search.js";
 import {
