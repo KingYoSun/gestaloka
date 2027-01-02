@@ -14149,10 +14149,11 @@ export class BotPlay {
       const w = await this.world(world);
       const context = this.store.context(w.id);
       if (!(await context.inventorySettings()).enabled) return { slots: [] };
-      // 枠を数える先。入れ物の中の品は、それを持つ本人か、本人が登録した保管先に数える。
-      const keeper = async (id: string | null | undefined) => {
+      // 枠を数える先。入れ物の中の品は、本人が登録した保管先と、それを持つ本人の両方に数える。
+      const keeping = async (id: string | null | undefined) => {
+        const found: string[] = [];
         for (const seen = new Set<string>(); id && !seen.has(id);) {
-          if (id === actor) return id;
+          if (id === actor) return [...found, id];
           seen.add(id);
           const held: WorldEdge[] = await context.relations(
             id,
@@ -14161,18 +14162,18 @@ export class BotPlay {
             latest,
           );
           if (held.some((e) => e.role === "use" && e.source === actor))
-            return id;
+            found.push(id);
           id = held.find((e) => !e.role)?.source;
         }
-        return undefined;
+        return found;
       };
       const keepers = new Set<string>();
       const arrivals: BelongingOp[] = [];
       let known = true;
       for (const line of arriving) {
-        const holder = await keeper(line.toId);
-        if (!holder) continue;
-        keepers.add(holder);
+        const holders = await keeping(line.toId);
+        if (!holders.length) continue;
+        for (const holder of holders) keepers.add(holder);
         arrivals.push({
           type: "create",
           label: line.label,
@@ -14204,7 +14205,7 @@ export class BotPlay {
         from: string | null,
         count?: number,
       ) => {
-        if (!(await keeper(from))) return;
+        if (!(await keeping(from)).length) return;
         if ((await context.holding(item))?.source !== from)
           throw new BelongingRejected("手放す品の所在が変わりました");
         departures.push({ type: "consume", id: item, ...(count && { count }) });
@@ -14216,8 +14217,10 @@ export class BotPlay {
         ))!;
       const capacities = await (async () => {
         if (exchange) {
-          const { from, seriesId, label, count } = exchange.payment;
-          if (await keeper(from)) {
+          const { given, payment } = exchange;
+          await give(given.item, given.from, given.count);
+          const { from, seriesId, label, count } = payment;
+          if ((await keeping(from)).length) {
             const stack = await context.paymentStack(
               from,
               seriesId,

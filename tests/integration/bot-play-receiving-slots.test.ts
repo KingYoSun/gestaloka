@@ -154,6 +154,31 @@ async function stage(way: Way, players = 2, enabled = true) {
           payment: { ...payment, from: to, to: from, basis: "代価" },
         },
       }),
+    // 払う側から申請し、品を渡す本人が受領を判断する（ADR-157）。
+    sell: async (item: string, from = viewer) => {
+      const seriesId = randomUUID();
+      await commit(sender, [{ text: "記念の貨幣", count: 5, seriesId }]);
+      return request({
+        command: "apply",
+        expectedSp: 0,
+        dependencies: [],
+        action: {
+          type: "direct",
+          text: "代価を払って品を受け取りたい",
+          operations: [
+            { type: "move", item, from, to: sender, basis: "受け取る品" },
+          ],
+          payment: {
+            seriesId,
+            label: "記念の貨幣",
+            count: 1,
+            from: sender,
+            to: viewer,
+            basis: "代価",
+          },
+        },
+      });
+    },
     drop: (...items: string[]) =>
       f.apply(items.map((id) => ({ type: "consume", id }))),
     read: async (application: string, i = 1, actor: string = f.actors[i]!) => {
@@ -380,6 +405,26 @@ describe.each(ways)("%s", (way) => {
     await check(s, application, shown(0, needed), result);
   });
 
+  test.each([
+    ["7: 満杯の人が一点物を渡す", 30],
+    ["9: 超過中の人が一点物を渡す", 31],
+  ])("例%s、払う側からの交換", async (_, used) => {
+    const s = await stage(way);
+    const [own] = await s.fill(used);
+    await check(s, await s.sell(own!), shown(0, 0), "成立");
+  });
+
+  test("例7: 保管先の品を渡す、払う側からの交換では、手持ちの枠は空かない", async () => {
+    const s = await stage(way);
+    await s.fill(30);
+    await s.apply([
+      { type: "grant", storage: s.place, person: s.viewer, basis: "登録" },
+    ]);
+    const [stored] = await s.commit(s.place, [{ text: "銀の鍵" }]);
+    const application = await s.sell(stored!, s.place);
+    await check(s, application, shown(0, 1), "枠不足");
+  });
+
   test("例7: 会話の売買でも、本人が払う一点物の枠を数える", async () => {
     const s = await stage(way);
     await s.fill(28);
@@ -450,6 +495,63 @@ describe.each(ways)("%s", (way) => {
     );
     await check(s, application, shown(0, 0), "成立");
   });
+
+  test("例10: 身に付けた袋を渡す、払う側からの交換でも、増えていた上限が減る", async () => {
+    const s = await stage(way);
+    await s.fill(34);
+    const [bag] = await s.commit(
+      s.viewer,
+      [{ text: "背負い袋", carrySlots: 10 }],
+      true,
+    );
+    await check(s, await s.sell(bag!), shown(0, 0), "成立");
+  });
+
+  test.each([
+    ["手持ちに空きがある", 27, 2, "成立"],
+    ["手持ちが満杯", 28, 1, "枠不足"],
+  ] as const)(
+    "例11: 手に持つ箱を保管先に登録していれば、箱と手持ちの両方の枠を示す（%s）",
+    async (_, stones, free, result) => {
+      const s = await stage(way);
+      const [box] = await s.commit(s.viewer, [{ text: "木箱" }]);
+      // 管理操作ではなく、本人の行動で登録する。
+      botPlay.mockCraft();
+      if (way === "同席") await botPlay.giveTurn(s, 1);
+      expect(
+        await s.send(1, {
+          command: "update",
+          text: "持ち歩く木箱を保管先にする",
+          operations: [
+            {
+              type: "grant",
+              person: s.viewer,
+              storage: box,
+              limitSlots: 5,
+              basis: "木箱を整理して使う",
+            },
+          ],
+          dependencies: [],
+        }),
+      ).toMatchObject({ outcome: { success: true } });
+      await s.fill(stones);
+      const [key] = await s.commit(s.sender, [{ text: "銀の鍵" }]);
+      const application = await s.give([key!, s.sender, box!]);
+      await s.fill(1);
+      await check(
+        s,
+        application,
+        {
+          http: 200,
+          slots: [
+            { storage: "木箱", free: 5, needed: 1 },
+            { free: free - 1, needed: 1 },
+          ],
+        },
+        result,
+      );
+    },
+  );
 
   test("例11: 登録した保管先で受け取る時は、その保管先の枠を示す", async () => {
     const s = await stage(way);
