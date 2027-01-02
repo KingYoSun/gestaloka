@@ -16,9 +16,51 @@ function uuid(key) {
   ].join("-");
 }
 
-export function client(config) {
+const connectionFailures = [
+  ["timeout", /^(TimeoutError|UND_ERR_(HEADERS|BODY)_TIMEOUT)$/],
+  ["local-limit", /^(EAGAIN|EMFILE|ENFILE|ENOMEM|ENOBUFS|EADDRNOTAVAIL)$/],
+  ["dns", /^(ENOTFOUND$|EAI_)/],
+  ["refused", /^ECONNREFUSED$/],
+  ["unreachable", /^(ENETUNREACH|EHOSTUNREACH|ENETDOWN)$/],
+  ["connect-timeout", /^(ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT)$/],
+  ["reset", /^(ECONNRESET|EPIPE|UND_ERR_SOCKET)$/],
+  [
+    "tls",
+    /^(ERR_TLS_|ERR_SSL_|CERT_|(EPROTO|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT(_LOCALLY)?)$)/,
+  ],
+];
+
+// 例外の値は返さず、決まった語だけを返す。
+function connectionFailure(error) {
+  const seen = new Set([error]),
+    codes = [];
+  for (const e of seen) {
+    codes.push(e?.name === "TimeoutError" ? e.name : e?.code);
+    for (const inner of [e?.cause].concat(e?.errors)) seen.add(inner);
+  }
+  return (
+    connectionFailures.find(([, pattern]) =>
+      codes.some((code) => typeof code === "string" && pattern.test(code)),
+    )?.[0] ?? "unknown"
+  );
+}
+
+export function client(config, logger) {
   const dir = config.controlDirectory;
   let refreshing;
+  async function send(path, init) {
+    try {
+      const res = await fetch(config.api + path, init);
+      return [res, res.ok && (await res.text())];
+    } catch (error) {
+      try {
+        logger?.warn("GESTALOKA connection: " + connectionFailure(error));
+      } catch {
+        // 記録できなくても、元の失敗をそのまま返す。
+      }
+      throw error;
+    }
+  }
   async function refresh() {
     const saved = JSON.parse(
       await readFile(join(dir, "keys", "mcp-access.json"), "utf8"),
@@ -28,7 +70,7 @@ export function client(config) {
       await readFile(join(dir, "keys", "mcp-refresh"), "utf8")
     ).trim();
     const clientId = (await readFile(join(dir, "client-id"), "utf8")).trim();
-    const res = await fetch(config.api + "/oauth2/token", {
+    const [res, body] = await send("/oauth2/token", {
       method: "POST",
       body: new URLSearchParams({
         grant_type: "refresh_token",
@@ -38,7 +80,7 @@ export function client(config) {
       }),
     });
     if (!res.ok) throw Error("GESTALOKA認証 HTTP " + res.status);
-    const data = await res.json();
+    const data = JSON.parse(body);
     async function save(name, value) {
       const path = join(dir, "keys", name);
       await writeFile(path + ".tmp", value, { mode: 0o600 });
@@ -65,7 +107,7 @@ export function client(config) {
       accept: "application/json, text/event-stream",
     };
     async function rpc(message) {
-      const r = await fetch(config.api + "/mcp", {
+      const [r, raw] = await send("/mcp", {
         method: "POST",
         headers,
         body: JSON.stringify({ jsonrpc: "2.0", ...message }),
@@ -74,7 +116,6 @@ export function client(config) {
       if (!r.ok) throw Error("GESTALOKA MCP HTTP " + r.status);
       if (r.headers.has("mcp-session-id"))
         headers["mcp-session-id"] = r.headers.get("mcp-session-id");
-      const raw = await r.text();
       if (message.id === undefined) return;
       const data = r.headers.get("content-type")?.includes("event-stream")
         ? raw
@@ -161,7 +202,10 @@ export default {
       registerOperations(
         api,
         cfg,
-        client({ ...cfg, controlDirectory: cfg.operationsDirectory }),
+        client(
+          { ...cfg, controlDirectory: cfg.operationsDirectory },
+          api.logger,
+        ),
       );
     }
     const string = { type: "string" };
