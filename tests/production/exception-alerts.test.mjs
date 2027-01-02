@@ -661,3 +661,34 @@ test("A16　破棄の控えを既読位置と同時に保存し、復帰後に�
     ],
   );
 });
+
+test("A11　最後の控えが計画停止の開始直前でも、終了直後の起動は発報しない", async () => {
+  const plans = [maintenance(0, 4)];
+  const beforeStop = [life(-1.5, "start"), life(-0.5, "heartbeat")];
+  const restart = life(4.1, "start", 2);
+  const during = monitor();
+  await during.tick(-0.5, { lifecycle: beforeStop });
+  await during.tick(3, { plans });
+  await during.tick(5, { plans, lifecycle: [restart] });
+  assert.deepEqual(during.sent, [], "監視が計画停止の前後に動いていた場合");
+
+  const replay = monitor();
+  await replay.tick(5, { plans, lifecycle: [...beforeStop, restart] });
+  assert.deepEqual(replay.sent, [], "計画停止の後に控えを初めて読む場合");
+});
+
+test("A11　計画停止後に稼働していたワーカーの異常な再起動は知らせる", async () => {
+  const m = monitor();
+  await m.tick(5, {
+    plans: [maintenance(0, 4)],
+    lifecycle: [
+      life(-0.5, "start"),
+      life(4.1, "heartbeat"),
+      life(4.8, "start", 2),
+    ],
+  });
+  assert.deepEqual(
+    m.sent.map(({ details }) => [details.category, details.count]),
+    [["unexpected-restart", 1]],
+  );
+});

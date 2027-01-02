@@ -84,10 +84,16 @@ function collectLiveness(state, batch, now, limits) {
   // old controls. Plan end never exceeds the time announced before the stop.
   const plans = batch.plans;
   const planEnd = (plan) => Math.min(plan.expectedEnd, plan.end ?? Infinity);
-  const planFor = (slot, at) =>
-    plans.some(
-      (p) => p.slots.includes(slot) && p.start <= at && at < planEnd(p),
-    );
+  const plannedBetween = (slot, from, through) =>
+    plans.some((plan) => {
+      const end = planEnd(plan);
+      return (
+        plan.slots.includes(slot) &&
+        end > plan.start &&
+        plan.start <= through &&
+        from < end
+      );
+    });
   const latestPlanEnd = (slot) =>
     plans.reduce(
       (last, plan) =>
@@ -114,8 +120,7 @@ function collectLiveness(state, batch, now, limits) {
         slot === "worker" &&
         !old.stopped &&
         !state.unhealthy[outage] &&
-        !planFor(slot, at) &&
-        !planFor(slot, old.at)
+        !plannedBetween(slot, old.at, at)
       )
         recordException(
           state,
@@ -151,7 +156,7 @@ function collectLiveness(state, batch, now, limits) {
       const end = latestPlanEnd(slot);
       const source = state.sources[slot];
       if (
-        planFor(slot, now) ||
+        plannedBetween(slot, now, now) ||
         (end <= now && now - end < limits.heartbeatTimeout)
       ) {
         if (hadOutage) missing.push(hadOutage);
