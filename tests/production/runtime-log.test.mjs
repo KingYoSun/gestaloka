@@ -86,6 +86,35 @@ async function plannedRecords(root, count) {
   assert.fail("planned stop records did not arrive");
 }
 
+async function failNeedCommit() {
+  const { endTurnNeeds } =
+    await import("../../packages/server/dist/runtime/needs.js");
+  const result = await endTurnNeeds(
+    {
+      query: async (sql) => ({
+        rows: sql.startsWith("SELECT key,")
+          ? [{ key: `buff:${worlds[1]}` }]
+          : [],
+      }),
+    },
+    {
+      context: () => ({ marked: async () => [{ id: worlds[1], turns: 1 }] }),
+      receipt: async () => {
+        throw Error("omit-me");
+      },
+    },
+    {
+      world: worlds[0],
+      actor: worlds[1],
+      graph: "fixture",
+      at: start,
+      turnKey: "fixture",
+      buffsOnly: async () => true,
+    },
+  );
+  assert.deepEqual(result, []);
+}
+
 test("segments survive collector replacement and lose only the over-budget stream", async (t) => {
   const root = await fixture(t);
   let now = start;
@@ -188,9 +217,12 @@ test("choices records both dependency outcomes once and separates format errors 
   const { createApp } = await import("../../apps/api/dist/app.js");
   const { AccessError } = await import("@gestaloka/server/access");
   const { IdentityError } = await import("@gestaloka/server/identity");
+  const { ReadSlots } =
+    await import("../../packages/server/dist/runtime/observation.js");
   const { z } = await import("zod");
   const access = { botChoices: async () => ({}) };
   const identity = { session: async () => ({ userId: worlds[1] }) };
+  let scopes = ["worlds.read"];
   const operations = {
     authorize: async () => {},
     pool: { query: async () => ({ rowCount: 1 }) },
@@ -199,7 +231,7 @@ test("choices records both dependency outcomes once and separates format errors 
       options: {},
       verify: async () => ({
         userId: worlds[1],
-        scopes: ["worlds.read"],
+        scopes,
         advertisedReadScopes: [],
       }),
     },
@@ -271,7 +303,7 @@ test("choices records both dependency outcomes once and separates format errors 
   };
   assert.equal((await choices()).statusCode, 500);
   assert.equal((await app.inject({ url: "/api/account" })).statusCode, 400);
-  const mcp = () =>
+  const mcp = (world = worlds[0]) =>
     app.inject({
       url: "/mcp",
       method: "POST",
@@ -285,24 +317,43 @@ test("choices records both dependency outcomes once and separates format errors 
         method: "tools/call",
         params: {
           name: "worlds_read",
-          arguments: { worldId: worlds[0], requestId: worlds[1] },
+          arguments: { worldId: world, requestId: worlds[1] },
         },
       },
     });
-  const mcpResult = async () =>
-    JSON.parse((await mcp()).body.match(/^data: (.*)$/m)[1]);
+  const mcpResult = async (world) =>
+    JSON.parse((await mcp(world)).body.match(/^data: (.*)$/m)[1]);
   assert.equal((await mcpResult()).result?.isError, true);
   operations.execute = async () => {
     throw new AccessError(403, "DENIED", "omit-me");
   };
   assert.equal((await mcpResult()).result?.isError, true);
+  scopes = [];
+  operations.execute = async () => {
+    throw Error("omit-me");
+  };
+  assert.equal((await mcp()).statusCode, 500);
+  operations.execute = async () => {
+    throw new AccessError(403, "DENIED", "omit-me");
+  };
+  assert.equal((await mcp()).statusCode, 403);
+  const slots = new ReadSlots(0);
+  operations.execute = () => slots.run(() => assert.fail("read was admitted"));
+  scopes = ["worlds.read"];
+  assert.equal((await mcpResult(worlds[1])).result?.isError, true);
+  await failNeedCommit();
   await stopRuntimeLog();
   const entries = (await readStream(root, `${worlds[0]}/api`)).entries.map(
     (line) => line.entry,
   );
   await t.test("unexpected identity and MCP failures each add a record", () => {
     assert.deepEqual(
-      entries.map((entry) => entry.classification),
+      entries
+        .filter(
+          (entry) =>
+            entry.operation !== "/mcp" && entry.operation !== "end_turn_needs",
+        )
+        .map((entry) => entry.classification),
       [
         "internal_error",
         "dependency_read_failed",
@@ -310,13 +361,49 @@ test("choices records both dependency outcomes once and separates format errors 
         "response_invalid",
         "unknown_format_error",
         "internal_error",
-        "internal_error",
       ],
     );
-    assert.equal(entries.at(-1).operation, "/mcp");
+  });
+  await t.test(
+    "MCP retains the parsed world when execution fails before scope denial",
+    async () => {
+      const unscoped = (await readStream(root, "unknown/api")).entries;
+      assert.equal(
+        unscoped.filter(({ entry }) => entry.operation === "/mcp").length,
+        0,
+      );
+      assert.equal(
+        entries.filter((entry) => entry.operation === "/mcp").length,
+        2,
+      );
+    },
+  );
+  await t.test(
+    "READ_BUSY does not create an internal error record",
+    async () => {
+      const secondWorld = (await readStream(root, `${worlds[1]}/api`)).entries;
+      assert.equal(
+        secondWorld.filter(({ entry }) => entry.operation === "/mcp").length,
+        0,
+      );
+    },
+  );
+  await t.test("need commit failure adds one API record", () => {
+    assert.deepEqual(
+      entries
+        .filter((entry) => entry.operation === "end_turn_needs")
+        .map((entry) => entry.service),
+      ["api"],
+    );
   });
   await t.test("unconfigured billing is an expected refusal", async () => {
-    assert.deepEqual((await readStream(root, `${worlds[1]}/api`)).entries, []);
+    const secondWorld = (await readStream(root, `${worlds[1]}/api`)).entries;
+    assert.equal(
+      secondWorld.filter(
+        ({ entry }) => entry.operation === "/api/worlds/:id/session/choices",
+      ).length,
+      0,
+    );
   });
   await t.test(
     "an operations ZodError is an unknown format error",
@@ -455,6 +542,84 @@ test("worker records separate job failures and preserves expected control-flow o
   assert.equal(evaluation.status, "failed");
   await play.tickNpcs();
   await play.expire();
+  const { recordReservationPatrol } =
+    await import("../../packages/server/dist/runtime/reservation-patrol.js");
+  const patrol = {
+    startedAt: new Date(),
+    complete: true,
+    reached: 0,
+    held: [],
+    refused: [],
+  };
+  for (const error of [failures[0], failures[2]])
+    await recordReservationPatrol(
+      {
+        connect: async () => {
+          throw error;
+        },
+      },
+      patrol,
+      new Date(),
+    );
+  await failNeedCommit();
+
+  const turnPlay = new BotPlay({
+    pool: {
+      query: async (sql) => ({
+        rows: sql.includes("SELECT n.user_id,n.memory")
+          ? [{ user_id: worlds[1] }]
+          : sql.startsWith("SELECT user_id,authority,started_at")
+            ? [{ started_at: new Date() }]
+            : [],
+      }),
+    },
+    agent: {
+      store: {
+        context: () => ({
+          inventorySettings: async () => ({ enabled: false }),
+        }),
+      },
+    },
+  });
+  turnPlay.world = async () => ({ id: worlds[0] });
+  turnPlay.current = async () => ({
+    ...session,
+    data: {
+      ...session.data,
+      receiving: { id: worlds[1], recipients: [worlds[1]], decided: [] },
+    },
+  });
+  turnPlay.status = async () => ({
+    actorId: worlds[1],
+    turn: 1,
+    callsLimit: 10,
+    receiving: { applicationId: worlds[1] },
+  });
+  turnPlay.companions.of = async () => undefined;
+  let failingDecisions = 0;
+  turnPlay.search = async () => {
+    failingDecisions++;
+    throw Error("omit-me");
+  };
+  turnPlay.submit = async () => ({});
+  Object.assign(turnPlay.npcWork, {
+    due: async () => [due],
+    claim: async () => ({
+      ...due,
+      work_claim: worlds[1],
+      assignment_id: worlds[1],
+    }),
+    pending: async () => undefined,
+    conversationTasks: async () => ({}),
+    recent: async () => [],
+    release: async () => {},
+    discard: async (_claim, _id, reason) =>
+      assert.equal(reason, "NPC_TURN_FAILED"),
+    prepare: async () => {},
+    recover: async () => {},
+  });
+  for (let attempt = 0; attempt < 3; attempt++) await turnPlay.tickNpcs();
+  assert.equal(failingDecisions, 3);
   await stopRuntimeLog();
   const entries = (await readStream(root, `${worlds[0]}/worker`)).entries.map(
     (line) => line.entry,
@@ -462,25 +627,48 @@ test("worker records separate job failures and preserves expected control-flow o
   const unscoped = (await readStream(root, "unknown/worker")).entries.map(
     (line) => line.entry,
   );
-  assert.deepEqual(
-    entries.map((entry) => entry.operation),
-    [
-      "world_construction",
-      "world_construction",
-      "instant_turn",
-      "server_npc_turn",
-      "expire_turn",
-      "settle_ended_turn",
-    ],
+  assert.deepEqual(entries.map((entry) => entry.operation).slice(0, 6), [
+    "world_construction",
+    "world_construction",
+    "instant_turn",
+    "server_npc_turn",
+    "expire_turn",
+    "settle_ended_turn",
+  ]);
+  assert.deepEqual(unscoped.map((entry) => entry.operation).slice(0, 4), [
+    "world_join",
+    "world_join",
+    "narrative_inspection",
+    "inspection_evaluation",
+  ]);
+  await t.test(
+    "patrol recording failure adds one record and maintenance adds zero",
+    () => {
+      assert.deepEqual(
+        unscoped.slice(4).map((entry) => entry.operation),
+        ["reservation_patrol"],
+      );
+    },
   );
-  assert.deepEqual(
-    unscoped.map((entry) => entry.operation),
-    [
-      "world_join",
-      "world_join",
-      "narrative_inspection",
-      "inspection_evaluation",
-    ],
+  await t.test("need commit failure adds one worker record", () => {
+    assert.deepEqual(
+      entries
+        .filter((entry) => entry.operation === "end_turn_needs")
+        .map((entry) => entry.service),
+      ["worker"],
+    );
+  });
+  await t.test(
+    "all three failed NPC attempts are recorded once even when the last hands off the turn",
+    () => {
+      assert.deepEqual(
+        entries
+          .filter((entry) => entry.operation !== "end_turn_needs")
+          .slice(6)
+          .map((entry) => entry.operation),
+        Array(3).fill("server_npc_turn"),
+      );
+    },
   );
   assert.ok(!JSON.stringify([...entries, ...unscoped]).includes("omit-me"));
 });

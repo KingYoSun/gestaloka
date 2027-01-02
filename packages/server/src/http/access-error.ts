@@ -26,6 +26,7 @@ const expectedUnavailable = new Set([
   "MAINTENANCE",
   "MCP_NOT_CONFIGURED",
   "MODEL_NOT_CONFIGURED",
+  "READ_BUSY",
   "RUNTIME_NOT_CONFIGURED",
 ]);
 

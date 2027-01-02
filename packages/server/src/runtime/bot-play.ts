@@ -6374,6 +6374,7 @@ export class BotPlay {
               this.#npcFailures.set(key, { turn, count });
               if (error instanceof RuntimeStopped || count < 3) throw error;
               if (unsettled) {
+                recordWorkerFailure("server_npc_turn", error, world_id);
                 console.error(
                   "サーバー担当NPCの手番を打ち切り",
                   world_id,

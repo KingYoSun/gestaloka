@@ -22,6 +22,7 @@ import { rollDice } from "./dice.js";
 import { startedLifetime } from "./state-lifetime.js";
 import { editableStatus } from "./status-changes.js";
 import { commitPlayChange, directChangeScope } from "./play-change-scope.js";
+import { recordRuntimeError } from "../../../../infra/production/monitor/runtime-log-client.mjs";
 
 type Db = Pick<pg.Pool, "query">;
 
@@ -503,6 +504,7 @@ export async function endTurnNeeds(
       for (const id of onsets) next.get(id)!.active = true;
       reported = await stateEffects(context, changes, [actor]);
     } catch (error) {
+      recordRuntimeError("end_turn_needs", "internal_error", { world });
       console.error("欲求の状態の確定に失敗", world, actor, error);
       for (const edge of buffs)
         if (changes.endEdges.includes(edge.id))

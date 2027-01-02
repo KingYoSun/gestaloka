@@ -151,12 +151,12 @@ export async function mcpRoutes(
               ...(access ? { players: access.players } : {}),
             });
           } catch (error) {
-            if (!(error instanceof AccessError)) throw error;
             recordApiFailure(
               request,
               error,
               "worldId" in parsed.data ? parsed.data.worldId : undefined,
             );
+            if (!(error instanceof AccessError)) throw error;
           }
         }
         reply.header(
