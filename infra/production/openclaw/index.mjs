@@ -17,7 +17,7 @@ function uuid(key) {
 }
 
 const connectionFailures = [
-  ["timeout", /^(TimeoutError|UND_ERR_(HEADERS|BODY)_TIMEOUT)$/],
+  ["timeout", /^UND_ERR_(HEADERS|BODY)_TIMEOUT$/],
   ["local-limit", /^(EAGAIN|EMFILE|ENFILE|ENOMEM|ENOBUFS|EADDRNOTAVAIL)$/],
   ["dns", /^(ENOTFOUND$|EAI_)/],
   ["refused", /^ECONNREFUSED$/],
@@ -35,7 +35,8 @@ function connectionFailure(error) {
   const seen = new Set([error]),
     codes = [];
   for (const e of seen) {
-    codes.push(e?.name === "TimeoutError" ? e.name : e?.code);
+    if (e?.name === "TimeoutError") return "timeout";
+    codes.push(e?.code);
     for (const inner of [e?.cause].concat(e?.errors)) seen.add(inner);
   }
   return (

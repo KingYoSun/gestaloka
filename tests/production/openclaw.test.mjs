@@ -1165,7 +1165,7 @@ test("運営用の接続の失敗は、決まった分類の語だけを残し�
     "connect-timeout": "ETIMEDOUT UND_ERR_CONNECT_TIMEOUT",
     reset: "ECONNRESET EPIPE UND_ERR_SOCKET",
     tls: "ERR_TLS_CERT_ALTNAME_INVALID ERR_SSL_WRONG_VERSION_NUMBER CERT_HAS_EXPIRED EPROTO DEPTH_ZERO_SELF_SIGNED_CERT SELF_SIGNED_CERT_IN_CHAIN UNABLE_TO_VERIFY_LEAF_SIGNATURE UNABLE_TO_GET_ISSUER_CERT UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
-    unknown: "秘密の値 ECONNREFUSED_秘密",
+    unknown: "秘密の値 ECONNREFUSED_秘密 TimeoutError",
   }))
     for (const code of codes.split(" "))
       await check(word, failed({ cause: failed({ code }) }));
