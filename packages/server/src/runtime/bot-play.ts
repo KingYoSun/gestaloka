@@ -234,7 +234,7 @@ import {
   type ReservationTrace,
   type Verdicts,
 } from "./reservation-trace.js";
-import { AccessError } from "../http/access-error.js";
+import { AccessError, reject } from "../http/access-error.js";
 import { setupBilling, dailySpUsage } from "../http/billing.js";
 import { requireMember } from "../http/operations.js";
 import { RuntimeControl, RuntimeStopped } from "./control.js";
@@ -691,7 +691,7 @@ type StateProposal = Pick<
   "effects" | "performed"
 > & { targets: string[] };
 
-type Input = (
+export type Input = (
   | z.infer<typeof PlayCommand>
   | {
       command: "observe";
@@ -2155,9 +2155,6 @@ const creationTextLimit = 1_500;
 const adjudicationLease = "interval '30 seconds'";
 // 同じ要求の照合を待つ長さ。判断モデルを2つ続けて待つ場合（30秒ずつ）まで含める。
 const advanceWait = 60_000;
-function reject(code: string, message: string): never {
-  throw new AccessError(409, code, message);
-}
 const askDecision: typeof askBounded = (model, ...args) =>
   selection.getStore() ? askBounded(model, ...args) : model.decide(...args);
 

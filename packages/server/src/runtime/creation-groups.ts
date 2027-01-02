@@ -1,10 +1,9 @@
-import type { BelongingOp, PlayCommand } from "@gestaloka/contracts";
-import type { z } from "zod";
-import { AccessError } from "../http/access-error.js";
+import type { BelongingOp } from "@gestaloka/contracts";
+import { reject } from "../http/access-error.js";
 import { canonical } from "../llm/prompt.js";
 import { BelongingRejected } from "../world/belongings.js";
+import type { Input } from "./bot-play.js";
 
-type Input = z.infer<typeof PlayCommand> | { command: "observe" };
 type CreationProposal = Extract<
   Input,
   { command: "create-batch" }
@@ -23,11 +22,7 @@ export function creationGroups(input: Input, actor: string) {
       new Set(originals.map((p) => canonical({ ...p, intent: undefined })))
         .size !== originals.length
     )
-      throw new AccessError(
-        409,
-        "DUPLICATE_PROPOSAL",
-        "同じ案が重複しています",
-      );
+      reject("DUPLICATE_PROPOSAL", "同じ案が重複しています");
   } else if (
     input.command === "update" &&
     !input.waitMinutes &&
