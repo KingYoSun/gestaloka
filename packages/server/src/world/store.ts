@@ -3753,6 +3753,15 @@ export class WorldStore {
     };
   }
 
+  /** 確定を試みた記録があるか。確定したかどうかは問わない。 */
+  async claimed(worldId: string, runId: string) {
+    const { records } = await this.driver.executeQuery(
+      "MATCH (r:WorldRun {worldId: $worldId, runId: $runId}) RETURN 1",
+      { worldId, runId },
+    );
+    return !!records.length;
+  }
+
   async receipt(
     worldId: string,
     commitId: string,
