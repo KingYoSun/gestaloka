@@ -27,12 +27,9 @@ import {
   recentWitnessedEntries,
 } from "./recent-experience.js";
 import {
-  lastingEffect,
-  recoveryPortions,
   selfStateTextLimit,
   alreadyLearned,
   supplyGuide,
-  type ChoiceFacts,
   type NativeCommand,
 } from "./choice-actions.js";
 import {
@@ -98,11 +95,9 @@ import {
 import {
   type PlanActions,
   absentReceiptMs,
-  fullDose,
   organizeTargets,
   refusalReason,
   runPlan,
-  undeterminedItem,
 } from "./npc-plan-run.js";
 import {
   compactCommandSchema,
@@ -136,7 +131,6 @@ import {
   failureEffect,
   failureProposal,
   judgeAdvance,
-  judgeChecks as decideChecks,
   prepareLighting,
   canShortenLightingWording,
   recheckLighting,
@@ -160,7 +154,7 @@ import {
   npcJudgmentTiming,
 } from "./npc-worker-timing.js";
 import { lean } from "./lean.js";
-import { selectLaw, confirmLaw, type LawUse } from "./law-application.js";
+import { selectLaw, confirmLaw } from "./law-application.js";
 import { applicable, passed } from "./rules.js";
 import { traceWorldCommand, worldLockPhase } from "./world-lock-trace.js";
 import { stage, judgmentStage } from "./request-stages.js";
@@ -366,6 +360,23 @@ import {
   selfState,
 } from "./choice-facts.js";
 import {
+  placeStates,
+  itemMaterial,
+  itemCarry,
+  itemRecord,
+  itemUse,
+  fullUse,
+  madeUses,
+  itemsForSale,
+  localConsumables,
+} from "./item-use.js";
+import {
+  type Checkpoint,
+  decidingRequest,
+  judgeChecks,
+  reviewProposal,
+} from "./judgment-context.js";
+import {
   environmentTables,
   placeEnvironment,
   seedEnvironments,
@@ -387,7 +398,6 @@ import {
   configureBase,
   feeMoves,
   feeNotices,
-  usableStock,
   type BaseFee,
 } from "./base-policy.js";
 import { boardPage, boardPlayer } from "./place-board.js";
@@ -1185,42 +1195,6 @@ type Decided = {
   currencies?: Omit<InstantProfile["items"][number], "count">[];
   seeking?: { dependencies: Dependency[]; results: SeekResult[] };
 };
-// 「決める」段階が、どの申請のために出目を振っているか。
-type CheckDecision = NonNullable<Awaited<ReturnType<typeof decideChecks>>>;
-type Checkpoint = {
-  dependencies?: Dependency[];
-  checks?: Record<string, CheckDecision>;
-  trace?: ReservationTrace;
-};
-const decidingRequest = new AsyncLocalStorage<{
-  checks?: Record<string, CheckDecision>;
-  pending?:
-    | {
-        rolls: unknown[] | null;
-        checkpoint: Checkpoint | null;
-        draw: DrawOutcome | null;
-      }
-    | undefined;
-  id: string;
-  extension?: LawUse | undefined;
-  strict?: boolean;
-  // 予約の候補（received）と、この判定で照合した結果まで含めた記録（ADR-243）。
-  evidence?: {
-    received?: ReservationTrace | undefined;
-    trace?: ReservationTrace | undefined;
-  };
-}>();
-// 抽選を保存してから計画が揃うまでの間だけ、照合結果を出目と同じ取引に残す。
-async function judgeChecks(...args: Parameters<typeof decideChecks>) {
-  const current = decidingRequest.getStore();
-  if (!current?.checks) return decideChecks(...args);
-  const key = canonical([args[1], args[4].map((c) => [c.key, c.actorId])]);
-  const saved = current.pending?.checkpoint?.checks?.[key];
-  if (saved) return saved;
-  const result = await decideChecks(...args);
-  if (result) current.checks[key] = result;
-  return result;
-}
 // 申請に添えられた、短縮IDと完全なIDの対応（ADR-202）。
 const shortReferences = new AsyncLocalStorage<Record<string, string>>();
 
@@ -1612,44 +1586,6 @@ const woundQuestion = (i: number) =>
     "含まれる。噛み傷・切り傷・刺し傷・打撲・火傷・出血・骨折など、手当てや癒えるまでの時間が要る体の損傷",
     "含まれない。押し退けられた、追い払われた、足を止められた、体勢を崩した、警戒しているなど、位置・体勢・気持ちの変化だけ",
   );
-// 認めたときは確度を返す。threshold を0.2にすると、合わないと言い切れるときだけ断る（ADR-233）。
-async function reviewProposal(
-  model: Parameters<typeof askFixed>[0],
-  requestId: string,
-  facts: object,
-  valid: ReturnType<typeof q>,
-  threshold = 0.8,
-) {
-  const strict = decidingRequest.getStore()?.strict;
-  const answers = await askFixed(model, requestId, facts, {
-    valid,
-    ...(strict && {
-      strict: q(
-        strictReviewPrompt + " この申請に独立した裏付けがあるか。",
-        "確定した記録だけから必要な裏付けを確認できる",
-        "不足するか、申請者の主張に依存している",
-      ),
-    }),
-  });
-  if ((answers?.valid ?? 1) <= 0.2 || (strict && (answers?.strict ?? 1) <= 0.2))
-    return false;
-  if (
-    (answers?.valid ?? 0) >= threshold &&
-    (!strict || (answers?.strict ?? 0) >= 0.8)
-  )
-    return answers!.valid!;
-  reject(
-    "JUDGMENT_UNAVAILABLE",
-    (answers?.valid === undefined
-      ? unavailableReview
-      : explain(
-          false,
-          "選んだ対象と作用の根拠",
-          "今回の提案を裏付ける記録か、具体的な手順を添えてください。",
-          ["target", "item", "npc", "subject", "means", "title", "property"],
-        )) + "SPは消費していません。",
-  );
-}
 class CommandRestrictionError extends AccessError {
   constructor(
     code: string,
@@ -2134,11 +2070,6 @@ function validItemUse(use: ItemUse, needs: readonly Need[]): boolean {
     Object.keys(use.restore ?? {}).every((id) => use.satisfies.includes(id))
   );
 }
-// 身に付けた品が手持ち枠に足す枠数（ADR-200）。
-const itemCarryFields =
-  "1枠は、物品1つか、同じ小物をまとめた1束ぶん。枠を増やすのは、物を入れて運ぶための品だけ。呼称と説明から読み取れる大きさと用途に見合う数にする。" +
-  "背負って運ぶ大きな入れ物はmaxに近い数、肩や腰に下げる中くらいの入れ物はmaxの半分ほど、小物だけが入る小さな入れ物はmaxの1〜2割にする。maxを超えない。" +
-  "武器・防具・衣服・装身具・道具は、物を挟める・掛けられるとしても、物を入れて運ぶための品に含めない。";
 export const defaultFumbleCriteria =
   "行動そのものの危険、申請に書かれた進め方、本人の状態と持ち物から、失敗がさらに悪い結果になる見込みをダイスの基準値で設定する。本人に残る変化がなければ設定しない";
 export async function readDicePolicy(db: Db, world: string) {
@@ -3411,7 +3342,7 @@ export class BotPlay {
       ? digest([
           node.use,
           await worldNeeds(this.pool, world_id),
-          await this.#usedItem(world_id, context, actor_id, node, !op.count),
+          await itemRecord(this, world_id, context, actor_id, node, !op.count),
         ])
       : undefined;
   }
@@ -5469,8 +5400,8 @@ export class BotPlay {
       submitNpc: (...args) => this.#submitNpc(...args),
       reserve: (...args) => this.#reserve(...args),
       namedPerson: (...args) => this.#namedPerson(...args),
-      fullUse: (...args) => this.#fullUse(...args),
-      localConsumables: (...args) => this.#localConsumables(...args),
+      fullUse: (...args) => fullUse(this, ...args),
+      localConsumables: (...args) => localConsumables(...args),
     };
   }
   // 本人が参加しているメモ。新しい順に、1手番の字数の上限まで渡す。
@@ -7181,7 +7112,8 @@ export class BotPlay {
       const node = used && nodes.get(used.id);
       const use =
         node?.kind === "existence" && needs.length
-          ? await this.#itemUse(
+          ? await itemUse(
+              this,
               session.world_id,
               context,
               actor,
@@ -12263,7 +12195,7 @@ export class BotPlay {
       place: {
         name: (await reader.node(placeId))?.text,
         description: (
-          await this.#placeStates(reader, placeId, actor as string, true)
+          await placeStates(reader, placeId, actor as string, true)
         ).flatMap(({ text }) => ((room -= text.length) < 0 ? [] : [text])),
       },
     };
@@ -14585,7 +14517,7 @@ export class BotPlay {
       const supplyStates =
         supply && supplied.some(Boolean)
           ? (
-              await this.#placeStates(
+              await placeStates(
                 this.store.context(context.worldId),
                 supply,
                 actor,
@@ -16833,313 +16765,6 @@ export class BotPlay {
       reason: success === false ? review.rejected : review.approved,
     };
   }
-  // 物品の呼称と、取得の経緯・本人が読める確定した説明。
-  async #itemMaterial(
-    context: WorldContext,
-    actor: string,
-    node: { id: string; text: string },
-    basis?: string,
-    consume = false,
-  ) {
-    const definition = await context.node(itemDefinitionId(node.id));
-    const states = await this.#placeStates(context, node.id, actor);
-    const scope = selection.getStore();
-    if (consume && scope)
-      scope.itemRecords = new Set(states.map((s) => s.relation.id));
-    const parts = [
-      definition?.kind === "script" ? definition.text : basis,
-      ...states.map((s) => (consume ? s.text + stateNote(s.relation) : s.text)),
-    ].filter(Boolean);
-    const description = (consume ? [...new Set(parts)] : parts).join("\n");
-    return { label: node.text, ...(description && { description }) };
-  }
-  // 初回に照合した携行枠は品に保存し、外しても残す（ADR-200）。
-  async #itemCarry(
-    context: WorldContext,
-    actor: string,
-    node: { id: string; text: string },
-    basis: string | undefined,
-    max: number,
-    carrySlots: number | undefined,
-  ) {
-    if (carrySlots === undefined || carrySlots > max)
-      reject(
-        "ATTACHMENT_REQUIRED",
-        `身に付けて増える枠数を carrySlots に0〜${max}で指定してください。入れ物でなければ0です。`,
-      );
-    // 0枠は過大にならないので照合しない。過大と言い切れるときだけ断る（ADR-233）。
-    if (
-      carrySlots &&
-      !(await reviewProposal(
-        this.construction.agent.model,
-        derivedId(`carry:${node.id}`),
-        {
-          item: await this.#itemMaterial(context, actor, node, basis),
-          max,
-          carrySlots,
-        },
-        q(
-          "carrySlots は、この品を身に付けて増える枠数の申告。品の説明・用途・大きさに照らして、認められる枠数か。控えめな枠数は認める。" +
-            itemCarryFields,
-          "用途と大きさに合うか、控えめ。又は大きさがはっきりせず、過大とまでは言い切れない",
-          "大きさや用途から見て明らかに過大。又は入れ物でない品に枠を加えた",
-        ),
-        0.2,
-      ))
-    )
-      reject(
-        "ATTACHMENT_REQUIRED",
-        "その品の用途と大きさに合う carrySlots を指定してください。",
-      );
-    return carrySlots;
-  }
-
-  // 消費の判定に渡す対象の記録。断られた消費を、後で今の記録と比べるときにも使う。
-  async #usedItem(
-    world: string,
-    context: WorldContext,
-    actor: string,
-    node: { id: string; text: string },
-    place: boolean,
-    // まだ確定していない品の、取得の経緯。
-    made?: string,
-  ) {
-    const held =
-      place || made !== undefined ? undefined : await context.holding(node.id);
-    const basis = made ?? held?.text;
-    return {
-      basis,
-      item: {
-        ...(await this.#itemMaterial(context, actor, node, basis, true)),
-        ...(place && { place }),
-      },
-      ...(place && {
-        premise: (await this.construction.get(world)).initial_prompt,
-      }),
-      // 手に持たない品は、使っても減らない設備かどうかも確かめる。
-      placed: !place && held?.source !== actor,
-    };
-  }
-  // 未確定の品と、申請ごとに量が変わる現在地の供給だけを照合する。
-  // 選択式の申請でも、担当NPCや出現個体の行動でも、同じ資料と量ごとの設問を使う（ADR-214）。
-  // 品に残した効果は照合せずに使う。残る品のない効果に残る品を添えたときだけ照合し、量は品の効果のままにする（ADR-229）。
-  async #itemUse(
-    world: string,
-    context: WorldContext,
-    actor: string,
-    id: string,
-    node: { id: string; text: string; use?: ItemUse | undefined },
-    needs: readonly Need[],
-    use: ItemUse | undefined,
-    // 現在地の供給を使うときの申請文。
-    supply?: string,
-    made?: string,
-  ): Promise<ItemUse & { stays?: boolean }> {
-    const fixed = supply === undefined ? node.use : undefined;
-    if (fixed && (fixed.leaves || !use?.leaves)) return fixed;
-    if (selection.getStore()?.template !== "consume")
-      return selection.run(
-        {
-          actor,
-          template: "consume",
-          picks: { item: node.id },
-          evidence: [],
-        },
-        () =>
-          this.#itemUse(
-            world,
-            context,
-            actor,
-            id,
-            node,
-            needs,
-            use,
-            supply,
-            made,
-          ),
-      );
-    const { basis, ...used } = await this.#usedItem(
-      world,
-      context,
-      actor,
-      node,
-      supply !== undefined,
-      made,
-    );
-    await reviewProposal(
-      this.construction.agent.model,
-      id,
-      {
-        ...used,
-        text: supply,
-        use,
-        needs: needs.map(({ id, label, turns }) => ({ id, label, turns })),
-      },
-      // 実際の設問は、欲求と量に応じて eligibility が組み立てる。
-      q("この品を使う効果案は成立するか", "成立する", "成立しない"),
-    );
-    const { restored, lasts, stays } = selection.getStore()!;
-    if (fixed) return { ...fixed, leaves: use!.leaves! };
-    return {
-      ...use!,
-      restore: { [use!.satisfies[0]!]: restored! },
-      ...(stays && { stays }),
-      // 続く効果は説明の文のまま残す。長さは一律にし、別に尋ねない。
-      ...(lasts && {
-        buff: {
-          text: lastingEffect(node.text, used.item.description!, basis),
-          turns: 10,
-        },
-      }),
-    };
-  }
-  // 効果が未定の品を、満量を選んだ初回の消費として照合する。断られた欲求、回答を得られなかった欲求、
-  // ひと口に届かない欲求では値を返さない（ADR-229）。
-  async #fullUse(
-    world: string,
-    context: WorldContext,
-    actor: string,
-    node: { id: string; text: string },
-    needs: readonly Need[],
-    need: Need,
-    made?: string,
-  ) {
-    const use = await this.#itemUse(
-      world,
-      context,
-      actor,
-      derivedId(`use:${node.id}`),
-      node,
-      needs,
-      fullDose(need),
-      undefined,
-      made,
-    ).catch((e: unknown) => {
-      if (!(e instanceof AccessError)) throw e;
-    });
-    if (
-      use &&
-      use.restore![need.id]! >=
-        recoveryPortions(need.turns).find((p) => p.id === "10")!.n
-    )
-      return use;
-  }
-  // 成立した製作で新しく作った品の効果を、初回の消費と同じ資料と設問で決めて品に残す（ADR-229）。
-  // 欲求ごとに満量を選んだ消費と同じ量になる。使っても減らない品と、ひと口に届く欲求がない品は、未定のまま初回の消費に任せる。
-  async #madeUses(
-    world: string,
-    context: WorldContext,
-    actor: string,
-    changes: Change,
-  ) {
-    const holdings = new Map(
-      changes.edges.flatMap((e) =>
-        e.kind === "has" && !e.role ? [[e.target, e.text] as const] : [],
-      ),
-    );
-    const made = changes.nodes.flatMap((n) =>
-      n.kind === "existence" && undeterminedItem(n) && holdings.has(n.id)
-        ? [n]
-        : [],
-    );
-    // 見積りでは照会しない。
-    const needs =
-      made.length && !measuring() ? await worldNeeds(this.pool, world) : [];
-    for (const node of needs.length ? made : []) {
-      const uses = (
-        await Promise.all(
-          needs.map((need) =>
-            this.#fullUse(
-              world,
-              context,
-              actor,
-              node,
-              needs,
-              need,
-              holdings.get(node.id) ?? "",
-            ),
-          ),
-        )
-      ).filter(Boolean);
-      const buff = uses.find((use) => use!.buff)?.buff;
-      if (uses.length && !uses.some((use) => use!.stays))
-        node.use = {
-          satisfies: uses.flatMap((use) => use!.satisfies),
-          restore: Object.assign({}, ...uses.map((use) => use!.restore)),
-          ...(buff && { buff }),
-        };
-    }
-  }
-  async #itemsForSale(db: Db, world: string, place: string, ids: string[]) {
-    const { rows } = await db.query<{ id: string }>(
-      "SELECT offer->>'itemId' AS id FROM play_application WHERE world_id=$1 AND result IS NULL AND offer->>'storageId'=$2 AND offer->>'itemId'=ANY($3::text[])",
-      [world, place, ids],
-    );
-    return new Set(rows.map((r) => r.id));
-  }
-
-  // 場所そのものを使う供給と、在庫から1個減らす現物を区別する。
-  // 候補の取得と実行の両方で、現地・保持者・取り置き・売出しを読み直す。
-  async #localConsumables(
-    db: Db,
-    world: string,
-    context: WorldContext,
-    actor: string,
-    place: string,
-    selected?: string,
-    // 回復の行き先を選ぶときは、まだ着いていない場所の品も読む。
-    remote = false,
-  ): Promise<ChoiceFacts["items"]> {
-    if (
-      !(await usableStock(context, place, actor)) ||
-      (!remote && !(await directPlaces(context, actor)).includes(place))
-    )
-      return [];
-    const ground = await groundItems(context, place);
-    const ids = selected
-      ? [selected]
-      : [
-          ...new Set([
-            ...ground,
-            ...(await context.relations(place, "has", "out", latest)).flatMap(
-              (e) => (e.role ? [] : [e.target]),
-            ),
-          ]),
-        ];
-    if (!ids.length) return [];
-    const [nodes, holdings, reserved, actors, forSale] = await Promise.all([
-      context.nodes(ids),
-      context.holdings(ids),
-      context.reservedItems(ids),
-      context.inventoryActors(context.worldId, ids),
-      this.#itemsForSale(db, world, place, ids),
-    ]);
-    return ids.flatMap((id) => {
-      const node = nodes.get(id);
-      const held = holdings.get(id);
-      if (
-        node?.kind !== "existence" ||
-        actors.has(id) ||
-        id === actor ||
-        id === place ||
-        !visibleTo(node, actor, true) ||
-        (held ? held.source !== place : !ground.has(id)) ||
-        forSale.has(id) ||
-        (reserved.get(id) ?? 0) >= (node.count ?? 1)
-      )
-        return [];
-      return [
-        {
-          id,
-          label: node.text,
-          count: node.count ?? 1,
-          reserved: reserved.get(id) ?? 0,
-          ...(node.use && { use: node.use }),
-          detail: `現在地の現物。残り${node.count ?? 1}個から1個を使う`,
-        },
-      ];
-    });
-  }
 
   // 本人の手元か今いる場所にある物と対になる物（ADR-219）。本人が使えない保管先の中は出さない。
   // 1件も無ければ、同じ呼称の物がどの条件に合わなかったかを添える（#1668）。
@@ -17154,16 +16779,8 @@ export class BotPlay {
     if (
       item?.kind !== "existence" ||
       ((await context.holding(id))?.source !== actor &&
-        !(
-          await this.#localConsumables(
-            this.pool,
-            world,
-            context,
-            actor,
-            here,
-            id,
-          )
-        ).length)
+        !(await localConsumables(this.pool, world, context, actor, here, id))
+          .length)
     )
       return { pairs: [], unpaired: "" };
     const same = await context.counterparts(id, item.text, 20);
@@ -17227,29 +16844,6 @@ export class BotPlay {
     return places.filter(
       (_, i) => !access[i]!.registered || access[i]!.allowed,
     );
-  }
-  // 本人が読める場所・物品の説明。
-  async #placeStates(
-    context: WorldContext,
-    place: string,
-    actor: string,
-    omitRoutes = false,
-  ) {
-    const edges = await context.relations(
-      place,
-      "status",
-      "out",
-      latest,
-      latest,
-      { limit: 32, omitRoutes },
-    );
-    const nodes = await context.nodes(edges.map((e) => e.target));
-    return edges.flatMap((edge) => {
-      const node = nodes.get(edge.target);
-      return editableStatus(edge, node) && node && visibleTo(node, actor, true)
-        ? [{ id: node.id, text: node.text, relation: edge }]
-        : [];
-    });
   }
   // 見届けた成功のうち、本人の状態が実際に確定した記録を一つ照合する。
   async #confirmedStateAction(
@@ -19359,16 +18953,8 @@ export class BotPlay {
             if (op.count === 1)
               for (const place of await directPlaces(context, actor))
                 if (
-                  (
-                    await this.#localConsumables(
-                      db,
-                      world,
-                      context,
-                      actor,
-                      place,
-                      id,
-                    )
-                  ).length
+                  (await localConsumables(db, world, context, actor, place, id))
+                    .length
                 ) {
                   location = place;
                   break;
@@ -19596,7 +19182,8 @@ export class BotPlay {
           const use =
             !needs.length || item?.kind !== "existence"
               ? undefined
-              : await this.#itemUse(
+              : await itemUse(
+                  this,
                   world,
                   context,
                   actor,
@@ -20695,7 +20282,7 @@ export class BotPlay {
           ...(advancing?.thing && { skip: (op) => !op.mark }),
         },
       );
-      await this.#madeUses(world, context, actor, changes);
+      await madeUses(this, world, context, actor, changes);
       // 時間をかける申請の物品は届く時刻に成立させる。ここでは消費だけを確定する。
       if (arriving) {
         const ids = arriving.map((node) => node.id);
@@ -23436,7 +23023,7 @@ export class BotPlay {
       heldItemInReach: (...args) => this.#heldItemInReach(...args),
       canSee: (...args) => this.#canSee(...args),
       nearby: (...args) => this.#nearby(...args),
-      itemCarry: (...args) => this.#itemCarry(...args),
+      itemCarry: (...args) => itemCarry(this, ...args),
       physicalStates: (...args) => physicalStates(this, ...args),
     };
   }
@@ -23452,7 +23039,7 @@ export class BotPlay {
       nearby: (...args) => this.#nearby(...args),
       removalPlace: (...args) => this.#removalPlace(...args),
       counterparts: (...args) => this.#counterparts(...args),
-      localConsumables: (...args) => this.#localConsumables(...args),
+      localConsumables: (...args) => localConsumables(...args),
       observable: (...args) => this.#observable(...args),
     };
   }
@@ -23650,7 +23237,7 @@ export class BotPlay {
         async (place) => {
           // 候補の現在地には、申請時の判定と同じ説明を読む（ADR-125）。
           const context = this.store.context((await this.world(world)).id);
-          const { description } = await this.#itemMaterial(
+          const { description } = await itemMaterial(
             context,
             actor,
             { id: place.id, text: place.label },
@@ -27779,7 +27366,7 @@ export class BotPlay {
                       "CHOICE_CHANGED",
                       "その現物はもうこの場所で使えません。現在の候補を確認してください。",
                     );
-                  if ((await this.#itemsForSale(db, world, place, [item])).size)
+                  if ((await itemsForSale(db, world, place, [item])).size)
                     reject(
                       "CHOICE_CHANGED",
                       "その現物は販売中です。現在の候補を確認してください。",

@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { AccessError } from "../http/access.js";
+import { AccessError } from "../http/access-error.js";
 import { checkBaseEntry, type BaseFee } from "./base-policy.js";
 import type { BelongingOp } from "../world/belongings.js";
 import { directPlaces } from "../world/locations.js";
