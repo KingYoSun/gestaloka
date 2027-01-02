@@ -294,6 +294,11 @@ export async function withItemTexts<T extends { id: string; since: number }>(
   );
 }
 
+export type MoveDetails = Map<
+  string,
+  Map<string, { itemId: string; count: number }>
+>;
+
 // 操作を差分へ変える。進行中のシーンは世界内の時点が互いにずれるため、終了・改訂する
 // 記録より前の時点を指定された場合は、その記録の時点まで確定時点を進める。
 export async function planBelongings(
@@ -307,6 +312,7 @@ export async function planBelongings(
   })[],
   destinations?: Map<string, string>,
   privateSource?: string,
+  moveDetails?: MoveDetails,
 ) {
   const change: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
   const released = new Set<string>();
@@ -733,12 +739,26 @@ export async function planBelongings(
       held = (await incoming(part.item)).filter((edge) => !edge.role),
       count =
         part.count ?? (source.kind === "existence" ? source.count : undefined);
+    const recordDestination = (itemId: string) => {
+      destinations?.set(part.item, itemId);
+      if (!moveDetails) return;
+      let recipients = moveDetails.get(part.item);
+      if (!recipients) {
+        recipients = new Map();
+        moveDetails.set(part.item, recipients);
+      }
+      recipients.set(part.to, {
+        itemId,
+        count: (recipients.get(part.to)?.count ?? 0) + (count ?? 1),
+      });
+    };
     if (part.into) {
       const into = (await current(part.into)) as Extract<
         WorldNode,
         { kind: "existence" }
       >;
-      destinations?.set(part.item, await grow(into, count ?? 1));
+      if (destinations || moveDetails)
+        recordDestination(await grow(into, count ?? 1));
       if (!part.count) end(held);
       continue;
     }
@@ -764,13 +784,13 @@ export async function planBelongings(
         : undefined;
     if (stack) {
       const mergedId = await grow(stack, count!);
-      destinations?.set(part.item, mergedId);
+      recordDestination(mergedId);
       if (!part.count) end(await incoming(part.item));
     } else if (part.count || privatePayment) {
       // 非公開の支払元と受け取り側の物品は、全数が移るときも別のIDにする。
       const node = derivedId(`${commitId}:${part.key}:part`);
       if (described) partTexts.set(node, described.text);
-      destinations?.set(part.item, node);
+      recordDestination(node);
       change.nodes.push({
         id: node,
         kind: "existence",
@@ -814,7 +834,7 @@ export async function planBelongings(
       );
       if (!part.count) end(held);
     } else {
-      destinations?.set(part.item, part.item);
+      recordDestination(part.item);
       end(held);
       has(`${part.key}:hold`, part.to, part.item, undefined, part.basis);
     }

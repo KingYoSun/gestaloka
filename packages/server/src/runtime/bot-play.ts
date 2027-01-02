@@ -283,6 +283,7 @@ import {
   BelongingRejected,
   checkBelongingCapacity,
   planBelongings,
+  type MoveDetails,
   stoneLabel,
   craftedProperty,
   belongingEdges,
@@ -21089,6 +21090,7 @@ export class BotPlay {
     input: { requestId: string; operations?: BelongingOp[] | undefined },
     changes: Change,
     destinations?: ReadonlyMap<string, string>,
+    moveDetails?: MoveDetails,
   ): Promise<ItemOutcome[]> {
     if (!input.operations) return [];
     const applied = changes.edges.length || changes.revisions.length,
@@ -21155,13 +21157,19 @@ export class BotPlay {
         continue;
       }
       if (op.type !== "move") continue;
-      const key = `${op.item}:${op.count ?? ""}`,
+      const recipients = applied ? moveDetails?.get(op.item) : undefined;
+      const share =
+        recipients && recipients.size > 1 ? recipients.get(op.to) : undefined;
+      const key = `${op.item}:${share ? op.to : (op.count ?? "")}`,
+        count = share?.count ?? op.count,
         item = items.get(key) ?? {
-          itemId: (applied && destinations?.get(op.item)) || op.item,
+          itemId:
+            share?.itemId ??
+            ((applied && destinations?.get(op.item)) || op.item),
           label:
             changes.revisions.find((node) => node.id === op.item)?.text ??
             (await context.node(op.item))!.text,
-          ...(op.count ? { count: op.count } : {}),
+          ...(count ? { count } : {}),
         };
       items.set(key, item);
       if (applied) item.holding = { fromId: op.from, toId: op.to };
@@ -21970,7 +21978,9 @@ export class BotPlay {
     const concealed =
       input.command === "oppose" &&
       (hidden || !!(await this.#hidden(db, world, context, actor)));
+    // 物品単位の参照は確定の照合に使い、明細では受け渡しごとの行き先を使う。
     const moveDestinations = new Map<string, string>();
+    const moveDetails: MoveDetails = new Map();
     if (input.command === "oppose" && input.effect) {
       const plan = await this.#instantAction(
         (await this.current(world, actor))!,
@@ -23234,6 +23244,8 @@ export class BotPlay {
             ...feeMoves(baseFees),
           ],
           moveDestinations,
+          undefined,
+          moveDetails,
         );
         changes = plan.changes;
         changes.nodes.push(...passages.nodes);
@@ -24022,6 +24034,7 @@ export class BotPlay {
           input,
           changes,
           moveDestinations,
+          moveDetails,
         ),
       };
     }
@@ -24055,6 +24068,7 @@ export class BotPlay {
           input,
           changes,
           moveDestinations,
+          moveDetails,
         ),
         ...(baseFees.length && { baseFees }),
       };
@@ -24635,14 +24649,16 @@ export class BotPlay {
       input,
       changes,
       moveDestinations,
+      moveDetails,
     );
     if (handoff) {
       for (const item of items) {
+        if (item.count !== undefined) continue;
         const count = handoff.items.find(
           (fact) =>
             (moveDestinations.get(fact.itemId) ?? fact.itemId) === item.itemId,
         )?.wholeCount;
-        if (item.count === undefined && count != null) item.count = count;
+        if (count != null) item.count = count;
       }
     }
     return {
