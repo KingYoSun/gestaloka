@@ -19621,7 +19621,7 @@ export class BotPlay {
       const items = await this.#itemOutcomes(
         context,
         input,
-        changes,
+        adjudicated.outcome.success ? changes : empty(),
         moveDestinations,
         moveDetails,
         mergedItemIds,
@@ -19986,6 +19986,7 @@ export class BotPlay {
       }
     }
     let stealth: StealthAction | undefined;
+    let oppositionFailed = false;
     if (input.command === "oppose" && !selfStatus) {
       let success = !opposed;
       let failed: Partial<CreationRoll> = {};
@@ -20202,6 +20203,7 @@ export class BotPlay {
           reason: "本人の操作範囲または既に成立している状態です",
         };
       if (!success) {
+        oppositionFailed = true;
         changes = empty();
         await settleAids(context, at, changes, actor, failed?.setting);
         addFumble(changes, input.requestId, actor, at, failed);
@@ -20215,7 +20217,7 @@ export class BotPlay {
     const items = await this.#itemOutcomes(
       context,
       input,
-      changes,
+      oppositionFailed ? empty() : changes,
       moveDestinations,
       moveDetails,
       mergedItemIds,
