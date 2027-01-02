@@ -1520,12 +1520,17 @@ export function PlayerPanel({
   );
 }
 
-function TurnClock({ since }: { since: string }) {
+export function useNow() {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const tick = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(tick);
   }, []);
+  return now;
+}
+
+function TurnClock({ since }: { since: string }) {
+  const now = useNow();
   const seconds = Math.max(0, Math.floor((now - Date.parse(since)) / 1000));
   const duration = [Math.floor(seconds / 60), seconds % 60]
     .map((value) => value.toString().padStart(2, "0"))
