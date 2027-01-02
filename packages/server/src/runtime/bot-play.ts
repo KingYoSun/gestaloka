@@ -19,11 +19,11 @@ import {
   settleStorageSlots,
 } from "./storage-registration.js";
 import {
+  bookMaterials,
   experienceTimeout,
   experienceUnavailable,
   researchChoices,
   saveNote,
-  type BookFacts,
   type ExperienceScope,
 } from "./evidence.js";
 import {
@@ -490,11 +490,7 @@ import {
 import { PlayTeams, type TeamCommand } from "./play-teams.js";
 import { NpcBaseLists } from "./npc-base-list.js";
 import { PlayCompanions, type CompanionCommand } from "./play-companions.js";
-import {
-  notScenery,
-  planPlaceItem,
-  type PlaceItemInput,
-} from "./place-items.js";
+import { planPlaceItem, type PlaceItemInput } from "./place-items.js";
 import {
   assertDirectChanges,
   receiptDecision,
@@ -565,6 +561,7 @@ import {
   editableStatus,
   endingStates,
   isOppositionResult,
+  notScenery,
   settleStateEnds,
   type StatusReview,
 } from "./status-changes.js";
@@ -28264,68 +28261,22 @@ export class BotPlay {
     ]);
     const own = scope.get(actor)!;
     const held = await ctx.reservedItems(own.items.map((i) => i.id));
-    const states = placeStates?.states ?? [];
-    const facts: BookFacts = {
-      actor,
-      items: own.items.map(
-        ({ id, label, count, basis, use, carrySlots, seriesId }) => ({
-          id,
-          label,
-          ...(seriesId && { seriesId }),
-          before: count ?? 0,
-          count: count ?? 1,
-          reserved: held.get(id) ?? 0,
-          detail: [
-            basis,
-            `所持数 ${count ?? 1}`,
-            held.get(id) && `取り置き ${held.get(id)}`,
-            use && JSON.stringify(use),
-          ]
-            .filter(Boolean)
-            .join(" / "),
-          ...(use && { use }),
-          ...(carrySlots !== undefined && { carrySlots }),
-        }),
-      ),
-      skills: own.skills.map(({ id, text, name }) => ({
-        id,
-        label: name || text,
-        detail: text,
-      })),
-      states: physical.states.map(({ relationId, text, relation }) => ({
-        id: relationId,
-        label: text,
-        detail: stateNote(relation),
-      })),
-      places: placeNode
-        ? [
-            {
-              id: placeNode.id,
-              label: placeNode.text,
-              states: states
-                .filter((s) => !notScenery.includes(s.relation.text ?? ""))
-                .map((s) => ({ id: s.relationId, label: s.text })),
-              detail: states.map((s) => s.text).join("、"),
-            },
-          ]
-        : [],
+    const current = {
+      items: own.items,
+      skills: own.skills,
+      states: physical.states,
+      placeStates: placeStates?.states ?? [],
     };
+    const { facts, definitions } = bookMaterials(
+      actor,
+      current,
+      held,
+      placeNode,
+    );
     const recent = () =>
       readRecentExperiences(this.pool, world, actor, (db) =>
         this.#session(world, actor, db),
       );
-    const definitions = new Map(
-      own.skills.filter((s) => s.text.trim()).map((s) => [s.id, s.text]),
-    );
-    for (const item of own.items)
-      if (item.definition?.trim()) definitions.set(item.id, item.definition);
-    for (const { relation, text, id } of physical.states)
-      if (
-        relation.stateOrigin?.actorId === actor &&
-        editableStatus(relation, { id, kind: "script", text }) &&
-        text.trim()
-      )
-        definitions.set(relation.id, text);
     const proof = this.store.context(w.id, [], experienceTimeout);
     const research = await researchChoices(
       this.pool,
@@ -28337,12 +28288,7 @@ export class BotPlay {
       recent,
       definitions,
       browse,
-      {
-        items: own.items,
-        skills: own.skills,
-        states: physical.states,
-        placeStates: states,
-      },
+      current,
       proof,
       experiences,
     );

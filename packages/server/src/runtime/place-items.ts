@@ -7,16 +7,13 @@ import { directPlaces } from "../world/locations.js";
 import { derivedId, type Change } from "../world/model.js";
 import type { WorldContext } from "../world/store.js";
 import type { SavedOp } from "./gm-ops.js";
-import { editableStatus } from "./status-changes.js";
+import { editableStatus, notScenery } from "./status-changes.js";
 import { vehiclePerson } from "./vehicles.js";
 
 export type PlaceItemInput = Extract<
   WorldApplication,
   { placeItem: unknown }
 >["placeItem"];
-
-// 場所に付く状態のうち、その場の物を描いた説明ではないもの。
-export const notScenery = ["route", "vehicle", "capability", "ground"];
 
 function reject(code: string, message: string): never {
   throw new AccessError(409, code, message);

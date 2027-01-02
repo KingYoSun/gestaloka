@@ -11,8 +11,7 @@ import {
   type NativeCommand,
 } from "./choice-actions.js";
 import { digest } from "./choices.js";
-import { notScenery } from "./place-items.js";
-import { editableStatus } from "./status-changes.js";
+import { editableStatus, notScenery } from "./status-changes.js";
 
 type TreatmentState = {
   id: string;
