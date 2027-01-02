@@ -1,7 +1,7 @@
 import type pg from "pg";
 import { z } from "zod";
 import { PlayActivityQuery, PlayActivityReport } from "@gestaloka/contracts";
-import { AccessError } from "../http/access.js";
+import { AccessError } from "../http/access-error.js";
 import type { WorldStore } from "../world/store.js";
 import { waitLeaseMs } from "./bot-play.js";
 import { digest } from "./choices.js";

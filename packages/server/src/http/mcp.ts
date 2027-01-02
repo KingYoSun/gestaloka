@@ -6,7 +6,7 @@ import {
   McpClientConfiguration,
   isReadOnlyOperation,
 } from "@gestaloka/contracts";
-import { AccessError } from "./access.js";
+import { AccessError } from "./access-error.js";
 import type { McpPermission } from "./mcp-origin.js";
 export const MCP_CONNECT = "mcp.connect";
 const operationNames: readonly string[] = Operation.options.map(

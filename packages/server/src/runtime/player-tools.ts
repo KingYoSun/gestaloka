@@ -7,7 +7,7 @@ import type {
   PlayerReportInput,
   PromotionProposal,
 } from "@gestaloka/contracts";
-import { AccessError } from "../http/access.js";
+import { AccessError } from "../http/access-error.js";
 import type { WorldConstruction } from "./construction.js";
 import { derivedId, worldNow, type Change } from "../world/model.js";
 import { instantPlaceEdge } from "../world/conditions.js";

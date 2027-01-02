@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type pg from "pg";
 import { z } from "zod";
 import { CostQuery, CostReport } from "@gestaloka/contracts";
-import { AccessError } from "../http/access.js";
+import { AccessError } from "../http/access-error.js";
 
 const totals = `count(*)::int AS calls,
   coalesce(sum(charged_nano) FILTER(WHERE state='complete'),0)::text AS "calculatedNanoUsd",

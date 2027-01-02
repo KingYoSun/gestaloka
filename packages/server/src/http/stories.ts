@@ -3,7 +3,7 @@ import type { z } from "zod";
 import { STORY_IMAGE_MAX_BYTES } from "@gestaloka/contracts";
 import { storeStoryImage, images, imagePath } from "../runtime/images.js";
 import { staticWebp } from "../runtime/player-icons.js";
-import { AccessError } from "./access.js";
+import { AccessError } from "./access-error.js";
 import type {
   StoryList,
   StoryEdit,

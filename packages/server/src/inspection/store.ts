@@ -10,7 +10,7 @@ import {
 import type { SceneRow } from "../runtime/scene.js";
 import { sceneId } from "../runtime/scene-data.js";
 import { canonical } from "../llm/prompt.js";
-import { AccessError } from "../http/access.js";
+import { AccessError } from "../http/access-error.js";
 import { measure } from "./measure.js";
 import { setupInitialPresentations } from "./record.js";
 import { defineSchema } from "../schema.js";

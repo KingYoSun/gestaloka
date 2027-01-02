@@ -3,7 +3,7 @@ import { McpOrigin } from "../http/mcp-origin.js";
 import { RuntimeControl } from "./control.js";
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
-import { AccessError } from "../http/access.js";
+import { AccessError } from "../http/access-error.js";
 import { requireMember } from "../http/operations.js";
 import { ExecutionBudget } from "../execution-budget.js";
 import { SupersededWorker, type Interaction } from "./agent.js";
