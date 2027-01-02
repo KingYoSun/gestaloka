@@ -25,6 +25,7 @@ import type { PoolClient } from "pg";
 import type { z } from "zod";
 import * as diceRuntime from "../../packages/server/dist/runtime/dice.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
+import { linkRoute } from "../../packages/server/src/world/locations.js";
 import { ReadSlots } from "../../packages/server/src/runtime/observation.js";
 import { readReservationOutcomes } from "../../packages/server/src/runtime/reservation-outcomes.js";
 import { fixtureAuth } from "./auth.js";
@@ -32,6 +33,14 @@ import { isolatedDatabases } from "./isolated-db.js";
 import { fixtureRuntime } from "./provider.js";
 
 export const hour = 3600000;
+
+export const explored = {
+  route: "広場の裏手から細い小道を抜けると、新しい場所に着く。",
+  description: "木立に囲まれた静かな場所。",
+};
+
+export const spokes = (from: string, n: number) =>
+  Array.from({ length: n }, (_, i): [string, string] => [from, from + i]);
 
 export const craftScores = {
   feasible: 1,
@@ -374,6 +383,67 @@ export function setupBotPlayFixture() {
       });
     const endTurn = () => f.send(0, { command: "end-turn" });
     return { f, actor, needId, self, item, consume, endTurn };
+  }
+
+  async function explorationMap() {
+    const f = await fixture(1);
+    const context = () => f.store.context(f.graph);
+    const ids = new Map([["広場", f.place]]);
+    // 3つ目を書くと、2つ目の場所へ入る道の条件になる。
+    const link = async (...pairs: [string, string, string?][]) => {
+      const route: Change = {
+        nodes: [],
+        revisions: [],
+        edges: [],
+        endEdges: [],
+      };
+      for (const [from, to, requires] of pairs) {
+        const [start, end, condition] = [from, to, requires ?? ""].map(
+          (text) => {
+            if (text && !ids.has(text)) {
+              ids.set(text, randomUUID());
+              route.nodes.push({ id: ids.get(text)!, kind: "existence", text });
+            }
+            return { id: ids.get(text)!, text };
+          },
+        );
+        linkRoute(
+          route,
+          randomUUID(),
+          0,
+          [start!, end!],
+          "土の道",
+          requires && { place: end!.id, requires: condition!.id },
+        );
+      }
+      await f.store.commit(
+        await f.store.claim(f.graph, randomUUID()),
+        context(),
+        { commitId: randomUUID(), at: 0, changes: route },
+      );
+    };
+    const decide = mockCraft();
+    const beyond = "裏庭の垣根の切れ目を抜けると、街道に出る。";
+    const explore = (label: string, to?: string, links: string[] = []) => ({
+      requestId: randomUUID(),
+      command: "explore",
+      text: `${label}へ続く道がある`,
+      label,
+      fromId: f.place,
+      ...(to ? { toId: ids.get(to) ?? f.far } : {}),
+      geography: {
+        ...explored,
+        ...(to && { exit: beyond }),
+        ...(links.length && {
+          links: links.map((name) => ({
+            targetId: ids.get(name)!,
+            text: name + "へ路地を通る",
+          })),
+        }),
+      },
+      dependencies: [],
+    });
+    return { f, context, ids, link, explore, decide, beyond };
   }
 
   function mockCraft(
@@ -725,6 +795,7 @@ export function setupBotPlayFixture() {
     selfStateFixture,
     giveTurn,
     mockCraft,
+    explorationMap,
     beforeQuery,
     cutReservation,
     endTurn,

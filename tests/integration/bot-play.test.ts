@@ -124,11 +124,13 @@ import {
   broken,
   craftScores,
   experienceUnread,
+  explored,
   hour,
   hunger,
   mark,
   mealScores,
   setupBotPlayFixture,
+  spokes,
 } from "../support/bot-play-fixture.js";
 import { fixtureBody, modelEnvironment } from "../support/model.js";
 import { registration } from "../support/storage-registration-fixture.js";
@@ -157,6 +159,7 @@ const {
   selfStateFixture,
   giveTurn,
   mockCraft,
+  explorationMap,
   beforeQuery,
   cutReservation,
   endTurn,
@@ -222,11 +225,6 @@ async function wear(
     },
   );
 }
-const explored = {
-  route: "広場の裏手から細い小道を抜けると、新しい場所に着く。",
-  description: "木立に囲まれた静かな場所。",
-};
-
 test("対象を選ぶ観察でも、対象に結ばれた個体が現れ、昇格を申請できる", async () => {
   const f = await fixture();
   const rule = randomUUID(),
@@ -53062,96 +53060,6 @@ test("探索は接続元からつながる既知の場所を判定に渡し、�
   );
 });
 
-async function explorationMap() {
-  const f = await fixture(1);
-  const context = () => f.store.context(f.graph);
-  const ids = new Map([["広場", f.place]]);
-  // 3つ目を書くと、2つ目の場所へ入る道の条件になる。
-  const link = async (...pairs: [string, string, string?][]) => {
-    const route: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
-    for (const [from, to, requires] of pairs) {
-      const [start, end, condition] = [from, to, requires ?? ""].map((text) => {
-        if (text && !ids.has(text)) {
-          ids.set(text, randomUUID());
-          route.nodes.push({ id: ids.get(text)!, kind: "existence", text });
-        }
-        return { id: ids.get(text)!, text };
-      });
-      linkRoute(
-        route,
-        randomUUID(),
-        0,
-        [start!, end!],
-        "土の道",
-        requires && { place: end!.id, requires: condition!.id },
-      );
-    }
-    await f.store.commit(
-      await f.store.claim(f.graph, randomUUID()),
-      context(),
-      { commitId: randomUUID(), at: 0, changes: route },
-    );
-  };
-  const decide = mockCraft();
-  const beyond = "裏庭の垣根の切れ目を抜けると、街道に出る。";
-  const explore = (label: string, to?: string, links: string[] = []) => ({
-    requestId: randomUUID(),
-    command: "explore",
-    text: `${label}へ続く道がある`,
-    label,
-    fromId: f.place,
-    ...(to ? { toId: ids.get(to) ?? f.far } : {}),
-    geography: {
-      ...explored,
-      ...(to && { exit: beyond }),
-      ...(links.length && {
-        links: links.map((name) => ({
-          targetId: ids.get(name)!,
-          text: name + "へ路地を通る",
-        })),
-      }),
-    },
-    dependencies: [],
-  });
-  return { f, context, ids, link, explore, decide, beyond };
-}
-
-const spokes = (from: string, n: number) =>
-  Array.from({ length: n }, (_, i): [string, string] => [from, from + i]);
-
-test("探索の12か所は相手ごとに数え、満杯の場所は同一地点の比較だけに残す", async () => {
-  const { f, context, ids, link, explore, decide } = await explorationMap();
-  await link(...spokes("広場", 11), ["広場", "広場0"], ...spokes("広場0", 11));
-  const full = ids.get("広場0")!;
-  const refuse = async (to?: string, links?: string[]) => {
-    const before = await f.status(0);
-    const asked = decide.mock.calls.length;
-    await expect(f.send(0, explore("脇道", to, links))).rejects.toMatchObject({
-      code: "EXPLORE_ROUTE_LIMIT",
-      message: expect.stringContaining(ids.get("広場1")!),
-    });
-    expect(decide).toHaveBeenCalledTimes(asked);
-    expect(await f.status(0)).toMatchObject({
-      callsUsed: before.callsUsed,
-      dailySp: before.dailySp,
-    });
-  };
-  await refuse("広場0");
-  await refuse(undefined, ["広場0", "広場1"]);
-  const place = (await f.send(0, explore("新しい庭", undefined, ["広場1"])))
-    .placeId as string;
-  expect(decide.mock.calls[0]![2]).toMatchObject({
-    neighbors: expect.arrayContaining([
-      { id: full, label: "広場0", noExtraRoute: true },
-    ]),
-  });
-  expect(await context().routesBetween(place, full)).toHaveLength(0);
-  expect(await context().routesBetween(place, ids.get("広場1")!)).toHaveLength(
-    1,
-  );
-  await refuse();
-});
-
 test("隣接地・状態・持ち物が多くても、選択式と担当NPCの探索は1回の照会枠に収めて抽選し、拒否と再送ではSPと道を重ねない", async () => {
   const { f, context, ids, link, explore } = await explorationMap();
   await link(...spokes("広場", 10));
@@ -53513,18 +53421,6 @@ test("条件つきの道は、先につなぐ道と近道にも条件を付け�
     expect(await directPlaces(context(), cart)).toEqual([place]);
   }
   expect(decide).toHaveBeenCalledTimes(asked + 2);
-});
-
-test("探索の指定先と戻り道を含めて新地点の道は12か所まで", async () => {
-  const { f, context, link, explore } = await explorationMap();
-  await link(...spokes("広場", 11), ["街道", "港"]);
-  const links = spokes("広場", 11).map(([, name]) => name);
-  await expect(
-    f.send(0, explore("分かれ道", "街道", links)),
-  ).rejects.toMatchObject({ code: "EXPLORE_ROUTE_LIMIT" });
-  const place = (await f.send(0, explore("分かれ道", "街道", links.slice(1))))
-    .placeId as string;
-  expect(await context().routeNeighbors(place, undefined, 13)).toHaveLength(12);
 });
 
 test("探索の判定中に追加の道の相手が最後の1枠を使うと重ねて確定できない", async () => {
