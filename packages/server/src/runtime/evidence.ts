@@ -4,17 +4,19 @@ import type {
   ItemOutcome,
   PlaySelection,
   WorldEdge,
+  WorldNode,
 } from "@gestaloka/contracts";
 import { stateNote } from "@gestaloka/contracts";
 import type pg from "pg";
 import { AccessError } from "../http/access-error.js";
 import { actionExperience, derivedId, isRespawnHome } from "../world/model.js";
-import { visibleTo } from "../world/belongings.js";
+import { visibleTo, type readJudgmentScope } from "../world/belongings.js";
 import { locationRecords } from "../world/locations.js";
 import type { WorldContext } from "../world/store.js";
 import type { ChoiceFacts, ChoiceOption } from "./choice-actions.js";
 import { digest, evidenceRows } from "./choices.js";
 import { readWithin } from "./observation.js";
+import { editableStatus, notScenery } from "./status-changes.js";
 
 const unread = () =>
   new AccessError(
@@ -53,7 +55,7 @@ export async function saveNote(
   );
 }
 
-export type BookFacts = Pick<
+type BookFacts = Pick<
   ChoiceFacts,
   "actor" | "items" | "skills" | "states" | "places"
 >;
@@ -96,6 +98,81 @@ type Current = {
   states: CurrentState[];
   placeStates: CurrentState[];
 };
+
+type Belongings = NonNullable<
+  ReturnType<Awaited<ReturnType<typeof readJudgmentScope>>["get"]>
+>;
+type PhysicalState = CurrentState & { id: string; relationId: string };
+
+// 本人から読めると確かめた記録だけを受け取り、候補の材料と、由来の照合に使う今の本文を組み立てる。
+export function bookMaterials(
+  actor: string,
+  current: Pick<Belongings, "items" | "skills"> & {
+    states: PhysicalState[];
+    placeStates: PhysicalState[];
+  },
+  held: ReadonlyMap<string, number>,
+  placeNode: WorldNode | undefined,
+) {
+  const facts: BookFacts = {
+    actor,
+    items: current.items.map(
+      ({ id, label, count, basis, use, carrySlots, seriesId }) => ({
+        id,
+        label,
+        ...(seriesId && { seriesId }),
+        before: count ?? 0,
+        count: count ?? 1,
+        reserved: held.get(id) ?? 0,
+        detail: [
+          basis,
+          `所持数 ${count ?? 1}`,
+          held.get(id) && `取り置き ${held.get(id)}`,
+          use && JSON.stringify(use),
+        ]
+          .filter(Boolean)
+          .join(" / "),
+        ...(use && { use }),
+        ...(carrySlots !== undefined && { carrySlots }),
+      }),
+    ),
+    skills: current.skills.map(({ id, text, name }) => ({
+      id,
+      label: name || text,
+      detail: text,
+    })),
+    states: current.states.map(({ relationId, text, relation }) => ({
+      id: relationId,
+      label: text,
+      detail: stateNote(relation),
+    })),
+    places: placeNode
+      ? [
+          {
+            id: placeNode.id,
+            label: placeNode.text,
+            states: current.placeStates
+              .filter((s) => !notScenery.includes(s.relation.text ?? ""))
+              .map((s) => ({ id: s.relationId, label: s.text })),
+            detail: current.placeStates.map((s) => s.text).join("、"),
+          },
+        ]
+      : [],
+  };
+  const definitions = new Map(
+    current.skills.filter((s) => s.text.trim()).map((s) => [s.id, s.text]),
+  );
+  for (const item of current.items)
+    if (item.definition?.trim()) definitions.set(item.id, item.definition);
+  for (const { relation, text, id } of current.states)
+    if (
+      relation.stateOrigin?.actorId === actor &&
+      editableStatus(relation, { id, kind: "script", text }) &&
+      text.trim()
+    )
+      definitions.set(relation.id, text);
+  return { facts, definitions };
+}
 
 function statusSource(
   kind: "state" | "itemState" | "placeState",

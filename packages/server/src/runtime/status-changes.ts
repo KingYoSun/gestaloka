@@ -7,6 +7,9 @@ import {
 } from "../world/store.js";
 import { permanentDeath, respawned } from "./death-policy.js";
 
+// 場所に付く状態のうち、その場の物を描いた説明ではないもの。
+export const notScenery = ["route", "vehicle", "capability", "ground"];
+
 const latest = Number.MAX_SAFE_INTEGER;
 
 export function editableStatus(edge: WorldEdge, node?: WorldNode) {
