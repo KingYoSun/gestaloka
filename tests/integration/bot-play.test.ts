@@ -20812,7 +20812,8 @@ test("観察の出現抽選で外れが確定し、同じ場所と発生ルー�
       }),
     ).rejects.toMatchObject({
       code: "MATERIAL_NOT_AVAILABLE",
-      message: "本人へ提供されている対象を指定してください",
+      message:
+        "本人へ提供されている対象を指定してください。品は同じ品の束にまとまった、使い切られた、ほかの人が動かしたなどの可能性があります。確定時の結果の明細、本人検索（search --kind self）、周囲の検索（search --kind surroundings）で確かめてください。ほかの人が登録した保管先の中は、登録した人だけが確認できます。",
     });
   }
   expect(hit.instantNpcs).toEqual(["鳥"]);

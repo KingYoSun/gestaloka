@@ -296,7 +296,7 @@ export async function withItemTexts<T extends { id: string; since: number }>(
 
 export type MoveDetails = Map<
   string,
-  Map<string, { itemId: string; count: number }>
+  Map<string, { itemId: string; count: number; merged?: true }>
 >;
 
 // 操作を差分へ変える。進行中のシーンは世界内の時点が互いにずれるため、終了・改訂する
@@ -739,7 +739,7 @@ export async function planBelongings(
       held = (await incoming(part.item)).filter((edge) => !edge.role),
       count =
         part.count ?? (source.kind === "existence" ? source.count : undefined);
-    const recordDestination = (itemId: string) => {
+    const recordDestination = (itemId: string, merged?: true) => {
       destinations?.set(part.item, itemId);
       if (!moveDetails) return;
       let recipients = moveDetails.get(part.item);
@@ -750,6 +750,7 @@ export async function planBelongings(
       recipients.set(part.to, {
         itemId,
         count: (recipients.get(part.to)?.count ?? 0) + (count ?? 1),
+        ...(merged && { merged }),
       });
     };
     if (part.into) {
@@ -784,7 +785,7 @@ export async function planBelongings(
         : undefined;
     if (stack) {
       const mergedId = await grow(stack, count!);
-      recordDestination(mergedId);
+      recordDestination(mergedId, true);
       if (!part.count) end(await incoming(part.item));
     } else if (part.count || privatePayment) {
       // 非公開の支払元と受け取り側の物品は、全数が移るときも別のIDにする。

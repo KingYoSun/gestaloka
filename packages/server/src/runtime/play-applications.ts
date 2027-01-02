@@ -169,6 +169,7 @@ type ReplanHandoff = (input: ReplanInput & { deadline: string }) => Promise<{
   changes: Change;
   at: number;
   items?: ItemOutcome[] | undefined;
+  mergedItemIds?: ReadonlySet<string>;
 }>;
 const latest = Number.MAX_SAFE_INTEGER;
 const reject = (code: string, message: string): never => {
@@ -376,13 +377,14 @@ export async function itemOutcomeMessage(
   context: WorldContext,
   items: ItemOutcome[],
   viewer?: string,
+  mergedItemIds?: ReadonlySet<string>,
 ) {
   const name = async (id: string) =>
     id === viewer ? "あなた" : ((await context.node(id))?.text ?? id);
   // 作った品には移した元がない。誰かの持ち物から受け取ったと読めないよう、作ったことだけを示す。
   return (
     await Promise.all(
-      items.map(async ({ label, count, holding, created }) =>
+      items.map(async ({ itemId, label, count, holding, created }) =>
         !holding
           ? ""
           : (created
@@ -392,7 +394,10 @@ export async function itemOutcomeMessage(
                 : "") +
             (holding.toId === viewer
               ? ""
-              : `「${label}」は${await name(holding.toId)}が持っています。`),
+              : `「${label}」は${await name(holding.toId)}が持っています。`) +
+            (mergedItemIds?.has(itemId)
+              ? `「${label}」は同じ品の束にまとまりました。以後は品ID ${itemId} を使ってください。`
+              : ""),
       ),
     )
   ).join("");
@@ -842,6 +847,7 @@ export class PlayApplications {
     traders: TradeParty[] | undefined,
     items = row.share?.items,
     recovered = false,
+    mergedItemIds?: ReadonlySet<string>,
   ) {
     const context = this.store.context(w.id),
       memo = row.share?.memo;
@@ -853,7 +859,7 @@ export class PlayApplications {
         commitId,
         ...(items?.length || recovered ? { items: items ?? [] } : {}),
         message: items?.length
-          ? await itemOutcomeMessage(context, items)
+          ? await itemOutcomeMessage(context, items, undefined, mergedItemIds)
           : recovered
             ? "この売買はすでに成立しています。現在の所持品などで結果を確認してください"
             : memo
@@ -913,6 +919,7 @@ export class PlayApplications {
       approval && { actorId: actor, ...approval },
     );
     let items = share.items;
+    let mergedItemIds: ReadonlySet<string> | undefined;
     // 受け渡しと交換は、承認の時点の状態で計画し直す。
     const replanned = !!(share.handoff ?? share.trade ?? share.seriesExchange);
     for (let attempt = 0; ; attempt++) {
@@ -954,6 +961,8 @@ export class PlayApplications {
           replanned ? directChangeScope(changes) : storedScope,
           true,
         );
+        mergedItemIds =
+          "mergedItemIds" in plan ? plan.mergedItemIds : undefined;
         break;
       } catch (error) {
         if (replanned && movedSincePlan(error)) {
@@ -983,7 +992,16 @@ export class PlayApplications {
         });
       }
     }
-    return this.#confirmed(db, w, row, id, traders, items);
+    return this.#confirmed(
+      db,
+      w,
+      row,
+      id,
+      traders,
+      items,
+      false,
+      mergedItemIds,
+    );
   }
 
   async withdraw(
