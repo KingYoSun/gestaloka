@@ -153,6 +153,8 @@ export class McpAuthorization {
       "boards.list",
       "boards.edit",
       "boards.remove",
+      "offers.close",
+      "offers.reopen",
       "notices.send",
       "blueprints.create",
       "blueprints.publish",

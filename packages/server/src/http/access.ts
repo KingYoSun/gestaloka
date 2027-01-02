@@ -51,6 +51,7 @@ import {
   PlayerStatus,
   PlayRun,
   type FriendQuery,
+  type ReceivingSlotsQuery,
   type PlacePeoplePage,
   type SpectatingView,
   type ReceiptResult,
@@ -1012,6 +1013,23 @@ export class WorldAccess {
     );
     return reread(() =>
       this.botPlay.companionDetails(id, grant.actor_id!, targetId),
+    );
+  }
+
+  async receivingSlots(
+    subject: string,
+    id: string,
+    { actorId, applicationId }: z.infer<typeof ReceivingSlotsQuery>,
+  ) {
+    const grant = await this.authorize(
+      subject,
+      id,
+      "player",
+      this.pool,
+      actorId,
+    );
+    return reread(() =>
+      this.botPlay.receivingSlots(id, grant.actor_id!, applicationId),
     );
   }
 

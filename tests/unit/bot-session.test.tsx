@@ -4,6 +4,7 @@ import {
   afterAll,
   beforeEach,
   afterEach,
+  describe,
   test,
   expect,
   vi,
@@ -102,6 +103,7 @@ const server = setupServer(
         place: view.place,
         belongings: view.belongings,
         companions: view.companions,
+        applications: view.applications ?? [],
       },
     });
   }),
@@ -1523,6 +1525,149 @@ test("受領判断を表示し、判断後は元の人物の通常手番へ戻�
     accept: false,
   });
   expect(screen.queryByRole("button", { name: "受け入れる" })).toBeNull();
+});
+
+describe.each(["同席", "後から"])("%sの受領の画面", (way) => {
+  type Slot = { storage?: string; free: number | null; needed: number | null };
+  let reads: string[], application: string;
+  const serve = (slots: Slot[], status = 200) =>
+    server.use(
+      http.get("*/api/worlds/:id/receiving-slots", ({ request }) => {
+        reads.push(new URL(request.url).search);
+        return json(status === 200 ? { slots } : { error: "INTERNAL" }, status);
+      }),
+    );
+  const hold = (count: number) => {
+    view.belongings = {
+      items: Array.from({ length: count }, (_, i) => ({ label: `小石${i}` })),
+      storages: [],
+      skills: [],
+    };
+  };
+  // 画面の照会が2回以上過ぎるのを待つ。
+  const wait = () => act(() => new Promise((done) => setTimeout(done, 2200)));
+  const openPanel = async () => {
+    await open(way === "同席" ? "操作" : "受領と交換（1件）");
+    return within(await screen.findByRole("dialog"));
+  };
+  const reopen = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "閉じる" }));
+    return openPanel();
+  };
+  beforeEach(() => {
+    reads = [];
+    application = crypto.randomUUID();
+    hold(30);
+    const shared = {
+      text: "渡し場の鍵を渡す",
+      deadline: "2030-01-01T00:00:00.000Z",
+      preview: ["渡し場の鍵 / 相手 → 観測者"],
+    };
+    if (way === "同席")
+      view.receiving = { ...shared, applicationId: application };
+    else
+      view.applications = [
+        {
+          ...shared,
+          id: application,
+          senderId: peer,
+          senderName: "相手",
+          awaitingYou: true,
+        },
+      ];
+  });
+
+  test.each<[Slot[], string[]]>([
+    [[{ free: 2, needed: 1 }], ["空き枠 2／追加で必要な枠 1"]],
+    [[{ free: 0, needed: null }], ["空き枠 0／追加で必要な枠 不明"]],
+    [
+      [
+        { free: 2, needed: 1 },
+        { storage: "蔵", free: 1, needed: 0 },
+      ],
+      [
+        "空き枠 2／追加で必要な枠 1",
+        "保管先「蔵」の空き枠 1／追加で必要な枠 0",
+      ],
+    ],
+  ])(
+    "空き枠と追加で必要な枠を並べ、見積もりであることを添える %#",
+    async (slots, lines) => {
+      serve(slots);
+      show();
+      const panel = await openPanel();
+      for (const line of lines) await panel.findByText(line);
+      panel.getByText(
+        "中に物が入っている場合、その分は別に枠が要る見積もりです。枠の予約や、受け取りの成立を保証するものではありません。",
+      );
+      for (const name of [/^(受け入れる|承認する)$/, /^(拒否する|却下する)$/])
+        expect(
+          panel.getByRole<HTMLButtonElement>("button", { name }).disabled,
+        ).toBe(false);
+    },
+  );
+
+  test("開いている間だけ読み、持ち物が変わった時だけ読み直す", async () => {
+    serve([{ free: 0, needed: 1 }]);
+    show();
+    await screen.findByRole("button", { name: "操作" });
+    await wait();
+    expect(reads).toEqual([]);
+    const panel = await openPanel();
+    await panel.findByText("空き枠 0／追加で必要な枠 1");
+    await wait();
+    expect(reads).toEqual([`?actorId=${actor}&applicationId=${application}`]);
+    serve([{ free: 1, needed: 1 }]);
+    hold(29);
+    await panel.findByText("空き枠 1／追加で必要な枠 1", {}, { timeout: 5000 });
+    fireEvent.click(panel.getByRole("button", { name: "閉じる" }));
+    hold(28);
+    await wait();
+    expect(reads).toHaveLength(2);
+  }, 15000);
+
+  test("読めない間は不明とし、自動では読み直さず、次に開いた時に直る", async () => {
+    serve([], 500);
+    show();
+    const panel = await openPanel();
+    await panel.findByText("空き枠 不明／追加で必要な枠 不明");
+    await wait();
+    expect(reads).toHaveLength(1);
+    serve([{ free: 2, needed: 1 }]);
+    await (await reopen()).findByText("空き枠 2／追加で必要な枠 1");
+  });
+
+  test.each([
+    ["応答", [], 500],
+    ["世界の読み取り", [{ free: null, needed: null }], 200],
+  ] as [string, Slot[], number][])(
+    "出さないと分かった申請は、後で%sに失敗しても出さない",
+    async (_, slots, status) => {
+      serve([]);
+      show();
+      await openPanel();
+      await waitFor(() => expect(reads).toHaveLength(1));
+      serve(slots, status);
+      await reopen();
+      await waitFor(() => expect(reads).toHaveLength(2));
+      await wait();
+      expect(screen.queryByText(/空き枠/)).toBeNull();
+    },
+  );
+
+  test("サーバーだけが空き枠の経路を持たない旧版でも、不明と出して操作を続けられる", async () => {
+    server.use(
+      http.get("*/api/worlds/:id/receiving-slots", ({ request }) =>
+        routeMissing(request),
+      ),
+    );
+    show();
+    const panel = await openPanel();
+    await panel.findByText("空き枠 不明／追加で必要な枠 不明");
+    await wait();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByLabelText("セッションのチャット")).toBeTruthy();
+  });
 });
 
 test("応答喪失後は保存した同じ要求を再送し、入力を重ねない", async () => {

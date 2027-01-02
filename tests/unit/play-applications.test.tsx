@@ -4,6 +4,11 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { PlayApplications } from "../../apps/web/src/PlayApplications.js";
 import { realTime } from "../../apps/web/src/play-panels.js";
 
+// 空き枠の照会（#1863）は bot-session の試験で確かめる。
+vi.mock("../../apps/web/src/ReceivingSlots.js", () => ({
+  ReceivingSlots: () => null,
+}));
+
 const now = Date.parse("2027-01-02T00:00:00.000Z"),
   second = 1000,
   minute = 60 * second,
@@ -27,6 +32,7 @@ function show(left: number, awaitingYou = true, actorId = "viewer") {
   const deadline = new Date(now + left).toISOString();
   render(
     <PlayApplications
+      world="world"
       actorId={actorId}
       screen={
         {

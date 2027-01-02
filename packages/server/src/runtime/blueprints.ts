@@ -1712,6 +1712,22 @@ export class Blueprints {
       return this.materialFit(context, actor, target, requirement, item);
   }
 
+  // 世界で成立した提供か。後処理の前は保存した内容の確定記録で、後は結果で見分ける。
+  async provided(db: Db, world: string, request: string) {
+    const saved = (
+      await db.query<{ commit: string | null; result: Result | null }>(
+        "SELECT mutation->>'commit' AS commit,result FROM reservation_mutation WHERE request=$1",
+        [request],
+      )
+    ).rows[0];
+    return (
+      !!saved &&
+      (saved.result
+        ? !("state" in saved.result)
+        : !!(await this.store.receipt(world, saved.commit!)))
+    );
+  }
+
   async fit(world: string, w: World, actor: string, input: Provide) {
     const fit = await this.fitInput(world, w, actor, input);
     if (fit) return this.ask(input.requestId, fit);
