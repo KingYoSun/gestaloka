@@ -10,15 +10,20 @@ import {
   type ZodTypeProvider,
 } from "@fastify/type-provider-zod";
 import { Health, HealthEvent } from "@gestaloka/contracts";
-import { requestStages, type WorldAccess } from "@gestaloka/server/access";
+import {
+  AccessError,
+  requestStages,
+  type WorldAccess,
+} from "@gestaloka/server/access";
 import { worldRoutes } from "./world-routes.js";
-import type { OryIdentity } from "@gestaloka/server/identity";
+import { IdentityError, type OryIdentity } from "@gestaloka/server/identity";
 import { authRoutes } from "./auth-routes.js";
 import type { Operations } from "@gestaloka/server/operations";
 import { operationsRoutes } from "./operations-routes.js";
 import { mcpRoutes } from "./mcp-routes.js";
 import { playerDeviceRoutes } from "./player-device-routes.js";
 import { playerDistributionRoutes } from "./player-distribution-routes.js";
+import { recordRuntimeError } from "../../../infra/production/monitor/runtime-log-client.mjs";
 
 export async function createApp(
   access?: WorldAccess,
@@ -30,6 +35,33 @@ export async function createApp(
   const app = Fastify({ trustProxy }).withTypeProvider<ZodTypeProvider>();
   registerPlayerCliVersion(app);
   const stages = new WeakMap<object, Record<string, number>>();
+  const recordedErrors = new WeakSet<object>();
+  app.addHook("onError", async (request, _reply, error) => {
+    if (recordedErrors.has(request) || error instanceof IdentityError) return;
+    const operation = request.routeOptions.url ?? "api_request";
+    const world = operation.startsWith("/api/worlds/:id")
+      ? (request.params as { id?: unknown } | undefined)?.id
+      : undefined;
+    const choices = operation === "/api/worlds/:id/session/choices";
+    if (error instanceof AccessError && error.status < 500) return;
+    if (error.validationContext || error.code === "FST_ERR_VALIDATION") return;
+    if (
+      error.statusCode !== undefined &&
+      error.statusCode < 500 &&
+      !error.validation
+    )
+      return;
+    const classification =
+      choices && error.code === "EXPERIENCE_UNAVAILABLE"
+        ? "dependency_read_failed"
+        : error.code === "FST_ERR_RESPONSE_SERIALIZATION"
+          ? "response_invalid"
+          : choices && error.validation
+            ? "unknown_format_error"
+            : "internal_error";
+    recordedErrors.add(request);
+    recordRuntimeError(operation, classification, { world, code: error.code });
+  });
   app.addHook("onRequest", (request, _reply, done) => {
     const record = {};
     stages.set(request, record);

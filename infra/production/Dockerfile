@@ -32,6 +32,8 @@ FROM build AS server
 # ADR-174: 作品のカードに日本語を描く。
 RUN apt-get update && apt-get install -y --no-install-recommends fontconfig fonts-noto-cjk && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production
+ARG GESTALOKA_SOURCE_REVISION
+ENV GESTALOKA_SOURCE_REVISION=${GESTALOKA_SOURCE_REVISION}
 USER node
 CMD ["node", "apps/api/dist/main.js"]
 

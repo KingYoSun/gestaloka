@@ -25,3 +25,13 @@ local2 ではゲームDBで報告者を特定し、稼働中のAPIの同意版�
 結果には照合時刻と出典のIDを含む。発言者が特定できない会話は未確認として扱う。送付・受領・既読はそれぞれの記録を使う。受け渡し一覧に続きがある場合は `moreTransfers` を確認し、対象の申請IDを指定して読み直す。該当記録が見つからなかった案件を未払いと扱わない。
 
 local2では `infra/production/monitor/record-check.py` をホスト上の `~/gestaloka-local2/monitor/` に配置する。JSONを標準入力から1行受け取り、標準出力へ結果を返す。同じディレクトリのsocket・service定義をユーザーのsystemdに配置し、`gestaloka-record-check.socket` を有効にする。接続ソケットは既存の運営専用ディレクトリ内に作られる。プラグイン設定の `recordCheck` を有効にし、運営担当のツール許可一覧に `gestaloka_check_records` を加える。
+
+### API・ワーカーの運用記録（隔離環境）
+
+隔離したLinuxホストで、ゲームデータとバックアップの対象から外した専用ディレクトリを用意する。ホスト所有者が専用の記録ルートを作り、所有者にだけ読み取りを許可する。別のディレクトリに収集ソケットを置き、所有者と隔離環境のコンテナ実行グループにソケットへの接続を許可する。アプリや制御サービスへはソケットのディレクトリだけを読み取り専用でマウントする。
+
+ホスト所有者で `node infra/production/monitor/runtime-log-collector.mjs <記録ルート> <ソケットディレクトリ>/collector.sock <世界1のUUID> <世界2のUUID>` を起動する。隔離配備の実行環境で `GESTALOKA_RUNTIME_LOG_SOCKET_DIR`、`GESTALOKA_RUNTIME_LOG_SOCKET`（ホスト上のソケット）、`GESTALOKA_RUNTIME_LOG_WORLDS`（同じ世界をカンマで区切る）を指定する。通常の隔離用配備コマンドが、`testing` の配備に限ってソケットをマウントする。イメージの適用版はビルド時のソース版から取る。
+
+既存の記録照会を実行する隔離サービスには `GESTALOKA_RUNTIME_LOG_ROOT` と `GESTALOKA_RUNTIME_LOG_WORLDS` を渡す。`gestaloka_operations` の `runtime.logs` に `worldId`、`args.since`、`args.until` を指定する。時刻は時差付きISO 8601で、開始を含み終了を含まない。`observed` の範囲の0件は観測済み、`missing` は欠測、`expired` は期限切れ、`capacity_deleted` は容量で削除。全世界を閲覧できる既存の設定では `unknown` に世界不明分を別に返す。照会には異常記録の7項目だけが出る。控えは返らない。
+
+削除の確認は、隔離した時計で期限直前・直後を照会し、期限後の最初の掃除を経て対象の区間ファイルが消えたことをホスト所有者が確認する。72時間の保持と各20 MiB・控え8 MiBは隔離試験値。切戻しでは隔離用の環境変数を外して旧版を起動する。収集を止めても保持済みの区間は残る。期限削除が必要な間は、同じ保存ルートで収集サービスを起動して掃除を続ける。

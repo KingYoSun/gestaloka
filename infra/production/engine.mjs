@@ -24,6 +24,7 @@ import {
 } from "./config.mjs";
 import { restoreStoryHolds } from "./story-review.mjs";
 import { Withdrawals } from "./withdrawal.mjs";
+import { beginPlannedRuntimeStop } from "./monitor/runtime-log-client.mjs";
 
 const require = createRequire(
   new URL("../../packages/server/package.json", import.meta.url),
@@ -734,7 +735,7 @@ export class BackupEngine {
     ])
       await this.archive(volume, volume + ".tar", false, snapshot);
   }
-  async capture(job) {
+  async capture(job, beforeFreeze) {
     const withdrawalAuthority = await this.withdrawals.authority(
       this.env.OPERATIONS_TOKEN_SECRET,
       true,
@@ -746,7 +747,10 @@ export class BackupEngine {
           "SELECT (configuration->>'paused')::boolean AS paused FROM runtime_control WHERE singleton",
         )
       ).rows[0].paused;
-    if (!online) await this.freeze(job);
+    if (!online) {
+      await beforeFreeze?.();
+      await this.freeze(job);
+    }
     await mkdir(join(this.root, "staging"), { recursive: true, mode: 0o700 });
     const at = online ? await this.snapshot(job) : undefined;
     if (!online) await this.exportData();
@@ -1023,9 +1027,20 @@ export class BackupEngine {
       ).toString(),
     );
     if (!existing.length) {
-      await this.capture(job);
-      if (job.quiesced) await this.thaw(job);
-      else await this.authorize(job);
+      let endRuntimeStop;
+      try {
+        await this.capture(job, async () => {
+          endRuntimeStop = await beginPlannedRuntimeStop(
+            process.env.GESTALOKA_RUNTIME_LOG_SOCKET,
+            "backup",
+            ["api", "api-next", "worker"],
+          );
+        });
+        if (job.quiesced) await this.thaw(job);
+        else await this.authorize(job);
+      } finally {
+        await endRuntimeStop?.();
+      }
       await this.step(job, "暗号化して送信");
       await this.restic(configuration, [
         "backup",

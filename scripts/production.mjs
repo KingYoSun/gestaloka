@@ -14,6 +14,7 @@ import {
   renderDeployment,
 } from "../infra/production/config.mjs";
 import { command, deploymentLock } from "../infra/production/engine.mjs";
+import { beginPlannedRuntimeStop } from "../infra/production/monitor/runtime-log-client.mjs";
 import {
   deployWorker,
   WorkerDrainError,
@@ -50,6 +51,10 @@ if (action === "init") {
         join(root, "deployment.env"),
         "-f",
         resolve("infra/production/compose.yaml"),
+        ...(config.mode === "testing" &&
+        process.env.GESTALOKA_RUNTIME_LOG_SOCKET_DIR
+          ? ["-f", resolve("infra/production/runtime-log.isolated.yaml")]
+          : []),
         ...args,
       ],
       undefined,
@@ -156,6 +161,7 @@ if (action === "init") {
         process.exitCode = 75;
         break;
       }
+      let endRuntimeStop;
       try {
         const active = await activeApi(compose);
         if (!active)
@@ -176,6 +182,11 @@ if (action === "init") {
             "初回の切り替えには --initialize が必要です。Kratosを再起動します。",
           );
         const next = active?.api === "api" ? "api-next" : "api";
+        endRuntimeStop = await beginPlannedRuntimeStop(
+          process.env.GESTALOKA_RUNTIME_LOG_SOCKET,
+          "deploy",
+          active ? [active.api, next, "worker"] : [next, "worker"],
+        );
         if (active && !(await retireApi(compose, next))) {
           process.exitCode = 75;
           break;
@@ -243,6 +254,7 @@ if (action === "init") {
         console.error(error.message);
         process.exitCode = 75;
       } finally {
+        await endRuntimeStop?.();
         await lock?.close();
       }
       break;
