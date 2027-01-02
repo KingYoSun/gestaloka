@@ -10,6 +10,9 @@ import { permanentDeath, respawned } from "./death-policy.js";
 // 場所に付く状態のうち、その場の物を描いた説明ではないもの。
 export const notScenery = ["route", "vehicle", "capability", "ground"];
 
+// 判定で付いた状態の関係の印。死亡の確定で終える対象になる。
+export const judged = "judged";
+
 const latest = Number.MAX_SAFE_INTEGER;
 
 export function editableStatus(edge: WorldEdge, node?: WorldNode) {
