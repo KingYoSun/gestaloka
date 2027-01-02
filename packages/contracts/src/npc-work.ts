@@ -22,10 +22,10 @@ const timeWait = (at = z.iso.datetime()) =>
     .strictObject({
       kind: z.literal("time"),
       at,
-      scheduled: z.literal(true).optional(),
+      scheduled: z.boolean().optional(),
     })
     .describe(
-      "決めた時刻まで後回しにする。作業日などその時刻より前には実施できない場合はscheduled:true。通常の時刻待ちは相手との接触でも再開する。",
+      "決めた時刻まで後回しにする。作業日や毎月の期日など、その時刻より前には始めない場合はscheduled:true。相手との接触で早く再開してよい場合はscheduled:false。",
     );
 export const NpcTaskWait = timeWait();
 // モデルが指定した時刻は保存前にUTCへそろえる。

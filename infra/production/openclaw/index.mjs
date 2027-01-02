@@ -355,6 +355,8 @@ export default {
         );
       },
     );
+    const startCondition =
+      "waitUntilを指定するときは必須。その時刻まで始めない用件（毎月の期日など）はtrue、相手との同席や相手からの申請で早く始めてよい用件はfalse。";
     register(
       "gestaloka_instruction",
       "持ち主の単発依頼を本人の用件として1件登録する。返答済みの照会には使わない。",
@@ -366,17 +368,27 @@ export default {
           terms: string,
           counterpartId: string,
           waitUntil: string,
+          scheduled: {
+            type: "boolean",
+            description: startCondition,
+          },
         },
         ["purpose", "completion"],
       ),
       async (scope, p, requestId, ctx) => {
+        if (p.waitUntil && typeof p.scheduled !== "boolean")
+          throw Error(
+            "scheduledがないため、まだ登録していません。" + startCondition,
+          );
         const command = {
           action: "instruct",
           purpose: p.purpose,
           completion: p.completion,
           terms: p.terms,
           counterpartId: p.counterpartId,
-          ...(p.waitUntil && { wait: { kind: "time", at: p.waitUntil } }),
+          ...(p.waitUntil && {
+            wait: { kind: "time", at: p.waitUntil, scheduled: p.scheduled },
+          }),
         };
         const db = new DatabaseSync(
           join(cfg.controlDirectory, "operations-state.sqlite"),
