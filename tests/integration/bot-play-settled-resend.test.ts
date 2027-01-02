@@ -10,7 +10,7 @@ import { playerCli } from "../support/player-cli.js";
 
 const botPlay = setupBotPlayFixture();
 type Reply = Record<string, unknown>;
-type Cut = "成立の後" | "成立の前" | "内容の保存の前";
+type Cut = "成立の後" | "成立の前" | "確定を試みる前" | "内容の保存の前";
 
 const places = /店の裏|倉の前/g;
 const uuid = /[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}/g;
@@ -184,13 +184,21 @@ async function stage(cli: boolean) {
       );
     else {
       const commit = f.store.commit.bind(f.store);
-      const stop = vi
-        .spyOn(f.store, "commit")
-        .mockImplementationOnce(async (...args) => {
-          reached = args[2].commitId;
-          if (cut === "成立の後") await commit(...args);
-          return broken();
-        });
+      const stop =
+        cut === "確定を試みる前"
+          ? vi
+              .spyOn(f.store, "claim")
+              .mockImplementationOnce(async (_world, id) => {
+                reached = id;
+                return broken();
+              })
+          : vi
+              .spyOn(f.store, "commit")
+              .mockImplementationOnce(async (...args) => {
+                reached = args[2].commitId;
+                if (cut === "成立の後") await commit(...args);
+                return broken();
+              });
       await first();
       stop.mockRestore();
       expect(!!(await f.store.receipt(f.graph, reached))).toBe(
@@ -1011,7 +1019,7 @@ const actuals: Actual[] = [
     {
       name: `3a 予約への提供${recovered ? "（回収が先に不成立）" : ""}`,
       setup: reserved,
-      cut: "成立の前" as const,
+      cut: recovered ? ("確定を試みる前" as const) : ("成立の前" as const),
       ...(recovered && { meanwhile: withdraw }),
       recovered,
       expected: cancelled,
@@ -1143,7 +1151,7 @@ test.each(actuals)(
             stop === "読めない"
               ? vi
                   .spyOn(s.store, "receipts")
-                  .mockRejectedValue(new Error("世界の記録を読めない"))
+                  .mockRejectedValueOnce(new Error("世界の記録を読めない"))
               : vi
                   .spyOn(s.store, "commit")
                   .mockImplementationOnce(async (...args) => {
