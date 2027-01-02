@@ -52,24 +52,14 @@ def observed(entries, service):
         key = (source["slot"], source["generation"])
         by_source.setdefault(key, []).append(entry)
     periods = []
-    heartbeat = dt.timedelta(minutes=1)
+    maximum_gap = dt.timedelta(seconds=75)
     for events in by_source.values():
-        start = end = None
+        previous = None
         for entry in sorted(events, key=lambda item: item["at"]):
             at = time(entry["at"])
-            if entry["kind"] == "stop":
-                if start is not None:
-                    periods.append((start, min(at, end)))
-                    start = end = None
-            elif start is None:
-                start, end = at, at + heartbeat
-            elif at <= end + dt.timedelta(seconds=15):
-                end = at + heartbeat
-            else:
-                periods.append((start, end))
-                start, end = at, at + heartbeat
-        if start is not None:
-            periods.append((start, end))
+            if previous is not None and previous < at <= previous + maximum_gap:
+                periods.append((previous, at))
+            previous = None if entry["kind"] == "stop" else at
     merged = []
     for start, end in sorted(periods):
         if merged and start <= merged[-1][1]:

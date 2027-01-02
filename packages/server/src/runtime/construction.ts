@@ -16,6 +16,7 @@ import { WorldBuilder } from "./build.js";
 import { WorldAgent, SupersededWorker, type WorldProposal } from "./agent.js";
 import { ExecutionBudget } from "../execution-budget.js";
 import { defineSchema } from "../schema.js";
+import { recordWorkerFailure } from "./worker-failure.js";
 
 type Work = {
   id: string;
@@ -814,11 +815,15 @@ export class WorldConstruction {
           { localConcurrency: 2, pollingIntervalSeconds: 0.5 },
           async (jobs) => {
             for (const job of jobs) {
+              let world: string | undefined;
               try {
-                const state = (await this.get(job.data.id)).state;
-                if (state === "playing" || state === "play_paused") continue;
+                const row = await this.get(job.data.id);
+                world = row.world_id ?? undefined;
+                if (row.state === "playing" || row.state === "play_paused")
+                  continue;
                 await this.tick(job.data.id, job.id);
               } catch (error) {
+                recordWorkerFailure("world_construction", error, world);
                 if (!(error instanceof Error)) throw error;
                 console.error(
                   JSON.stringify({

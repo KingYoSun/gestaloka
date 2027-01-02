@@ -20,6 +20,7 @@ import {
   configuredApi,
   keyNames,
   renderDeployment,
+  runtimeLogComposeArgs,
   snapshotRoot,
 } from "./config.mjs";
 import { restoreStoryHolds } from "./story-review.mjs";
@@ -146,6 +147,10 @@ export class BackupEngine {
         join(this.root, "deployment.env"),
         "-f",
         "/app/infra/production/compose.yaml",
+        ...runtimeLogComposeArgs(
+          this.env?.DEPLOYMENT_MODE,
+          "/app/infra/production/runtime-log.isolated.yaml",
+        ),
         ...args,
       ],
       undefined,
@@ -1030,7 +1035,7 @@ export class BackupEngine {
       let endRuntimeStop;
       try {
         await this.capture(job, async () => {
-          endRuntimeStop = await beginPlannedRuntimeStop(
+          endRuntimeStop = beginPlannedRuntimeStop(
             process.env.GESTALOKA_RUNTIME_LOG_SOCKET,
             "backup",
             ["api", "api-next", "worker"],
@@ -1039,7 +1044,7 @@ export class BackupEngine {
         if (job.quiesced) await this.thaw(job);
         else await this.authorize(job);
       } finally {
-        await endRuntimeStop?.();
+        endRuntimeStop?.();
       }
       await this.step(job, "暗号化して送信");
       await this.restic(configuration, [

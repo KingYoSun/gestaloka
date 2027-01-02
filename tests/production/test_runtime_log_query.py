@@ -38,7 +38,10 @@ class RuntimeLogQuery(unittest.TestCase):
 
     def test_world_scope_and_observed_zero(self):
         self.stream(f"{WORLD}/api", [])
-        self.stream("monitor", [{"kind": "heartbeat", "at": BASE, "source": {"slot": "api", "generation": WORLD}}])
+        self.stream("monitor", [
+            {"kind": "heartbeat", "at": at, "source": {"slot": "api", "generation": WORLD}}
+            for at in (BASE, END)
+        ])
         event = {"at": BASE, "world": "unknown", "service": "api", "revision": "unknown",
                  "operation": "fixture", "classification": "internal_error", "code": None, "private": "omit-me"}
         self.stream("unknown/api", [event])
@@ -54,15 +57,47 @@ class RuntimeLogQuery(unittest.TestCase):
         self.assertEqual(all_worlds["unknown"]["api"]["records"][0]["world"], "unknown")
         self.assertNotIn("omit-me", json.dumps(all_worlds))
 
+    def test_unclean_end_leaves_unconfirmed_time_missing_even_after_restart(self):
+        self.stream(f"{WORLD}/worker", [])
+        start = self.now - dt.timedelta(minutes=1)
+        at = lambda seconds: (start + dt.timedelta(seconds=seconds)).isoformat(
+            timespec="milliseconds"
+        ).replace("+00:00", "Z")
+        self.request["until"] = at(300)
+        self.now = start + dt.timedelta(minutes=5)
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                controls = [
+                    {"kind": kind, "at": at(seconds), "source": {"slot": "worker", "generation": generation}}
+                    for kind, seconds, generation in (
+                        [("start", 0, WORLD), ("heartbeat", 60, WORLD), ("heartbeat", 120, WORLD)]
+                        + ([("start", 160, OTHER), ("heartbeat", 220, OTHER), ("stop", 270, OTHER)] if restart else [])
+                    )
+                ]
+                self.stream("monitor", controls)
+                view = runtime_logs(self.request, [WORLD], self.now)["services"]["worker"]
+                expected = [(0, 120, "observed"), (120, 300, "missing")]
+                if restart:
+                    expected = [(0, 120, "observed"), (120, 160, "missing"),
+                                (160, 270, "observed"), (270, 300, "missing")]
+                self.assertEqual(view["records"], [])
+                self.assertEqual(view["coverage"], [
+                    {"from": at(a), "until": at(b), "status": status} for a, b, status in expected
+                ])
+
     def test_removal_dropping_and_expiry(self):
         self.stream(f"{WORLD}/api", [])
+        deleted = {"kind": "deleted", "stream": f"{WORLD}/api", "segment": 1,
+                   "bytes": 250, "reason": "capacity", "from": BASE, "until": END}
         self.stream("monitor", [
-            {"kind": "deleted", "stream": f"{WORLD}/api", "segment": 1,
-             "bytes": 250, "reason": "capacity", "from": BASE, "until": END},
+            deleted, deleted,
             {"kind": "dropped", "world": WORLD, "service": "worker", "count": 4, "from": BASE, "until": END},
         ])
         view = runtime_logs(self.request, [WORLD], self.now)["services"]
-        self.assertEqual(view["api"]["coverage"][0]["status"], "capacity_deleted")
+        self.assertEqual(view["api"], {
+            "records": [],
+            "coverage": [{"from": BASE, "until": END, "status": "capacity_deleted"}],
+        })
         self.assertEqual(view["worker"]["coverage"][0]["status"], "missing")
         expired = runtime_logs(self.request, [WORLD], self.now + dt.timedelta(hours=72))["services"]
         self.assertEqual(expired["api"]["coverage"][0]["status"], "expired")

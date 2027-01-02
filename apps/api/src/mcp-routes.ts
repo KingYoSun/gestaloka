@@ -6,6 +6,7 @@ import type { Operations } from "@gestaloka/server/operations";
 import { MCP_CONNECT } from "@gestaloka/server/mcp";
 import { AccessError } from "@gestaloka/server/access";
 import type { WorldAccess } from "@gestaloka/server/access";
+import { recordApiFailure } from "./runtime-log.js";
 
 const descriptions: Record<string, string> = {
   "creationPolicy.read":
@@ -151,6 +152,11 @@ export async function mcpRoutes(
             });
           } catch (error) {
             if (!(error instanceof AccessError)) throw error;
+            recordApiFailure(
+              request,
+              error,
+              "worldId" in parsed.data ? parsed.data.worldId : undefined,
+            );
           }
         }
         reply.header(
@@ -202,6 +208,11 @@ export async function mcpRoutes(
                   content: [{ type: "text", text: JSON.stringify(result) }],
                 };
               } catch (error) {
+                recordApiFailure(
+                  request,
+                  error,
+                  "worldId" in input ? input.worldId : undefined,
+                );
                 if (!(error instanceof AccessError)) throw error;
                 return {
                   isError: true,
@@ -241,6 +252,7 @@ export async function mcpRoutes(
       }
     } catch (error) {
       if (!(error instanceof AccessError)) throw error;
+      recordApiFailure(request, error);
       if (error.status === 401)
         reply.header(
           "WWW-Authenticate",

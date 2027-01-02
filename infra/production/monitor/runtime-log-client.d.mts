@@ -9,3 +9,7 @@ export function recordRuntimeError(
   context?: { world?: unknown; code?: unknown },
 ): void;
 export function stopRuntimeLog(): Promise<void>;
+export function recordWorkerRuntimeError(
+  operation: string,
+  context?: { world?: unknown; code?: unknown },
+): void;

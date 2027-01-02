@@ -3,10 +3,10 @@ import { once } from "node:events";
 import { unlink } from "node:fs/promises";
 import type { BotPlay } from "@gestaloka/server/play";
 import { workerSocket } from "./deployment.js";
-import { recordRuntimeError } from "../../../infra/production/monitor/runtime-log-client.mjs";
+import { recordWorkerFailure } from "@gestaloka/server";
 
 export const logWorkerFailure = (operation: string) => (error: unknown) => {
-  recordRuntimeError(operation, "internal_error");
+  recordWorkerFailure(operation, error);
   console.error(error);
 };
 

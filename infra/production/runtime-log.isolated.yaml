@@ -25,5 +25,7 @@ services:
     environment: *recording
     volumes: [*recording-socket]
   controller:
-    environment: *recording
+    environment:
+      <<: *recording
+      GESTALOKA_RUNTIME_LOG_SOCKET_DIR: ${GESTALOKA_RUNTIME_LOG_SOCKET_DIR:?Specify the isolated collector socket directory}
     volumes: [*recording-socket]

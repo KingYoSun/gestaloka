@@ -1,11 +1,21 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  rmdir,
+  truncate,
+} from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 import { listenRuntimeLog } from "../../infra/production/monitor/runtime-log-collector.mjs";
 import { openRuntimeLog } from "../../infra/production/monitor/runtime-log-store.mjs";
 import {
@@ -63,6 +73,17 @@ async function readStream(root, stream) {
     );
   }
   return { index, entries };
+}
+
+async function plannedRecords(root, count) {
+  for (let i = 0; i < 120; i++) {
+    const controls = (await readStream(root, "monitor")).entries
+      .map((line) => line.entry)
+      .filter((entry) => entry.kind.startsWith("planned_stop_"));
+    if (controls.length >= count) return controls;
+    await delay(50);
+  }
+  assert.fail("planned stop records did not arrive");
 }
 
 test("segments survive collector replacement and lose only the over-budget stream", async (t) => {
@@ -166,12 +187,26 @@ test("choices records both dependency outcomes once and separates format errors 
   });
   const { createApp } = await import("../../apps/api/dist/app.js");
   const { AccessError } = await import("@gestaloka/server/access");
+  const { IdentityError } = await import("@gestaloka/server/identity");
+  const { z } = await import("zod");
   const access = { botChoices: async () => ({}) };
   const identity = { session: async () => ({ userId: worlds[1] }) };
   const operations = {
     authorize: async () => {},
     pool: { query: async () => ({ rowCount: 1 }) },
-    mcp: { resource: "https://example.test/mcp", options: {} },
+    mcp: {
+      resource: "https://example.test/mcp",
+      options: {},
+      verify: async () => ({
+        userId: worlds[1],
+        scopes: ["worlds.read"],
+        advertisedReadScopes: [],
+      }),
+    },
+    execute: async () => {
+      throw new Error("omit-me");
+    },
+    state: async () => z.number().parse("omit-me"),
     tokenSecret: "fixture-signing-key-for-runtime-log-test",
   };
   app = await createApp(access, identity, undefined, operations);
@@ -184,14 +219,28 @@ test("choices records both dependency outcomes once and separates format errors 
       picks: {},
       evidence: [],
     },
+    world = worlds[0],
   ) =>
     app.inject({
       method: "POST",
-      url: `/api/worlds/${worlds[0]}/session/choices`,
+      url: `/api/worlds/${world}/session/choices`,
       headers: { "x-gestaloka-request": "1" },
       payload,
     });
   assert.equal((await choices({})).statusCode, 400);
+  identity.session = async () => {
+    throw new IdentityError(401);
+  };
+  assert.equal((await choices()).statusCode, 401);
+  identity.session = async () => {
+    throw new IdentityError(503);
+  };
+  assert.equal((await choices()).statusCode, 503);
+  identity.session = async () => ({ userId: worlds[1] });
+  access.botChoices = async () => {
+    throw new AccessError(503, "BILLING_NOT_CONFIGURED", "omit-me");
+  };
+  assert.equal((await choices(undefined, worlds[1])).statusCode, 503);
   access.botChoices = async () => {
     throw new AccessError(403, "DENIED", "omit-me");
   };
@@ -221,21 +270,371 @@ test("choices records both dependency outcomes once and separates format errors 
     throw Error("omit-me");
   };
   assert.equal((await choices()).statusCode, 500);
+  assert.equal((await app.inject({ url: "/api/account" })).statusCode, 400);
+  const mcp = () =>
+    app.inject({
+      url: "/mcp",
+      method: "POST",
+      headers: {
+        host: "example.test",
+        accept: "application/json, text/event-stream",
+      },
+      payload: {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "worlds_read",
+          arguments: { worldId: worlds[0], requestId: worlds[1] },
+        },
+      },
+    });
+  const mcpResult = async () =>
+    JSON.parse((await mcp()).body.match(/^data: (.*)$/m)[1]);
+  assert.equal((await mcpResult()).result?.isError, true);
+  operations.execute = async () => {
+    throw new AccessError(403, "DENIED", "omit-me");
+  };
+  assert.equal((await mcpResult()).result?.isError, true);
   await stopRuntimeLog();
   const entries = (await readStream(root, `${worlds[0]}/api`)).entries.map(
     (line) => line.entry,
   );
-  assert.deepEqual(
-    entries.map((entry) => entry.classification),
-    [
-      "dependency_read_failed",
-      "dependency_read_failed",
-      "response_invalid",
-      "unknown_format_error",
-      "internal_error",
-    ],
+  await t.test("unexpected identity and MCP failures each add a record", () => {
+    assert.deepEqual(
+      entries.map((entry) => entry.classification),
+      [
+        "internal_error",
+        "dependency_read_failed",
+        "dependency_read_failed",
+        "response_invalid",
+        "unknown_format_error",
+        "internal_error",
+        "internal_error",
+      ],
+    );
+    assert.equal(entries.at(-1).operation, "/mcp");
+  });
+  await t.test("unconfigured billing is an expected refusal", async () => {
+    assert.deepEqual((await readStream(root, `${worlds[1]}/api`)).entries, []);
+  });
+  await t.test(
+    "an operations ZodError is an unknown format error",
+    async () => {
+      const unscoped = (await readStream(root, "unknown/api")).entries.map(
+        (line) => line.entry,
+      );
+      assert.deepEqual(
+        unscoped.map(({ operation, classification }) => [
+          operation,
+          classification,
+        ]),
+        [["/api/account", "unknown_format_error"]],
+      );
+    },
   );
   assert.ok(!JSON.stringify(entries).includes("omit-me"));
+});
+
+test("worker records separate job failures and preserves expected control-flow outcomes", async (t) => {
+  const root = await fixture(t);
+  const path = socketPath(root);
+  const keys = ["GESTALOKA_RUNTIME_LOG_SOCKET", "GESTALOKA_RUNTIME_LOG_WORLDS"];
+  const previous = keys.map((key) => process.env[key]);
+  [
+    process.env.GESTALOKA_RUNTIME_LOG_SOCKET,
+    process.env.GESTALOKA_RUNTIME_LOG_WORLDS,
+  ] = [path, worlds.join(",")];
+  const server = listenRuntimeLog(root, path, worlds);
+  await once(server, "listening");
+  t.after(async () => {
+    await stopRuntimeLog();
+    for (const [i, key] of keys.entries()) {
+      if (previous[i] === undefined) delete process.env[key];
+      else process.env[key] = previous[i];
+    }
+    server.close();
+    await once(server, "close");
+  });
+  const { WorldConstruction } = await import("@gestaloka/server/construction");
+  const { WorldPlayers } = await import("@gestaloka/server/players");
+  const { InspectionWorker } = await import("@gestaloka/server");
+  const { runEvaluation } =
+    await import("../../packages/server/dist/inspection/evaluate.js");
+  const { BotPlay } = await import("@gestaloka/server/play");
+  const { AccessError } = await import("@gestaloka/server/access");
+  const { RuntimeStopped } =
+    await import("../../packages/server/dist/runtime/control.js");
+  const { SupersededWorker } = await import("@gestaloka/server/agent");
+  const failures = [
+    Error("omit-me"),
+    new AccessError(403, "DENIED", "omit-me"),
+    new RuntimeStopped("MAINTENANCE", "omit-me"),
+    new SupersededWorker("omit-me"),
+    Error("omit-me"),
+  ];
+  const queue = {
+    work: async (...args) =>
+      args.at(-1)(
+        failures.map((_, i) => ({ id: String(i), data: { id: String(i) } })),
+      ),
+  };
+  const construction = new WorldConstruction({}, {}, queue);
+  construction.get = async () => ({ state: "running", world_id: worlds[0] });
+  construction.tick = async (id) => {
+    throw failures[Number(id)];
+  };
+  const players = new WorldPlayers(construction);
+  players.tick = construction.tick;
+  const inspection = new InspectionWorker({}, queue, "fixture");
+  inspection.tick = async () => {
+    throw Error("omit-me");
+  };
+  const session = {
+    id: worlds[1],
+    world_id: worlds[0],
+    data: {
+      number: 1,
+      turn: worlds[1],
+      members: [{ actorId: worlds[1], instant: {} }],
+    },
+  };
+  const pool = {
+    query: async (sql) => {
+      if (
+        sql.startsWith("SELECT s.* FROM bot_session") ||
+        sql.startsWith("SELECT * FROM bot_session WHERE data ? 'nextRegular'")
+      )
+        return { rows: [session] };
+      if (sql.includes("SELECT n.user_id,n.memory")) return { rows: [{}] };
+      if (sql.includes("FROM bot_plan p JOIN bot_request r"))
+        return {
+          rows: [{ id: worlds[1], world_id: worlds[0], actor_id: worlds[1] }],
+        };
+      return { rows: [] };
+    },
+    connect: async () => ({
+      query: async (sql) => {
+        if (sql.startsWith("SELECT id,prepared_turn")) throw Error("omit-me");
+        return { rows: [] };
+      },
+      release() {},
+    }),
+  };
+  const play = new BotPlay({ pool, agent: { store: {} } });
+  play.world = play.advance = async () => {
+    throw Error("omit-me");
+  };
+  const due = { world_id: worlds[0], actor_id: worlds[1], due: new Date() };
+  play.npcWork.due = async () => [due];
+  play.npcWork.claim = async () => ({ ...due, work_claim: worlds[1] });
+  play.npcWork.release = async () => {};
+  play.blueprints.recover =
+    play.applications.expire =
+    play.tools.remindAppointments =
+      async () => {};
+  t.mock.method(console, "error", () => {});
+  t.mock.method(console, "info", () => {});
+  beginRuntimeLog("worker");
+  await construction.work();
+  await players.work();
+  await assert.rejects(inspection.work(), /omit-me/);
+  const evaluation = await runEvaluation(
+    {
+      query: async (sql) => {
+        if (sql.includes("RETURNING manifest_id"))
+          return { rows: [{ manifest_id: "fixture", configuration: {} }] };
+        if (sql.startsWith("SELECT data FROM inspection_manifest"))
+          return { rows: [{ data: { rejected: "omit-me" } }] };
+        return { rows: [] };
+      },
+    },
+    worlds[1],
+    "fixture",
+  );
+  assert.equal(evaluation.status, "failed");
+  await play.tickNpcs();
+  await play.expire();
+  await stopRuntimeLog();
+  const entries = (await readStream(root, `${worlds[0]}/worker`)).entries.map(
+    (line) => line.entry,
+  );
+  const unscoped = (await readStream(root, "unknown/worker")).entries.map(
+    (line) => line.entry,
+  );
+  assert.deepEqual(
+    entries.map((entry) => entry.operation),
+    [
+      "world_construction",
+      "world_construction",
+      "instant_turn",
+      "server_npc_turn",
+      "expire_turn",
+      "settle_ended_turn",
+    ],
+  );
+  assert.deepEqual(
+    unscoped.map((entry) => entry.operation),
+    [
+      "world_join",
+      "world_join",
+      "narrative_inspection",
+      "inspection_evaluation",
+    ],
+  );
+  assert.ok(!JSON.stringify([...entries, ...unscoped]).includes("omit-me"));
+});
+
+test("record-check installation lists the runtime query module alongside the existing entry point", async () => {
+  const instructions = await readFile(
+    new URL("../../infra/production/openclaw/record-check.md", import.meta.url),
+    "utf8",
+  );
+  assert.match(instructions, /record-check\.py[^\n]*runtime_log_query\.py/);
+});
+
+test("controller uses the isolated Compose overlay when recreating runtime services", async (t) => {
+  const { BackupEngine } = await import("../../infra/production/engine.mjs");
+  const calls = [];
+  const engine = new BackupEngine(await fixture(t), async (args) => {
+    calls.push(args);
+  });
+  engine.project = "runtime-fixture";
+  const name = "GESTALOKA_RUNTIME_LOG_SOCKET_DIR";
+  const previous = process.env[name];
+  process.env[name] = "/tmp/fixture-runtime-log";
+  t.after(() => {
+    if (previous === undefined) delete process.env[name];
+    else process.env[name] = previous;
+  });
+  engine.env = { DEPLOYMENT_MODE: "testing" };
+  await engine.compose("up", "-d", "api", "worker");
+  assert.ok(
+    calls[0].includes("/app/infra/production/runtime-log.isolated.yaml"),
+  );
+  engine.env.DEPLOYMENT_MODE = "production";
+  await engine.compose("up", "-d", "api", "worker");
+  assert.ok(
+    !calls[1].includes("/app/infra/production/runtime-log.isolated.yaml"),
+  );
+});
+
+test("failed index replacement after deletion does not reuse the removed segment", async (t) => {
+  for (const restart of [false, true]) {
+    await t.test(
+      restart ? "after restarting" : "while collector is still running",
+      async (t) => {
+        const root = await fixture(t);
+        let now = start;
+        const options = { now: () => now, eventLimit: 810 };
+        let store = openRuntimeLog(root, worlds, options);
+        const stream = `${worlds[0]}/api`;
+        store.append(stream, event(now));
+        const temporary = file(root, stream, "index.json.tmp");
+        await mkdir(temporary);
+        now += 10;
+        assert.throws(() => store.append(stream, event(now)));
+        await rmdir(temporary);
+        if (restart) store = openRuntimeLog(root, worlds, options);
+        now += 10;
+        const entry = {
+          ...event(now),
+          revision: "unknown",
+          operation: "fixture",
+          classification: "internal_error",
+          code: null,
+        };
+        store.append(stream, entry);
+        const { index, entries } = await readStream(root, stream);
+        assert.equal(index.lastSegment, 2);
+        assert.deepEqual(
+          entries.map((line) => line.entry),
+          [entry],
+        );
+      },
+    );
+  }
+});
+
+test("a restored collector receives both boundaries of a planned stop", async (t) => {
+  const root = await fixture(t);
+  const path = socketPath(root);
+  const end = beginPlannedRuntimeStop(path, "backup", ["api", "worker"]);
+  await delay(200);
+  const server = listenRuntimeLog(root, path, worlds);
+  await once(server, "listening");
+  t.after(async () => {
+    server.close();
+    await once(server, "close");
+  });
+  try {
+    assert.deepEqual(
+      (await plannedRecords(root, 1)).map(({ kind }) => kind),
+      ["planned_stop_start"],
+    );
+  } finally {
+    end();
+  }
+  const controls = await plannedRecords(root, 2);
+  assert.deepEqual(
+    controls.map(({ kind }) => kind),
+    ["planned_stop_start", "planned_stop_end"],
+  );
+  assert.equal(controls[0].id, controls[1].id);
+  assert.equal(
+    Date.parse(controls[0].plannedUntil) - Date.parse(controls[0].at),
+    30 * 60_000,
+  );
+});
+
+test("a planned stop can finish while collection is down and retries after the caller exits", async (t) => {
+  const root = await fixture(t);
+  const path = socketPath(root);
+  const client = new URL(
+    "../../infra/production/monitor/runtime-log-client.mjs",
+    import.meta.url,
+  ).href;
+  const run = promisify(execFile);
+  await run(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+    import { beginPlannedRuntimeStop } from ${JSON.stringify(client)};
+    beginPlannedRuntimeStop(${JSON.stringify(path)}, "deploy", ["api"])();
+  `,
+    ],
+    { timeout: 4000 },
+  );
+  const server = listenRuntimeLog(root, path, worlds);
+  await once(server, "listening");
+  t.after(async () => {
+    server.close();
+    await once(server, "close");
+  });
+  const [started, ended] = await plannedRecords(root, 2);
+  assert.equal(started.kind, "planned_stop_start");
+  assert.equal(ended.kind, "planned_stop_end");
+  assert.equal(ended.id, started.id);
+});
+
+test("a segment shorter than the published offset is discarded on reopening", async (t) => {
+  const root = await fixture(t);
+  const stream = `${worlds[0]}/api`;
+  const options = { now: () => start };
+  openRuntimeLog(root, worlds, options).append(stream, event(start));
+  await truncate(file(root, stream, "1.jsonl"), 190);
+  openRuntimeLog(root, worlds, options).append(stream, event(start + 1));
+  const { index, entries } = await readStream(root, stream);
+  assert.deepEqual(
+    index.segments.map(({ id }) => id),
+    [2],
+  );
+  assert.deepEqual(
+    entries.map((line) => line.entry),
+    [event(start + 1)],
+  );
 });
 
 test("a stopped collector bounds producer memory and records measured losses after recovery", async (t) => {
@@ -281,11 +680,9 @@ test("a stopped collector bounds producer memory and records measured losses aft
   }
   assert.ok(dropped >= 16, `saved ${recorded}, dropped ${dropped}`);
   assert.equal(recorded + dropped, 80);
-  const end = await beginPlannedRuntimeStop(path, "backup", ["api", "worker"]);
-  await end();
-  const controls = (await readStream(root, "monitor")).entries.map(
-    (line) => line.entry,
-  );
+  const end = beginPlannedRuntimeStop(path, "backup", ["api", "worker"]);
+  end();
+  const controls = await plannedRecords(root, 2);
   const [planned, ended] = controls.slice(-2);
   assert.equal(planned.kind, "planned_stop_start");
   assert.deepEqual(planned.slots, ["api", "worker"]);

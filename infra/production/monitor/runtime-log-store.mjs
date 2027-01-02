@@ -53,20 +53,31 @@ export function openRuntimeLog(
     const dir = join(root, name);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const file = join(dir, "index.json");
-    const index = existsSync(file)
+    const hadIndex = existsSync(file);
+    const index = hadIndex
       ? JSON.parse(readFileSync(file, "utf8"))
       : { lastSegment: 0, segments: [] };
-    if (!existsSync(file)) writeIndex(dir, index);
     const committed = new Map(
       index.segments.map((segment) => [segment.id, segment.bytes]),
     );
+    const intact = new Set();
     for (const path of readdirSync(dir)) {
       const nameMatch = /^(\d+)\.jsonl$/.exec(path);
       if (!nameMatch) continue;
-      const bytes = committed.get(Number(nameMatch[1]));
+      const id = Number(nameMatch[1]);
+      const bytes = committed.get(id);
       const full = join(dir, path);
-      if (bytes === undefined) unlinkSync(full);
-      else if (statSync(full).size > bytes) truncateSync(full, bytes);
+      const size = statSync(full).size;
+      if (bytes === undefined || size < bytes) {
+        unlinkSync(full);
+      } else {
+        if (size > bytes) truncateSync(full, bytes);
+        intact.add(id);
+      }
+    }
+    if (!hadIndex || intact.size !== index.segments.length) {
+      index.segments = index.segments.filter(({ id }) => intact.has(id));
+      writeIndex(dir, index);
     }
     streams.set(name, {
       dir,
@@ -78,6 +89,7 @@ export function openRuntimeLog(
   function publish(stream, index) {
     writeIndex(stream.dir, index);
     stream.index = index;
+    stream.indexDirty = false;
   }
 
   function remove(name, segment, reason) {
@@ -98,15 +110,19 @@ export function openRuntimeLog(
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
-    publish(stream, {
+    stream.index = {
       lastSegment: stream.index.lastSegment,
       segments: stream.index.segments.filter(({ id }) => id !== segment.id),
-    });
+    };
+    // Keep the cursor past a removed segment even if the index write fails.
+    stream.indexDirty = true;
+    publish(stream, stream.index);
   }
 
   function append(name, entry) {
     const stream = streams.get(name);
     if (!stream) throw Error("unregistered runtime log stream");
+    if (stream.indexDirty) publish(stream, stream.index);
     const savedAt = iso(now());
     const from = name === monitorStream ? savedAt : entry.at;
     const until = iso(Date.parse(from) + 1);
@@ -165,6 +181,7 @@ export function openRuntimeLog(
   function sweep() {
     const cutoff = iso(now() - retention);
     for (const [name, stream] of streams) {
+      if (stream.indexDirty) publish(stream, stream.index);
       for (const segment of stream.index.segments)
         if (segment.until <= cutoff) remove(name, segment, "expired");
     }

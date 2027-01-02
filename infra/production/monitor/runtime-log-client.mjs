@@ -1,5 +1,7 @@
+import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createConnection } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 import { errorCodes, unknownWorld } from "./runtime-log-format.mjs";
 
 function transmit(path, row, ref = false) {
@@ -106,6 +108,7 @@ export function beginRuntimeLog(service) {
   const onFatal = () => active?.record("uncaught_exception", "internal_error");
   process.on("uncaughtExceptionMonitor", onFatal);
   active = {
+    service,
     record(operation, classification, context = {}) {
       enqueue({
         at: clock(),
@@ -136,27 +139,71 @@ export function recordRuntimeError(operation, classification, context) {
   active?.record(operation, classification, context);
 }
 
+export function recordWorkerRuntimeError(operation, context) {
+  if (active?.service === "worker")
+    active.record(operation, "internal_error", context);
+}
+
 export async function stopRuntimeLog() {
   const client = active;
   active = undefined;
   await client?.stop();
 }
 
-export async function beginPlannedRuntimeStop(path, reason, slots) {
+export function beginPlannedRuntimeStop(path, reason, slots) {
   if (!path) return;
   const id = randomUUID();
   const now = Date.now();
   const at = new Date(now).toISOString();
   const plannedUntil = new Date(now + 30 * 60_000).toISOString();
-  await transmit(
-    path,
-    { kind: "planned_stop_start", id, at, plannedUntil, reason, slots },
-    true,
-  );
-  return () =>
-    transmit(
-      path,
-      { kind: "planned_stop_end", id, at: new Date().toISOString() },
-      true,
+  const start = {
+    kind: "planned_stop_start",
+    id,
+    at,
+    plannedUntil,
+    reason,
+    slots,
+  };
+  try {
+    const sender = fork(
+      new URL(import.meta.url),
+      [path, JSON.stringify(start)],
+      {
+        detached: true,
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
+        execArgv: [],
+        windowsHide: true,
+      },
     );
+    sender.on("error", () => {});
+    sender.unref();
+    sender.channel?.unref();
+    return () => {
+      if (!sender.connected) return;
+      sender.channel?.ref();
+      sender.send(
+        { kind: "planned_stop_end", id, at: new Date().toISOString() },
+        () => {
+          if (sender.connected) sender.disconnect();
+        },
+      );
+    };
+  } catch {
+    // The recorder is optional during a service transition.
+  }
+}
+
+if (import.meta.main && process.send) {
+  const [, , path, encodedStart] = process.argv;
+  const end = new Promise((resolve) => {
+    process.once("message", resolve);
+    process.once("disconnect", () => resolve(undefined));
+  });
+  const send = async (entry) => {
+    while (!(await transmit(path, entry, true).catch(() => false)))
+      await delay(1000);
+  };
+  await send(JSON.parse(encodedStart));
+  const finished = await end;
+  if (finished) await send(finished);
 }
