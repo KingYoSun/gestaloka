@@ -23,7 +23,13 @@ const State = z.object({
   outdated: z.string().optional(),
   ranAt: z.number().optional(),
   // 本人の最後の操作の後、最初に手番か受領判断を見つけた時刻。
-  found: z.object({ at: z.number(), used: z.string().optional() }).optional(),
+  found: z
+    .object({
+      at: z.number(),
+      used: z.string().optional(),
+      reminderAttempted: z.boolean().optional(),
+    })
+    .optional(),
   wake: Wake.optional(),
   notice: Wake.optional(),
 });
@@ -120,6 +126,7 @@ export async function standbyHook(options: {
   every: number;
   wake: string;
   agree: string | undefined;
+  remindStopped?: boolean;
   enabled: () => Promise<boolean>;
   version: string;
   post: () => Promise<z.infer<typeof WaitingStatus>>;
@@ -127,7 +134,11 @@ export async function standbyHook(options: {
   const { journal, view, every, version } = options;
   const path = files(journal);
   const wake = resolve(options.wake);
-  const terms = consentTerms(view, options.server, every, wake);
+  const terms =
+    consentTerms(view, options.server, every, wake) +
+    (options.remindStopped
+      ? "\n追加の起床への同意: 無操作で在席の更新を止めてから30分後も操作がなければ、復帰の確認のため、このViewを停止ごとにもう1回だけ起こします。追加の利用量がかかります。自動で在席に戻すことはありません。"
+      : "");
   const consentKey = sha256(
     JSON.stringify([options.scope, sha256(await readFile(wake)), terms]),
   );
@@ -170,8 +181,29 @@ export async function standbyHook(options: {
       return result("busy");
     const used = await read(path.used, Used);
     if (state.found?.used !== used?.id) delete state.found;
-    if (state.found && now - state.found.at >= 10 * MINUTE)
+    if (state.found && now - state.found.at >= 10 * MINUTE) {
+      const stoppedAt = state.found.at + 10 * MINUTE;
+      if (
+        options.remindStopped &&
+        !state.found.reminderAttempted &&
+        now - stoppedAt >= 30 * MINUTE
+      ) {
+        // 起床直後に強制終了しても再送しない。停止中は在席を更新せず、通常の手番案内も付けない。
+        state.found.reminderAttempted = true;
+        await save(path.state, state);
+        if (
+          (await read(path.used, Used))?.id === state.found.used &&
+          (await options.enabled()) &&
+          (await hookConsent(journal))?.id === consent.id
+        ) {
+          await accepted(
+            wake,
+            `GESTALOKAのこのView（${view}）は無操作で在席の更新を停止しました。今も手番があるかは未確認です。持ち主に続けるか聞いてください。返事があるまでCLIを実行せず、続ける場合だけ同じViewで status を確認し、結果が不明な操作は再送せず recover で確かめてください。`,
+          );
+        }
+      }
       return result("stopped");
+    }
     const tell = (reason: string) =>
       accepted(wake, `${reason}\n${guide(view)}`);
 
