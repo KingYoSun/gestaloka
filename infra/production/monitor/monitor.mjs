@@ -4,7 +4,7 @@
 //   critical: 毎分。DBのロック待ちとAPIの不調を見て、該当コンテナーを再起動する。
 //   play:     10分ごと。止まった手番・参加生成を管理MCPで再開する。
 //   hourly:   毎時。予算・LLM費用・プレイヤー報告・NPC昇格申請を見る。
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -72,6 +72,7 @@ async function deliver(body) {
     signal: AbortSignal.timeout(20000),
     headers: {
       authorization: `Bearer ${key}`,
+      ...(body.caseKey ? { "Idempotency-Key": body.caseKey } : {}),
       "content-type": "application/json",
     },
     body: JSON.stringify(body),
@@ -724,8 +725,74 @@ async function hourly() {
   state.since = now.toISOString();
 }
 
+const exceptionSettings = "exception-alerts.json";
+const exceptionMode = "exception-alerts";
+const isExceptionRun = mode === exceptionMode;
+const exceptions =
+  mode === "critical" && existsSync(DIR + exceptionSettings)
+    ? new Promise((resolve) => {
+        // A slow transport must not block the old checks or overlap the next
+        // minute's read and delivery of this pending batch.
+        const child = spawn(
+          "flock",
+          [
+            "-n",
+            "-E",
+            "0",
+            DIR + "state/exception-alerts.lock",
+            process.execPath,
+            fileURLToPath(import.meta.url),
+            exceptionMode,
+            ...(dry ? ["--dry"] : []),
+          ],
+          { stdio: "inherit" },
+        );
+        child.on("error", () => {
+          log("例外監視を開始できませんでした");
+          resolve(false);
+        });
+        child.on("close", (code) => resolve(code === 0));
+      })
+    : null;
+
+async function exceptionAlerts() {
+  const settings = read(exceptionSettings, null);
+  if (!settings?.enabled) return;
+  if (typeof settings.root !== "string" || !settings.root)
+    throw Error("runtime log directory required");
+  const { pollExceptionAlerts, trialLimits } =
+    await import("./exception-alerts.mjs");
+  const { readExceptionBatch } = await import("./exception-log-reader.mjs");
+  const limits = { ...trialLimits };
+  for (const key of Object.keys(limits)) {
+    if (settings.limits?.[key] === undefined) continue;
+    if (!Number.isSafeInteger(settings.limits[key]) || settings.limits[key] < 1)
+      throw Error("invalid exception alert threshold");
+    limits[key] = settings.limits[key];
+  }
+  const state = read(stateFile, {});
+  let batch;
+  try {
+    batch = readExceptionBatch(settings.root, state, now.getTime());
+  } catch {
+    log("運用記録を読み取れませんでした");
+  }
+  await pollExceptionAlerts({
+    state,
+    batch,
+    now: now.getTime(),
+    limits,
+    save: (updated) => {
+      if (!dry) write(stateFile, updated);
+    },
+    deliver: dry ? (body) => console.log(JSON.stringify(body)) : deliver,
+  });
+}
+
 try {
-  if (mode === "critical") {
+  if (isExceptionRun) {
+    await exceptionAlerts();
+  } else if (mode === "critical") {
     await critical();
     if (!dry && existsSync(DIR + "keys/heartbeat.json")) {
       try {
@@ -763,7 +830,8 @@ try {
   if (
     !dry &&
     (operations?.active || operations?.npcActive) &&
-    mode !== "critical"
+    mode !== "critical" &&
+    !isExceptionRun
   ) {
     const relay = await import("./openclaw.mjs");
     if (mode === "play") await relay.reviewWork(operations, sql, sh);
@@ -771,25 +839,32 @@ try {
       await relay.reviewProject(operations);
   }
 } catch (e) {
-  log("ERROR", e.message);
-  // 監視自体が続けて失敗するときも知らせる(同じ失敗は6時間に1回)。
-  const key = `${mode}:${e.message.slice(0, 80)}`;
-  if (
-    state.failure?.key !== key ||
-    Date.now() - state.failure.at > 6 * 3600000
-  ) {
-    state.failure = { key, at: Date.now() };
-    await notify(
-      "monitor-error",
-      `監視スクリプト(${mode})が失敗しました: ${e.message.slice(0, 200)}`,
-      {},
-    );
+  if (isExceptionRun) {
+    log("例外監視の状態を更新できませんでした");
+  } else {
+    log("ERROR", e.message);
+    // 監視自体が続けて失敗するときも知らせる(同じ失敗は6時間に1回)。
+    const key = `${mode}:${e.message.slice(0, 80)}`;
+    if (
+      state.failure?.key !== key ||
+      Date.now() - state.failure.at > 6 * 3600000
+    ) {
+      state.failure = { key, at: Date.now() };
+      await notify(
+        "monitor-error",
+        `監視スクリプト(${mode})が失敗しました: ${e.message.slice(0, 200)}`,
+        {},
+      );
+    }
   }
   process.exitCode = 1;
 } finally {
-  if (!dry) {
-    if (outbox.length) write(outboxFile, outbox);
-    write(stateFile, state);
+  if (!isExceptionRun) {
+    if (!dry) {
+      if (outbox.length) write(outboxFile, outbox);
+      write(stateFile, state);
+    }
+    await flush();
   }
-  await flush();
+  if (exceptions && !(await exceptions)) process.exitCode = 1;
 }
