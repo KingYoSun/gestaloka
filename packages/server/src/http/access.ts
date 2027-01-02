@@ -6,6 +6,7 @@ import { publishedLaws } from "../runtime/extension-laws.js";
 import { BotPlay } from "../runtime/bot-play.js";
 import { requestStages, stage } from "../runtime/request-stages.js";
 import {
+  diceReasons,
   playDiceMessages,
   unrolledReasons,
 } from "../runtime/play-dice-messages.js";
@@ -1210,7 +1211,7 @@ export class WorldAccess {
             : [];
         })
       : [];
-    const reasons = await this.botPlay.diceReasons(this.pool, [
+    const reasons = await diceReasons(this.pool, [
       ...own.map((row) => ({
         ...row,
         text: byRequest.get(row.id)![0]!.input,
