@@ -12,10 +12,15 @@ import { WorldConstruction } from "@gestaloka/server/construction";
 import { BotPlay } from "@gestaloka/server/play";
 import { WorldScenes } from "@gestaloka/server/scene";
 import { WorldPlayers } from "@gestaloka/server/players";
-import { startPlayLoop } from "./play-loop.js";
+import { logWorkerFailure, startPlayLoop } from "./play-loop.js";
+import {
+  beginRuntimeLog,
+  stopRuntimeLog,
+} from "../../../infra/production/monitor/runtime-log-client.mjs";
 
+beginRuntimeLog("worker");
 const databases = connectDatabases();
-databases.queue.on("error", (error) => console.error(error));
+databases.queue.on("error", logWorkerFailure("queue"));
 let monitor: RuntimeMonitor | undefined;
 let stopPlay: (() => Promise<void>) | undefined;
 try {
@@ -71,15 +76,17 @@ try {
     undefined,
     async () => {
       await Promise.all([
-        play.npcWork.indexMemory().catch(console.error),
+        play.npcWork.indexMemory().catch(logWorkerFailure("index_npc_memory")),
         construction.agent.store
           .backfillObservationReferences()
-          .catch(console.error),
-        summarizeCostHour(databases.postgres).catch(console.error),
+          .catch(logWorkerFailure("backfill_observation_references")),
+        summarizeCostHour(databases.postgres).catch(
+          logWorkerFailure("summarize_hourly_cost"),
+        ),
         indexJudgmentMaterials(
           construction.agent.store,
           databases.postgres,
-        ).catch(console.error),
+        ).catch(logWorkerFailure("index_judgment_materials")),
       ]);
     },
     workers,
@@ -97,5 +104,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const)
       stopPlay?.(),
       databases.queue.stop(),
       monitor?.stop(),
-    ]).then(() => databases.close());
+    ])
+      .then(() => databases.close())
+      .then(stopRuntimeLog);
   });

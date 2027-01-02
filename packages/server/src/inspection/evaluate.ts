@@ -14,6 +14,7 @@ import { parseOutput } from "../llm/prompt.js";
 import { digest } from "./store.js";
 import { measure } from "./measure.js";
 import { ResponsePart, responseCoverage } from "../response-coverage.js";
+import { recordWorkerFailure } from "../runtime/worker-failure.js";
 
 export async function inspectionSkill() {
   const root = new URL(
@@ -804,6 +805,8 @@ export async function runEvaluation(
   const started = Date.now(),
     skill = await inspectionSkill();
   let model: LlmClient | undefined;
+  let world: string | undefined;
+  let failure: unknown;
   let result: Record<string, unknown> = {
     runId: id,
     manifestId: row.manifest_id,
@@ -823,6 +826,7 @@ export async function runEvaluation(
         ])
       ).rows[0].data,
     );
+    world = manifest.selection.worldId;
     const config = (
       await pool.query(
         "SELECT configuration FROM llm_settings WHERE version=$1",
@@ -860,6 +864,7 @@ export async function runEvaluation(
           : "complete",
     };
   } catch (error) {
+    failure = error;
     result = {
       ...result,
       status: error instanceof BudgetUnavailable ? "partial" : "failed",
@@ -894,5 +899,7 @@ export async function runEvaluation(
     "UPDATE inspection_evaluation SET status=$2,result=$3,lease_until=NULL WHERE id=$1",
     [id, result.status, JSON.stringify(result)],
   );
+  if (result.status === "failed")
+    recordWorkerFailure("inspection_evaluation", failure, world);
   return result;
 }

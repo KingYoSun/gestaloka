@@ -10,7 +10,7 @@ import { playerCli } from "../support/player-cli.js";
 
 const botPlay = setupBotPlayFixture();
 type Reply = Record<string, unknown>;
-type Cut = "成立の後" | "成立の前" | "内容の保存の前";
+type Cut = "成立の後" | "成立の前" | "確定を試みる前" | "内容の保存の前";
 
 const places = /店の裏|倉の前/g;
 const uuid = /[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}/g;
@@ -184,13 +184,21 @@ async function stage(cli: boolean) {
       );
     else {
       const commit = f.store.commit.bind(f.store);
-      const stop = vi
-        .spyOn(f.store, "commit")
-        .mockImplementationOnce(async (...args) => {
-          reached = args[2].commitId;
-          if (cut === "成立の後") await commit(...args);
-          return broken();
-        });
+      const stop =
+        cut === "確定を試みる前"
+          ? vi
+              .spyOn(f.store, "claim")
+              .mockImplementationOnce(async (_world, id) => {
+                reached = id;
+                return broken();
+              })
+          : vi
+              .spyOn(f.store, "commit")
+              .mockImplementationOnce(async (...args) => {
+                reached = args[2].commitId;
+                if (cut === "成立の後") await commit(...args);
+                return broken();
+              });
       await first();
       stop.mockRestore();
       expect(!!(await f.store.receipt(f.graph, reached))).toBe(
@@ -923,5 +931,263 @@ test(
       expect(await s.result(requestId)).toBeNull();
       expect(await s.state()).toEqual(before);
     }),
+  120000,
+);
+
+// 設計図の段階を完成させる提供と、要件の途中までの提供。どちらも判断モデルが「合う」と答え、判定の計画が残る。
+const staged = (s: Stage) => blueprints(s, "焚き木");
+const partial = async (s: Stage) =>
+  (await staged(s)).map((direct) => ({ ...direct, count: 1 }));
+const reserved = (s: Stage) => provisions(s, { label: "焚き木" });
+const withdraw = (s: Stage, { reservationId }: Direct) =>
+  s.send(0, { command: "withdraw", reservationId });
+const spend = (s: Stage, { itemId }: Direct) =>
+  s.apply([{ type: "consume", id: itemId, count: 1 }]);
+const conflict = { state: "conflict", reason: expect.any(String) as string };
+const cancelled = { state: "cancelled" };
+const done = { quest: { phase: "done" } };
+type Actual = {
+  name: string;
+  setup: (s: Stage) => Promise<Direct[]>;
+  cut: Cut;
+  // 止まってから再送するまでの出来事。
+  meanwhile?: (s: Stage, direct: Direct) => Promise<unknown>;
+  recovered?: boolean;
+  cli?: boolean;
+  race?: "再送" | "回収";
+  // 1回目の再送を、世界で成立した直後か、世界を読む所で止める。
+  broken?: "成立の直後" | "読めない";
+  expected: Reply;
+  // 提供で減る薪、提供者の取り置き、できる棚。
+  change?: [used: number, kept: number, made: number];
+};
+const completed: [number, number, number] = [2, 0, 1];
+const actuals: Actual[] = [
+  ...[false, true].map((cli) => ({
+    name: `1a 段階を完成させる提供${cli ? "（CLI）" : ""}`,
+    setup: staged,
+    cut: "成立の前" as const,
+    cli,
+    expected: done,
+    change: completed,
+  })),
+  {
+    name: "1c 中止より先に完成した提供",
+    setup: staged,
+    cut: "成立の前",
+    meanwhile: (s, { reservationId: questId }) =>
+      expect(
+        s.send(0, { command: "blueprint-cancel", questId }),
+      ).rejects.toThrow("材料を集めている"),
+    expected: done,
+    change: completed,
+  },
+  ...[false, true].flatMap((recovered) => [
+    {
+      name: `1d 世界が競合した提供${recovered ? "（回収が先）" : ""}`,
+      setup: staged,
+      cut: "成立の前" as const,
+      meanwhile: spend,
+      recovered,
+      expected: conflict,
+    },
+    {
+      name: `1d 製作物の枠がない提供${recovered ? "（回収が先）" : ""}`,
+      setup: staged,
+      cut: "成立の前" as const,
+      meanwhile: (s: Stage, { reservationId }: Direct) =>
+        s.made("石" + String(reservationId), 0, 1),
+      recovered,
+      expected: { ...conflict, code: "INVENTORY_CAPACITY_EXCEEDED" },
+    },
+    {
+      name: `${recovered ? "2b 回収の後" : "2a"} 予約が先に終わった提供`,
+      setup: reserved,
+      cut: "成立の後" as const,
+      meanwhile: withdraw,
+      recovered,
+      expected: conflict,
+    },
+    {
+      name: `3a 段階を完成させない提供${recovered ? "（回収が先に不成立）" : ""}`,
+      setup: partial,
+      cut: "成立の前" as const,
+      ...(recovered && { meanwhile: spend }),
+      recovered,
+      expected: cancelled,
+    },
+    {
+      name: `3a 予約への提供${recovered ? "（回収が先に不成立）" : ""}`,
+      setup: reserved,
+      cut: recovered ? ("確定を試みる前" as const) : ("成立の前" as const),
+      ...(recovered && { meanwhile: withdraw }),
+      recovered,
+      expected: cancelled,
+    },
+  ]),
+  {
+    name: "2a 予約が先に終わった提供（CLI）",
+    setup: reserved,
+    cut: "成立の後",
+    meanwhile: withdraw,
+    cli: true,
+    expected: conflict,
+  },
+  {
+    name: "3b 予約が続いている提供",
+    setup: reserved,
+    cut: "成立の後",
+    expected: { state: "accepted" },
+    change: [0, 2, 0],
+  },
+  ...(["再送", "回収"] as const).flatMap((race) => [
+    {
+      name: `4 段階を完成させる提供（${race}と同時）`,
+      setup: staged,
+      cut: "成立の前" as const,
+      race,
+      expected: done,
+      change: completed,
+    },
+    {
+      name: `4 予約が先に終わった提供（${race}と同時）`,
+      setup: reserved,
+      cut: "成立の後" as const,
+      meanwhile: withdraw,
+      race,
+      expected: conflict,
+    },
+  ]),
+  {
+    name: "5a 再送も成立の直後に止まった提供",
+    setup: staged,
+    cut: "成立の前",
+    broken: "成立の直後",
+    expected: done,
+    change: completed,
+  },
+  {
+    name: "5b 世界を読めない間の、段階を完成させる提供",
+    setup: staged,
+    cut: "成立の前",
+    broken: "読めない",
+    expected: done,
+    change: completed,
+  },
+  {
+    name: "5b 世界を読めない間の、予約が先に終わった提供",
+    setup: reserved,
+    cut: "成立の後",
+    meanwhile: withdraw,
+    broken: "読めない",
+    expected: conflict,
+  },
+];
+
+test.each(actuals)(
+  "判定の計画が残る提供の再送は、同じ手番でも次の手番でも、品と予約の実際の結果を一度だけ保存する: $name（#1861、ADR-242）",
+  async ({
+    setup,
+    cut,
+    meanwhile,
+    recovered,
+    cli,
+    race,
+    broken: stop,
+    expected,
+    change = [0, 0, 0],
+  }) =>
+    withStage(async (s) => {
+      const directs = await setup(s);
+      if (cli) await s.connect(1);
+      const counts = async ({ itemId }: Direct) => {
+        const { held, notices } = await s.state();
+        const count = (label: string) =>
+          held
+            .flat()
+            .filter((text) => text.startsWith(label + "×"))
+            .reduce((n, text) => n + Number(text.split("×")[1]), 0);
+        const kept = await s.store.context(s.graph).reserved(itemId as string);
+        return {
+          values: [-count("薪"), kept, count("棚")],
+          notices: notices.filter((text) => text.includes("製作が完了")).length,
+        };
+      };
+      for (const [turn, direct] of directs.entries()) {
+        botPlay.mockCraft({ valid: 1, fits: 1 });
+        // 製作物を受け取る人の空きを、いつも1枠にする。
+        await s.store.configureInventory(s.graph, true, {
+          carrySlots: turn + 1,
+        });
+        const recovery = vi
+          .spyOn(s.access.botPlay.blueprints, "recover")
+          .mockResolvedValue(undefined);
+        const before = await counts(direct);
+        const { requestId, resend, settled } = await s.interrupted(
+          1,
+          direct,
+          cut,
+        );
+        expect(
+          await s.rows("SELECT id FROM bot_plan WHERE id=$1", [requestId]),
+        ).toHaveLength(1);
+        const spent = meanwhile === spend ? 1 : 0;
+        await meanwhile?.(s, direct);
+        if (turn) await s.nextTurn(1);
+        if (recovered) {
+          recovery.mockRestore();
+          await s.recover();
+          expect(await settled()).toBe(true);
+        }
+        expect(await s.result(requestId)).toBeNull();
+        const asked = vi
+          .spyOn(botPlay.runtime.agent.model, "decide")
+          .mockClear()
+          .mockRejectedValue(new Error("判断モデルを使えない"));
+        const { scenes, history, spent: sp } = await s.state();
+        if (stop) {
+          const commit = s.store.commit.bind(s.store);
+          const failing =
+            stop === "読めない"
+              ? vi
+                  .spyOn(s.store, "receipts")
+                  .mockRejectedValueOnce(new Error("世界の記録を読めない"))
+              : vi
+                  .spyOn(s.store, "commit")
+                  .mockImplementationOnce(async (...args) => {
+                    await commit(...args);
+                    return broken();
+                  });
+          expect(await resend()).toMatchObject({ http: 500 });
+          expect(failing).toHaveBeenCalled();
+          failing.mockRestore();
+          expect(await s.result(requestId)).toBeNull();
+        }
+        if (race === "回収") recovery.mockRestore();
+        const [reply, other] = await Promise.all([
+          resend(),
+          race === "再送" ? resend() : race && s.recover(),
+        ]);
+        if (!cli) expect(reply).toMatchObject({ http: 200 });
+        expect(same(reply)).toMatchObject(expected);
+        if (race === "再送") expect(same(other!)).toEqual(same(reply));
+        const saved = await s.result(requestId);
+        expect(saved).toMatchObject(expected);
+        // 後の回収と再送でも、結果・品・取り置き・通知は変わらない。
+        recovery.mockRestore();
+        await s.recover();
+        expect(same(await resend())).toEqual(same(reply));
+        expect(await s.result(requestId)).toEqual(saved);
+        const after = await counts(direct);
+        expect(after.values.map((n, i) => n - before.values[i]!)).toEqual([
+          change[0] + spent,
+          change[1],
+          change[2],
+        ]);
+        expect(after.notices - before.notices).toBe(change[2] * 2);
+        expect(await s.state()).toMatchObject({ scenes, history, spent: sp });
+        expect(asked).not.toHaveBeenCalled();
+      }
+    }, cli),
   120000,
 );

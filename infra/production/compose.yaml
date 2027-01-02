@@ -12,6 +12,7 @@ x-app: &app
       VITE_USER_APP_URL: ${ORY_APP_URL}
       VITE_ADMIN_APP_URL: ${ORY_ADMIN_APP_URL}
       VITE_DISCORD_INVITE_URL: ${DISCORD_INVITE_URL:-}
+      GESTALOKA_SOURCE_REVISION: ${GESTALOKA_SOURCE_REVISION:-}
     labels:
       org.opencontainers.image.revision: ${GESTALOKA_SOURCE_REVISION:-}
   environment: &app-env

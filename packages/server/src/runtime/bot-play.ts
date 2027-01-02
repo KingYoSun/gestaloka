@@ -247,6 +247,7 @@ import {
   type ReservationPatrol,
 } from "./reservation-patrol.js";
 import { rewardFreed, stageIds } from "./reservation-outcomes.js";
+import { recordWorkerFailure } from "./worker-failure.js";
 import { ExecutionBudget, ExecutionLimit } from "../execution-budget.js";
 import {
   WorldConflict,
@@ -320,7 +321,8 @@ import {
   locationRecords,
   returnRoute,
 } from "../world/locations.js";
-import { readPlaceSeries, recordPlaceSeries } from "../world/place-series.js";
+import { recordPlaceSeries } from "../world/place-series.js";
+import { exploreGeography } from "./explore-geography.js";
 import {
   environmentTables,
   placeEnvironment,
@@ -349,6 +351,11 @@ import {
 } from "./base-policy.js";
 import { boardPage, boardPlayer } from "./place-board.js";
 import { placePeopleLimit, readPlacePeople } from "./place-people.js";
+import {
+  arrangeSkills,
+  readSkillLayout,
+  saveViewerSettings,
+} from "./viewer-settings.js";
 import { isNonCombatPlace, type CombatPolicy } from "../world/noncombat.js";
 import { canonical, parseOutput, stablePrefix } from "../llm/prompt.js";
 import { changeScope, matchesChangeScope } from "../world/change-scope.js";
@@ -792,10 +799,7 @@ async function vehicleEntry(input: VehicleCommand, plan: Plan) {
   }
 }
 type Boarding = { subjectId: string; vehicleId: string };
-type Exploration = {
-  input: Extract<Input, { command: "explore" }>;
-  neighbors: { id: string; label: string; noExtraRoute?: true }[];
-  placeSeriesByPlace: Record<string, string>;
+type Exploration = Awaited<ReturnType<typeof exploreGeography>> & {
   // 条件つきの道で、申請者が条件を満たすとした手段（ADR-237）。
   means?: PassageMeans | undefined;
 };
@@ -2268,28 +2272,6 @@ async function reviewProposal(
           ["target", "item", "npc", "subject", "means", "title", "property"],
         )) + "SPは消費していません。",
   );
-}
-type SkillPlace = { id: string; group?: string };
-// 本人が保存した順に並べ、保存していない技能は習得した順で後ろに続ける。
-// 種類を付けた技能は、その種類が最初に現れた位置にまとめる(ADR-167)。
-function arrangeSkills<T extends { id: string }>(
-  skills: readonly T[],
-  layout: readonly SkillPlace[],
-) {
-  const saved = new Map(layout.map((place, i) => [place.id, { ...place, i }]));
-  const ordered = skills
-    .map((skill, i) => ({
-      skill,
-      rank: saved.get(skill.id)?.i ?? layout.length + i,
-      group: saved.get(skill.id)?.group,
-    }))
-    .sort((a, b) => a.rank - b.rank);
-  const groups = [...new Set(ordered.map(({ group }) => group))];
-  return ordered
-    .sort((a, b) => groups.indexOf(a.group) - groups.indexOf(b.group))
-    .map(({ skill, group }): T & { group?: string } =>
-      group ? { ...skill, group } : skill,
-    );
 }
 class CommandRestrictionError extends AccessError {
   constructor(
@@ -4163,6 +4145,11 @@ export class BotPlay {
         } catch (error) {
           if (error instanceof RuntimeStopped && error.code === "MAINTENANCE")
             return;
+          recordWorkerFailure(
+            receiving ? "instant_receipt" : "instant_turn",
+            error,
+            session.world_id,
+          );
           console.error(
             receiving ? "出現個体の受領判断に失敗" : "出現個体の手番処理に失敗",
             session.world_id,
@@ -4231,6 +4218,7 @@ export class BotPlay {
         const claimMs = Math.round(performance.now() - claimStarted);
         const timing = new NpcWorkerTiming(claim.work_claim);
         let outcome = "returned";
+        let failure: unknown;
         try {
           await npcWorkerTiming.run(timing, () =>
             npcWait.run(waited, () => this.#runNpc(claim, paused)),
@@ -4243,6 +4231,7 @@ export class BotPlay {
             outcome = "paused";
             return;
           }
+          failure = error;
           console.error(
             "サーバー担当NPCの手番処理に失敗",
             due.world_id,
@@ -4258,6 +4247,8 @@ export class BotPlay {
                 outcome = "releaseError";
                 throw error;
               });
+            if (outcome === "error")
+              recordWorkerFailure("server_npc_turn", failure, due.world_id);
           } finally {
             const result = timing.finish();
             console.info(
@@ -6364,6 +6355,7 @@ export class BotPlay {
               this.#npcFailures.set(key, { turn, count });
               if (error instanceof RuntimeStopped || count < 3) throw error;
               if (unsettled) {
+                recordWorkerFailure("server_npc_turn", error, world_id);
                 console.error(
                   "サーバー担当NPCの手番を打ち切り",
                   world_id,
@@ -7221,6 +7213,7 @@ export class BotPlay {
         needStates,
       );
     } catch (error) {
+      recordWorkerFailure("instant_needs", error, world.id);
       console.error("出現個体の欲求の状態の確定に失敗", event, error);
       return;
     }
@@ -12997,6 +12990,7 @@ export class BotPlay {
         await settle("ROLLBACK");
         if (error instanceof RuntimeStopped && error.code === "MAINTENANCE")
           return;
+        recordWorkerFailure("expire_turn", error, initial.world_id);
         console.error(
           "セッションの期限処理に失敗",
           initial.world_id,
@@ -13016,7 +13010,10 @@ export class BotPlay {
     ).rows;
     for (const row of ended)
       await this.#resumeCreation(row.world_id, row.actor_id, row.id).catch(
-        (error) => console.error("手番終了後の申請の精算に失敗", row.id, error),
+        (error: unknown) => {
+          recordWorkerFailure("settle_ended_turn", error, row.world_id);
+          console.error("手番終了後の申請の精算に失敗", row.id, error);
+        },
       );
   }
   // 自動の期限処理で手番が進む場合に、管理用操作からも進められる。
@@ -14591,59 +14588,6 @@ export class BotPlay {
       },
     };
   }
-  async #exploreGeography(
-    context: WorldContext,
-    input: Exploration["input"],
-  ): Promise<Exploration> {
-    const { fromId: source, toId: to } = input;
-    const neighbors = await context.routeNeighbors(
-      source,
-      undefined,
-      exploreRouteLimit,
-    );
-    const ids = neighbors.map((n) => n.id);
-    const full = await context.fullRoutePlaces(
-      to && !ids.includes(to) ? [...ids, to] : ids,
-    );
-    // 新地点から戻る道も1か所。指定先と近道が重なるときは同じ場所として数える。
-    const links = new Set(input.geography?.links?.map((link) => link.targetId));
-    if (to) links.add(to);
-    if (links.size + 1 > exploreRouteLimit)
-      reject(
-        "EXPLORE_ROUTE_LIMIT",
-        `新しい場所からつながる先は、戻り道、指定先、近道を合わせて${exploreRouteLimit}か所までです。`,
-      );
-    if (
-      neighbors.length === exploreRouteLimit ||
-      [...links].some((id) => full.has(id))
-    ) {
-      const alternatives = neighbors
-        .filter((n) => !full.has(n.id))
-        .map((n) => `${n.label}（${n.id}）`);
-      reject(
-        "EXPLORE_ROUTE_LIMIT",
-        (neighbors.length === exploreRouteLimit ? "接続元" : "指定した接続先") +
-          `には既に${exploreRouteLimit}か所以上がつながっています。` +
-          (alternatives.length
-            ? `周辺で道を追加できる場所は${alternatives.join("、")}です。`
-            : "別の場所から探索してください。"),
-      );
-    }
-    const memberships = await readPlaceSeries(
-      context,
-      [source, ...ids],
-      this.now().getTime(),
-    );
-    return {
-      input,
-      neighbors: neighbors.map((n) =>
-        full.has(n.id) || n.id === to ? { ...n, noExtraRoute: true } : n,
-      ),
-      placeSeriesByPlace: Object.fromEntries(
-        [...memberships].map(([place, { text }]) => [place, text]),
-      ),
-    };
-  }
   async #routes(context: WorldContext, here: string[]) {
     const routes = new Map<
       string,
@@ -15811,7 +15755,7 @@ export class BotPlay {
     );
     const skills = arrangeSkills(
       belongings.skills,
-      await this.#skillLayout(world, actor, db),
+      await readSkillLayout(db, world, actor),
     );
     markLockStage(db, "belongings");
     return {
@@ -15822,105 +15766,19 @@ export class BotPlay {
       skills,
     };
   }
-  async #skillLayout(world: string, actor: string, db: Db = this.pool) {
-    return (
-      (
-        await db.query<{ skills: SkillPlace[] }>(
-          "SELECT skills FROM skill_layout WHERE world_id=$1 AND actor_id=$2",
-          [world, actor],
-        )
-      ).rows[0]?.skills ?? []
-    );
-  }
-  // 本人の物・保管先・技能・状態について、ほかの参加者が読める範囲を決める。
-  // 本人の技能の一覧の並びと種類もここで決める。世界内の行動ではなく、判定も手番も使わない。
   async setViewers(
     world: string,
     actor: string,
-    { requestId, ...input }: z.infer<typeof ViewersInput>,
+    input: z.infer<typeof ViewersInput>,
   ) {
-    if (
-      input.order
-        ? input.targetId || input.viewers || input.group !== undefined
-        : !input.targetId ||
-          (input.viewers === undefined && input.group === undefined)
-    )
-      reject(
-        "VIEWERS_SETTING_REQUIRED",
-        "対象と読める相手か種類、または技能の並びだけを指定してください",
-      );
-    return RuntimeControl.withActiveRuntime(this.pool, async (db) => {
-      if (input.viewers !== undefined) await acquireWorldLock(db, world);
-      const w = await this.world(world, db),
-        context = this.store.context(w.id);
-      await this.#requireLivingActor(context, actor);
-      let layout: SkillPlace[] | undefined;
-      if (input.order || input.group !== undefined) {
-        const skills = arrangeSkills(
-          (await readBelongings(context, actor, latest, undefined, false))
-            .skills,
-          await this.#skillLayout(world, actor, db),
-        );
-        const ids = input.order ?? [input.targetId!];
-        if (
-          new Set(ids).size < ids.length ||
-          ids.some((id) => !skills.some((skill) => skill.id === id))
-        )
-          reject(
-            "SKILL_REQUIRED",
-            "本人が習得している技能を重複なく指定してください",
-          );
-        layout = (
-          input.order
-            ? [
-                ...ids.map((id) => skills.find((skill) => skill.id === id)!),
-                ...skills.filter((skill) => !ids.includes(skill.id)),
-              ]
-            : skills.map((skill) =>
-                skill.id === input.targetId
-                  ? { ...skill, group: input.group }
-                  : skill,
-              )
-        ).map(({ id, group }) => (group ? { id, group } : { id }));
-      }
-      const viewers = input.viewers;
-      if (viewers !== undefined) {
-        const node = await context.node(input.targetId!);
-        if (
-          !node ||
-          node.kind === "event" ||
-          ![
-            ...(await context.relations(actor, "has", "out", latest)),
-            ...(await context.relations(actor, "status", "out", latest)),
-          ].some((e) => e.target === node.id && e.role !== "about")
-        )
-          reject(
-            "VIEW_TARGET_REQUIRED",
-            "本人の物・保管先・技能・状態を指定してください",
-          );
-        if (viewers !== "all")
-          for (const id of viewers)
-            if ((await context.node(id))?.kind !== "existence")
-              reject(
-                "VIEWER_NOT_FOUND",
-                "読める相手には人物を指定してください",
-              );
-        const changes = { ...empty(), revisions: [{ ...node, viewers }] };
-        const scope = directChangeScope(changes);
-        await this.#commit(
-          w.id,
-          requestId,
-          { context, at: w.at, changes },
-          scope,
-        );
-      }
-      if (layout)
-        await db.query(
-          `INSERT INTO skill_layout(world_id,actor_id,skills) VALUES($1,$2,$3)
-           ON CONFLICT (world_id,actor_id) DO UPDATE SET skills=excluded.skills`,
-          [world, actor, JSON.stringify(layout)],
-        );
-      return input;
+    return saveViewerSettings(this.pool, world, actor, input, {
+      open: async (db) => {
+        const w = await this.world(world, db),
+          context = this.store.context(w.id);
+        await this.#requireLivingActor(context, actor);
+        return { w, context };
+      },
+      commit: (...args) => this.#commit(...args),
     }).catch((error) => {
       throw playError(error);
     });
@@ -17046,14 +16904,18 @@ export class BotPlay {
           [request],
         )
       ).rows[0]!;
-      const { id: graph } = await this.world(world, db);
-      // 設計図の段階を完成させた提供は、要求とは別のIDで確定している。取り消しとみなさず、通常の経路で結果を保存する（#1859）。
-      const provided =
-        row.command === "provide" &&
-        !(await this.store.receipt(graph, row.id)) &&
-        (await this.blueprints.provided(db, graph, row.id));
+      const w = await this.world(world, db);
       let result = row.result ?? undefined;
-      if (row.stored && !result && !provided) {
+      // 設計図の段階を完成させる提供は、要求とは別のIDで確定する。確定した提供も、予約が先に終わっていれば品が戻る。
+      // どちらも要求IDの確定記録だけでは決めず、通常の経路で実際の結果を保存する（#1859、#1861）。
+      if (
+        row.stored &&
+        !result &&
+        !(
+          row.command === "provide" &&
+          (await this.blueprints.settleProvided(db, world, w, row.id))
+        )
+      ) {
         const current = row.stored.ended
           ? undefined
           : await this.current(world, actor, db);
@@ -17064,7 +16926,7 @@ export class BotPlay {
         result = await this.#resolveCreation(
           db,
           world,
-          graph,
+          w.id,
           actor,
           row,
           ended,
@@ -22830,7 +22692,9 @@ export class BotPlay {
       const destination =
         input.toId &&
         (await exploreDestination(context, input.fromId, input.toId));
-      exploration = await this.#exploreGeography(context, input);
+      exploration = await exploreGeography(context, input, reject, () =>
+        this.now(),
+      );
       if (
         await beyondExit(context, [
           input.fromId,
@@ -29728,7 +29592,12 @@ export class BotPlay {
     // 提供と受領の確定記録は、要求とは別のIDに付くことがある。
     const settled =
       command.command === "provide"
-        ? await this.blueprints.provided(this.pool, graph, input.requestId)
+        ? await this.blueprints.provided(
+            this.pool,
+            graph,
+            input.requestId,
+            saved.planned,
+          )
         : command.command === "receive"
           ? command.accept &&
             (await this.applications.received(
