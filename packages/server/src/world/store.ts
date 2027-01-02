@@ -575,7 +575,15 @@ export class WorldContext {
 
   async checkInventory(
     changes: Change,
-    { readOnly = false, deferSkills = false } = {},
+    {
+      readOnly = false,
+      deferSkills = false,
+      report,
+    }: {
+      readOnly?: boolean;
+      deferSkills?: boolean;
+      report?: readonly string[];
+    } = {},
   ) {
     await this.inventoryLimits();
     const check = async (
@@ -603,21 +611,24 @@ export class WorldContext {
           limits.skillSlots,
         );
       if (!enabled) return;
-      await inventoryChange(
-        tx,
-        this.worldId,
-        changes,
-        ended,
-        (ids) => this.inventoryActors(this.worldId, ids),
-        limits,
-        true,
-      );
+      return (
+        await inventoryChange(
+          tx,
+          this.worldId,
+          changes,
+          ended,
+          (ids) => this.inventoryActors(this.worldId, ids),
+          limits,
+          true,
+          report,
+        )
+      ).capacities;
     };
     if (!readOnly) return this.inventoryRead(check);
     await this.prepareInventory();
     const session = this.driver.session();
     try {
-      await session.executeRead(async (tx) =>
+      return await session.executeRead(async (tx) =>
         check(tx, await inventoryState(tx, this.worldId)),
       );
     } finally {
@@ -1865,21 +1876,24 @@ export class WorldContext {
   }
 
   // 自由入力の呼称を現物に結び付ける。1件に決めたいときは、2件あれば曖昧なのでそれ以上は読まない。
-  // 数が限られるときは、preferの現物から先に選ぶ。
+  // 数が限られるときは、preferの現物から先に選ぶ。countedなら個数つきの品だけを探す。
   async materialIds(
     holder: string,
     label: string,
     limit = 2,
     prefer: string[] = [],
+    counted = false,
   ) {
     return this.#read(relationKey(holder, "has", "out"), async (tx) => {
       const { records } = await tx.run(
         `MATCH (n:WorldNode) USING TEXT INDEX n:WorldNode(data)
          WHERE n.worldId=$world AND n.kind='existence' AND n.data CONTAINS $text
+           AND (NOT $counted OR n.data CONTAINS '"count":')
          MATCH (:WorldNode {worldId:$world,id:$holder})-[h:has]->(n)
          WHERE h.validTo IS NULL AND h.role IS NULL
          WITH DISTINCT n.id AS id ORDER BY NOT id IN $prefer LIMIT $limit RETURN id`,
         {
+          counted,
           world: this.worldId,
           holder,
           text: '"text":' + JSON.stringify(label),
