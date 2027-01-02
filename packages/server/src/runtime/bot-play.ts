@@ -1,4 +1,5 @@
 import { choices, chosenCommand, digest } from "./choices.js";
+import { creationGroups } from "./creation-groups.js";
 import {
   treatmentChanged,
   treatmentChoices,
@@ -234,7 +235,7 @@ import {
   type ReservationTrace,
   type Verdicts,
 } from "./reservation-trace.js";
-import { AccessError } from "../http/access-error.js";
+import { AccessError, reject } from "../http/access-error.js";
 import { setupBilling, dailySpUsage } from "../http/billing.js";
 import { requireMember } from "../http/operations.js";
 import { RuntimeControl, RuntimeStopped } from "./control.js";
@@ -691,7 +692,7 @@ type StateProposal = Pick<
   "effects" | "performed"
 > & { targets: string[] };
 
-type Input = (
+export type Input = (
   | z.infer<typeof PlayCommand>
   | {
       command: "observe";
@@ -2018,9 +2019,6 @@ const creationTextLimit = 1_500;
 const adjudicationLease = "interval '30 seconds'";
 // 同じ要求の照合を待つ長さ。判断モデルを2つ続けて待つ場合（30秒ずつ）まで含める。
 const advanceWait = 60_000;
-function reject(code: string, message: string): never {
-  throw new AccessError(409, code, message);
-}
 const askDecision: typeof askBounded = (model, ...args) =>
   selection.getStore() ? askBounded(model, ...args) : model.decide(...args);
 
@@ -2779,87 +2777,6 @@ function operationSucceeded(result: Record<string, unknown>) {
   );
 }
 
-type CreationProposal = Extract<
-  Input,
-  { command: "create-batch" }
->["proposals"][number];
-const ownWork = (actor: string, ops: BelongingOp[]) =>
-  ops.every((op) =>
-    op.type === "create"
-      ? op.holder === actor
-      : op.type === "learn" && op.person === actor,
-  );
-function creationGroups(input: Input, actor: string) {
-  let originals: CreationProposal[];
-  if (input.command === "create-batch") {
-    originals = input.proposals;
-    if (
-      new Set(originals.map((p) => canonical({ ...p, intent: undefined })))
-        .size !== originals.length
-    )
-      reject("DUPLICATE_PROPOSAL", "同じ案が重複しています");
-  } else if (
-    input.command === "update" &&
-    !input.waitMinutes &&
-    input.operations &&
-    !ownWork(actor, input.operations)
-  ) {
-    originals = [
-      {
-        text: input.text,
-        operations: input.operations,
-        materials: input.materials,
-      },
-    ];
-  } else return;
-  const learnCount = originals.reduce(
-    (n, p) =>
-      n +
-      ("operations" in p
-        ? p.operations.filter((op) => op.type === "learn").length
-        : 0),
-    0,
-  );
-  if (input.command === "update" && learnCount < 2) return;
-  type Group = {
-    proposal: CreationProposal;
-    parent: number;
-    split?: true;
-    person?: string;
-  };
-  const groups = originals.flatMap((proposal, parent): Group[] => {
-    if (
-      learnCount < 2 ||
-      !("operations" in proposal) ||
-      proposal.operations.length === 1 ||
-      ownWork(actor, proposal.operations)
-    )
-      return [{ proposal, parent }];
-    const skills = proposal.operations.filter((op) => op.type === "learn");
-    if (!skills.length) return [{ proposal, parent }];
-    const consumed = skills.flatMap((op) => op.consumeSkillIds ?? []);
-    if (new Set(consumed).size !== consumed.length)
-      throw new BelongingRejected(
-        "消費する元技能には、本人が現在習得している別々の技能を指定してください",
-      );
-
-    const parts: Group[] = skills.map((op) => ({
-      parent,
-      split: true,
-      person: op.person,
-      proposal: { text: op.text, operations: [op] },
-    }));
-    const other = proposal.operations.filter((op) => op.type !== "learn");
-    if (other.length)
-      parts.push({
-        parent,
-        split: true,
-        proposal: { text: proposal.text, operations: other },
-      });
-    return parts;
-  });
-  return { originals, groups };
-}
 type Consumable = { id: string; label: string; count?: number; use?: ItemUse };
 type CraftPlan = Extract<
   WorldApplication,

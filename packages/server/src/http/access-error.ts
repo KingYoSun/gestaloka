@@ -17,6 +17,10 @@ export class AccessError extends Error {
   }
 }
 
+export function reject(code: string, message: string): never {
+  throw new AccessError(409, code, message);
+}
+
 const expectedUnavailable = new Set([
   "API_DRAINING",
   "BACKUPS_NOT_CONFIGURED",
