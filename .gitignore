@@ -12,6 +12,8 @@ playwright-report/
 artifacts/
 /infra/production/monitor/*
 !/infra/production/monitor/monitor.mjs
+!/infra/production/monitor/exception-alerts.mjs
+!/infra/production/monitor/exception-log-reader.mjs
 !/infra/production/monitor/record-check.py
 !/infra/production/monitor/runtime-log-format.mjs
 !/infra/production/monitor/runtime-log-format.md

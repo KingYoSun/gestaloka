@@ -1,0 +1,663 @@
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { randomUUID } from "node:crypto";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { readExceptionBatch } from "../../infra/production/monitor/exception-log-reader.mjs";
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { pollExceptionAlerts } from "../../infra/production/monitor/exception-alerts.mjs";
+
+const minute = 60_000;
+const epoch = Date.parse("2040-01-01T10:00:00Z");
+const at = (minutes) => epoch + minutes * minute;
+const worlds = [
+  "00000000-0000-4000-8000-000000000001",
+  "00000000-0000-4000-8000-000000000002",
+];
+const event = (minutes, extra = {}) => ({
+  world: worlds[0],
+  service: "api",
+  category: "internal_error",
+  at: at(minutes),
+  ...extra,
+});
+const life = (minutes, kind, generation = 1, slot = "worker") => ({
+  at: at(minutes),
+  kind,
+  generation,
+  slot,
+});
+const maintenance = (start, end, expectedEnd = 30, slots = ["worker"]) => ({
+  start: at(start),
+  end: end === null ? null : at(end),
+  expectedEnd: at(expectedEnd),
+  slots,
+});
+
+function monitor() {
+  const sent = [];
+  let saved = {},
+    cursor = 0;
+  return {
+    sent,
+    get state() {
+      return saved;
+    },
+    async tick(
+      minutes,
+      inputs = {},
+      deliver = async (body) => sent.push(body),
+    ) {
+      await pollExceptionAlerts({
+        state: structuredClone(saved),
+        now: at(minutes),
+        batch: inputs && {
+          events: [],
+          lifecycle: [],
+          plans: [],
+          gaps: [],
+          cursor: ++cursor,
+          ...inputs,
+        },
+        save: async (state) => {
+          saved = structuredClone(state);
+        },
+        deliver,
+      });
+    },
+  };
+}
+
+test("A1、A2、A22　集約を60分ごとに送り、途切れた後の新着で初報を作る", async () => {
+  const m = monitor();
+  for (let i = 0; i <= 240; i++)
+    await m.tick(i, { events: i < 150 ? [event(i)] : [] });
+  assert.deepEqual(
+    m.sent.map(({ at: created, details: d }) => [
+      (Date.parse(created) - epoch) / minute,
+      d.count,
+    ]),
+    [
+      [0, 1],
+      [60, 60],
+      [120, 60],
+      [180, 29],
+    ],
+  );
+  const restarted = monitor();
+  for (let i = 0; i <= 80; i++)
+    await restarted.tick(i, {
+      events: [0, 10, 80].includes(i) ? [event(i)] : [],
+    });
+  assert.deepEqual(
+    restarted.sent.map(({ at: created, details: d }) => [
+      (Date.parse(created) - epoch) / minute,
+      d.count,
+    ]),
+    [
+      [0, 1],
+      [60, 1],
+      [80, 1],
+    ],
+  );
+});
+
+test("A3、A6、A7　世界・サービス・分類を分け、読取失敗200と503の記録をまとめる", async () => {
+  const m = monitor();
+  await m.tick(0, {
+    events: worlds.flatMap((world) =>
+      ["api", "worker"].map((service) => event(0, { world, service })),
+    ),
+  });
+  assert.deepEqual(
+    m.sent.map(({ details: d }) => [d.world, d.service, d.count]),
+    worlds.flatMap((world) =>
+      ["api", "worker"].map((service) => [world, service, 1]),
+    ),
+  );
+  const choices = monitor();
+  await choices.tick(1, {
+    events: [
+      event(0, { category: "input-rejection" }),
+      event(0, { category: "dependency_read_failed", status: 503 }),
+      event(1, { category: "dependency_read_failed", status: 200 }),
+    ],
+  });
+  assert.deepEqual(
+    choices.sent.map(({ details: d }) => [d.category, d.count]),
+    [["dependency_read_failed", 2]],
+  );
+});
+
+test("A4、A5　原因未確認の3件を時計の区切りに関係なく5分で数える", async () => {
+  const m = monitor();
+  const unknown = (i) => event(i, { category: "unknown_format_error" });
+  await m.tick(3, { events: [unknown(3)] });
+  await m.tick(4, { events: [unknown(4)] });
+  assert.deepEqual(m.sent, []);
+  await m.tick(6, { events: [unknown(6)] });
+  assert.deepEqual(
+    m.sent.map(({ at: created, details: d }) => [created, d.count, d.period]),
+    [
+      [
+        new Date(at(6)).toISOString(),
+        3,
+        {
+          from: new Date(at(3)).toISOString(),
+          to: new Date(at(6)).toISOString(),
+        },
+      ],
+    ],
+  );
+});
+
+test("A8、A9　正常停止のない再起動1回を知らせ、続く再起動の残数を送る", async () => {
+  const m = monitor();
+  await m.tick(0, { lifecycle: [life(0, "start")] });
+  for (let i = 1; i <= 62; i++)
+    await m.tick(i, {
+      lifecycle:
+        i <= 10 ? [life(i, "start", i + 1)] : [life(i, "heartbeat", 11)],
+    });
+  assert.deepEqual(
+    m.sent.map(({ details: d }) => [d.category, d.count]),
+    [
+      ["unexpected-restart", 1],
+      ["unexpected-restart", 9],
+    ],
+  );
+});
+
+test("A10　途絶と復旧を繰り返し、同じ起動を異常再起動に重ねない", async () => {
+  const m = monitor();
+  await m.tick(0, { lifecycle: [life(0, "start")] });
+  await m.tick(3);
+  await m.tick(10, { lifecycle: [life(10, "start", 2)] });
+  await m.tick(40, { lifecycle: [life(40, "heartbeat", 2)] });
+  await m.tick(43);
+  await m.tick(50, { lifecycle: [life(50, "start", 3)] });
+  assert.deepEqual(
+    m.sent.map(({ details: d }) => d.category),
+    [
+      "interruption",
+      "interruption-recovered",
+      "interruption",
+      "interruption-recovered",
+    ],
+  );
+});
+
+test("A11〜A13　配備・バックアップの控えを後から読み、予定超過も検知する", async () => {
+  const m = monitor();
+  await m.tick(11, {
+    lifecycle: [
+      life(-1, "start"),
+      life(1, "stop"),
+      life(10, "start", 2),
+      life(11, "heartbeat", 2),
+    ],
+    plans: [maintenance(0, 10)],
+    events: [event(4)],
+  });
+  assert.deepEqual(
+    m.sent.map(({ details: d }) => d.category),
+    ["internal_error"],
+  );
+  for (const [deadline, plan] of [
+    [10, maintenance(0, 10)],
+    [30, maintenance(0, null)],
+  ]) {
+    const absent = monitor();
+    await absent.tick(2, {
+      plans: [plan],
+      lifecycle: [life(-1, "start"), life(1, "stop")],
+    });
+    await absent.tick(deadline + 2, { plans: [plan] });
+    assert.deepEqual(absent.sent, []);
+    await absent.tick(deadline + 3, { plans: [plan] });
+    assert.deepEqual(
+      absent.sent.map(({ details: d }) => d.category),
+      ["interruption"],
+    );
+  }
+});
+
+test("A15〜A17　中断明けの記録を1回だけ数え、欠測は正常ゼロと区別する", async () => {
+  const m = monitor();
+  const events = [event(1), event(3), event(9)];
+  await m.tick(10, { events, cursor: { segment: 1, offset: 30 } });
+  assert.deepEqual(m.state.cursor, { segment: 1, offset: 30 });
+  await m.tick(11, { events: [], cursor: m.state.cursor });
+  assert.deepEqual(
+    m.sent.map(({ details: d }) => d.count),
+    [3],
+  );
+  const missing = monitor();
+  for (let i = 0; i <= 60; i++)
+    await missing.tick(i, { lifecycle: [life(i, "heartbeat")] });
+  assert.deepEqual(missing.sent, []);
+  await missing.tick(70, {
+    gaps: [event(61)],
+    lifecycle: [life(70, "heartbeat")],
+  });
+  await missing.tick(71, { lifecycle: [life(71, "heartbeat")] });
+  assert.deepEqual(
+    missing.sent.map(({ details: d }) => d.category),
+    ["monitor-gap", "monitor-gap-recovered"],
+  );
+});
+
+test("A18、A19　3時間の失敗でも同じ識別子・内容を再送し、新着は失わない", async () => {
+  const m = monitor();
+  const failed = [];
+  const fail = async (body) => {
+    failed.push(body);
+    throw Error("synthetic transport failure");
+  };
+  for (let i = 0; i <= 180; i++) await m.tick(i, { events: [event(i)] }, fail);
+  assert(
+    failed.every((body) => JSON.stringify(body) === JSON.stringify(failed[0])),
+  );
+  assert.equal(Object.values(m.state.groups)[0].total.count, 180);
+  await m.tick(181);
+  await m.tick(182);
+  assert.deepEqual(m.sent[0], failed[0]);
+  assert.deepEqual(
+    m.sent.map(({ details: d }) => d.count),
+    [1, 180],
+  );
+});
+
+test("A20、A21　内部控えと余分な入力を通知に出さず、切替中の片方の途絶を検知する", async () => {
+  const m = monitor();
+  const marker = "fake-secret-needle";
+  await m.tick(0, {
+    events: [
+      event(0, { message: marker, id: marker, request: { text: marker } }),
+    ],
+    lifecycle: [life(0, "start", 1, "api"), life(0, "start", 1, "api-next")],
+  });
+  for (let i = 1; i <= 4; i++)
+    await m.tick(i, {
+      lifecycle: [life(i, "heartbeat", 1, "api")],
+    });
+  assert.deepEqual(
+    m.sent.map(({ details: d }) => d.category),
+    ["internal_error", "monitor-gap"],
+  );
+  assert.deepEqual(Object.keys(m.sent[1].details), [
+    "world",
+    "service",
+    "period",
+    "category",
+    "count",
+  ]);
+  assert(!JSON.stringify(m.sent).includes("api-next"));
+  assert(!JSON.stringify({ state: m.state, sent: m.sent }).includes(marker));
+});
+
+async function logFixture(t) {
+  const root = await mkdtemp(join(tmpdir(), "gestaloka-exception-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const generation = randomUUID();
+  await writeFile(join(root, "generation"), generation + "\n");
+  async function stream(
+    name,
+    segments,
+    lastSegment = segments.at(-1)?.id ?? 0,
+  ) {
+    const directory = join(root, name);
+    await mkdir(directory, { recursive: true });
+    const index = { lastSegment, segments: [] };
+    for (const { id, entries, suffix = "", commitSuffix = false } of segments) {
+      const value = entries
+        .map(({ entry, savedAt }) => JSON.stringify({ savedAt, entry }) + "\n")
+        .join("");
+      await writeFile(join(directory, id + ".jsonl"), value + suffix);
+      index.segments.push({
+        id,
+        bytes: Buffer.byteLength(value + (commitSuffix ? suffix : "")),
+      });
+    }
+    await writeFile(join(directory, "index.json"), JSON.stringify(index));
+  }
+  const saved = (entry, time) => ({
+    entry,
+    savedAt: new Date(time).toISOString(),
+  });
+  const stored = (minutes, extras = {}) =>
+    saved(
+      {
+        at: new Date(at(minutes)).toISOString(),
+        world: worlds[0],
+        service: "api",
+        operation: "架空の処理",
+        classification: "internal_error",
+        revision: "unknown",
+        code: null,
+        ...extras,
+      },
+      at(minutes + 0.25),
+    );
+  const control = (kind, minutes, fields = {}) =>
+    saved(
+      { kind, at: new Date(at(minutes)).toISOString(), ...fields },
+      at(minutes),
+    );
+  return { root, stream, control, stored };
+}
+
+test("共有形式　確定位置、UTF-8、読了済み削除と未読削除を区別する", async (t) => {
+  const log = await logFixture(t);
+  const stream = worlds[0] + "/api";
+  await log.stream("monitor", []);
+  const records = [log.stored(1), log.stored(2)];
+  await log.stream(stream, [{ id: 1, entries: records, suffix: "{未完" }]);
+  const first = readExceptionBatch(log.root, {}, at(2.5));
+  const bytes = first.cursor.positions[stream].offset;
+  assert.deepEqual(
+    first.events.map(({ at }) => at),
+    [at(1), at(2)],
+  );
+  assert.equal(
+    bytes,
+    Buffer.byteLength(
+      records
+        .map(
+          (record) =>
+            JSON.stringify({
+              savedAt: record.savedAt,
+              entry: record.entry,
+            }) + "\n",
+        )
+        .join(""),
+    ),
+  );
+  const state = { cursor: first.cursor };
+  assert.deepEqual(readExceptionBatch(log.root, state, at(3)).events, []);
+  await log.stream("monitor", [
+    {
+      id: 1,
+      entries: [log.control("deleted", 3, { stream, segment: 1, bytes })],
+    },
+  ]);
+  await log.stream(stream, [{ id: 2, entries: [log.stored(4)] }]);
+  const afterDelete = readExceptionBatch(log.root, state, at(4.5));
+  assert.deepEqual(afterDelete.gaps, []);
+  assert.deepEqual(
+    afterDelete.events.map(({ at }) => at),
+    [at(4)],
+  );
+
+  await log.stream("monitor", [
+    {
+      id: 1,
+      entries: [
+        log.control("deleted", 3, { stream, segment: 1, bytes: bytes + 128 }),
+      ],
+    },
+  ]);
+  const missed = readExceptionBatch(log.root, state, at(4.5));
+  assert.equal(missed.gaps.length, 1);
+  assert.deepEqual(
+    missed.events.map(({ at }) => at),
+    [at(4)],
+  );
+
+  await log.stream(stream, [], 3);
+  const missingTail = readExceptionBatch(
+    log.root,
+    { cursor: afterDelete.cursor },
+    at(8),
+  );
+  assert.equal(missingTail.gaps.length, 1);
+  assert.deepEqual(
+    readExceptionBatch(log.root, { cursor: missingTail.cursor }, at(9)).gaps,
+    [],
+  );
+});
+
+test("A11　正常停止の控えがなくても最後の稼働が計画内なら終了直後の起動を通知しない", async (t) => {
+  const log = await logFixture(t);
+  const id = randomUUID();
+  const source = { slot: "worker", generation: randomUUID() };
+  await log.stream("monitor", [
+    {
+      id: 1,
+      entries: [
+        log.control("start", -1, { source }),
+        log.control("planned_stop_start", 0, {
+          id,
+          reason: "backup",
+          plannedUntil: new Date(at(30)).toISOString(),
+          slots: ["worker"],
+        }),
+        log.control("heartbeat", 1, { source }),
+        log.control("planned_stop_end", 4, { id }),
+      ],
+    },
+  ]);
+  const m = monitor();
+  const first = readExceptionBatch(log.root, {}, at(4));
+  await m.tick(4, first);
+  await log.stream("monitor", [
+    {
+      id: 2,
+      entries: [
+        log.control("start", 4.1, {
+          source: { slot: "worker", generation: randomUUID() },
+        }),
+      ],
+    },
+  ]);
+  // The previous segment has rotated, but the stop interval in the monitor
+  // state still determines the start that arrives in the next poll.
+  const after = await readFile(join(log.root, "monitor", "1.jsonl"), "utf8");
+  await writeFile(
+    join(log.root, "monitor", "index.json"),
+    JSON.stringify({
+      lastSegment: 2,
+      segments: [
+        { id: 1, bytes: Buffer.byteLength(after) },
+        {
+          id: 2,
+          bytes: (await readFile(join(log.root, "monitor", "2.jsonl"))).length,
+        },
+      ],
+    }),
+  );
+  await m.tick(5, readExceptionBatch(log.root, m.state, at(5)));
+  assert.deepEqual(m.sent, []);
+});
+
+test("A14　既存のDB照会が失敗しても毎分の入口で例外と再起動を通知する", async (t) => {
+  const log = await logFixture(t);
+  const actual = Date.now();
+  await log.stream(worlds[0] + "/api", [
+    {
+      id: 1,
+      entries: [
+        log.stored(0, {
+          at: new Date(actual - 30_000).toISOString(),
+        }),
+      ],
+    },
+  ]);
+  await log.stream("monitor", [
+    {
+      id: 1,
+      entries: [45_000, 10_000].map((ago) => ({
+        savedAt: new Date(actual - ago).toISOString(),
+        entry: {
+          kind: "start",
+          at: new Date(actual - ago).toISOString(),
+          source: { slot: "worker", generation: randomUUID() },
+        },
+      })),
+    },
+  ]);
+  await setupMonitor(log);
+  await writeFile(
+    join(log.root, "state", "outbox-critical.json"),
+    JSON.stringify(
+      Array.from({ length: 50 }, (_, i) => ({
+        event: "earlier-notification",
+        i,
+      })),
+    ),
+  );
+  const spawn = childProcess.spawn;
+  let reports = "",
+    dbReads = 0;
+  t.mock.method(childProcess, "spawn", (program, args) => {
+    assert.equal(program, "flock");
+    const child = spawn(args[4], args.slice(5), {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child.stdout.on("data", (chunk) => {
+      reports += chunk;
+    });
+    return child;
+  });
+  t.mock.method(childProcess, "spawnSync", (program, args) => {
+    if (program === "flock" || args[0] === "ps")
+      return { status: 0, stdout: "" };
+    assert.equal(args[0], "exec");
+    dbReads++;
+    return { status: 1, stderr: "synthetic DB stopped" };
+  });
+  t.mock.method(console, "log", () => {});
+  syncBuiltinESMExports();
+  const originalArgv = process.argv;
+  const originalExitCode = process.exitCode;
+  try {
+    process.argv = [
+      process.execPath,
+      join(log.root, "monitor.mjs"),
+      "critical",
+      "--dry",
+    ];
+    await import(pathToFileURL(join(log.root, "monitor.mjs")).href);
+    assert.equal(process.exitCode, 1);
+  } finally {
+    process.argv = originalArgv;
+    process.exitCode = originalExitCode;
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  assert.equal(dbReads, 1);
+  assert.deepEqual(
+    reports
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line).details.category),
+    ["internal_error", "unexpected-restart"],
+  );
+});
+
+async function setupMonitor(log) {
+  const monitorFiles = [
+    "monitor.mjs",
+    "exception-alerts.mjs",
+    "exception-log-reader.mjs",
+    "runtime-log-format.mjs",
+  ];
+  for (const file of monitorFiles)
+    await copyFile(
+      new URL("../../infra/production/monitor/" + file, import.meta.url),
+      join(log.root, file),
+    );
+  await mkdir(join(log.root, "state"));
+  await writeFile(join(log.root, "client-id"), "synthetic-client");
+  await writeFile(
+    join(log.root, "exception-alerts.json"),
+    JSON.stringify({ enabled: true, root: log.root }),
+  );
+  return join(log.root, "monitor.mjs");
+}
+
+test("疎通　架空の例外1件を既存のWebhook経路で模擬受信する", async (t) => {
+  const log = await logFixture(t);
+  await log.stream("monitor", []);
+  await log.stream(worlds[0] + "/api", [{ id: 1, entries: [log.stored(0)] }]);
+  const fixture = await setupMonitor(log);
+  await mkdir(join(log.root, "keys"));
+  await writeFile(join(log.root, "keys", "webhook"), "synthetic-key");
+  await writeFile(
+    join(log.root, "config.json"),
+    JSON.stringify({ url: "https://synthetic.example.test" }),
+  );
+  const received = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    received.push([
+      url,
+      options.headers["Idempotency-Key"],
+      JSON.parse(options.body),
+    ]);
+    return new Response(null, { status: 204 });
+  });
+  const args = process.argv;
+  try {
+    process.argv = [process.execPath, fixture, "exception-alerts"];
+    await import(pathToFileURL(fixture).href);
+  } finally {
+    process.argv = args;
+  }
+  assert.equal(received.length, 1);
+  const [[url, key, body]] = received;
+  assert.equal(url, "https://synthetic.example.test");
+  assert.equal(key, body.caseKey);
+  assert.deepEqual(body.details, {
+    world: worlds[0],
+    service: "api",
+    period: {
+      from: new Date(at(0)).toISOString(),
+      to: new Date(at(0)).toISOString(),
+    },
+    category: "internal_error",
+    count: 1,
+  });
+  const state = JSON.parse(
+    await readFile(join(log.root, "state", "exception-alerts.json"), "utf8"),
+  );
+  assert.equal(Object.values(state.groups)[0].pending, undefined);
+});
+
+test("A16　破棄の控えを既読位置と同時に保存し、復帰後に同じ欠測を数えない", async (t) => {
+  const log = await logFixture(t);
+  await log.stream("monitor", [
+    {
+      id: 1,
+      entries: [
+        log.control("dropped", 2, {
+          from: new Date(at(0)).toISOString(),
+          until: new Date(at(2)).toISOString(),
+          world: worlds[1],
+          service: "worker",
+          count: 6,
+        }),
+      ],
+    },
+  ]);
+  const m = monitor();
+  for (let i = 2; i <= 4; i++)
+    await m.tick(i, readExceptionBatch(log.root, m.state, at(i)));
+  assert.deepEqual(
+    m.sent.map(({ details: d }) => [d.world, d.service, d.category, d.count]),
+    [
+      [worlds[1], "worker", "monitor-gap", 1],
+      [worlds[1], "worker", "monitor-gap-recovered", 1],
+    ],
+  );
+});
