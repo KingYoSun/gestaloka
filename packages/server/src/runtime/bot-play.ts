@@ -190,6 +190,7 @@ import {
   type DrawTableAction,
   ExchangeTerms,
   ConversationOffer,
+  type ReceivingSlots,
   type SeriesPayment,
   NpcAction,
   InstantReduction,
@@ -14073,6 +14074,207 @@ export class BotPlay {
     return plan;
   }
 
+  // 受領を承認すると本人に入る品の、空き枠と追加で必要な枠（#1863）。
+  // 相手の在庫は読まず、入る品は申請の画面に出ている品名と個数だけで数える。
+  async receivingSlots(
+    world: string,
+    actor: string,
+    id: string,
+  ): Promise<z.infer<typeof ReceivingSlots>> {
+    const live = (await this.#session(world, actor, this.pool))?.data.receiving;
+    const r =
+      live?.id === id && receiptOwner(live, actor) === actor
+        ? live
+        : await this.applications.awaiting(world, actor, id);
+    if (!r) return { slots: [] };
+    const exchange = r.seriesExchange as SeriesExchange | undefined;
+    const lines = exchange
+      ? [
+          { ...r.items![0]!, toId: exchange.given.to },
+          { ...exchange.payment, toId: exchange.payment.to },
+        ]
+      : (r.items ?? []).map((item) => ({ ...item, toId: item.holding?.toId }));
+    const others = [r.sender, ...r.recipients].filter((id) => id !== actor);
+    const arriving = lines.filter(({ toId }) => toId && !others.includes(toId));
+    if (!arriving.length) return { slots: [] };
+    try {
+      const w = await this.world(world);
+      const context = this.store.context(w.id);
+      if (!(await context.inventorySettings()).enabled) return { slots: [] };
+      // 枠を数える先。入れ物の中の品は、本人が登録した保管先と、それを持つ本人の両方に数える。
+      const keeping = async (id: string | null | undefined) => {
+        const found: string[] = [];
+        for (const seen = new Set<string>(); id && !seen.has(id);) {
+          if (id === actor) return [...found, id];
+          seen.add(id);
+          const held: WorldEdge[] = await context.relations(
+            id,
+            "has",
+            "in",
+            latest,
+          );
+          if (held.some((e) => e.role === "use" && e.source === actor))
+            found.push(id);
+          id = held.find((e) => !e.role)?.source;
+        }
+        return found;
+      };
+      const keepers = new Set<string>();
+      const arrivals: BelongingOp[] = [];
+      let known = true;
+      for (const line of arriving) {
+        const holders = await keeping(line.toId);
+        if (!holders.length) continue;
+        for (const holder of holders) keepers.add(holder);
+        arrivals.push({
+          type: "create",
+          label: line.label,
+          holder: line.toId!,
+          basis: r.text,
+        });
+        // 個数つきの品は、束に重なるかと1枠に入る個数が画面から分からない。
+        // 同席の譲渡は残り1個の束の個数を出さないので、個数つきかどうかも分からない。
+        const unmarked =
+          r === live && !r.trade && !("created" in line && line.created);
+        if (
+          (line.count || unmarked) &&
+          ((line.count ?? 1) > 1 ||
+            lines.some(
+              (other) =>
+                other !== line &&
+                (other.count || !line.count) &&
+                other.label === line.label,
+            ) ||
+            (await context.materialIds(line.toId!, line.label, 1, [], true))
+              .length)
+        )
+          known = false;
+      }
+      if (!keepers.size) return { slots: [] };
+      const departures: BelongingOp[] = [];
+      const give = async (
+        item: string,
+        from: string | null,
+        count?: number,
+      ) => {
+        if (!(await keeping(from)).length) return;
+        if ((await context.holding(item))?.source !== from)
+          throw new BelongingRejected("手放す品の所在が変わりました");
+        departures.push({ type: "consume", id: item, ...(count && { count }) });
+      };
+      const slots = async (operations: BelongingOp[]) =>
+        (await context.checkInventory(
+          (await planBelongings(context, id, w.at, operations)).changes,
+          { readOnly: true, deferSkills: true, report: [...keepers] },
+        ))!;
+      const capacities = await (async () => {
+        if (exchange) {
+          const { given, payment } = exchange;
+          await give(given.item, given.from, given.count);
+          const { from, seriesId, label, count } = payment;
+          if ((await keeping(from)).length) {
+            const stack = await context.paymentStack(
+              from,
+              seriesId,
+              label,
+              count,
+            );
+            if (!stack) throw new BelongingRejected("代価がありません");
+            await give(stack, from, count);
+          }
+        } else if (r.trade) {
+          const { buyerId, paymentLabel, paymentCount } = r.trade.terms;
+          if (paymentLabel !== undefined) {
+            const payment = await this.#heldStacks(
+              context,
+              buyerId,
+              paymentLabel,
+              paymentCount!,
+              r.trade.sources,
+            );
+            if (!payment) throw new BelongingRejected("代価がありません");
+            for (const { node, part } of payment)
+              await give(node.id, buyerId, part.count);
+          }
+        } else if (r.handoff)
+          for (const op of r.handoff.operations)
+            await give(op.item, op.from, op.count);
+        else {
+          for (const id of r.changes.endEdges) {
+            const edge = await context.edge(id);
+            if (edge?.kind === "has" && !edge.role)
+              await give(edge.target, edge.source);
+          }
+          for (const node of r.changes.revisions) {
+            const before = await context.node(node.id);
+            if (node.kind !== "existence" || before?.kind !== "existence")
+              continue;
+            const less = (before.count ?? 1) - (node.count ?? 1);
+            if (less > 0)
+              await give(
+                node.id,
+                (await context.holding(node.id))?.source ?? null,
+                less,
+              );
+          }
+        }
+        return slots([...arrivals, ...departures]);
+      })().catch((error: unknown) => {
+        // 代価を払えない時は、追加で必要な枠が決まらない。
+        if (
+          !(error instanceof BelongingRejected) &&
+          !(error instanceof InventoryBundleError)
+        )
+          throw error;
+        known = false;
+        return slots([]);
+      });
+      const names = await context.nodes([...keepers]);
+      await context.validate();
+      return {
+        slots: capacities.map(
+          ({ holderId, usedSlots, limitSlots, projectedSlots }) => ({
+            ...(holderId !== actor && { storage: names.get(holderId)!.text }),
+            free: Math.max(0, limitSlots - usedSlots),
+            needed: known ? Math.max(0, projectedSlots - usedSlots) : null,
+          }),
+        ),
+      };
+    } catch (error) {
+      if (error instanceof WorldConflict) throw error;
+      console.error("受領前の枠の読み取りに失敗", id, error);
+      return { slots: [{ free: null, needed: null }] };
+    }
+  }
+
+  // 同じ呼称の品を別々に持っていれば、個数の多いものから足りるまで集める（ADR-201）。
+  async #heldStacks(
+    context: WorldContext,
+    holder: string,
+    label: string,
+    units: number,
+    sources: string[] = [],
+  ) {
+    const nodes = await context.nodes(
+      await context.materialIds(holder, label, units, sources),
+    );
+    const picked = [];
+    for (const node of [...nodes.values()]
+      .filter((node) => node.kind === "existence")
+      .sort(
+        (a, b) =>
+          Number(sources.includes(b.id)) - Number(sources.includes(a.id)) ||
+          (b.count ?? 1) - (a.count ?? 1),
+      )) {
+      if (!units) break;
+      const count = Math.min(node.count ?? 1, units);
+      units -= count;
+      const part: { count?: number } = node.count ? { count } : {};
+      picked.push({ node, part });
+    }
+    return units ? undefined : picked;
+  }
+
   // 交換の品と代価を、今の手持ちから決める。受領を待つ申し出は、承認の時点でもう一度ここで決める。
   async #planTrade(
     w: { id: string; at: number },
@@ -14096,26 +14298,8 @@ export class BotPlay {
       text: words,
     } = terms;
     const context = this.store.context(w.id);
-    // 同じ呼称の品を別々に持っていれば、個数の多いものから足りるまで集める（ADR-201）。
-    const held = async (holder: string, label: string, units: number) => {
-      const nodes = await context.nodes(
-        await context.materialIds(holder, label, units, sources),
-      );
-      const picked = [];
-      for (const node of [...nodes.values()]
-        .filter((node) => node.kind === "existence")
-        .sort(
-          (a, b) =>
-            Number(sources.includes(b.id)) - Number(sources.includes(a.id)) ||
-            (b.count ?? 1) - (a.count ?? 1),
-        )) {
-        if (!units) break;
-        const count = Math.min(node.count ?? 1, units);
-        units -= count;
-        picked.push({ node, part: node.count ? { count } : {} });
-      }
-      return units ? undefined : picked;
-    };
+    const held = (holder: string, label: string, units: number) =>
+      this.#heldStacks(context, holder, label, units, sources);
     const gift = paymentLabel === undefined;
     const payment = gift
       ? undefined
