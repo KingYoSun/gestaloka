@@ -12,7 +12,8 @@ import { withItemStates } from "./judgment-selection.js";
 import { latest } from "./state-lifetime.js";
 import { selectStates } from "./state-selection.js";
 import { editableStatus } from "./status-changes.js";
-import type { BotPlay, PendingStateRows } from "./bot-play.js";
+import type { BotPlay } from "./bot-play.js";
+import type { PendingStateRows } from "./reservation-stages.js";
 
 type Bot = Pick<BotPlay, "pool" | "store" | "now" | "construction">;
 export type JudgmentScope = {
