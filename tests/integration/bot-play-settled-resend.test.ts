@@ -985,13 +985,10 @@ const actuals: Actual[] = [
     },
     {
       name: `1d 製作物の枠がない提供${recovered ? "（回収が先）" : ""}`,
-      setup: async (s: Stage) => {
-        await s.made("石", 0, 1);
-        return staged(s);
-      },
+      setup: staged,
       cut: "成立の前" as const,
-      meanwhile: (s: Stage) =>
-        s.store.configureInventory(s.graph, true, { carrySlots: 1 }),
+      meanwhile: (s: Stage, { reservationId }: Direct) =>
+        s.made("石" + String(reservationId), 0, 1),
       recovered,
       expected: { ...conflict, code: "INVENTORY_CAPACITY_EXCEEDED" },
     },
@@ -1109,8 +1106,10 @@ test.each(actuals)(
         };
       };
       for (const [turn, direct] of directs.entries()) {
-        await s.store.configureInventory(s.graph, undefined, {
-          carrySlots: 30,
+        botPlay.mockCraft({ valid: 1, fits: 1 });
+        // 製作物を受け取る人の空きを、いつも1枠にする。
+        await s.store.configureInventory(s.graph, true, {
+          carrySlots: turn + 1,
         });
         const recovery = vi
           .spyOn(s.access.botPlay.blueprints, "recover")
@@ -1180,7 +1179,6 @@ test.each(actuals)(
         expect(after.notices - before.notices).toBe(change[2] * 2);
         expect(await s.state()).toMatchObject({ scenes, history, spent: sp });
         expect(asked).not.toHaveBeenCalled();
-        asked.mockRestore();
       }
     }, cli),
   120000,
