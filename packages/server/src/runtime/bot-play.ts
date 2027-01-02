@@ -1,4 +1,5 @@
 import { choices, chosenCommand, digest } from "./choices.js";
+import { creationGroups } from "./creation-groups.js";
 import {
   treatmentChanged,
   treatmentChoices,
@@ -93,6 +94,7 @@ import {
   type TurnPair,
 } from "./scene-stall.js";
 import { noticeEvidence } from "./notice-category.js";
+import { actionMessage } from "./play-action-message.js";
 import {
   ErrandTaskChoice,
   NpcOrchestrator,
@@ -236,7 +238,7 @@ import {
   type ReservationTrace,
   type Verdicts,
 } from "./reservation-trace.js";
-import { AccessError } from "../http/access-error.js";
+import { AccessError, reject } from "../http/access-error.js";
 import { setupBilling, dailySpUsage } from "../http/billing.js";
 import { requireMember } from "../http/operations.js";
 import { RuntimeControl, RuntimeStopped } from "./control.js";
@@ -693,7 +695,7 @@ type StateProposal = Pick<
   "effects" | "performed"
 > & { targets: string[] };
 
-type Input = (
+export type Input = (
   | z.infer<typeof PlayCommand>
   | {
       command: "observe";
@@ -878,143 +880,6 @@ type TeamArrival = {
   sessionId: string;
   message: string;
 };
-function actionMessage(
-  input: Input,
-  result: Record<string, unknown>,
-  continuing: boolean,
-  owner: TurnParticipant | null,
-  hasRefusalMessage: boolean,
-) {
-  switch (input.command) {
-    case "start":
-      if (input.reservationId) return "依頼を受注しました";
-      return continuing
-        ? "現在のセッションを継続します"
-        : "単独プレイを開始しました";
-    case "search":
-      return "検索が完了しました";
-    case "observe":
-      return result.message ? String(result.message) : "周囲を観察しました";
-    case "contact":
-      return !result.joined
-        ? "すでに同じセッションにいます"
-        : owner?.actorId === (result.joined as { actorId: string }).actorId
-          ? "セッションに合流しました。相手は離席中です。発言や行動は記録に残り、相手が戻ったときに読めます"
-          : "セッションに合流しました";
-    case "say":
-      return (result.outcome as { success?: boolean })?.success === false
-        ? "発言・行動を記録しました。その場の存在の登場は判定に失敗しました"
-        : "発言・行動を記録しました";
-    case "comment":
-      return "コメントを受け付けました";
-    case "end-turn":
-      return "手番を終了しました";
-    case "leave":
-      return "セッションを分離し、単独プレイを続けます";
-    case "finish":
-      return "プレイを終了し、履歴を確定しました";
-    case "receive": {
-      const application = result.application as {
-        state: string;
-        pending?: number;
-        code?: string;
-        message?: string;
-      };
-      if (application.code && application.message) return application.message;
-      if (!input.accept)
-        return application.state === "rejected"
-          ? "あなたの却下を受け付け、申請は却下されました"
-          : "あなたの却下を受け付けました。あなたは移動しません";
-      return application.state === "waiting"
-        ? application.pending === undefined
-          ? `あなたの承認を受け付けました。申請は${owner?.name ?? "次の受領者"}の判断待ちです`
-          : `あなたの承認を受け付けました。あと${application.pending}人の回答を待っています`
-        : "あなたの承認を受け付け、申請は確定しました";
-    }
-    case "promote-npc":
-      if (result.state === "pending" && typeof result.reason === "string")
-        return result.reason;
-      return result.state === "approved"
-        ? "NPCの昇格が承認されました"
-        : "NPCの昇格申請を受け付けました。管理者の判断待ちです";
-    case "memo":
-      return "メモを確定しました";
-    case "rename": {
-      const outcome = result.outcome as
-        { success?: boolean; reason?: string } | undefined;
-      if (outcome?.success === false)
-        return outcome.reason ?? "改名は認められませんでした";
-      return result.state === "receiving"
-        ? "改名の受領判断を待っています"
-        : "呼び名を確認しました";
-    }
-    case "explore":
-      if (hasRefusalMessage) return "";
-      return (result.outcome as { success?: boolean })?.success === false
-        ? "新しい場所は見つかりませんでした"
-        : "新しい場所を記録しました。placeIdへ移動できます";
-    case "vehicle-board":
-      return result.departure === "blocked"
-        ? "乗りました。状態によって、この乗り物は今は発進できません"
-        : result.departure === "check-required"
-          ? "乗りました。発進できるかは運行時に確認します"
-          : "乗りました。降りるまで乗り物と一緒に移動します";
-    case "vehicle-leave":
-      return "乗り物から降りました";
-    case "vehicle-travel":
-      return "乗り物が目的地に到着しました";
-    case "vehicle-request-control":
-      return result.state === "receiving"
-        ? "NPCの承認を待っています"
-        : result.state === "rejected"
-          ? "対抗判定に失敗しました"
-          : "操縦権を確認しました";
-    case "update":
-      if (input.stealth && result.stealth) {
-        const { place } = result.stealth as NonNullable<
-          SessionStatus["stealth"]
-        >;
-        return `${place}に到着しました。現在は隠密中です`;
-      }
-    // fall through
-    case "create":
-    case "create-batch": {
-      const outcome = result.outcome as { success?: boolean } | undefined;
-      if (hasRefusalMessage && !outcome?.success) return "";
-      if (outcome?.success === false) return "新規作成の判定は失敗しました";
-      return result.state === "receiving" || result.state === "pending"
-        ? "申請を受け付けました。受領判断を待っています"
-        : "申請した変更を確定しました";
-    }
-    case "offer":
-      return "この場所に交換条件を公開しました";
-    case "offer-exchange":
-    case "exchange":
-    case "draw":
-      return String(result.message);
-    case "draw-configure":
-    case "draw-table-publish":
-      return result.state === "rejected"
-        ? String(result.reason)
-        : result.state === "receiving"
-          ? "抽選器の設定は受領判断待ちです"
-          : "抽選器の設定を公開しました";
-    case "oppose":
-    case "npc-action": {
-      const outcome = result.outcome as
-        { success?: boolean; reason?: string } | undefined;
-      const message =
-        outcome?.success === false
-          ? `判定は失敗しました${outcome.reason ? `（${outcome.reason}）` : ""}`
-          : input.command === "npc-action" && !input.effect
-            ? "NPCの行動を記録しました"
-            : "行動の判定に成功しました";
-      if (input.command === "npc-action" && input.departs)
-        return message + "。NPCは退出しました";
-      return message;
-    }
-  }
-}
 type Observation = { viewer: string; text: string; unattributed?: true };
 type StealthAction = {
   observations: Observation[];
@@ -2157,9 +2022,6 @@ const creationTextLimit = 1_500;
 const adjudicationLease = "interval '30 seconds'";
 // 同じ要求の照合を待つ長さ。判断モデルを2つ続けて待つ場合（30秒ずつ）まで含める。
 const advanceWait = 60_000;
-function reject(code: string, message: string): never {
-  throw new AccessError(409, code, message);
-}
 const askDecision: typeof askBounded = (model, ...args) =>
   selection.getStore() ? askBounded(model, ...args) : model.decide(...args);
 
@@ -2858,87 +2720,6 @@ function operationSucceeded(result: Record<string, unknown>) {
   );
 }
 
-type CreationProposal = Extract<
-  Input,
-  { command: "create-batch" }
->["proposals"][number];
-const ownWork = (actor: string, ops: BelongingOp[]) =>
-  ops.every((op) =>
-    op.type === "create"
-      ? op.holder === actor
-      : op.type === "learn" && op.person === actor,
-  );
-function creationGroups(input: Input, actor: string) {
-  let originals: CreationProposal[];
-  if (input.command === "create-batch") {
-    originals = input.proposals;
-    if (
-      new Set(originals.map((p) => canonical({ ...p, intent: undefined })))
-        .size !== originals.length
-    )
-      reject("DUPLICATE_PROPOSAL", "同じ案が重複しています");
-  } else if (
-    input.command === "update" &&
-    !input.waitMinutes &&
-    input.operations &&
-    !ownWork(actor, input.operations)
-  ) {
-    originals = [
-      {
-        text: input.text,
-        operations: input.operations,
-        materials: input.materials,
-      },
-    ];
-  } else return;
-  const learnCount = originals.reduce(
-    (n, p) =>
-      n +
-      ("operations" in p
-        ? p.operations.filter((op) => op.type === "learn").length
-        : 0),
-    0,
-  );
-  if (input.command === "update" && learnCount < 2) return;
-  type Group = {
-    proposal: CreationProposal;
-    parent: number;
-    split?: true;
-    person?: string;
-  };
-  const groups = originals.flatMap((proposal, parent): Group[] => {
-    if (
-      learnCount < 2 ||
-      !("operations" in proposal) ||
-      proposal.operations.length === 1 ||
-      ownWork(actor, proposal.operations)
-    )
-      return [{ proposal, parent }];
-    const skills = proposal.operations.filter((op) => op.type === "learn");
-    if (!skills.length) return [{ proposal, parent }];
-    const consumed = skills.flatMap((op) => op.consumeSkillIds ?? []);
-    if (new Set(consumed).size !== consumed.length)
-      throw new BelongingRejected(
-        "消費する元技能には、本人が現在習得している別々の技能を指定してください",
-      );
-
-    const parts: Group[] = skills.map((op) => ({
-      parent,
-      split: true,
-      person: op.person,
-      proposal: { text: op.text, operations: [op] },
-    }));
-    const other = proposal.operations.filter((op) => op.type !== "learn");
-    if (other.length)
-      parts.push({
-        parent,
-        split: true,
-        proposal: { text: proposal.text, operations: other },
-      });
-    return parts;
-  });
-  return { originals, groups };
-}
 type Consumable = { id: string; label: string; count?: number; use?: ItemUse };
 type CraftPlan = Extract<
   WorldApplication,

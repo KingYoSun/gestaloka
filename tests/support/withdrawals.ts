@@ -14,6 +14,7 @@ export const withdrawals =
     run: (
       hide: (i: number) => Promise<void>,
       erase: (i: number) => Promise<void>,
+      accept: (i: number) => Promise<void>,
     ) => Promise<void>,
   ) => {
     const db = isolated.databases.postgres;
@@ -32,8 +33,10 @@ export const withdrawals =
       new Response(null, { status: 404 }),
     );
     const target = Object.assign(Object.create(Withdrawals.prototype), {
-      engine: { pool: db, env: {} },
+      engine: { pool: db, env: {}, settings: async () => ({}) },
       images: () => ({}),
+      authority: async () => randomUUID(),
+      query: async () => [{ keep: [] }],
     });
     const missing = (
       await db.query(
@@ -57,6 +60,14 @@ export const withdrawals =
             },
             true,
           ),
+        async (i) => {
+          const user = f.people[i]!.id;
+          const { rows } = await db.query(
+            "SELECT ory_id FROM app_identity WHERE id=$1",
+            [user],
+          );
+          await target.accept({ user, identity: rows[0].ory_id, keep: [] });
+        },
       );
     } finally {
       for (const table of missing) await db.query(`DROP TABLE ${table}`);
